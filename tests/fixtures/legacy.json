@@ -1,0 +1,1028 @@
+[
+  {
+    "name": "json-2-format",
+    "request": {
+      "tool": "json",
+      "action": "format",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "2"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"1\": 1,\n  \"2\": \"index\",\n  \"email\": \"a@example.com\",\n  \"arr\": [\n    1,\n    \"x\",\n    null,\n    true\n  ],\n  \"nested\": {\n    \"a\": 2\n  },\n  \"large\": 9007199254740992,\n  \"n\": 0,\n  \"tiny\": 1e-7,\n  \"big\": 1e+22\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-2-minify",
+    "request": {
+      "tool": "json",
+      "action": "minify",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "2"
+      }
+    },
+    "expected": {
+      "text": "{\"1\":1,\"2\":\"index\",\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740992,\"n\":0,\"tiny\":1e-7,\"big\":1e+22}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-2-schema",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "2"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"1\": {\n      \"type\": \"number\"\n    },\n    \"2\": {\n      \"type\": \"string\"\n    },\n    \"email\": {\n      \"type\": \"string\",\n      \"format\": \"email\"\n    },\n    \"arr\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"anyOf\": [\n          {\n            \"type\": \"number\"\n          },\n          {\n            \"type\": \"string\"\n          },\n          {\n            \"type\": \"null\"\n          },\n          {\n            \"type\": \"boolean\"\n          }\n        ]\n      }\n    },\n    \"nested\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"a\": {\n          \"type\": \"number\"\n        }\n      },\n      \"required\": [\n        \"a\"\n      ],\n      \"additionalProperties\": false\n    },\n    \"large\": {\n      \"type\": \"number\"\n    },\n    \"n\": {\n      \"type\": \"number\"\n    },\n    \"tiny\": {\n      \"type\": \"number\"\n    },\n    \"big\": {\n      \"type\": \"number\"\n    }\n  },\n  \"required\": [\n    \"1\",\n    \"2\",\n    \"email\",\n    \"arr\",\n    \"nested\",\n    \"large\",\n    \"n\",\n    \"tiny\",\n    \"big\"\n  ],\n  \"additionalProperties\": false\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-4-format",
+    "request": {
+      "tool": "json",
+      "action": "format",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "4"
+      }
+    },
+    "expected": {
+      "text": "{\n    \"1\": 1,\n    \"2\": \"index\",\n    \"email\": \"a@example.com\",\n    \"arr\": [\n        1,\n        \"x\",\n        null,\n        true\n    ],\n    \"nested\": {\n        \"a\": 2\n    },\n    \"large\": 9007199254740992,\n    \"n\": 0,\n    \"tiny\": 1e-7,\n    \"big\": 1e+22\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-4-minify",
+    "request": {
+      "tool": "json",
+      "action": "minify",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "4"
+      }
+    },
+    "expected": {
+      "text": "{\"1\":1,\"2\":\"index\",\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740992,\"n\":0,\"tiny\":1e-7,\"big\":1e+22}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-4-schema",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "4"
+      }
+    },
+    "expected": {
+      "text": "{\n    \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n    \"type\": \"object\",\n    \"properties\": {\n        \"1\": {\n            \"type\": \"number\"\n        },\n        \"2\": {\n            \"type\": \"string\"\n        },\n        \"email\": {\n            \"type\": \"string\",\n            \"format\": \"email\"\n        },\n        \"arr\": {\n            \"type\": \"array\",\n            \"items\": {\n                \"anyOf\": [\n                    {\n                        \"type\": \"number\"\n                    },\n                    {\n                        \"type\": \"string\"\n                    },\n                    {\n                        \"type\": \"null\"\n                    },\n                    {\n                        \"type\": \"boolean\"\n                    }\n                ]\n            }\n        },\n        \"nested\": {\n            \"type\": \"object\",\n            \"properties\": {\n                \"a\": {\n                    \"type\": \"number\"\n                }\n            },\n            \"required\": [\n                \"a\"\n            ],\n            \"additionalProperties\": false\n        },\n        \"large\": {\n            \"type\": \"number\"\n        },\n        \"n\": {\n            \"type\": \"number\"\n        },\n        \"tiny\": {\n            \"type\": \"number\"\n        },\n        \"big\": {\n            \"type\": \"number\"\n        }\n    },\n    \"required\": [\n        \"1\",\n        \"2\",\n        \"email\",\n        \"arr\",\n        \"nested\",\n        \"large\",\n        \"n\",\n        \"tiny\",\n        \"big\"\n    ],\n    \"additionalProperties\": false\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-tab-format",
+    "request": {
+      "tool": "json",
+      "action": "format",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "tab"
+      }
+    },
+    "expected": {
+      "text": "{\n\t\"1\": 1,\n\t\"2\": \"index\",\n\t\"email\": \"a@example.com\",\n\t\"arr\": [\n\t\t1,\n\t\t\"x\",\n\t\tnull,\n\t\ttrue\n\t],\n\t\"nested\": {\n\t\t\"a\": 2\n\t},\n\t\"large\": 9007199254740992,\n\t\"n\": 0,\n\t\"tiny\": 1e-7,\n\t\"big\": 1e+22\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-tab-minify",
+    "request": {
+      "tool": "json",
+      "action": "minify",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "tab"
+      }
+    },
+    "expected": {
+      "text": "{\"1\":1,\"2\":\"index\",\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740992,\"n\":0,\"tiny\":1e-7,\"big\":1e+22}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-tab-schema",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "secondary": "",
+      "options": {
+        "indent": "tab"
+      }
+    },
+    "expected": {
+      "text": "{\n\t\"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n\t\"type\": \"object\",\n\t\"properties\": {\n\t\t\"1\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"2\": {\n\t\t\t\"type\": \"string\"\n\t\t},\n\t\t\"email\": {\n\t\t\t\"type\": \"string\",\n\t\t\t\"format\": \"email\"\n\t\t},\n\t\t\"arr\": {\n\t\t\t\"type\": \"array\",\n\t\t\t\"items\": {\n\t\t\t\t\"anyOf\": [\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"number\"\n\t\t\t\t\t},\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"string\"\n\t\t\t\t\t},\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"null\"\n\t\t\t\t\t},\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"boolean\"\n\t\t\t\t\t}\n\t\t\t\t]\n\t\t\t}\n\t\t},\n\t\t\"nested\": {\n\t\t\t\"type\": \"object\",\n\t\t\t\"properties\": {\n\t\t\t\t\"a\": {\n\t\t\t\t\t\"type\": \"number\"\n\t\t\t\t}\n\t\t\t},\n\t\t\t\"required\": [\n\t\t\t\t\"a\"\n\t\t\t],\n\t\t\t\"additionalProperties\": false\n\t\t},\n\t\t\"large\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"n\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"tiny\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"big\": {\n\t\t\t\"type\": \"number\"\n\t\t}\n\t},\n\t\"required\": [\n\t\t\"1\",\n\t\t\"2\",\n\t\t\"email\",\n\t\t\"arr\",\n\t\t\"nested\",\n\t\t\"large\",\n\t\t\"n\",\n\t\t\"tiny\",\n\t\t\"big\"\n\t],\n\t\"additionalProperties\": false\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "infer-null",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "null",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"null\"\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "infer-[1,1.5,\"https://example.com\",\"2026-11-12\",\"2026-11-12T00:00:00Z\",\"123e4567-e89b-42d3-a456-426614174000\"]",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "[1,1.5,\"https://example.com\",\"2026-11-12\",\"2026-11-12T00:00:00Z\",\"123e4567-e89b-42d3-a456-426614174000\"]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"array\",\n  \"items\": {\n    \"anyOf\": [\n      {\n        \"type\": \"number\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"uri\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"date\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"date-time\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"uuid\"\n      }\n    ]\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "infer-[]",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "[]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"array\",\n  \"items\": {}\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "infer-{}",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "{}",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {},\n  \"required\": [],\n  \"additionalProperties\": false\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "infer-1e400",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "1e400",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"number\"\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "schema-valid",
+    "request": {
+      "tool": "json",
+      "action": "validate",
+      "input": "{\"n\":2}",
+      "secondary": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"n\"]}",
+      "options": {}
+    },
+    "expected": {
+      "text": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"n\"]}",
+      "message": "Schema 校验通过"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "invalid-json-{",
+    "request": {
+      "tool": "json",
+      "action": "format",
+      "input": "{",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "error": "Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "invalid-json-[1,]",
+    "request": {
+      "tool": "json",
+      "action": "format",
+      "input": "[1,]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "error": "Unexpected token ']', \"[1,]\" is not valid JSON"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "json-to-json",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"中文\":{\"@编号\":\"1\",\"条目\":[\"a\",\"b\"]}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"中文\": {\n    \"@编号\": \"1\",\n    \"条目\": [\n      \"a\",\n      \"b\"\n    ]\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-to-yaml",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"中文\":{\"@编号\":\"1\",\"条目\":[\"a\",\"b\"]}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "yaml"
+      }
+    },
+    "expected": {
+      "text": "中文:\n  \"@编号\": \"1\"\n  条目:\n    - a\n    - b"
+    },
+    "comparison": "config"
+  },
+  {
+    "name": "json-to-toml",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"中文\":{\"@编号\":\"1\",\"条目\":[\"a\",\"b\"]}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "toml"
+      }
+    },
+    "expected": {
+      "text": "[\"中文\"]\n\"@编号\" = \"1\"\n\"条目\" = [ \"a\", \"b\" ]"
+    },
+    "comparison": "config"
+  },
+  {
+    "name": "json-to-xml",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"中文\":{\"@编号\":\"1\",\"条目\":[\"a\",\"b\"]}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "xml"
+      }
+    },
+    "expected": {
+      "text": "<_x4E2D__x6587_ _x7F16__x53F7_=\"1\" data-devkit-name-encoding=\"xhex-v1\">\n  <_x6761__x76EE_>a</_x6761__x76EE_>\n  <_x6761__x76EE_>b</_x6761__x76EE_>\n</_x4E2D__x6587_>"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "json-to-properties",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"中文\":{\"@编号\":\"1\",\"条目\":[\"a\",\"b\"]}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "properties"
+      }
+    },
+    "expected": {
+      "text": "中文.@编号 = \"1\"\n中文.条目[0] = a\n中文.条目[1] = b"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "from-properties",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "count=2\ntext=\"2\"\nlist[0]=true\nlist[1]=null\nnested.name = hello\\nworld",
+      "secondary": "",
+      "options": {
+        "from": "properties",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"count\": 2,\n  \"text\": \"2\",\n  \"list\": [\n    true,\n    null\n  ],\n  \"nested\": {\n    \"name\": \"hello\\nworld\"\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "from-yaml",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "a: &base\n  port: 8080\nb:\n  <<: *base\n  enabled: true",
+      "secondary": "",
+      "options": {
+        "from": "yaml",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"a\": {\n    \"port\": 8080\n  },\n  \"b\": {\n    \"port\": 8080,\n    \"enabled\": true\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "from-xml",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "<中文 id=\"1\"><item>a</item><item>b</item></中文>",
+      "secondary": "",
+      "options": {
+        "from": "xml",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"中文\": {\n    \"@id\": \"1\",\n    \"item\": [\n      \"a\",\n      \"b\"\n    ]\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "from-toml",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "port = 8080\nenabled = true\n[server]\nhost = \"localhost\"",
+      "secondary": "",
+      "options": {
+        "from": "toml",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"port\": 8080,\n  \"enabled\": true,\n  \"server\": {\n    \"host\": \"localhost\"\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "properties-error-__proto__.x=1",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "__proto__.x=1",
+      "secondary": "",
+      "options": {
+        "from": "properties",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "error": "Properties 路径包含不安全字段：__proto__"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "properties-error-a=1\na.b=2",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "a=1\na.b=2",
+      "secondary": "",
+      "options": {
+        "from": "properties",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "error": "Properties 路径类型冲突：a.b"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "properties-error-x=1\nx=2",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "x=1\nx=2",
+      "secondary": "",
+      "options": {
+        "from": "properties",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "error": "Properties 键重复：x"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "diff-hello old",
+    "request": {
+      "tool": "text-diff",
+      "action": "compare",
+      "input": "hello old",
+      "secondary": "hello new",
+      "options": {}
+    },
+    "expected": {
+      "text": "- hello old\n+ hello new",
+      "details": {
+        "rows": [
+          {
+            "type": "changed",
+            "left": {
+              "number": 1,
+              "text": "hello old",
+              "comparable": "hello old",
+              "from": 0
+            },
+            "right": {
+              "number": 1,
+              "text": "hello new",
+              "comparable": "hello new",
+              "from": 0
+            },
+            "leftParts": [
+              {
+                "value": "hello ",
+                "changed": false
+              },
+              {
+                "value": "old",
+                "changed": true
+              }
+            ],
+            "rightParts": [
+              {
+                "value": "hello ",
+                "changed": false
+              },
+              {
+                "value": "new",
+                "changed": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "comparison": "diff"
+  },
+  {
+    "name": "diff-Hello  world\n\nkeep",
+    "request": {
+      "tool": "text-diff",
+      "action": "compare",
+      "input": "Hello  world\n\nkeep",
+      "secondary": "hello world\nkeep",
+      "options": {
+        "ignoreWhitespace": "true",
+        "ignoreCase": "true",
+        "ignoreBlankLines": "true"
+      }
+    },
+    "expected": {
+      "text": "  hello world\n  keep",
+      "details": {
+        "rows": [
+          {
+            "type": "equal",
+            "left": {
+              "number": 1,
+              "text": "Hello  world",
+              "comparable": "hello world",
+              "from": 0
+            },
+            "right": {
+              "number": 1,
+              "text": "hello world",
+              "comparable": "hello world",
+              "from": 0
+            },
+            "leftParts": [],
+            "rightParts": []
+          },
+          {
+            "type": "equal",
+            "left": {
+              "number": 3,
+              "text": "keep",
+              "comparable": "keep",
+              "from": 14
+            },
+            "right": {
+              "number": 2,
+              "text": "keep",
+              "comparable": "keep",
+              "from": 12
+            },
+            "leftParts": [],
+            "rightParts": []
+          }
+        ]
+      }
+    },
+    "comparison": "diff"
+  },
+  {
+    "name": "diff-a\nb\nc",
+    "request": {
+      "tool": "text-diff",
+      "action": "compare",
+      "input": "a\nb\nc",
+      "secondary": "a\nx\nc",
+      "options": {}
+    },
+    "expected": {
+      "text": "  a\n- b\n+ x\n  c",
+      "details": {
+        "rows": [
+          {
+            "type": "equal",
+            "left": {
+              "number": 1,
+              "text": "a",
+              "comparable": "a",
+              "from": 0
+            },
+            "right": {
+              "number": 1,
+              "text": "a",
+              "comparable": "a",
+              "from": 0
+            },
+            "leftParts": [],
+            "rightParts": []
+          },
+          {
+            "type": "changed",
+            "left": {
+              "number": 2,
+              "text": "b",
+              "comparable": "b",
+              "from": 2
+            },
+            "right": {
+              "number": 2,
+              "text": "x",
+              "comparable": "x",
+              "from": 2
+            },
+            "leftParts": [
+              {
+                "value": "b",
+                "changed": true
+              }
+            ],
+            "rightParts": [
+              {
+                "value": "x",
+                "changed": true
+              }
+            ]
+          },
+          {
+            "type": "equal",
+            "left": {
+              "number": 3,
+              "text": "c",
+              "comparable": "c",
+              "from": 4
+            },
+            "right": {
+              "number": 3,
+              "text": "c",
+              "comparable": "c",
+              "from": 4
+            },
+            "leftParts": [],
+            "rightParts": []
+          }
+        ]
+      }
+    },
+    "comparison": "diff"
+  },
+  {
+    "name": "diff-",
+    "request": {
+      "tool": "text-diff",
+      "action": "compare",
+      "input": "",
+      "secondary": "new",
+      "options": {}
+    },
+    "expected": {
+      "text": "+ new",
+      "details": {
+        "rows": [
+          {
+            "type": "added",
+            "right": {
+              "number": 1,
+              "text": "new",
+              "comparable": "new",
+              "from": 0
+            },
+            "leftParts": [],
+            "rightParts": [
+              {
+                "value": "new",
+                "changed": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "comparison": "diff"
+  },
+  {
+    "name": "sm3",
+    "request": {
+      "tool": "sm3",
+      "action": "digest",
+      "input": "abc",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "text": "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "sm4-ecb-encrypt",
+    "request": {
+      "tool": "sm4",
+      "action": "encrypt",
+      "input": "DevKit 中文🌍",
+      "secondary": "",
+      "options": {
+        "mode": "ecb",
+        "key": "0123456789abcdeffedcba9876543210",
+        "iv": "0123456789abcdeffedcba9876543210"
+      }
+    },
+    "expected": {
+      "text": "874c8b7dcdef54dd30fd4667c831f138bb7d07aee8be276641b4d9013229fe57"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "sm4-ecb-decrypt",
+    "request": {
+      "tool": "sm4",
+      "action": "decrypt",
+      "input": "",
+      "secondary": "874c8b7dcdef54dd30fd4667c831f138bb7d07aee8be276641b4d9013229fe57",
+      "options": {
+        "mode": "ecb",
+        "key": "0123456789abcdeffedcba9876543210",
+        "iv": "0123456789abcdeffedcba9876543210"
+      }
+    },
+    "expected": {
+      "text": "DevKit 中文🌍",
+      "replaceInput": true
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "sm4-cbc-encrypt",
+    "request": {
+      "tool": "sm4",
+      "action": "encrypt",
+      "input": "DevKit 中文🌍",
+      "secondary": "",
+      "options": {
+        "mode": "cbc",
+        "key": "0123456789abcdeffedcba9876543210",
+        "iv": "0123456789abcdeffedcba9876543210"
+      }
+    },
+    "expected": {
+      "text": "cae1be7a48925503597a390d29d0488a5e59ae9f0d178e04cfbc283eda14b656"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "sm4-cbc-decrypt",
+    "request": {
+      "tool": "sm4",
+      "action": "decrypt",
+      "input": "",
+      "secondary": "cae1be7a48925503597a390d29d0488a5e59ae9f0d178e04cfbc283eda14b656",
+      "options": {
+        "mode": "cbc",
+        "key": "0123456789abcdeffedcba9876543210",
+        "iv": "0123456789abcdeffedcba9876543210"
+      }
+    },
+    "expected": {
+      "text": "DevKit 中文🌍",
+      "replaceInput": true
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "sm2-legacy-decrypt-0",
+    "request": {
+      "tool": "sm2",
+      "action": "decrypt",
+      "input": "",
+      "secondary": "20e5e8c8d05a5baf3329eae27da0687acb0255d39dde3c1120a5f7ce25141c17c59dfc5f65b2c47f94c4167e0aa826c752085b5163969a7352baec7b0c91a4831fe8b4befb56ea41ac102823b85e3c7d6a35313126627f40e14475000b4f99cdfa403a3207b86d202886353ca2ef44c4a71fa8582f",
+      "options": {
+        "privateKey": "56bedcdb3e4d80e6e5066736f29b09d28078dfaf80b5604d531df27063eafeed",
+        "publicKey": "044ba12d10b141d8e97f48a726c7b52f3ff46f08f517f469ad09a9ce7290d5707824959461d9a18b52db4f5ed222e92c0238f31c85023afd76454f8522e9af8883",
+        "mode": "0"
+      }
+    },
+    "expected": {
+      "text": "旧版 SM2 密文🌍",
+      "replaceInput": true
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "sm2-legacy-decrypt-1",
+    "request": {
+      "tool": "sm2",
+      "action": "decrypt",
+      "input": "",
+      "secondary": "28489217e1161b31a9ca5d7524f91dfa47310b95a2b2608763d32efb82a2b8675eb7f20784fff811c5fd8b445a974ca7fb72a9ab4a360b9b8b638835005180e7179f80ce46896fa1aeac0c70e5280642669f1f6a2ab9b3b69b07c8c4e318852edfb22cf2ce25f0a226db69d2942efb1eb3c21b44a0",
+      "options": {
+        "privateKey": "56bedcdb3e4d80e6e5066736f29b09d28078dfaf80b5604d531df27063eafeed",
+        "publicKey": "044ba12d10b141d8e97f48a726c7b52f3ff46f08f517f469ad09a9ce7290d5707824959461d9a18b52db4f5ed222e92c0238f31c85023afd76454f8522e9af8883",
+        "mode": "1"
+      }
+    },
+    "expected": {
+      "text": "旧版 SM2 密文🌍",
+      "replaceInput": true
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "html-2",
+    "request": {
+      "tool": "html",
+      "action": "format",
+      "input": "<main><style>p{color:red}</style><script>const x={a:1};</script><p>中文</p></main>",
+      "secondary": "",
+      "options": {
+        "indent": "2",
+        "printWidth": "100"
+      }
+    },
+    "expected": {
+      "text": "<main>\n  <style>\n    p {\n      color: red;\n    }\n  </style>\n  <script>\n    const x = { a: 1 };\n  </script>\n  <p>中文</p>\n</main>\n"
+    },
+    "comparison": "html"
+  },
+  {
+    "name": "html-4",
+    "request": {
+      "tool": "html",
+      "action": "format",
+      "input": "<main><style>p{color:red}</style><script>const x={a:1};</script><p>中文</p></main>",
+      "secondary": "",
+      "options": {
+        "indent": "4",
+        "printWidth": "100"
+      }
+    },
+    "expected": {
+      "text": "<main>\n    <style>\n        p {\n            color: red;\n        }\n    </style>\n    <script>\n        const x = { a: 1 };\n    </script>\n    <p>中文</p>\n</main>\n"
+    },
+    "comparison": "html"
+  },
+  {
+    "name": "html-tab",
+    "request": {
+      "tool": "html",
+      "action": "format",
+      "input": "<main><style>p{color:red}</style><script>const x={a:1};</script><p>中文</p></main>",
+      "secondary": "",
+      "options": {
+        "indent": "tab",
+        "printWidth": "100"
+      }
+    },
+    "expected": {
+      "text": "<main>\n\t<style>\n\t\tp {\n\t\t\tcolor: red;\n\t\t}\n\t</style>\n\t<script>\n\t\tconst x = { a: 1 };\n\t</script>\n\t<p>中文</p>\n</main>\n"
+    },
+    "comparison": "html"
+  },
+  {
+    "name": "xml-namespaces",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "<p:root xmlns:p=\"urn:test\" p:id=\"1\"><p:child>Hello</p:child></p:root>",
+      "secondary": "",
+      "options": {
+        "from": "xml",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"p:root\": {\n    \"@xmlns:p\": \"urn:test\",\n    \"@p:id\": \"1\",\n    \"p:child\": \"Hello\"\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "xml-encoded-names",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"a b\":{\"_x0041_\":\"literal\",\"@xmlns\":\"normal\",\"#text\":\"hello\"}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "xml"
+      }
+    },
+    "expected": {
+      "text": "<a_x0020_b _x0078_mlns=\"normal\" data-devkit-name-encoding=\"xhex-v1\">\n  <_x005F_x0041_>literal</_x005F_x0041_>hello</a_x0020_b>"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "toml-date",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "date=2026-11-12\ntime=2026-11-12T08:30:00+08:00",
+      "secondary": "",
+      "options": {
+        "from": "toml",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "text": "{\n  \"date\": \"2026-11-12\",\n  \"time\": \"2026-11-12T08:30:00.000+08:00\"\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "properties-error-a[0]=null\na[0]=1",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "a[0]=null\na[0]=1",
+      "secondary": "",
+      "options": {
+        "from": "properties",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "error": "Properties 键重复：a[0]"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "properties-error-a[0]=null\na[0].x=1",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "a[0]=null\na[0].x=1",
+      "secondary": "",
+      "options": {
+        "from": "properties",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "error": "Properties 路径类型冲突：a[0].x"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "properties-error-x[01]=1\nx[1]=2",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "x[01]=1\nx[1]=2",
+      "secondary": "",
+      "options": {
+        "from": "properties",
+        "to": "json"
+      }
+    },
+    "expected": {
+      "error": "Properties 键重复：x[1]"
+    },
+    "comparison": "error"
+  },
+  {
+    "name": "yaml-indent-2",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"a\":{\"b\":[{\"n\":2},\"a:b\",\"false\",\"two\\nlines\"]}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "yaml",
+        "indent": "2"
+      }
+    },
+    "expected": {
+      "text": "a:\n  b:\n    - n: 2\n    - a:b\n    - \"false\"\n    - |-\n      two\n      lines"
+    },
+    "comparison": "config"
+  },
+  {
+    "name": "yaml-indent-4",
+    "request": {
+      "tool": "config-converter",
+      "action": "convert",
+      "input": "{\"a\":{\"b\":[{\"n\":2},\"a:b\",\"false\",\"two\\nlines\"]}}",
+      "secondary": "",
+      "options": {
+        "from": "json",
+        "to": "yaml",
+        "indent": "4"
+      }
+    },
+    "expected": {
+      "text": "a:\n    b:\n        - n: 2\n        - a:b\n        - \"false\"\n        - |-\n          two\n          lines"
+    },
+    "comparison": "config"
+  },
+  {
+    "name": "schema-order",
+    "request": {
+      "tool": "json",
+      "action": "schema",
+      "input": "[{\"a\":1,\"b\":2},{\"b\":3,\"a\":4}]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"array\",\n  \"items\": {\n    \"anyOf\": [\n      {\n        \"type\": \"object\",\n        \"properties\": {\n          \"a\": {\n            \"type\": \"number\"\n          },\n          \"b\": {\n            \"type\": \"number\"\n          }\n        },\n        \"required\": [\n          \"a\",\n          \"b\"\n        ],\n        \"additionalProperties\": false\n      },\n      {\n        \"type\": \"object\",\n        \"properties\": {\n          \"b\": {\n            \"type\": \"number\"\n          },\n          \"a\": {\n            \"type\": \"number\"\n          }\n        },\n        \"required\": [\n          \"b\",\n          \"a\"\n        ],\n        \"additionalProperties\": false\n      }\n    ]\n  }\n}"
+    },
+    "comparison": "exact"
+  },
+  {
+    "name": "schema-invalid-format",
+    "request": {
+      "tool": "json",
+      "action": "validate",
+      "input": "\"not-email\"",
+      "secondary": "{\"type\":\"string\",\"format\":\"email\"}",
+      "options": {}
+    },
+    "expected": {
+      "error": "/ must match format \"email\""
+    },
+    "comparison": "error"
+  }
+]

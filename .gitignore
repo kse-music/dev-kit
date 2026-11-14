@@ -1,0 +1,44 @@
+# Cargo 构建产物和本地发行包；Cargo.lock 需要提交
+/target/
+/dist/
+
+# 一次性脚本、验收产物、备份、临时数据库及辅助依赖
+/.work/
+node_modules/
+__pycache__/
+*.py[cod]
+/.venv/
+/venv/
+
+# 机器本地设置、用户工作空间和凭据
+/.codex/
+/.aws/
+/.cargo/config
+/.cargo/config.toml
+/workspace.json
+/workspace-*.json
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+
+# 日志、备份及编辑器临时文件
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+/.idea/
+/.vscode/
+
+# 操作系统生成文件
+.DS_Store
+Thumbs.db
+Desktop.ini

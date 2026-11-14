@@ -1,0 +1,62 @@
+[package]
+name = "devkit"
+version = "0.1.0"
+edition = "2024"
+description = "Local-first developer workspace built with Rust and GPUI Kit"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+env_logger = "0.11"
+futures = "0.3"
+gpui-kit = { version = "=0.9.1", features = ["syntect"] }
+hex = "0.4"
+log = "0.4"
+mysql = { version = "28.0", default-features = false, features = ["minimal-rust", "native-tls"] }
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio-postgres = "0.7"
+rand = "0.8"
+reqwest = { version = "0.13", features = ["blocking"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+ryu-js = "1"
+regex = "1"
+jsonschema = { version = "0.61", default-features = false, features = ["idna"] }
+serde_yaml_ng = "0.10"
+toml = { version = "1.2", features = ["preserve_order"] }
+roxmltree = "0.21"
+sm2 = { version = "0.14", default-features = false, features = ["pke", "getrandom", "std", "precomputed-tables"] }
+sm3 = "0.5"
+sm4 = { version = "0.6", features = ["zeroize"] }
+similar = { version = "2.7", features = ["unicode"] }
+markup_fmt = "0.27"
+malva = "0.16"
+dprint-plugin-typescript = "0.100"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = "0.45"
+svg2pdf = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pulldown-cmark = "0.13"
+ammonia = "4"
+ironpress = "1.7"
+tempfile = "3"
+url = "2"
+
+[build-dependencies]
+embed-resource = "3.0"
+
+[dev-dependencies]
+gpui-kit = { version = "=0.9.1", features = ["test-support"] }
+
+[profile.dev]
+debug = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

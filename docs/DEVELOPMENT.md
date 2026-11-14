@@ -1,0 +1,104 @@
+# 开发指南
+
+本文所有命令均在仓库根目录执行。目录及模块职责见[架构说明](ARCHITECTURE.md)，代码协作规则见根目录 [AGENTS.md](../AGENTS.md)。
+
+## 开发环境
+
+使用支持 Rust 2024 edition 的 Rust MSVC 工具链，并安装 Visual Studio C++ 桌面开发工作负载及 Windows SDK。构建命令见[项目首页](../README.md#快速开始)。
+
+`gpui-kit` 固定为 `0.9.1`，配套 GPUI 版本由 Kit 管理。`Cargo.lock` 必须提交；日常构建与验证使用 `--locked`，只有主动升级依赖时才更新锁文件。构建和运行不需要 npm 或 JavaScript 构建链。
+
+## 验证
+
+根据变更影响选择检查；涉及 Rust 实现、依赖或目标配置时执行：
+
+```powershell
+cargo fmt --check
+cargo check --all-targets --locked
+cargo test --all-targets --locked
+```
+
+涉及打包、Windows 资源或运行行为时，另执行 `cargo build --release --locked` 及对应的 Release 实测。仅文档或忽略规则变更，检查相对链接、路径引用和 Git 忽略范围即可，无需重新构建应用。
+
+可按范围执行的回归：
+
+```powershell
+# 旧实现对照样本及国密协议
+cargo test --test native_regression --locked
+
+# HTML 格式化与保留内容的对照样本
+cargo test --test formatting_acceptance --locked
+
+# 12 种 Mermaid 模板与图片、PDF 导出
+cargo test --lib documents::tests::document_exports_and_all_templates --locked
+
+# GPUI 工作台、按钮和文件选择回调；文件选择由测试平台回答
+cargo test --bin devkit --locked
+```
+
+合成样本保存在 `tests/fixtures/` 并随仓库提交，其中的密钥和密文仅用于测试。文档测试和 GPUI 流程会将可复核产物分别写入 `.work/native-document-qa/` 和 `.work/native-ui-qa/`。历史视觉验收及限制见[验收记录](ACCEPTANCE.md)；自动测试不能替代真实桌面交互检查。
+
+### 真实数据库验收
+
+真实数据库测试默认标记为 `ignored`，不会随常规测试访问服务器。它们会创建、修改和删除测试表，只能连接专门创建、可丢弃的测试数据库，不得使用日常或生产数据库。
+
+通过进程环境变量提供配置。MySQL / MariaDB 和 PostgreSQL 分别使用以下前缀，两者所需字段相同：
+
+| 前缀 | 字段 |
+| --- | --- |
+| `DEVKIT_TEST_MYSQL_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
+| `DEVKIT_TEST_POSTGRES_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
+
+例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前真实驱动测试配置使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。
+
+准备好两种驱动的环境变量和临时数据库后执行：
+
+```powershell
+cargo test --test database_integration --locked -- --ignored
+cargo test --bin devkit --locked -- --ignored
+```
+
+端口、账号、密码及数据库实例的数据目录仅保存在本机，辅助启动脚本、凭据文件和日志统一放入 `.work/<任务名>/`，不得提交。
+
+### 可复用验收入口
+
+`examples/` 中的入口属于长期维护的开发工具，需要随仓库提交并接受常规编译检查。它们与一次性临时脚本分开管理：
+
+```powershell
+# 启动真实 Windows 工作台，使用隔离的临时工作空间
+cargo run --example native_dialog_qa --locked
+
+# 对已提交的合成输入生成离线对照结果
+New-Item -ItemType Directory -Force .work/acceptance-probe | Out-Null
+cargo run --example acceptance_probe --locked -- tests/fixtures/legacy.json .work/acceptance-probe/results.json .work/acceptance-probe/exports
+```
+
+原生窗口入口使用独立工作空间，不读取或覆盖用户草稿；导入、保存及导出时，把人工选择的文件也放在 `.work/<任务名>/`。PDF 内容和布局需要检查时，提取文本并渲染页面复核，脚本及结果留在该目录。
+
+## 文档与临时产物
+
+- `README.md` 保留项目介绍、快速开始、目录和文档入口；详细说明放入 `docs/`。`AGENTS.md` 保留在根目录，使约定覆盖整个仓库。
+- 一次性验证脚本、截图、日志、导出文件、备份、临时数据库和调查报告统一放入 `.work/<任务名>/`。不要在根目录、`src/`、`tests/` 或 `examples/` 散放临时文件。
+- `.work/` 整体被 Git 忽略，不添加 `.gitkeep`，不强制提交其中的文件。新克隆的仓库可以按需创建此目录。
+- 需要长期维护的自动化回归和合成样本仍放在 `tests/`；可复用的 Rust 开发入口放在 `examples/`。经确认有长期价值的一次性脚本，整理后再纳入对应的正式目录并补充说明。
+- Cargo 编译产物仍由 Cargo 写入 `target/`；运行期自动清理的文件仍使用系统临时目录。这两类文件无需人为搬入 `.work/`。
+- 清理前核对绝对路径、目录链接、用途及关联进程；只清理本任务确认无用的产物，不递归跟随目录链接，不删除其他任务或持久数据。
+
+## Git 提交范围
+
+应提交应用源码、`Cargo.toml`、`Cargo.lock`、`build.rs`、`assets/`、`tests/`、`examples/`、`docs/`、`README.md`、`AGENTS.md` 和 `.gitignore`。
+
+`.gitignore` 排除 `target/`、`dist/`、`.work/`、依赖缓存、机器本地设置、环境变量文件、私钥、日志、备份和编辑器/系统临时文件。`.env.example` 及 `.env.*.example` 可作为无敏感值的配置样例提交；不要将真实账号或密码写入样例。
+
+提交前核对：
+
+```powershell
+git status --short --untracked-files=normal
+git diff --check
+git diff --cached --check
+git diff --cached --stat
+git diff --cached
+git ls-files --cached --ignored --exclude-standard
+```
+
+最后一条应无输出；`.gitignore` 不会自动移除已经跟踪的文件。如果出现输出，先确认文件用途，再仅从索引移除不应提交的内容，保留本地数据。核对暂存差异时，确认没有用户工作空间、真实连接配置、密码、私钥、访问令牌或临时产物。项目 GitHub 地址为 [kse-music/dev-kit](https://github.com/kse-music/dev-kit)。

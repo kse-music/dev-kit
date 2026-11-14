@@ -1,0 +1,707 @@
+[
+  {
+    "name": "template/flowchart",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n  Start([开始]) --> Decision{是否继续?}\n  Decision -->|是| Process[处理任务]\n  Decision -->|否| End([结束])\n  Process --> End",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 4,
+      "labels": [
+        "是",
+        "否",
+        "开始",
+        "是否继续?",
+        "处理任务",
+        "结束"
+      ]
+    }
+  },
+  {
+    "name": "template/sequence",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "sequenceDiagram\n  participant U as 用户\n  participant A as 应用\n  participant S as 服务\n  U->>A: 提交请求\n  A->>S: 调用接口\n  S-->>A: 返回结果\n  A-->>U: 展示结果",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "服务",
+        "应用",
+        "用户",
+        "服务",
+        "应用",
+        "用户",
+        "提交请求",
+        "调用接口",
+        "返回结果",
+        "展示结果"
+      ]
+    }
+  },
+  {
+    "name": "template/class",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "classDiagram\n  class User {\n    +String name\n    +login()\n  }\n  class Project {\n    +String title\n    +publish()\n  }\n  User \"1\" --> \"*\" Project : owns",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "owns",
+        "1",
+        "*",
+        "User",
+        "+String name",
+        "+login()",
+        "Project",
+        "+String title",
+        "+publish()"
+      ]
+    }
+  },
+  {
+    "name": "template/state",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Loading : 开始\n  Loading --> Success : 成功\n  Loading --> Error : 失败\n  Error --> Loading : 重试\n  Success --> [*]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "开始",
+        "成功",
+        "失败",
+        "重试",
+        "Idle",
+        "Loading",
+        "Success",
+        "Error"
+      ]
+    }
+  },
+  {
+    "name": "template/er",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "erDiagram\n  USER ||--o{ ORDER : places\n  ORDER ||--|{ ORDER_ITEM : contains\n  PRODUCT ||--o{ ORDER_ITEM : appears_in\n  USER {\n    string id PK\n    string name\n  }\n  ORDER {\n    string id PK\n    date created_at\n  }\n  PRODUCT {\n    string id PK\n    string title\n  }",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "places",
+        "contains",
+        "appears_in",
+        "USER",
+        "string",
+        "id",
+        "PK",
+        "string",
+        "name",
+        "ORDER",
+        "string",
+        "id",
+        "PK",
+        "date",
+        "created_at",
+        "ORDER_ITEM",
+        "PRODUCT",
+        "string",
+        "id",
+        "PK",
+        "string",
+        "title"
+      ]
+    }
+  },
+  {
+    "name": "template/journey",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "journey\n  title 用户体验旅程\n  section 发现\n    搜索工具: 5: 用户\n    打开页面: 4: 用户\n  section 使用\n    编写代码: 4: 用户\n    导出结果: 5: 用户",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "用户",
+        "发现",
+        "发现",
+        "搜索工具",
+        "搜索工具",
+        "打开页面",
+        "打开页面",
+        "使用",
+        "使用",
+        "编写代码",
+        "编写代码",
+        "导出结果",
+        "导出结果",
+        "用户体验旅程"
+      ]
+    }
+  },
+  {
+    "name": "template/gantt",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "gantt\n  title 项目计划\n  dateFormat YYYY-MM-DD\n  axisFormat %m/%d\n  section 设计\n  需求分析 :done, a1, 2026-08-01, 3d\n  UI 设计 :active, a2, after a1, 4d\n  section 开发\n  功能实现 :a3, after a2, 6d\n  测试发布 :a4, after a3, 3d",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "08/01",
+        "08/03",
+        "08/05",
+        "08/07",
+        "08/09",
+        "08/11",
+        "08/13",
+        "08/15",
+        "08/17",
+        "需求分析",
+        "UI 设计",
+        "功能实现",
+        "测试发布",
+        "设计",
+        "开发",
+        "项目计划"
+      ]
+    }
+  },
+  {
+    "name": "template/timeline",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "timeline\n  title 产品发布路线\n  2026 Q1 : 原型设计 : 用户调研\n  2026 Q2 : 核心开发\n  2026 Q3 : 公测反馈 : 性能优化\n  2026 Q4 : 正式发布",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "2026   Q1",
+        "原型设计",
+        "用户调研",
+        "2026   Q2",
+        "核心开发",
+        "2026   Q3",
+        "公测反馈",
+        "性能优化",
+        "2026   Q4",
+        "正式发布",
+        "产品发布路线"
+      ]
+    }
+  },
+  {
+    "name": "template/pie",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "pie showData\n  title 时间分配\n  \"开发\" : 45\n  \"测试\" : 25\n  \"设计\" : 20\n  \"沟通\" : 10",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "45%",
+        "25%",
+        "20%",
+        "10%",
+        "时间分配",
+        "开发 [45]",
+        "测试 [25]",
+        "设计 [20]",
+        "沟通 [10]"
+      ]
+    }
+  },
+  {
+    "name": "template/mindmap",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "mindmap\n  root((DevKit))\n    数据处理\n      JSON\n      Markdown\n      Mermaid\n    密码与编码\n      SM2\n      Base64\n      JWT",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "DevKit",
+        "数据处理",
+        "JSON",
+        "Markdown",
+        "Mermaid",
+        "密码与编码",
+        "SM2",
+        "Base64",
+        "JWT"
+      ]
+    }
+  },
+  {
+    "name": "template/git",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "gitGraph\n  commit id: \"初始化\"\n  branch develop\n  checkout develop\n  commit id: \"功能开发\"\n  checkout main\n  merge develop id: \"发布 v1\"",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "main",
+        "develop",
+        "初始化",
+        "功能开发",
+        "发布 v1"
+      ]
+    }
+  },
+  {
+    "name": "template/quadrant",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "quadrantChart\n  title 任务优先级\n  x-axis 低成本 --> 高成本\n  y-axis 低价值 --> 高价值\n  quadrant-1 重点投入\n  quadrant-2 快速收益\n  quadrant-3 暂缓处理\n  quadrant-4 谨慎评估\n  登录优化: [0.30, 0.82]\n  数据迁移: [0.72, 0.68]\n  文档整理: [0.20, 0.35]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "重点投入",
+        "快速收益",
+        "暂缓处理",
+        "谨慎评估",
+        "文档整理",
+        "数据迁移",
+        "登录优化",
+        "低成本",
+        "高成本",
+        "低价值",
+        "高价值",
+        "任务优先级"
+      ]
+    }
+  },
+  {
+    "name": "flow-labels",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart LR\n A[\"中文 &amp; 标签\"] -->|Yes| B{判断}\n B --> C[\"多行<br/>内容\"]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 2,
+      "labels": [
+        "Yes",
+        "中文 & 标签",
+        "判断",
+        "多行"
+      ]
+    }
+  },
+  {
+    "name": "flow-subgraph",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n subgraph Group[服务组]\n A[入口] --> B[处理]\n end\n B --> C[出口]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 2,
+      "labels": [
+        "服务组",
+        "入口",
+        "处理",
+        "出口"
+      ]
+    }
+  },
+  {
+    "name": "flow-shared-edge",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart LR\n A & B --> C & D",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 4,
+      "labels": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ]
+    }
+  },
+  {
+    "name": "flow-style",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart LR\n A[开始] --> B[结束]\n classDef red fill:#f99,stroke:#333\n class A red",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 1,
+      "labels": [
+        "开始",
+        "结束"
+      ]
+    }
+  },
+  {
+    "name": "sequence-alt",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "sequenceDiagram\n participant A as 客户端\n participant B as 服务端\n alt 成功\n A->>B: 请求\n B-->>A: 响应\n else 失败\n B-->>A: 错误\n end",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "服务端",
+        "客户端",
+        "服务端",
+        "客户端",
+        "alt",
+        "[成功]",
+        "[失败]",
+        "请求",
+        "响应",
+        "错误"
+      ]
+    }
+  },
+  {
+    "name": "state-nested",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "stateDiagram-v2\n [*] --> Active\n state Active {\n [*] --> Running\n Running --> Done\n }\n Active --> [*]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "Active",
+        "Running",
+        "Done"
+      ]
+    }
+  },
+  {
+    "name": "flow-inline",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "graph LR; A-->B; B-->C;",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 2,
+      "labels": [
+        "A",
+        "B",
+        "C"
+      ]
+    }
+  },
+  {
+    "name": "frontmatter",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "---\ntitle: 中文流程\n---\nflowchart TD\n A[输入] --> B[输出]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 1,
+      "labels": [
+        "输入",
+        "输出",
+        "中文流程"
+      ]
+    }
+  },
+  {
+    "name": "flow-multiline",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n A[\"第一行\n第二行\"] --> B[结束]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 1,
+      "labels": [
+        "第一行"
+      ]
+    }
+  },
+  {
+    "name": "flow-quoted-comment",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n %% a comment with a single \"\n A[入口] --> B[出口]",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 1,
+      "labels": [
+        "入口",
+        "出口"
+      ]
+    }
+  },
+  {
+    "name": "flow-comment",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n A --> B %% comment [\n B --> C",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Parse error on line 2:"
+    }
+  },
+  {
+    "name": "sequence-implicit",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "sequenceDiagram\n participant A\n A->>B: 自动创建 B",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "B",
+        "A",
+        "B",
+        "A",
+        "自动创建 B"
+      ]
+    }
+  },
+  {
+    "name": "sequence-bidirectional",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "sequenceDiagram\n A<<->>B: 双向消息",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": null,
+      "labels": [
+        "B",
+        "A",
+        "B",
+        "A",
+        "双向消息"
+      ]
+    }
+  },
+  {
+    "name": "init-json5",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "%%{init: {theme: 'dark'}}%%\nflowchart LR\n A --> B",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": true,
+      "flowEdges": 1,
+      "labels": [
+        "A",
+        "B"
+      ]
+    }
+  },
+  {
+    "name": "bad-header",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "notMermaid\n A --> B",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "UnknownDiagramError: No diagram type detected matching given configuration for text: notMermaid"
+    }
+  },
+  {
+    "name": "bad-bracket",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n A[broken --> B",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Parse error on line 3:"
+    }
+  },
+  {
+    "name": "bad-arrow",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n A -->",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Parse error on line 3:"
+    }
+  },
+  {
+    "name": "bad-subgraph",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart TD\n subgraph Missing\n A --> B",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Parse error on line 4:"
+    }
+  },
+  {
+    "name": "bad-sequence",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "sequenceDiagram\n A->>B: hello\n this is invalid!!!",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Parse error on line 3:"
+    }
+  },
+  {
+    "name": "bad-direction",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "flowchart INVALID\n A --> B",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Lexical error on line 1. Unrecognized text."
+    }
+  },
+  {
+    "name": "bad-class",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "classDiagram\n class A {\n +foo()",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Parse error on line 3:"
+    }
+  },
+  {
+    "name": "bad-sequence-end",
+    "request": {
+      "tool": "mermaid",
+      "action": "svg",
+      "input": "sequenceDiagram\n alt OK\n A->>B: hello",
+      "secondary": "",
+      "options": {}
+    },
+    "expected": {
+      "ok": false,
+      "error": "Error: Parse error on line 4:"
+    }
+  }
+]

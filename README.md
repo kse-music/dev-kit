@@ -1,0 +1,83 @@
+# DevKit
+
+本地优先的开发者桌面工作台，使用 Rust 和 GPUI Kit 构建，提供数据处理、密码与编码、文档预览及数据库管理能力。
+
+项目仓库：[kse-music/dev-kit](https://github.com/kse-music/dev-kit)
+
+## 功能
+
+| 模块 | 当前能力 |
+| --- | --- |
+| 数据处理 | JSON 格式化与 Schema 推断/校验；YAML、TOML、Properties、JSON、XML 互转；HTML 格式化；文本比较 |
+| 密码与编码 | Base64 / Base64URL、SM2、SM3、SM4、JWT 结构解析（不验签） |
+| 文档 | Markdown 实时预览与 PDF 导出；Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
+| 数据库 | MySQL / MariaDB、PostgreSQL 连接与 SQL 执行；库表浏览、结构查看、分页、数据暂存编辑与事务提交、连接分组 |
+| 工作台 | 独立模块工作区、多标签、草稿恢复、深浅主题、后台任务与取消 |
+
+API 和 Elasticsearch 工作区目前为规划入口，尚未提供连接与执行功能。专用考勤工具默认隐藏，使用说明见[工具箱](docs/USAGE.md#工具箱)。
+
+## 快速开始
+
+当前构建与桌面交互验收以 Windows 为主，其他操作系统尚未完成验证。
+
+### 环境要求
+
+- Rust MSVC 工具链，支持 Rust 2024 edition。
+- Visual Studio C++ 桌面开发工作负载及 Windows SDK。
+
+构建和运行不需要 Node.js、浏览器或 JavaScript 运行时。`gpui-kit` 固定为 `0.9.1`，依赖版本由 `Cargo.lock` 锁定。
+
+### 从源码运行
+
+```powershell
+git clone https://github.com/kse-music/dev-kit.git
+cd dev-kit
+cargo run --release --locked
+```
+
+仅构建可执行文件：
+
+```powershell
+cargo build --release --locked
+.\target\release\devkit.exe
+```
+
+日常使用建议运行 Release 版本，Debug 版本用于开发调试。字体使用本机字体库，中文显示和导出需要系统中有可用的中文字体。
+
+## 数据与联网
+
+普通工具草稿、数据库连接配置（不含密码）、SQL 草稿及主题保存在系统用户配置目录的 `workspace.json`。SM2 / SM3 / SM4 / JWT 输入与结果、数据库密码及查询结果仅保留在当前进程中。
+
+数据库操作访问用户配置的服务器；确认后的考勤操作会联网，Markdown 引用的远程图片会按地址加载。其余工具转换和计算在本机执行。完整的数据保存、迁移和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
+
+## 项目结构
+
+```text
+dev-kit/
+├── assets/          # 图标、工具示例与 Mermaid 模板
+├── docs/            # 使用、架构、开发及验收文档
+├── examples/        # 可复用的 Rust 验收入口
+├── src/             # 应用、原生工具、数据库及界面实现
+├── tests/           # 集成测试与可提交的合成测试样本
+├── .work/           # 本地临时脚本、日志和验收产物（Git 忽略）
+├── AGENTS.md        # 代码协作与临时产物约定
+├── Cargo.toml
+├── Cargo.lock
+└── build.rs
+```
+
+## 开发与文档
+
+常规检查：
+
+```powershell
+cargo fmt --check
+cargo check --all-targets --locked
+cargo test --all-targets --locked
+```
+
+- [使用指南](docs/USAGE.md)：工具能力、快捷键、数据库操作及数据保存。
+- [开发指南](docs/DEVELOPMENT.md)：环境、验证方法、数据库验收、临时目录及提交范围。
+- [架构说明](docs/ARCHITECTURE.md)：模块职责、依赖及扩展边界。
+- [验收记录](docs/ACCEPTANCE.md)：历史验证结果、兼容性取舍和已知限制。
+- [协作约定](AGENTS.md)：后续修改和自动化协作遵循的规则。
