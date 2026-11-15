@@ -13,7 +13,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,7 +69,6 @@ impl Engine {
         match r.tool {
             Tool::Base64 => base64_text(r),
             Tool::Jwt => jwt(r),
-            Tool::Attendance => attendance(r),
             Tool::Markdown => Ok(Output::text(crate::documents::markdown_html(&r.input))),
             _ => native::execute(r, cancel),
         }
@@ -161,52 +159,6 @@ fn jwt(r: &Request) -> Result<Output> {
         json!({"token":token,"header":header,"payload":payload,"signature":parts[2],"signatureBytes":signature_bytes,"claims":claims,"notice":"仅解析令牌结构，未验证签名真实性"}),
     )
 }
-pub fn attendance_url(r: &Request) -> Result<url::Url> {
-    ensure!(!r.option("date").is_empty(), "请选择日期");
-    chrono::NaiveDate::parse_from_str(r.option("date"), "%Y-%m-%d").context("日期无效")?;
-    let repair = matches!(r.action.as_str(), "repairIn" | "repairOut");
-    let mut url = url::Url::parse(&format!(
-        "{}{}",
-        r.option("baseUrl").trim().trim_end_matches('/'),
-        if repair { "/bk" } else { "/dk" }
-    ))
-    .context("考勤接口地址无效")?;
-    ensure!(
-        matches!(url.scheme(), "https" | "http"),
-        "考勤接口必须使用 HTTP 或 HTTPS"
-    );
-    url.query_pairs_mut().append_pair("date", r.option("date"));
-    if !repair {
-        url.query_pairs_mut()
-            .append_pair("deviceName", r.option("deviceName"));
-    }
-    if r.action == "clockOut" {
-        url.query_pairs_mut().append_pair("hour", "19");
-    }
-    if r.action == "repairIn" {
-        url.query_pairs_mut().append_pair("xb", "false");
-    }
-    Ok(url)
-}
-fn attendance(r: &Request) -> Result<Output> {
-    let url = attendance_url(r)?;
-    let response = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?
-        .get(url)
-        .header("Accept", "application/json, text/plain;q=0.9")
-        .send()
-        .context("考勤请求连接失败")?;
-    let status = response.status();
-    let text = response.text()?;
-    ensure!(status.is_success(), "考勤接口返回 HTTP {}", status.as_u16());
-    Ok(Output::text(
-        serde_json::from_str::<Value>(&text)
-            .map(|v| serde_json::to_string_pretty(&v).unwrap())
-            .unwrap_or(text),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,16 +192,5 @@ mod tests {
         r.input = encoded;
         r.options.insert("mode".into(), "decode".into());
         assert_eq!(base64_text(&r).unwrap().text, "你好🌍");
-    }
-    #[test]
-    fn attendance_requests_are_only_built_not_sent() {
-        let mut r = req(Tool::Attendance, "");
-        r.options.insert("date".into(), "2026-11-12".into());
-        r.options
-            .insert("baseUrl".into(), "https://example.test/api/".into());
-        r.action = "repairIn".into();
-        let url = attendance_url(&r).unwrap();
-        assert_eq!(url.path(), "/api/bk");
-        assert!(url.query().unwrap().contains("xb=false"));
     }
 }

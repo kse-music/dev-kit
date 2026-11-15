@@ -1,0 +1,54 @@
+{
+  "version": 6,
+  "entities": [
+    {
+      "entity": {
+        "type": "Project",
+        "name": "Example"
+      },
+      "children": [
+        {
+          "entity": {
+            "type": "Request",
+            "name": "Get",
+            "method": {
+              "name": "GET"
+            },
+            "uri": {
+              "scheme": {
+                "name": "https"
+              },
+              "path": "${host}/items"
+            },
+            "body": {
+              "bodyType": "Form",
+              "formBody": {
+                "encoding": "multipart/form-data",
+                "items": [
+                  {
+                    "name": "file",
+                    "type": "File",
+                    "enabled": true
+                  }
+                ]
+              }
+            },
+            "headers": []
+          }
+        }
+      ]
+    }
+  ],
+  "environments": [
+    {
+      "name": "Local",
+      "variables": {
+        "v1": {
+          "name": "host",
+          "value": "example.test",
+          "private": false
+        }
+      }
+    }
+  ]
+}

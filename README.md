@@ -12,9 +12,10 @@
 | 密码与编码 | Base64 / Base64URL、SM2、SM3、SM4、JWT 结构解析（不验签） |
 | 文档 | Markdown 实时预览与 PDF 导出；Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
 | 数据库 | MySQL / MariaDB、PostgreSQL 连接与 SQL 执行；库表浏览、结构查看、分页、数据暂存编辑与事务提交、连接分组 |
+| API | HTTP/HTTPS 请求、认证、环境表达式、历史、JSONPath/XPath 断言、场景及批量执行；Talend / Postman / OpenAPI / HAR 导入与 Talend 仓库导出 |
 | 工作台 | 独立模块工作区、多标签、草稿恢复、深浅主题、后台任务与取消 |
 
-API 和 Elasticsearch 工作区目前为规划入口，尚未提供连接与执行功能。专用考勤工具默认隐藏，使用说明见[工具箱](docs/USAGE.md#工具箱)。
+API 功能和兼容边界见 [API 使用说明](docs/API.md)，Windows 实操范围见 [API 桌面验收记录](docs/ACCEPTANCE.md#2026-11-15-api-windows-原生桌面验收)。
 
 ## 快速开始
 
@@ -46,9 +47,9 @@ cargo build --release --locked
 
 ## 数据与联网
 
-普通工具草稿、数据库连接配置（不含密码）、SQL 草稿及主题保存在系统用户配置目录的 `workspace.json`。SM2 / SM3 / SM4 / JWT 输入与结果、数据库密码及查询结果仅保留在当前进程中。
+普通工具草稿、数据库连接配置（不含密码）、SQL 草稿、脱敏 API 定义与历史摘要及主题保存在系统用户配置目录的 `workspace.json`。SM2 / SM3 / SM4 / JWT 输入与结果、数据库密码及查询结果、API 认证值、Cookie、私密变量及完整响应仅保留在当前进程中。
 
-数据库操作访问用户配置的服务器；确认后的考勤操作会联网，Markdown 引用的远程图片会按地址加载。其余工具转换和计算在本机执行。完整的数据保存、迁移和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
+数据库操作访问用户配置的服务器；API 发送及 URL 导入仅在用户操作后访问所填地址；Markdown 和 HTML 预览明确引用的远程图片会按地址加载。其余工具转换和计算在本机执行。完整的数据保存、迁移和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
 
 ## 项目结构
 

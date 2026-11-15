@@ -10,10 +10,10 @@ use std::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Module {
     #[default]
+    #[serde(alias = "Elasticsearch")]
     Tools,
     Database,
     Http,
-    Elasticsearch,
 }
 
 impl Module {
@@ -22,7 +22,6 @@ impl Module {
             Self::Tools => "工具",
             Self::Database => "数据库",
             Self::Http => "API",
-            Self::Elasticsearch => "ES",
         }
     }
 }
@@ -86,6 +85,8 @@ pub struct Workspace {
     pub dark: bool,
     #[serde(default)]
     pub database: crate::database::SavedDatabase,
+    #[serde(default)]
+    pub api: crate::api::SavedApi,
 }
 fn deserialize_supported_tabs<'de, D>(deserializer: D) -> std::result::Result<Vec<Draft>, D::Error>
 where
@@ -110,12 +111,13 @@ impl Default for Workspace {
     fn default() -> Self {
         let tab = Draft::new(Tool::Json);
         Self {
-            version: 2,
+            version: 3,
             active_tab: Some(tab.id.clone()),
             tabs: vec![tab],
             module: Module::Tools,
             dark: true,
             database: Default::default(),
+            api: Default::default(),
         }
     }
 }
@@ -123,6 +125,7 @@ impl Workspace {
     pub fn disk_snapshot(&self) -> Self {
         let mut snapshot = self.clone();
         snapshot.tabs.retain(|tab| !tab.tool.sensitive());
+        snapshot.api = self.api.disk_snapshot();
         if !snapshot
             .tabs
             .iter()
@@ -157,8 +160,15 @@ impl Store {
         let data = fs::read(&self.path).context("读取工作空间失败")?;
         let mut workspace: Workspace =
             serde_json::from_slice(&data).context("工作空间文件损坏，原文件已保留")?;
-        ensure!(matches!(workspace.version, 1 | 2), "不支持此工作空间版本");
-        workspace.version = 2;
+        ensure!(
+            matches!(workspace.version, 1 | 2 | 3),
+            "不支持此工作空间版本"
+        );
+        workspace.version = 3;
+        workspace
+            .api
+            .validate()
+            .context("API 工作空间资源关系无效")?;
         workspace.tabs.retain(|tab| !tab.tool.sensitive());
         if !workspace
             .tabs
@@ -262,6 +272,90 @@ mod tests {
         assert!(loaded.active_tab.is_none());
     }
     #[test]
+    fn removed_es_workspace_restores_tools_without_losing_saved_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.json"));
+        for version in [1, 2, 3] {
+            let mut saved = legacy_workspace();
+            saved["version"] = version.into();
+            saved["database"] = serde_json::json!({
+                "connections": [{
+                    "id": "saved-connection", "name": "测试连接", "command": "SELECT 1",
+                    "config": {"driver": "mysql", "settings": {
+                        "host": "localhost", "port": 3306, "user": "test", "database": "test"
+                    }}
+                }],
+                "active_connection": "saved-connection"
+            });
+            saved["api"] = serde_json::json!({
+                "requests": [{
+                    "id": "saved-request", "name": "测试请求", "url": "https://example.com/check"
+                }],
+                "active_request": "saved-request", "open_tabs": ["saved-request"]
+            });
+            let mut expected: Workspace = serde_json::from_value(saved.clone()).unwrap();
+            expected.version = 3;
+            expected.module = Module::Tools;
+            saved["module"] = "Elasticsearch".into();
+            let original = serde_json::to_vec(&saved).unwrap();
+            fs::write(store.path(), &original).unwrap();
+
+            let loaded = store.load().unwrap();
+            assert_eq!(
+                serde_json::to_value(&loaded).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+            assert_eq!(fs::read(store.path()).unwrap(), original);
+            store.save(&loaded).unwrap();
+            let persisted: serde_json::Value =
+                serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+            assert_eq!(persisted["module"], "Tools");
+            assert_eq!(
+                serde_json::to_value(store.load().unwrap()).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn removed_tool_drafts_do_not_block_workspace_loading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.json"));
+        for version in [1, 2] {
+            let mut saved = legacy_workspace();
+            saved["version"] = version.into();
+            saved["active_tab"] = "personal-json".into();
+            let mut expected: Workspace = serde_json::from_value(saved.clone()).unwrap();
+            expected.version = 3;
+            let removed = serde_json::json!({
+                "id": "removed-tab", "tool": "attendance",
+                "input": "OLD_REMOVED_TOOL_DRAFT", "options": {}
+            });
+            saved["tabs"].as_array_mut().unwrap().push(removed.clone());
+            saved["active_tab"] = "removed-tab".into();
+            let original = serde_json::to_vec_pretty(&saved).unwrap();
+            fs::write(store.path(), &original).unwrap();
+
+            let loaded = store.load().unwrap();
+            assert_eq!(
+                serde_json::to_value(&loaded).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+            assert_eq!(fs::read(store.path()).unwrap(), original);
+            store.save(&loaded).unwrap();
+            let persisted = fs::read_to_string(store.path()).unwrap();
+            assert!(!persisted.contains("OLD_REMOVED_TOOL_DRAFT"));
+            assert!(!persisted.contains("attendance"));
+
+            saved["tabs"] = serde_json::json!([removed]);
+            fs::write(store.path(), serde_json::to_vec(&saved).unwrap()).unwrap();
+            let loaded = store.load().unwrap();
+            assert!(loaded.tabs.is_empty());
+            assert!(loaded.active_tab.is_none());
+        }
+    }
+
+    #[test]
     fn malformed_supported_tabs_are_reported_and_preserved() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().join("workspace.json"));
@@ -283,7 +377,7 @@ mod tests {
         let original = serde_json::to_vec_pretty(&legacy_workspace()).unwrap();
         fs::write(store.path(), &original).unwrap();
         let loaded = store.load().unwrap();
-        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.version, 3);
         assert_eq!(loaded.active_tab.as_deref(), Some("orders-json"));
         assert_eq!(loaded.tabs.len(), 2);
         assert_eq!(loaded.tabs[0].tool, loaded.tabs[1].tool);
@@ -295,7 +389,7 @@ mod tests {
         store.save(&loaded).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
-        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["version"], 3);
         assert!(saved.get("projects").is_none());
         assert!(saved.get("active_project").is_none());
         assert!(
@@ -320,7 +414,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().join("workspace.json"));
         let mut saved = serde_json::to_value(Workspace::default()).unwrap();
-        saved["version"] = 3.into();
+        saved["version"] = 99.into();
         let original = serde_json::to_vec(&saved).unwrap();
         fs::write(store.path(), &original).unwrap();
         assert!(store.load().is_err());

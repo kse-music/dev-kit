@@ -1,0 +1,1085 @@
+//! Import adapters produce a preview; importing never sends a request.
+use super::{
+    assertions::{Assertion, Operator, Target},
+    *,
+};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Default)]
+pub struct ImportReport {
+    pub api: SavedApi,
+    pub format: String,
+    pub warnings: Vec<String>,
+}
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .into()
+}
+fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+fn string(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| value.to_string())
+}
+fn field(value: &Value) -> Field {
+    Field {
+        name: text(value, "name"),
+        value: value.get("value").map(string).unwrap_or_default(),
+        enabled: value.get("enabled").and_then(Value::as_bool).unwrap_or(
+            !value
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
+        secret: value
+            .get("private")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        name_encoded: value
+            .get("encoded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        value_encoded: value
+            .get("encoded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        file: matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("File" | "file")
+        ),
+        ..Field::default()
+    }
+}
+pub fn import(source: &str) -> Result<ImportReport> {
+    let value: Value = serde_json::from_str(source)
+        .or_else(|_| serde_yaml_ng::from_str(source))
+        .context("无法解析 JSON 或 YAML 导入内容")?;
+    let mut report = ImportReport::default();
+    if value.get("entities").is_some() {
+        report.format = "Talend API Tester".into();
+        for entity in list(&value, "entities") {
+            talend(entity, None, &mut report)?;
+        }
+        for environment in list(&value, "environments") {
+            let vars = environment.get("variables").unwrap_or(&Value::Null);
+            let values: Vec<_> = if let Some(map) = vars.as_object() {
+                map.values().collect()
+            } else {
+                vars.as_array()
+                    .map(|a| a.iter().collect())
+                    .unwrap_or_default()
+            };
+            report.api.environments.push(Environment {
+                id: id(),
+                name: text(environment, "name"),
+                variables: values.into_iter().map(field).collect(),
+            });
+        }
+    } else if value.get("openapi").is_some() || value.get("swagger").is_some() {
+        report.format = "OpenAPI / Swagger".into();
+        openapi(&value, &mut report)?;
+    } else if value.pointer("/log/entries").is_some() {
+        report.format = "HAR 1.2".into();
+        har(&value, &mut report)?;
+    } else if value.get("item").is_some() {
+        report.format = "Postman Collection".into();
+        postman(&value, &mut report)?;
+    } else {
+        bail!("不支持的文件格式：请选择 Talend、Postman、OpenAPI/Swagger 或 HAR");
+    }
+    ensure!(
+        !report.api.requests.is_empty()
+            || !report.api.containers.is_empty()
+            || !report.api.environments.is_empty(),
+        "导入内容没有可用资源"
+    );
+    report.api.validate()?;
+    Ok(report)
+}
+fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Result<()> {
+    let entity = node.get("entity").unwrap_or(node);
+    let kind = text(entity, "type");
+    if kind == "Request" {
+        let mut request = Request {
+            name: text(entity, "name"),
+            description: text(entity, "description"),
+            parent,
+            ..Request::default()
+        };
+        request.method = entity
+            .pointer("/method/name")
+            .and_then(Value::as_str)
+            .unwrap_or("GET")
+            .into();
+        let uri = &entity["uri"];
+        let mut path = text(uri, "path");
+        if !path.starts_with("http://") && !path.starts_with("https://") {
+            let scheme = uri
+                .pointer("/scheme/name")
+                .and_then(Value::as_str)
+                .unwrap_or("http");
+            path = format!("{scheme}://{path}");
+        }
+        request.set_url(&path);
+        for param in list(uri, "query")
+            .iter()
+            .chain(list(&uri["query"], "items"))
+        {
+            request.query.push(field(param));
+        }
+        request.headers = list(entity, "headers").iter().map(field).collect();
+        let body = &entity["body"];
+        request.body = match text(body, "bodyType").as_str() {
+            "Form" => Body {
+                kind: if body.pointer("/formBody/encoding").and_then(Value::as_str)
+                    == Some("multipart/form-data")
+                {
+                    BodyKind::Multipart
+                } else {
+                    BodyKind::Urlencoded
+                },
+                fields: list(&body["formBody"], "items").iter().map(field).collect(),
+                ..Body::default()
+            },
+            "File" => {
+                report
+                    .warnings
+                    .push(format!("{}：文件需要重新选择", request.name));
+                Body {
+                    kind: BodyKind::Binary,
+                    ..Body::default()
+                }
+            }
+            _ => Body {
+                kind: BodyKind::Text,
+                text: text(body, "textBody"),
+                ..Body::default()
+            },
+        };
+        let content_type = request
+            .headers
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case("content-type"))
+            .map(|f| f.value.clone())
+            .unwrap_or_default();
+        if request.body.kind == BodyKind::Text {
+            request.body.kind = if content_type.contains("json") {
+                BodyKind::Json
+            } else if content_type.contains("xml") {
+                BodyKind::Xml
+            } else if content_type.contains("html") {
+                BodyKind::Html
+            } else if request.body.text.is_empty() {
+                BodyKind::None
+            } else {
+                BodyKind::Text
+            };
+        }
+        if let Some(native) = entity.get("devkit") {
+            let mut restored: Request =
+                serde_json::from_value(native.clone()).context("DevKit 请求扩展损坏")?;
+            restored.id = request.id.clone();
+            restored.parent = request.parent.clone();
+            request = restored;
+        } else {
+            for assertion in list(entity, "assertions") {
+                match if assertion.get("target").is_some() {
+                    serde_json::from_value::<Assertion>(assertion.clone())
+                        .map_err(anyhow::Error::from)
+                } else {
+                    super::assertions::from_talend(assertion)
+                } {
+                    Ok(a) => request.assertions.push(a),
+                    _ => report.warnings.push(format!(
+                        "{}：包含未识别的 Talend 断言，需在导入前核对",
+                        request.name
+                    )),
+                }
+            }
+        }
+        report.api.requests.push(request);
+    } else if matches!(kind.as_str(), "Project" | "Service" | "Scenario") {
+        let container = Container {
+            kind: match kind.as_str() {
+                "Service" => ContainerKind::Service,
+                "Scenario" => ContainerKind::Scenario,
+                _ => ContainerKind::Project,
+            },
+            name: text(entity, "name"),
+            description: text(entity, "description"),
+            parent,
+            ..Container::default()
+        };
+        let parent_id = container.id.clone();
+        report.api.containers.push(container);
+        for child in list(node, "children") {
+            let before_r = report.api.requests.len();
+            let before_c = report.api.containers.len();
+            talend(child, Some(parent_id.clone()), report)?;
+            let child_id = if report.api.containers.len() > before_c {
+                Some(report.api.containers[before_c].id.clone())
+            } else if report.api.requests.len() > before_r {
+                Some(report.api.requests[before_r].id.clone())
+            } else {
+                None
+            };
+            if let Some(child_id) = child_id {
+                report
+                    .api
+                    .containers
+                    .iter_mut()
+                    .find(|c| c.id == parent_id)
+                    .unwrap()
+                    .order
+                    .push(child_id);
+            }
+        }
+    } else {
+        report.warnings.push(format!("跳过未知资源类型：{kind}"));
+    }
+    Ok(())
+}
+fn talend_node(api: &SavedApi, id: &str) -> Value {
+    if let Some(request) = api.requests.iter().find(|r| r.id == id) {
+        let url = request.url.clone();
+        let (scheme, path) = url.split_once("://").unwrap_or(("http", &url));
+        let mut headers: Vec<_> = request
+            .headers
+            .iter()
+            .map(|f| json!({"name":f.name,"value":f.value,"enabled":f.enabled}))
+            .collect();
+        if let Some(content_type) = request.body.kind.content_type() {
+            if !request
+                .headers
+                .iter()
+                .any(|f| f.name.eq_ignore_ascii_case("content-type"))
+            {
+                headers.push(json!({"name":"Content-Type","value":content_type,"enabled":true}));
+            }
+        }
+        let body = match request.body.kind {
+            BodyKind::Multipart | BodyKind::Urlencoded => {
+                json!({"bodyType":"Form","formBody":{"encoding":if request.body.kind==BodyKind::Multipart{"multipart/form-data"}else{"application/x-www-form-urlencoded"},"items":request.body.fields.iter().map(|f|json!({"enabled":f.enabled,"name":f.name,"value":f.value,"type":if f.file{"File"}else{"Text"}})).collect::<Vec<_>>()}})
+            }
+            BodyKind::Binary => json!({"bodyType":"File"}),
+            _ => json!({"bodyType":"Text","textBody":request.body.text}),
+        };
+        let query_items:Vec<_>=request.query.iter().map(|field|{
+            let mixed=field.name_encoded!=field.value_encoded;
+            let decode=|value:&str|url::form_urlencoded::parse(format!("x={value}").as_bytes()).next().map(|(_,value)|value.into_owned()).unwrap_or_default();
+            json!({"name":if mixed&&field.name_encoded{decode(&field.name)}else{field.name.clone()},"value":if mixed&&field.value_encoded{decode(&field.value)}else{field.value.clone()},"encoded":!mixed&&field.value_encoded,"enabled":field.enabled})
+        }).collect();
+        json!({"entity":{"type":"Request","id":request.id,"name":request.name,"description":request.description,"method":{"name":request.method},"uri":{"scheme":{"name":scheme,"secure":scheme=="https","version":"V11"},"path":path,"query":{"delimiter":"&","items":query_items}},"headers":headers,"body":body,"assertions":request.assertions.iter().map(super::assertions::to_talend).collect::<Vec<_>>(),"devkit":request}})
+    } else {
+        let container = api.containers.iter().find(|c| c.id == id).unwrap();
+        let mut children: Vec<_> = api
+            .requests
+            .iter()
+            .filter(|r| r.parent.as_deref() == Some(id))
+            .map(|r| r.id.clone())
+            .chain(
+                api.containers
+                    .iter()
+                    .filter(|c| c.parent.as_deref() == Some(id))
+                    .map(|c| c.id.clone()),
+            )
+            .collect();
+        children.sort_by_key(|id| {
+            container
+                .order
+                .iter()
+                .position(|c| c == id)
+                .unwrap_or(usize::MAX)
+        });
+        json!({"entity":{"type":match container.kind {ContainerKind::Project=>"Project",ContainerKind::Service=>"Service",ContainerKind::Scenario=>"Scenario"},"id":container.id,"name":container.name,"description":container.description},"children":children.iter().map(|id|talend_node(api,id)).collect::<Vec<_>>()})
+    }
+}
+pub fn export(api: &SavedApi, selected: Option<&str>) -> Result<String> {
+    api.validate()?;
+    let api = api.disk_snapshot();
+    let entities = if let Some(id) = selected {
+        ensure!(
+            api.requests.iter().any(|r| r.id == id) || api.containers.iter().any(|c| c.id == id),
+            "导出资源不存在"
+        );
+        vec![talend_node(&api, id)]
+    } else {
+        api.containers
+            .iter()
+            .filter(|c| c.parent.is_none())
+            .map(|c| c.id.clone())
+            .chain(
+                api.requests
+                    .iter()
+                    .filter(|r| r.parent.is_none())
+                    .map(|r| r.id.clone()),
+            )
+            .map(|id| talend_node(&api, &id))
+            .collect()
+    };
+    let environments:Vec<_>=api.environments.iter().map(|env| {let variables=env.variables.iter().map(|f|(id(),json!({"name":f.name,"value":f.value,"enabled":f.enabled,"private":f.secret}))).collect::<serde_json::Map<_,_>>();json!({"id":env.id,"name":env.name,"variables":variables})}).collect();
+    serde_json::to_string_pretty(
+        &json!({"version":6,"entities":entities,"environments":environments}),
+    )
+    .context("序列化导出失败")
+}
+pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Result<()> {
+    let mut next = target.clone();
+    let mut incoming = report.api.clone();
+    let mut ids = BTreeMap::new();
+    if replace {
+        for c in incoming.containers.iter().filter(|c| c.parent.is_none()) {
+            let matches: Vec<_> = next
+                .containers
+                .iter()
+                .filter(|old| old.parent.is_none() && old.name == c.name)
+                .map(|c| c.id.clone())
+                .collect();
+            for id in matches {
+                next.remove_resource(&id);
+            }
+        }
+    }
+    for c in &incoming.containers {
+        ids.insert(c.id.clone(), id());
+    }
+    for r in &incoming.requests {
+        ids.insert(r.id.clone(), id());
+    }
+    for c in &mut incoming.containers {
+        c.id = ids[&c.id].clone();
+        c.parent = c.parent.as_ref().and_then(|p| ids.get(p).cloned());
+        c.order = c.order.iter().filter_map(|x| ids.get(x).cloned()).collect();
+    }
+    for r in &mut incoming.requests {
+        r.id = ids[&r.id].clone();
+        r.parent = r.parent.as_ref().and_then(|p| ids.get(p).cloned());
+    }
+    let before_names = incoming.clone();
+    for c in incoming
+        .containers
+        .iter_mut()
+        .filter(|c| c.parent.is_none())
+    {
+        let base = c.name.clone();
+        let mut suffix = 2;
+        while next
+            .containers
+            .iter()
+            .any(|old| old.parent.is_none() && old.name == c.name)
+        {
+            c.name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+    }
+    incoming.rewrite_reference_paths(&before_names);
+    next.containers.extend(incoming.containers);
+    next.requests.extend(incoming.requests);
+    for mut env in incoming.environments {
+        env.id = id();
+        next.environments.push(env);
+    }
+    next.validate()?;
+    *target = next;
+    Ok(())
+}
+pub fn export_selected(api: &SavedApi, selected: &[String]) -> Result<String> {
+    if selected.is_empty() {
+        return export(api, None);
+    }
+    let mut entities = Vec::new();
+    let mut environments = Vec::new();
+    for id in selected {
+        if let Some(env) = api.environments.iter().find(|e| &e.id == id) {
+            let mut only = SavedApi::default();
+            only.environments.push(env.clone());
+            let value: Value = serde_json::from_str(&export(&only, None)?)?;
+            environments.extend(list(&value, "environments").iter().cloned());
+            continue;
+        }
+        let mut parent = api
+            .requests
+            .iter()
+            .find(|r| &r.id == id)
+            .and_then(|r| r.parent.as_ref())
+            .or_else(|| {
+                api.containers
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .and_then(|c| c.parent.as_ref())
+            });
+        let mut covered = false;
+        for _ in 0..api.containers.len() {
+            let Some(current) = parent else { break };
+            if selected.contains(current) {
+                covered = true;
+                break;
+            }
+            parent = api
+                .containers
+                .iter()
+                .find(|c| &c.id == current)
+                .and_then(|c| c.parent.as_ref());
+        }
+        if !covered {
+            let value: Value = serde_json::from_str(&export(api, Some(id))?)?;
+            entities.extend(list(&value, "entities").iter().cloned());
+        }
+    }
+    serde_json::to_string_pretty(
+        &json!({"version":6,"entities":entities,"environments":environments}),
+    )
+    .context("导出选择失败")
+}
+fn postman_text(value: &str) -> String {
+    regex::Regex::new(r"\{\{([^{}]+)\}\}")
+        .unwrap()
+        .replace_all(value, |caps: &regex::Captures| {
+            format!("${{{}}}", serde_json::to_string(&caps[1]).unwrap())
+        })
+        .into_owned()
+}
+fn postman_auth(auth: &Value) -> Auth {
+    let kind = text(auth, "type");
+    let values = list(auth, &kind);
+    let get = |key: &str| {
+        values
+            .iter()
+            .find(|v| v["key"] == key)
+            .map(|v| postman_text(&string(&v["value"])))
+            .unwrap_or_default()
+    };
+    match kind.as_str() {
+        "basic" => Auth {
+            kind: AuthKind::Basic,
+            username: get("username"),
+            password: get("password"),
+            ..Auth::default()
+        },
+        "bearer" => Auth {
+            kind: AuthKind::Bearer,
+            token: get("token"),
+            ..Auth::default()
+        },
+        "apikey" => Auth {
+            kind: AuthKind::ApiKey,
+            name: get("key"),
+            token: get("value"),
+            in_query: get("in") == "query",
+            ..Auth::default()
+        },
+        _ => Auth::default(),
+    }
+}
+fn postman(root: &Value, report: &mut ImportReport) -> Result<()> {
+    let name = root
+        .pointer("/info/name")
+        .and_then(Value::as_str)
+        .unwrap_or("Postman 导入");
+    let container = Container {
+        name: name.into(),
+        ..Container::default()
+    };
+    let parent = container.id.clone();
+    report.api.containers.push(container);
+    let variables = list(root, "variable")
+        .iter()
+        .map(|v| Field::new(text(v, "key"), postman_text(&string(&v["value"]))))
+        .collect();
+    report.api.environments.push(Environment {
+        id: id(),
+        name: name.into(),
+        variables,
+    });
+    postman_items(list(root, "item"), &parent, &root["auth"], report)?;
+    if !list(root, "event").is_empty() {
+        report
+            .warnings
+            .push("集合级脚本未执行，请核对环境变量和断言".into());
+    }
+    Ok(())
+}
+fn postman_items(
+    items: &[Value],
+    parent: &str,
+    inherited: &Value,
+    report: &mut ImportReport,
+) -> Result<()> {
+    for item in items {
+        let auth = item.get("auth").unwrap_or(inherited);
+        if item.get("item").is_some() {
+            let c = Container {
+                name: text(item, "name"),
+                parent: Some(parent.into()),
+                kind: ContainerKind::Service,
+                ..Container::default()
+            };
+            let id = c.id.clone();
+            report.api.containers.push(c);
+            postman_items(list(item, "item"), &id, auth, report)?;
+            continue;
+        }
+        let source = &item["request"];
+        let mut r = Request {
+            name: text(item, "name"),
+            parent: Some(parent.into()),
+            description: source.get("description").map(string).unwrap_or_default(),
+            ..Request::default()
+        };
+        if let Some(url) = source.as_str() {
+            r.set_url(&postman_text(url));
+        } else {
+            r.method = text(source, "method");
+            let url = if source["url"].is_string() {
+                text(source, "url")
+            } else {
+                text(&source["url"], "raw")
+            };
+            r.set_url(&postman_text(&url));
+            if source["url"]["query"].is_array() {
+                r.query = list(&source["url"], "query")
+                    .iter()
+                    .map(|q| {
+                        let mut f = Field::new(
+                            postman_text(&text(q, "key")),
+                            postman_text(&text(q, "value")),
+                        );
+                        f.enabled = !q["disabled"].as_bool().unwrap_or(false);
+                        f
+                    })
+                    .collect();
+            }
+            for header in list(source, "header") {
+                let mut f = Field::new(
+                    postman_text(&text(header, "key")),
+                    postman_text(&text(header, "value")),
+                );
+                f.enabled = !header["disabled"].as_bool().unwrap_or(false);
+                r.headers.push(f);
+            }
+            r.auth = postman_auth(source.get("auth").unwrap_or(auth));
+            let body = &source["body"];
+            r.body.kind = match text(body, "mode").as_str() {
+                "raw" => match body
+                    .pointer("/options/raw/language")
+                    .and_then(Value::as_str)
+                {
+                    Some("json") => BodyKind::Json,
+                    Some("xml") => BodyKind::Xml,
+                    Some("html") => BodyKind::Html,
+                    _ => BodyKind::Text,
+                },
+                "urlencoded" => BodyKind::Urlencoded,
+                "formdata" => BodyKind::Multipart,
+                "file" => BodyKind::Binary,
+                _ => BodyKind::None,
+            };
+            r.body.text = postman_text(&text(body, "raw"));
+            for value in list(
+                body,
+                if r.body.kind == BodyKind::Multipart {
+                    "formdata"
+                } else {
+                    "urlencoded"
+                },
+            ) {
+                let mut f = Field::new(
+                    postman_text(&text(value, "key")),
+                    postman_text(&text(value, "value")),
+                );
+                f.enabled = !value["disabled"].as_bool().unwrap_or(false);
+                f.file = value["type"] == "file";
+                f.content_type = text(value, "contentType");
+                r.body.fields.push(f);
+            }
+            if !matches!(
+                text(&source["auth"], "type").as_str(),
+                "" | "noauth" | "basic" | "bearer" | "apikey"
+            ) {
+                report
+                    .warnings
+                    .push(format!("{}：认证方式需要手动配置", r.name));
+            }
+        }
+        for event in list(item, "event") {
+            let script = list(&event["script"], "exec")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let matcher =
+                regex::Regex::new(r"pm\.response\.to\.have\.status\(\s*(\d{3})\s*\)").unwrap();
+            for caps in matcher.captures_iter(&script) {
+                r.assertions.push(Assertion {
+                    expected: caps[1].into(),
+                    ..Assertion::default()
+                });
+            }
+            for pattern in [
+                r"tests\[.*?\]\s*=\s*responseCode\.code\s*===\s*([0-9]+)",
+                r"tests\[.*?\]\s*=\s*([0-9]+)\s*===\s*responseCode\.code",
+            ] {
+                for caps in regex::Regex::new(pattern).unwrap().captures_iter(&script) {
+                    r.assertions.push(Assertion {
+                        expected: caps[1].into(),
+                        ..Assertion::default()
+                    });
+                }
+            }
+            for caps in regex::Regex::new(r#"tests\[.*?\]\s*=\s*responseBody\.has\(["'](.*)["']\)"#)
+                .unwrap()
+                .captures_iter(&script)
+            {
+                r.assertions.push(Assertion {
+                    target: Target::Body,
+                    operator: Operator::Contains,
+                    expected: caps[1].into(),
+                    ..Assertion::default()
+                });
+            }
+            if !script.is_empty() {
+                report.warnings.push(format!(
+                    "{}：脚本仅转换已识别的状态码及正文包含断言，其余逻辑未执行",
+                    r.name
+                ));
+            }
+        }
+        report.api.requests.push(r);
+    }
+    Ok(())
+}
+fn har(root: &Value, report: &mut ImportReport) -> Result<()> {
+    let c = Container {
+        kind: ContainerKind::Scenario,
+        name: format!("HAR {}", chrono::Utc::now().to_rfc3339()),
+        ..Container::default()
+    };
+    let parent = c.id.clone();
+    report.api.containers.push(c);
+    for entry in list(&root["log"], "entries") {
+        let source = &entry["request"];
+        let mut r = Request {
+            name: format!("{} {}", text(source, "method"), text(source, "url")),
+            parent: Some(parent.clone()),
+            method: text(source, "method"),
+            ..Request::default()
+        };
+        r.set_url(&text(source, "url"));
+        r.headers = list(source, "headers")
+            .iter()
+            .filter(|h| {
+                !matches!(
+                    text(h, "name").to_ascii_lowercase().as_str(),
+                    "host" | "content-length"
+                )
+            })
+            .map(field)
+            .collect();
+        let body = &source["postData"];
+        let mime = text(body, "mimeType");
+        r.body.kind = if mime.contains("json") {
+            BodyKind::Json
+        } else if mime.contains("multipart") {
+            BodyKind::Multipart
+        } else if mime.contains("x-www-form-urlencoded") {
+            BodyKind::Urlencoded
+        } else if body.get("text").is_some() {
+            BodyKind::Text
+        } else {
+            BodyKind::None
+        };
+        r.body.text = text(body, "text");
+        r.body.fields = list(body, "params")
+            .iter()
+            .map(|p| {
+                let mut f = field(p);
+                f.file = p.get("fileName").is_some();
+                f.filename = text(p, "fileName");
+                f.content_type = text(p, "contentType");
+                f
+            })
+            .collect();
+        if r.body.kind == BodyKind::Urlencoded && r.body.fields.is_empty() {
+            r.body.fields = parse_query(&r.body.text);
+        }
+        report.api.containers[0].order.push(r.id.clone());
+        report.api.requests.push(r);
+    }
+    Ok(())
+}
+fn deref<'a>(root: &'a Value, value: &'a Value) -> Result<&'a Value> {
+    let mut current = value;
+    for _ in 0..32 {
+        if let Some(reference) = current.get("$ref").and_then(Value::as_str) {
+            ensure!(reference.starts_with('#'), "外部 $ref 需要先合并到同一文档");
+            current = root
+                .pointer(&reference[1..])
+                .context("$ref 指向不存在的定义")?;
+        } else {
+            return Ok(current);
+        }
+    }
+    bail!("$ref 循环或层级过深")
+}
+fn example(root: &Value, schema: &Value, depth: usize) -> Result<Value> {
+    if depth > 12 {
+        return Ok(Value::Null);
+    }
+    let schema = deref(root, schema)?;
+    if let Some(value) = schema.get("example").or(schema.get("default")).or_else(|| {
+        schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+    }) {
+        return Ok(value.clone());
+    }
+    if let Some(all) = schema["allOf"].as_array() {
+        let mut map = serde_json::Map::new();
+        for s in all {
+            if let Value::Object(values) = example(root, s, depth + 1)? {
+                map.extend(values);
+            }
+        }
+        return Ok(map.into());
+    }
+    if let Some(s) = schema["oneOf"]
+        .as_array()
+        .or(schema["anyOf"].as_array())
+        .and_then(|a| a.first())
+    {
+        return example(root, s, depth + 1);
+    }
+    Ok(
+        match schema["type"]
+            .as_str()
+            .unwrap_or(if schema.get("properties").is_some() {
+                "object"
+            } else {
+                "string"
+            }) {
+            "object" => {
+                let mut map = serde_json::Map::new();
+                if let Some(properties) = schema["properties"].as_object() {
+                    for (k, v) in properties {
+                        if !v["readOnly"].as_bool().unwrap_or(false) {
+                            map.insert(k.clone(), example(root, v, depth + 1)?);
+                        }
+                    }
+                }
+                map.into()
+            }
+            "array" => json!([example(root, &schema["items"], depth + 1)?]),
+            "integer" | "number" => json!(0),
+            "boolean" => json!(false),
+            _ => json!(""),
+        },
+    )
+}
+fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
+    let project = Container {
+        name: root
+            .pointer("/info/title")
+            .and_then(Value::as_str)
+            .unwrap_or("OpenAPI 导入")
+            .into(),
+        description: root
+            .pointer("/info/description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into(),
+        ..Container::default()
+    };
+    let parent = project.id.clone();
+    report.api.containers.push(project);
+    let mut base = root
+        .pointer("/servers/0/url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if base.is_empty() {
+        base = format!(
+            "{}://{}{}",
+            root.pointer("/schemes/0")
+                .and_then(Value::as_str)
+                .unwrap_or("https"),
+            root.get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("example.test"),
+            text(root, "basePath")
+        );
+    }
+    if let Some(vars) = root
+        .pointer("/servers/0/variables")
+        .and_then(Value::as_object)
+    {
+        for (name, value) in vars {
+            base = base.replace(&format!("{{{name}}}"), &string(&value["default"]));
+        }
+    }
+    let mut environment = Environment {
+        id: id(),
+        name: "OpenAPI".into(),
+        variables: vec![Field::new("baseUrl", base)],
+    };
+    let paths = root
+        .get("paths")
+        .and_then(Value::as_object)
+        .context("OpenAPI 缺少 paths")?;
+    for (path, source_path) in paths {
+        let source_path = deref(root, source_path)?;
+        let service = Container {
+            name: path.clone(),
+            parent: Some(parent.clone()),
+            kind: ContainerKind::Service,
+            ..Container::default()
+        };
+        let service_id = service.id.clone();
+        report.api.containers.push(service);
+        for method in [
+            "get", "post", "put", "patch", "delete", "head", "options", "trace",
+        ] {
+            let Some(operation) = source_path.get(method) else {
+                continue;
+            };
+            let mut r = Request {
+                name: operation
+                    .get("summary")
+                    .or(operation.get("operationId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{} {path}", method.to_uppercase())),
+                description: text(operation, "description"),
+                parent: Some(service_id.clone()),
+                method: method.to_uppercase(),
+                url: format!("${{\"baseUrl\"}}{path}"),
+                ..Request::default()
+            };
+            let mut params: BTreeMap<(String, String), &Value> = BTreeMap::new();
+            for p in list(source_path, "parameters")
+                .iter()
+                .chain(list(operation, "parameters"))
+            {
+                let p = deref(root, p)?;
+                params.insert((text(p, "in"), text(p, "name")), p);
+            }
+            for ((location, name), p) in params {
+                let schema = p.get("schema").unwrap_or(p);
+                let value = p
+                    .get("example")
+                    .cloned()
+                    .unwrap_or(example(root, schema, 0)?);
+                let value = if value.is_null() {
+                    String::new()
+                } else {
+                    string(&value)
+                };
+                match location.as_str() {
+                    "path" => {
+                        r.url = r.url.replace(
+                            &format!("{{{name}}}"),
+                            &format!("${{{}}}", serde_json::to_string(&name)?),
+                        );
+                        if !environment.variables.iter().any(|f| f.name == name) {
+                            environment.variables.push(Field::new(name, value));
+                        }
+                    }
+                    "query" => r.query.push(Field::new(name, value)),
+                    "header" => r.headers.push(Field::new(name, value)),
+                    "cookie" => {
+                        r.headers.push(Field {
+                            secret: true,
+                            ..Field::new("Cookie", format!("{name}={value}"))
+                        });
+                    }
+                    "body" => {
+                        r.body = Body {
+                            kind: BodyKind::Json,
+                            text: serde_json::to_string_pretty(&example(root, schema, 0)?)?,
+                            ..Body::default()
+                        };
+                    }
+                    "formData" => {
+                        r.body.kind = if list(operation, "consumes")
+                            .iter()
+                            .any(|v| v == "multipart/form-data")
+                        {
+                            BodyKind::Multipart
+                        } else {
+                            BodyKind::Urlencoded
+                        };
+                        r.body.fields.push(Field {
+                            file: p["type"] == "file",
+                            ..Field::new(name, value)
+                        });
+                    }
+                    _ => report
+                        .warnings
+                        .push(format!("{}：未知参数位置 {location}", r.name)),
+                }
+            }
+            if let Some(request_body) = operation.get("requestBody") {
+                let request_body = deref(root, request_body)?;
+                if let Some((mime, content)) = request_body["content"]
+                    .as_object()
+                    .and_then(|m| m.iter().next())
+                {
+                    let value = content.get("example").cloned().unwrap_or(example(
+                        root,
+                        &content["schema"],
+                        0,
+                    )?);
+                    let kind = if mime.contains("json") {
+                        BodyKind::Json
+                    } else if mime.contains("xml") {
+                        BodyKind::Xml
+                    } else if mime == "application/x-www-form-urlencoded" {
+                        BodyKind::Urlencoded
+                    } else if mime == "multipart/form-data" {
+                        BodyKind::Multipart
+                    } else {
+                        BodyKind::Text
+                    };
+                    r.body = Body {
+                        kind,
+                        text: if kind == BodyKind::Json {
+                            serde_json::to_string_pretty(&value)?
+                        } else {
+                            string(&value)
+                        },
+                        ..Body::default()
+                    };
+                    if matches!(kind, BodyKind::Multipart | BodyKind::Urlencoded) {
+                        if let Some(map) = value.as_object() {
+                            for (name, value) in map {
+                                let schema = &content["schema"]["properties"][name];
+                                r.body.fields.push(Field {
+                                    file: schema["format"] == "binary",
+                                    ..Field::new(name, string(value))
+                                });
+                            }
+                        }
+                    }
+                    if kind != BodyKind::Multipart {
+                        r.headers.push(Field::new("Content-Type", mime));
+                    }
+                }
+            }
+            let security = operation.get("security").unwrap_or(&root["security"]);
+            if let Some(requirement) = security
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(Value::as_object)
+            {
+                if let Some((name, _)) = requirement.iter().next() {
+                    let scheme = root
+                        .pointer(&format!("/components/securitySchemes/{name}"))
+                        .or_else(|| root.pointer(&format!("/securityDefinitions/{name}")))
+                        .unwrap_or(&Value::Null);
+                    let scheme = deref(root, scheme)?;
+                    r.auth = match scheme["type"].as_str() {
+                        Some("apiKey") => Auth {
+                            kind: AuthKind::ApiKey,
+                            name: text(scheme, "name"),
+                            in_query: scheme["in"] == "query",
+                            ..Auth::default()
+                        },
+                        Some("basic") => Auth {
+                            kind: AuthKind::Basic,
+                            ..Auth::default()
+                        },
+                        Some("http") if scheme["scheme"] == "basic" => Auth {
+                            kind: AuthKind::Basic,
+                            ..Auth::default()
+                        },
+                        _ => Auth {
+                            kind: AuthKind::Bearer,
+                            ..Auth::default()
+                        },
+                    };
+                }
+            }
+            report.api.requests.push(r);
+        }
+    }
+    report.api.environments.push(environment);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn talend_postman_har_openapi_and_roundtrip() {
+        let vendor = include_str!("../../tests/fixtures/api/talend.json");
+        let mut report = import(vendor).unwrap();
+        assert_eq!(report.api.requests[0].body.kind, BodyKind::Multipart);
+        assert!(report.api.requests[0].body.fields[0].file);
+        report.api.requests[0].assertions.push(Assertion::default());
+        let reloaded = import(&export(&report.api, None).unwrap()).unwrap();
+        assert_eq!(reloaded.api.requests[0].assertions.len(), 1);
+        assert_eq!(
+            reloaded.api.environments[0].variables[0].value,
+            "example.test"
+        );
+        let postman = include_str!("../../tests/fixtures/api/postman.json");
+        let p = import(postman).unwrap();
+        assert_eq!(p.api.requests[0].url, "${\"host\"}/items");
+        assert_eq!(p.api.requests[0].assertions[0].expected, "201");
+        assert!(!p.warnings.is_empty());
+        let har = include_str!("../../tests/fixtures/api/har.json");
+        let h = import(har).unwrap();
+        assert_eq!(h.api.requests[0].query.len(), 2);
+        assert_eq!(h.api.containers[0].kind, ContainerKind::Scenario);
+        let o=import("openapi: 3.1.0\ninfo:\n  title: Example\nservers:\n  - url: https://example.test\npaths:\n  /items/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          schema:\n            type: integer\n            default: 42\n      responses: {}\n").unwrap();
+        assert!(o.api.requests[0].url.contains("${\"id\"}"));
+        assert_eq!(o.api.environments[0].variables[1].value, "42");
+        let mut target = SavedApi::default();
+        merge(&mut target, &o, false).unwrap();
+        merge(&mut target, &o, false).unwrap();
+        assert_eq!(target.requests.len(), 2);
+        assert_ne!(target.containers[0].name, target.containers[2].name);
+    }
+    #[test]
+    fn standard_talend_query_and_assertions_work_without_native_extensions() {
+        let mut api = SavedApi::default();
+        let mut request = Request {
+            url: "https://example.test/items".into(),
+            query: vec![Field {
+                name_encoded: false,
+                value_encoded: true,
+                ..Field::new("key", "a%2Fb")
+            }],
+            assertions: vec![Assertion::default()],
+            ..Request::default()
+        };
+        request
+            .headers
+            .push(Field::new("Accept", "application/json"));
+        api.requests.push(request);
+        let mut wire: Value = serde_json::from_str(&export(&api, None).unwrap()).unwrap();
+        let entity = wire["entities"][0]["entity"].as_object_mut().unwrap();
+        entity.remove("devkit");
+        assert_eq!(entity["uri"]["query"]["items"][0]["value"], "a/b");
+        assert_eq!(entity["assertions"][0]["subject"], "ResponseStatus");
+        let restored = import(&wire.to_string()).unwrap();
+        assert_eq!(query_string(&restored.api.requests[0].query), "key=a%2Fb");
+        assert_eq!(restored.api.requests[0].assertions.len(), 1);
+        wire["entities"][0]["entity"]["uri"]["query"]["items"][0]["encoded"] = true.into();
+        wire["entities"][0]["entity"]["uri"]["query"]["items"][0]["value"] = "a%2Fb".into();
+        assert_eq!(
+            query_string(&import(&wire.to_string()).unwrap().api.requests[0].query),
+            "key=a%2Fb"
+        );
+    }
+}

@@ -14,7 +14,6 @@ pub enum Tool {
     Sm3,
     Sm4,
     Jwt,
-    Attendance,
 }
 
 pub const TOOLS: &[Tool] = &[
@@ -29,7 +28,6 @@ pub const TOOLS: &[Tool] = &[
     Tool::Sm3,
     Tool::Sm4,
     Tool::Jwt,
-    Tool::Attendance,
 ];
 
 #[derive(Clone, Debug)]
@@ -111,7 +109,6 @@ impl Tool {
             Self::Sm3 => "sm3",
             Self::Sm4 => "sm4",
             Self::Jwt => "jwt",
-            Self::Attendance => "attendance",
         }
     }
     pub fn name(self) -> &'static str {
@@ -127,13 +124,11 @@ impl Tool {
             Self::Sm3 => "SM3 摘要签名",
             Self::Sm4 => "SM4 加解密",
             Self::Jwt => "JWT 解析",
-            Self::Attendance => "考勤操作",
         }
     }
     pub fn group(self) -> &'static str {
         match self {
             Self::Base64 | Self::Sm2 | Self::Sm3 | Self::Sm4 | Self::Jwt => "密码与编码",
-            Self::Attendance => "专用工具",
             _ => "数据处理",
         }
     }
@@ -204,12 +199,6 @@ impl Tool {
             Self::Sm3 => &[("digest", "消息摘要"), ("sign", "接口签名")],
             Self::Sm4 => &[("encrypt", "加密"), ("decrypt", "解密")],
             Self::Jwt => &[("run", "解析")],
-            Self::Attendance => &[
-                ("clockIn", "上班打卡"),
-                ("clockOut", "下班打卡"),
-                ("repairIn", "上班补卡"),
-                ("repairOut", "下班补卡"),
-            ],
         }
     }
     pub fn fields(self) -> Vec<Field> {
@@ -268,19 +257,6 @@ impl Tool {
                 F::choice("mode", "模式", "cbc", &[("cbc", "CBC"), ("ecb", "ECB")]),
                 F::text("key", "Key（32 位 Hex）", "").secret(),
                 F::text("iv", "IV（32 位 Hex）", ""),
-            ],
-            Self::Attendance => vec![
-                F::text("date", "日期 YYYY-MM-DD", ""),
-                F::text("baseUrl", "接口地址", "http://devops.hiboot.cn/api"),
-                F::choice(
-                    "deviceName",
-                    "地点",
-                    "上海海乂知信息科技有限公司_90941",
-                    &[
-                        ("上海海乂知信息科技有限公司_90941", "同和国际大厦"),
-                        ("紫金研创中心4楼", "紫金研创中心 4 楼"),
-                    ],
-                ),
             ],
             Self::Mermaid => vec![F::choice(
                 "template",

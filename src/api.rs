@@ -1,0 +1,966 @@
+//! Local API definitions. Network payloads and secrets stay in the session.
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+
+pub mod assertions;
+pub mod exchange;
+pub mod expressions;
+pub mod preview;
+pub mod transport;
+
+pub fn id() -> String {
+    format!("api-{:016x}", rand::random::<u64>())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Field {
+    pub name: String,
+    pub value: String,
+    pub enabled: bool,
+    pub secret: bool,
+    pub name_encoded: bool,
+    pub value_encoded: bool,
+    pub file: bool,
+    pub filename: String,
+    pub content_type: String,
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
+}
+impl Default for Field {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            value: String::new(),
+            enabled: true,
+            secret: false,
+            name_encoded: false,
+            value_encoded: false,
+            file: false,
+            filename: String::new(),
+            content_type: String::new(),
+            path: None,
+        }
+    }
+}
+impl Field {
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+            ..Self::default()
+        }
+    }
+    pub fn sensitive(&self) -> bool {
+        self.secret || sensitive_name(&self.name)
+    }
+    fn scrub(&mut self) {
+        if self.sensitive() || self.file {
+            self.value.clear();
+        }
+        self.path = None;
+    }
+}
+pub fn sensitive_name(name: &str) -> bool {
+    let normalized = name.to_ascii_lowercase().replace(['-', '_'], "");
+    normalized.ends_with("password")
+        || normalized.ends_with("token")
+        || normalized.ends_with("secret")
+        || matches!(
+            normalized.as_str(),
+            "authorization"
+                | "proxyauthorization"
+                | "cookie"
+                | "setcookie"
+                | "password"
+                | "passwd"
+                | "token"
+                | "accesstoken"
+                | "refreshtoken"
+                | "apikey"
+                | "xapikey"
+                | "secret"
+                | "clientsecret"
+        )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BodyKind {
+    #[default]
+    None,
+    Text,
+    Json,
+    Xml,
+    Html,
+    Urlencoded,
+    Multipart,
+    Binary,
+}
+impl BodyKind {
+    pub const ALL: [Self; 8] = [
+        Self::None,
+        Self::Text,
+        Self::Json,
+        Self::Xml,
+        Self::Html,
+        Self::Urlencoded,
+        Self::Multipart,
+        Self::Binary,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "无正文",
+            Self::Text => "文本",
+            Self::Json => "JSON",
+            Self::Xml => "XML",
+            Self::Html => "HTML",
+            Self::Urlencoded => "表单",
+            Self::Multipart => "Multipart",
+            Self::Binary => "二进制文件",
+        }
+    }
+    pub fn content_type(self) -> Option<&'static str> {
+        match self {
+            Self::None | Self::Multipart => None,
+            Self::Text => Some("text/plain"),
+            Self::Json => Some("application/json"),
+            Self::Xml => Some("application/xml"),
+            Self::Html => Some("text/html"),
+            Self::Urlencoded => Some("application/x-www-form-urlencoded"),
+            Self::Binary => Some("application/octet-stream"),
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Body {
+    pub kind: BodyKind,
+    pub text: String,
+    pub fields: Vec<Field>,
+    pub secret: bool,
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthKind {
+    #[default]
+    None,
+    Basic,
+    Bearer,
+    ApiKey,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Auth {
+    pub kind: AuthKind,
+    pub username: String,
+    pub name: String,
+    pub in_query: bool,
+    #[serde(skip)]
+    pub password: String,
+    #[serde(skip)]
+    pub token: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Request {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+    pub description: String,
+    pub method: String,
+    pub url: String,
+    pub query: Vec<Field>,
+    pub headers: Vec<Field>,
+    #[serde(skip)]
+    pub raw_headers: Option<String>,
+    pub body: Body,
+    pub auth: Auth,
+    pub assertions: Vec<assertions::Assertion>,
+    pub private: bool,
+    pub follow_redirects: Option<bool>,
+    pub timeout_ms: Option<u64>,
+    pub cookies: bool,
+}
+impl Default for Request {
+    fn default() -> Self {
+        Self {
+            id: id(),
+            name: "新建请求".into(),
+            parent: None,
+            description: String::new(),
+            method: "GET".into(),
+            url: String::new(),
+            query: vec![],
+            headers: vec![],
+            raw_headers: None,
+            body: Body::default(),
+            auth: Auth::default(),
+            assertions: vec![],
+            private: false,
+            follow_redirects: None,
+            timeout_ms: None,
+            cookies: true,
+        }
+    }
+}
+impl Request {
+    pub fn disk_snapshot(&self) -> Self {
+        let mut out = self.clone();
+        if out.private {
+            let id = out.id.clone();
+            let name = out.name.clone();
+            let parent = out.parent.clone();
+            out = Self {
+                id,
+                name,
+                parent,
+                private: true,
+                ..Self::default()
+            };
+            return out;
+        }
+        out.auth.password.clear();
+        out.auth.token.clear();
+        for field in out
+            .query
+            .iter_mut()
+            .chain(&mut out.headers)
+            .chain(&mut out.body.fields)
+        {
+            field.scrub();
+        }
+        out.body.path = None;
+        if out.body.secret {
+            out.body.text.clear();
+        } else if out.body.kind == BodyKind::Json {
+            if let Ok(mut value) = serde_json::from_str(&out.body.text) {
+                scrub_json(&mut value);
+                out.body.text = serde_json::to_string_pretty(&value).unwrap_or_default();
+            } else {
+                out.body.text.clear();
+            }
+        }
+        out.url = scrub_url(&out.url);
+        out
+    }
+    /// URL query is represented once: editor synchronization extracts it into rows.
+    pub fn set_url(&mut self, value: &str) {
+        let value = value.split('#').next().unwrap_or_default();
+        if let Some((base, query)) = value.split_once('?') {
+            self.url = base.into();
+            self.query = parse_query(query.split('#').next().unwrap_or_default());
+        } else {
+            self.url = value.into();
+        }
+    }
+}
+fn scrub_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                if sensitive_name(key) {
+                    *value = "".into();
+                } else {
+                    scrub_json(value);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for value in items {
+                scrub_json(value);
+            }
+        }
+        _ => (),
+    }
+}
+fn scrub_url(value: &str) -> String {
+    if let Ok(mut url) = url::Url::parse(value) {
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        let query: Vec<_> = url
+            .query_pairs()
+            .map(|(k, v)| {
+                (
+                    k.to_string(),
+                    if sensitive_name(&k) {
+                        String::new()
+                    } else {
+                        v.to_string()
+                    },
+                )
+            })
+            .collect();
+        if url.query().is_some() {
+            url.query_pairs_mut().clear().extend_pairs(query);
+        }
+        url.into()
+    } else {
+        value.into()
+    }
+}
+pub fn parse_query(text: &str) -> Vec<Field> {
+    text.split('&')
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let (name, value) = part.split_once('=').unwrap_or((part, ""));
+            Field {
+                name: name.into(),
+                value: value.into(),
+                name_encoded: true,
+                value_encoded: true,
+                ..Field::default()
+            }
+        })
+        .collect()
+}
+pub fn encode_component(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+pub fn query_string(fields: &[Field]) -> String {
+    fields
+        .iter()
+        .filter(|f| f.enabled)
+        .map(|f| {
+            format!(
+                "{}={}",
+                if f.name_encoded {
+                    f.name.clone()
+                } else {
+                    encode_component(&f.name)
+                },
+                if f.value_encoded {
+                    f.value.clone()
+                } else {
+                    encode_component(&f.value)
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContainerKind {
+    #[default]
+    Project,
+    Service,
+    Scenario,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Container {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+    pub description: String,
+    pub kind: ContainerKind,
+    pub order: Vec<String>,
+}
+impl Default for Container {
+    fn default() -> Self {
+        Self {
+            id: id(),
+            name: "新建项目".into(),
+            parent: None,
+            description: String::new(),
+            kind: ContainerKind::Project,
+            order: vec![],
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Environment {
+    pub id: String,
+    pub name: String,
+    pub variables: Vec<Field>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub methods: Vec<String>,
+    pub follow_redirects: bool,
+    pub timeout_ms: u64,
+    pub response_view: String,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+                .map(str::to_string)
+                .to_vec(),
+            follow_redirects: false,
+            timeout_ms: 30_000,
+            response_view: "pretty".into(),
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct History {
+    pub id: String,
+    pub timestamp: String,
+    pub request: Request,
+    pub status: Option<u16>,
+    pub duration_ms: u64,
+    pub outcome: String,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedApi {
+    pub requests: Vec<Request>,
+    pub containers: Vec<Container>,
+    pub environments: Vec<Environment>,
+    pub active_environment: Option<String>,
+    pub active_request: Option<String>,
+    pub open_tabs: Vec<String>,
+    pub history: Vec<History>,
+    pub settings: Settings,
+}
+impl SavedApi {
+    pub fn disk_snapshot(&self) -> Self {
+        let mut out = self.clone();
+        out.requests = self.requests.iter().map(Request::disk_snapshot).collect();
+        let names: std::collections::BTreeSet<_> = self
+            .environments
+            .iter()
+            .flat_map(|e| e.variables.iter().map(|f| f.name.clone()))
+            .collect();
+        for (original, saved) in self.requests.iter().zip(&mut out.requests) {
+            preserve_references(original, saved, &names);
+        }
+        for env in &mut out.environments {
+            for field in &mut env.variables {
+                field.scrub();
+            }
+        }
+        for entry in &mut out.history {
+            let original = entry.request.clone();
+            entry.request = original.disk_snapshot();
+            preserve_references(&original, &mut entry.request, &names);
+        }
+        out
+    }
+    pub fn environment_values(&self) -> BTreeMap<String, String> {
+        self.environments
+            .iter()
+            .find(|e| Some(&e.id) == self.active_environment.as_ref())
+            .map(|e| {
+                e.variables
+                    .iter()
+                    .filter(|f| f.enabled)
+                    .map(|f| (f.name.clone(), f.value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub fn path(&self, request: &Request) -> Vec<String> {
+        let mut path = vec![request.name.clone()];
+        let mut parent = request.parent.as_ref();
+        for _ in 0..self.containers.len() {
+            let Some(container) = self.containers.iter().find(|c| Some(&c.id) == parent) else {
+                break;
+            };
+            path.push(container.name.clone());
+            parent = container.parent.as_ref();
+        }
+        path.reverse();
+        path
+    }
+    pub fn validate(&self) -> Result<()> {
+        let mut ids = std::collections::BTreeSet::new();
+        for (id, parent) in self
+            .containers
+            .iter()
+            .map(|c| (&c.id, c.parent.as_ref()))
+            .chain(self.requests.iter().map(|r| (&r.id, r.parent.as_ref())))
+        {
+            ensure!(!id.is_empty() && ids.insert(id), "资源 ID 为空或重复");
+            if let Some(parent) = parent {
+                ensure!(
+                    self.containers.iter().any(|c| &c.id == parent),
+                    "资源的父级不存在"
+                );
+            }
+        }
+        for container in &self.containers {
+            let mut parent = container.parent.as_ref();
+            for _ in 0..=self.containers.len() {
+                if parent.is_none() {
+                    break;
+                }
+                ensure!(parent != Some(&container.id), "资源目录不能循环引用");
+                parent = self
+                    .containers
+                    .iter()
+                    .find(|c| Some(&c.id) == parent)
+                    .and_then(|c| c.parent.as_ref());
+            }
+        }
+        Ok(())
+    }
+    pub fn run_order(&self, container_id: &str) -> Result<Vec<Request>> {
+        self.validate()?;
+        let container = self
+            .containers
+            .iter()
+            .find(|c| c.id == container_id)
+            .context("目录不存在")?;
+        let mut children: Vec<_> = self
+            .requests
+            .iter()
+            .filter(|r| r.parent.as_deref() == Some(container_id))
+            .map(|r| (r.name.clone(), r.id.clone(), true))
+            .chain(
+                self.containers
+                    .iter()
+                    .filter(|c| c.parent.as_deref() == Some(container_id))
+                    .map(|c| (c.name.clone(), c.id.clone(), false)),
+            )
+            .collect();
+        if container.kind == ContainerKind::Scenario {
+            children.sort_by_key(|(_, id, _)| {
+                container
+                    .order
+                    .iter()
+                    .position(|x| x == id)
+                    .unwrap_or(usize::MAX)
+            });
+        } else {
+            children.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        let mut out = Vec::new();
+        for (_, id, request) in children {
+            if request {
+                out.push(self.requests.iter().find(|r| r.id == id).unwrap().clone());
+            } else {
+                out.extend(self.run_order(&id)?);
+            }
+        }
+        Ok(out)
+    }
+    pub fn move_resource(&mut self, resource: &str, parent: Option<String>) -> Result<()> {
+        let mut next = self.clone();
+        if let Some(r) = next.requests.iter_mut().find(|r| r.id == resource) {
+            r.parent = parent.clone();
+        } else if let Some(c) = next.containers.iter_mut().find(|c| c.id == resource) {
+            c.parent = parent.clone();
+        } else {
+            bail!("资源不存在");
+        }
+        for c in &mut next.containers {
+            c.order.retain(|id| id != resource);
+            if Some(&c.id) == parent.as_ref() {
+                c.order.push(resource.into());
+            }
+        }
+        next.validate()?;
+        next.rewrite_reference_paths(self);
+        *self = next;
+        Ok(())
+    }
+    pub fn rewrite_reference_paths(&mut self, previous: &Self) {
+        let mut changes = Vec::new();
+        for request in &self.requests {
+            if let Some(old) = previous.requests.iter().find(|r| r.id == request.id) {
+                let old_path = previous.path(old);
+                let new_path = self.path(request);
+                if old_path != new_path {
+                    changes.push((old_path, new_path));
+                }
+                if old.name != request.name
+                    && previous
+                        .requests
+                        .iter()
+                        .filter(|r| r.name == old.name)
+                        .count()
+                        == 1
+                {
+                    changes.push((vec![old.name.clone()], vec![request.name.clone()]));
+                }
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+        for request in &mut self.requests {
+            request.url = expressions::rewrite_paths(&request.url, &changes);
+            request.body.text = expressions::rewrite_paths(&request.body.text, &changes);
+            request.raw_headers = request
+                .raw_headers
+                .as_ref()
+                .map(|source| expressions::rewrite_paths(source, &changes));
+            request.auth.username = expressions::rewrite_paths(&request.auth.username, &changes);
+            request.auth.password = expressions::rewrite_paths(&request.auth.password, &changes);
+            request.auth.token = expressions::rewrite_paths(&request.auth.token, &changes);
+            for field in request
+                .headers
+                .iter_mut()
+                .chain(&mut request.query)
+                .chain(&mut request.body.fields)
+            {
+                field.name = expressions::rewrite_paths(&field.name, &changes);
+                field.value = expressions::rewrite_paths(&field.value, &changes);
+            }
+            for a in &mut request.assertions {
+                a.expected = expressions::rewrite_paths(&a.expected, &changes);
+            }
+        }
+    }
+    pub fn duplicate_resource(&mut self, resource: &str) -> Result<String> {
+        let mut ids = vec![resource.to_string()];
+        for _ in 0..self.containers.len() {
+            let next: Vec<_> = self
+                .containers
+                .iter()
+                .filter(|c| {
+                    c.parent.as_ref().is_some_and(|p| ids.contains(p)) && !ids.contains(&c.id)
+                })
+                .map(|c| c.id.clone())
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            ids.extend(next);
+        }
+        let requests: Vec<_> = self
+            .requests
+            .iter()
+            .filter(|r| ids.contains(&r.id) || r.parent.as_ref().is_some_and(|p| ids.contains(p)))
+            .cloned()
+            .collect();
+        let containers: Vec<_> = self
+            .containers
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .cloned()
+            .collect();
+        ensure!(
+            !requests.is_empty() || !containers.is_empty(),
+            "复制资源不存在"
+        );
+        let remap: BTreeMap<_, _> = requests
+            .iter()
+            .map(|r| r.id.clone())
+            .chain(containers.iter().map(|c| c.id.clone()))
+            .map(|old| (old, id()))
+            .collect();
+        let new_root = remap[resource].clone();
+        let mut copy = Self::default();
+        copy.containers = self
+            .containers
+            .iter()
+            .filter(|c| !ids.contains(&c.id))
+            .cloned()
+            .collect();
+        for mut c in containers {
+            c.id = remap[&c.id].clone();
+            c.parent = c.parent.map(|p| remap.get(&p).cloned().unwrap_or(p));
+            c.order = c
+                .order
+                .iter()
+                .filter_map(|id| remap.get(id).cloned())
+                .collect();
+            copy.containers.push(c);
+        }
+        for mut r in requests {
+            r.id = remap[&r.id].clone();
+            r.parent = r.parent.map(|p| remap.get(&p).cloned().unwrap_or(p));
+            copy.requests.push(r);
+        }
+        let before = copy.clone();
+        if let Some(c) = copy.containers.iter_mut().find(|c| c.id == new_root) {
+            c.name.push_str(" 副本");
+        }
+        if let Some(r) = copy.requests.iter_mut().find(|r| r.id == new_root) {
+            r.name.push_str(" 副本");
+        }
+        copy.rewrite_reference_paths(&before);
+        self.containers.extend(
+            copy.containers
+                .into_iter()
+                .filter(|c| remap.values().any(|id| id == &c.id)),
+        );
+        self.requests.extend(copy.requests);
+        Ok(new_root)
+    }
+    pub fn remove_resource(&mut self, resource: &str) {
+        let mut ids = vec![resource.to_string()];
+        for _ in 0..self.containers.len() {
+            let more: Vec<_> = self
+                .containers
+                .iter()
+                .filter(|c| {
+                    c.parent.as_ref().is_some_and(|p| ids.contains(p)) && !ids.contains(&c.id)
+                })
+                .map(|c| c.id.clone())
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            ids.extend(more);
+        }
+        self.requests.retain(|r| {
+            !ids.contains(&r.id) && !r.parent.as_ref().is_some_and(|p| ids.contains(p))
+        });
+        self.containers.retain(|c| !ids.contains(&c.id));
+        self.open_tabs
+            .retain(|id| self.requests.iter().any(|r| &r.id == id));
+        for c in &mut self.containers {
+            c.order.retain(|id| !ids.contains(id));
+        }
+        if !self
+            .requests
+            .iter()
+            .any(|r| Some(&r.id) == self.active_request.as_ref())
+        {
+            self.active_request = self.open_tabs.last().cloned();
+        }
+    }
+}
+fn preserve_references(
+    original: &Request,
+    saved: &mut Request,
+    names: &std::collections::BTreeSet<String>,
+) {
+    if original.private {
+        return;
+    }
+    let reference = regex::Regex::new(
+        r#"^(?:Basic |Bearer )?\$\{(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))(?:\.base64\(\))?\}$"#,
+    )
+    .unwrap();
+    let safe = |value: &str| {
+        reference
+            .captures(value)
+            .and_then(|caps| caps.get(1).or_else(|| caps.get(2)))
+            .is_some_and(|name| names.contains(name.as_str()))
+    };
+    for (from, to) in original
+        .headers
+        .iter()
+        .chain(&original.query)
+        .chain(&original.body.fields)
+        .zip(
+            saved
+                .headers
+                .iter_mut()
+                .chain(&mut saved.query)
+                .chain(&mut saved.body.fields),
+        )
+    {
+        if from.sensitive() {
+            if safe(&from.value) {
+                to.value = from.value.clone();
+            }
+        }
+    }
+    if !original.body.secret && original.body.kind == BodyKind::Json {
+        if let (Ok(from), Ok(mut to)) = (
+            serde_json::from_str::<serde_json::Value>(&original.body.text),
+            serde_json::from_str::<serde_json::Value>(&saved.body.text),
+        ) {
+            fn restore(
+                from: &serde_json::Value,
+                to: &mut serde_json::Value,
+                safe: &impl Fn(&str) -> bool,
+            ) {
+                match (from, to) {
+                    (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                        for (key, value) in a {
+                            if let Some(target) = b.get_mut(key) {
+                                if sensitive_name(key) && value.as_str().is_some_and(safe) {
+                                    *target = value.clone();
+                                } else {
+                                    restore(value, target, safe);
+                                }
+                            }
+                        }
+                    }
+                    (serde_json::Value::Array(a), serde_json::Value::Array(b)) => {
+                        for (a, b) in a.iter().zip(b) {
+                            restore(a, b, safe)
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            restore(&from, &mut to, &safe);
+            saved.body.text = serde_json::to_string_pretty(&to).unwrap_or_default();
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Response {
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub duration_ms: u64,
+    pub url: String,
+    pub method: String,
+    pub sent_headers: Vec<(String, String)>,
+    pub sent_body: Option<String>,
+}
+impl Response {
+    pub fn header(&self, name: &str) -> String {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    pub fn text(&self) -> String {
+        let content_type = self.header("content-type");
+        let charset = content_type
+            .split(';')
+            .find_map(|p| {
+                p.split_once('=')
+                    .filter(|(key, _)| key.trim().eq_ignore_ascii_case("charset"))
+                    .map(|(_, value)| value.trim())
+            })
+            .unwrap_or("utf-8")
+            .trim_matches(['\'', '"']);
+        let encoding =
+            encoding_rs::Encoding::for_label(charset.as_bytes()).unwrap_or(encoding_rs::UTF_8);
+        encoding.decode(&self.body).0.into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn snapshot_and_resource_operations() {
+        let mut api = SavedApi::default();
+        let root = Container::default();
+        let root_id = root.id.clone();
+        api.containers.push(root);
+        let mut r = Request {
+            url: "https://user:PASSWORD@example.test/?token=TOKEN&x=1".into(),
+            parent: Some(root_id.clone()),
+            ..Request::default()
+        };
+        r.headers.push(Field::new("Authorization", "BEARER"));
+        r.body = Body {
+            kind: BodyKind::Json,
+            text: r#"{"password":"BODY_SECRET","x":12}"#.into(),
+            ..Body::default()
+        };
+        r.auth.password = "AUTH_PASSWORD".into();
+        let request_id = r.id.clone();
+        api.requests.push(r);
+        let snapshot = serde_json::to_string(&api.disk_snapshot()).unwrap();
+        for secret in [
+            "PASSWORD",
+            "TOKEN",
+            "BEARER",
+            "BODY_SECRET",
+            "AUTH_PASSWORD",
+        ] {
+            assert!(!snapshot.contains(secret), "{secret}");
+        }
+        assert!(snapshot.contains("12"));
+        assert!(api.move_resource(&root_id, Some(root_id.clone())).is_err());
+        assert_eq!(api.run_order(&root_id).unwrap()[0].id, request_id);
+        api.remove_resource(&root_id);
+        assert!(api.requests.is_empty());
+    }
+    #[test]
+    fn encoding_preserves_duplicates_and_existing_escapes() {
+        let fields = parse_query("x=a%2Fb&x=c+d&flag");
+        assert_eq!(query_string(&fields), "x=a%2Fb&x=c+d&flag=");
+        assert_eq!(
+            query_string(&[Field::new("中文", "a/b c")]),
+            "%E4%B8%AD%E6%96%87=a%2Fb+c"
+        );
+    }
+    #[test]
+    fn references_survive_redaction_move_and_copy() {
+        let mut api = SavedApi::default();
+        let project = Container {
+            name: "Project".into(),
+            ..Container::default()
+        };
+        let parent = project.id.clone();
+        api.containers.push(project);
+        api.environments.push(Environment {
+            id: id(),
+            name: "Local".into(),
+            variables: vec![Field {
+                secret: true,
+                ..Field::new("credentials", "demo:PRIVATE_VALUE")
+            }],
+        });
+        let create = Request {
+            name: "Create".into(),
+            parent: Some(parent.clone()),
+            headers: vec![Field::new("Authorization", "Basic ${credentials.base64()}")],
+            ..Request::default()
+        };
+        let get = Request {
+            name: "Get".into(),
+            parent: Some(parent.clone()),
+            url: "http://example.test/${\"Project\".\"Create\".\"response\".\"body\".\"id\"}"
+                .into(),
+            ..Request::default()
+        };
+        let get_id = get.id.clone();
+        let create_id = create.id.clone();
+        api.requests = vec![create, get];
+        let snapshot = api.disk_snapshot();
+        assert_eq!(
+            snapshot.requests[0].headers[0].value,
+            "Basic ${credentials.base64()}"
+        );
+        assert!(
+            !serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("PRIVATE_VALUE")
+        );
+        api.move_resource(&create_id, None).unwrap();
+        assert_eq!(
+            api.requests[1].url,
+            "http://example.test/${\"Create\".\"response\".\"body\".\"id\"}"
+        );
+        api.move_resource(&create_id, Some(parent.clone())).unwrap();
+        let before = api.clone();
+        api.requests[0].name = "Renamed".into();
+        api.rewrite_reference_paths(&before);
+        assert!(api.requests[1].url.contains("Renamed"));
+        let copy = api.duplicate_resource(&parent).unwrap();
+        api.validate().unwrap();
+        let copied = api
+            .requests
+            .iter()
+            .find(|r| r.parent.as_ref() == Some(&copy) && r.name == "Get")
+            .unwrap();
+        assert_ne!(copied.id, get_id);
+        assert!(copied.url.contains("Project 副本"));
+    }
+    #[test]
+    fn json_secret_templates_survive_but_unfinished_secret_bodies_never_persist() {
+        let mut api = SavedApi::default();
+        api.environments.push(Environment {
+            id: id(),
+            name: "Local".into(),
+            variables: vec![Field {
+                secret: true,
+                ..Field::new("password", "SESSION_VALUE")
+            }],
+        });
+        api.requests.push(Request{body:Body{kind:BodyKind::Json,text:r#"{"password":"${password}","token":"LITERAL_SECRET","nested":{"password":"${password}"}}"#.into(),..Body::default()},..Request::default()});
+        let snapshot = api.disk_snapshot();
+        assert!(snapshot.requests[0].body.text.contains("${password}"));
+        let serialized = serde_json::to_string(&snapshot).unwrap();
+        assert!(!serialized.contains("LITERAL_SECRET"));
+        assert!(!serialized.contains("SESSION_VALUE"));
+        api.requests[0].body.text = r#"{"password":"UNFINISHED_SECRET""#.into();
+        assert!(api.disk_snapshot().requests[0].body.text.is_empty());
+    }
+}

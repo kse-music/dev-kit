@@ -23,7 +23,6 @@ fn main() {
                     KeyBinding::new("ctrl-k", ui::OpenCommand, Some(context)),
                     KeyBinding::new("ctrl-enter", ui::RunTool, Some(context)),
                     KeyBinding::new("escape", ui::CloseOverlay, Some(context)),
-                    KeyBinding::new("ctrl-shift-a", ui::OpenHidden, Some(context)),
                     KeyBinding::new("ctrl-shift-l", ui::SwitchTheme, Some(context)),
                 ]);
             }

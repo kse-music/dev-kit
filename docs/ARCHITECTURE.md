@@ -7,13 +7,18 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui.rs`：GPUI Kit 原生工作台、独立模块工作区、工具标签、输入控件及任务回调。
 - `src/catalog.rs`：工具目录、选项与动作契约。
 - `src/workspace.rs`：工具草稿持久化、旧版数据兼容和敏感内容隔离。
+- `src/api.rs`：API 请求、资源树、环境、历史与 v3 持久化快照；敏感值隔离，以及资源移动、复制和表达式引用更新。
+- `src/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的场景执行。
+- `src/api/expressions.rs` / `assertions.rs`：原生表达式、JSONPath/XPath、哈希/日期函数及类型化断言；数值断言避免大数经浮点转换后误判。
+- `src/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
+- `src/ui/api.rs` / `api_views.rs`：API 独立原生状态与界面，模拟文件对话框的交互回归在 `api_tests.rs`。
 - `src/database.rs`：按驱动区分的连接配置、独立后台会话、取消查询和结果数据；MySQL 使用 mysql，PostgreSQL 使用 tokio-postgres，TLS 使用本机证书验证。
 - `src/ui/database.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
 - `src/database/catalog.rs`：两种驱动的目录、字段和索引查询，以及独立浏览会话与表数据分页。
 - `src/ui/database_browser.rs`：库表树、双击表标签、数据和结构视图、连接分组与拖拽。
 - `src/database/catalog_edit.rs`：字段编辑能力、主键定位、原行冲突检查、参数化批量写入和事务结果。
 - `src/ui/database_editing.rs`：表标签暂存、单元格编辑、新增/删除/恢复、提交/撤销及退出保护。
-- `src/engine.rs`：Rust 实现的编码、JWT 和考勤网络操作。
+- `src/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
 - `src/native/`：Rust 实现的 JSON/Schema、配置、格式化、差异和 SM2/3/4。JSON 保留 IEEE-754 数值、数字键排序与缩进规则。
 - `src/documents.rs`：Rust Mermaid → SVG，resvg 图片栅格化、svg2pdf 矢量 PDF、pulldown-cmark / ironpress Markdown PDF；无需外部浏览器渲染进程。字体使用本机字体库，支持中文。
 - `assets/`：12 个内置 Mermaid 模板、工具示例和应用图标；没有可执行脚本。

@@ -1,0 +1,19 @@
+openapi: 3.1.0
+info:
+  title: Synthetic API
+  version: '1'
+servers:
+  - url: https://example.test
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            default: 42
+      responses:
+        '200':
+          description: Synthetic response

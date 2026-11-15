@@ -1,0 +1,14 @@
+{
+  "log": {
+    "version": "1.2",
+    "entries": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "http://example.test/?x=1&x=2",
+          "headers": []
+        }
+      }
+    ]
+  }
+}

@@ -34,9 +34,20 @@ cargo test --lib documents::tests::document_exports_and_all_templates --locked
 
 # GPUI 工作台、按钮和文件选择回调；文件选择由测试平台回答
 cargo test --bin devkit --locked
+
+# API 表达式、断言、导入导出及数据保护
+cargo test --lib api:: --locked
+
+# API 回环 HTTP/HTTPS 服务：真实请求字节、文件、Cookie、取消与场景
+cargo test --test api_integration --locked
+
+# API 原生处理器、虚拟窗口、文件对话框及旧结果失效
+cargo test --bin devkit api::tests --locked
 ```
 
 合成样本保存在 `tests/fixtures/` 并随仓库提交，其中的密钥和密文仅用于测试。文档测试和 GPUI 流程会将可复核产物分别写入 `.work/native-document-qa/` 和 `.work/native-ui-qa/`。历史视觉验收及限制见[验收记录](ACCEPTANCE.md)；自动测试不能替代真实桌面交互检查。
+
+API 测试只绑定 `127.0.0.1` 随机端口，不访问业务接口；`tests/fixtures/api-tls-identity.json` 是合成、自签名、不受信任的 TLS 身份，仅用来验证拒绝不受信任证书。测试不安装证书或修改系统信任库。`tests/support/api_server.rs` 同时供集成测试和手工验收入口使用。受限沙箱若禁止回环连接，需在允许本地网络的环境执行；不能把沙箱网络失败写成目标行为已验证。
 
 ### 真实数据库验收
 
@@ -67,6 +78,13 @@ cargo test --bin devkit --locked -- --ignored
 ```powershell
 # 启动真实 Windows 工作台，使用隔离的临时工作空间
 cargo run --example native_dialog_qa --locked
+
+# API 桌面验收：独立临时工作空间、本地合成服务与预置场景
+# 会打开真实窗口；仅在用户告知屏幕可用后运行
+cargo run --example native_dialog_qa --locked -- --api
+
+# 以最小支持尺寸 1050×700 检查 API 布局
+cargo run --example native_dialog_qa --locked -- --api --compact
 
 # 对已提交的合成输入生成离线对照结果
 New-Item -ItemType Directory -Force .work/acceptance-probe | Out-Null

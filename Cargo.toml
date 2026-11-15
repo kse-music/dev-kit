@@ -17,11 +17,23 @@ log = "0.4"
 mysql = { version = "28.0", default-features = false, features = ["minimal-rust", "native-tls"] }
 native-tls = "0.2"
 postgres-native-tls = "0.5"
-tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 tokio-postgres = "0.7"
 rand = "0.8"
-reqwest = { version = "0.13", features = ["blocking"] }
-rfd = "0.15"
+reqwest = { version = "0.13", features = ["blocking", "multipart", "cookies", "gzip", "brotli", "deflate"] }
+encoding_rs = "0.8"
+flate2 = "1"
+brotli = "9"
+jsonpath-rust = "1"
+sxd-document = "0.3"
+sxd-xpath = "0.4"
+regress = "0.10"
+scraper = "0.24"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+md-5 = "0.10"
+uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 ryu-js = "1"

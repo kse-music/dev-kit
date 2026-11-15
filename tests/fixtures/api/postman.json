@@ -1,0 +1,38 @@
+{
+  "info": {
+    "name": "Postman"
+  },
+  "variable": [
+    {
+      "key": "host",
+      "value": "https://example.test"
+    }
+  ],
+  "item": [
+    {
+      "name": "Create",
+      "request": {
+        "method": "POST",
+        "url": "{{host}}/items",
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "script": {
+            "exec": [
+              "pm.response.to.have.status(201);"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

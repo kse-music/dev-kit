@@ -74,7 +74,7 @@ impl Harness {
         loop {
             cx.run_until_parked();
             if !self.update(cx, |view, _, _| {
-                view.tabs.iter().any(|tab| tab.busy) || view.database.working()
+                view.tabs.iter().any(|tab| tab.busy) || view.database.working() || view.api.busy
             }) {
                 break;
             }
@@ -146,6 +146,13 @@ impl Harness {
 #[gpui_kit::test]
 fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "独立工作区草稿");
+    cx.update_window(h.window.into(), |_, window, _| {
+        for index in 0..3usize {
+            assert!(window.find(("module", index)).visible());
+        }
+        assert!(window.try_find(("module", 3usize)).is_none());
+    })
+    .unwrap();
     let original = h.update(cx, |view, _, cx| {
         (
             view.workspace.active_tab.clone(),
@@ -157,15 +164,12 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
         !original.2.is_empty(),
         "expected a computed result before switching workspaces"
     );
-    for (index, module) in [Module::Database, Module::Http, Module::Elasticsearch]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, module) in [Module::Database, Module::Http].into_iter().enumerate() {
         h.click(cx, ("module", index + 1));
         cx.update_window(h.window.into(), |_, window, _| {
             assert!(window.find(("module-explorer", module as usize)).visible());
             assert!(window.find(("module-workspace", module as usize)).visible());
-            for other in [Module::Database, Module::Http, Module::Elasticsearch] {
+            for other in [Module::Database, Module::Http] {
                 if other != module {
                     assert!(
                         window
@@ -196,7 +200,6 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
         h.update(cx, |view, window, cx| {
             assert_eq!(view.workspace.module, module);
             view.open_command(&super::OpenCommand, window, cx);
-            view.hidden(&super::OpenHidden, window, cx);
             assert!(!view.command_open);
             assert_eq!(view.workspace.module, module);
             assert_eq!(view.workspace.active_tab, original.0);

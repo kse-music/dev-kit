@@ -32,16 +32,15 @@ use std::{
     time::Duration,
 };
 
+#[path = "ui/api.rs"]
+mod api;
 #[path = "ui/database.rs"]
 mod database;
 #[cfg(test)]
 #[path = "ui/tests.rs"]
 mod tests;
 
-actions!(
-    devkit,
-    [OpenCommand, RunTool, CloseOverlay, OpenHidden, SwitchTheme]
-);
+actions!(devkit, [OpenCommand, RunTool, CloseOverlay, SwitchTheme]);
 
 type ChoiceState = SelectState<Vec<SharedString>>;
 enum Control {
@@ -115,6 +114,7 @@ pub struct Workbench {
     store: Store,
     tabs: Vec<Tab>,
     database: database::DatabaseState,
+    api: api::ApiState,
     database_close_prompt: bool,
     worker: mpsc::Sender<Job>,
     document_worker: mpsc::Sender<DocumentJob>,
@@ -223,11 +223,7 @@ impl Workbench {
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let query = this.search.read(cx).value().to_lowercase();
-                    let hidden = query == "考勤" || query == "attendance";
-                    if let Some(&tool) = TOOLS
-                        .iter()
-                        .find(|&&tool| (tool != Tool::Attendance || hidden) && tool.matches(&query))
-                    {
+                    if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
                         this.open_tool(tool, window, cx);
                     }
                 }
@@ -236,11 +232,13 @@ impl Workbench {
         )];
         let drafts = workspace.tabs.clone();
         let database = database::DatabaseState::new(workspace.database.clone(), window, cx);
+        let api = api::ApiState::new(workspace.api.clone(), window, cx);
         let mut this = Self {
             workspace,
             store,
             tabs: vec![],
             database,
+            api,
             database_close_prompt: false,
             worker,
             document_worker,
@@ -331,12 +329,6 @@ impl Workbench {
                 .options
                 .entry(field.key.into())
                 .or_insert(field.default.into());
-        }
-        if draft.tool == Tool::Attendance && draft.option("date").is_empty() {
-            draft.options.insert(
-                "date".into(),
-                chrono::Local::now().format("%Y-%m-%d").to_string(),
-            );
         }
         if draft.tool == Tool::Mermaid && draft.input.is_empty() {
             draft.input = mermaid_template("flowchart");
@@ -512,6 +504,7 @@ impl Workbench {
     fn persist(&mut self, cx: &mut Context<Self>) {
         self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
         self.workspace.database = self.database.snapshot();
+        self.workspace.api = self.api.snapshot();
         if self.status_error && self.status.contains("原文件保留") {
             return;
         }
@@ -597,6 +590,7 @@ impl Workbench {
         cx.notify();
     }
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
+        self.api_close_overlay(cx);
         if self.workspace.module == Module::Database && self.cancel_database_cell() {
             self.database.focus(window, cx);
             cx.notify();
@@ -614,6 +608,10 @@ impl Workbench {
         cx.notify();
     }
     fn focus_current(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.module == Module::Http {
+            self.api.focus(window, cx);
+            return;
+        }
         if self.workspace.module == Module::Database {
             self.database.focus(window, cx);
             return;
@@ -641,6 +639,10 @@ impl Workbench {
         cx.notify();
     }
     fn run_current(&mut self, _: &RunTool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.module == Module::Http {
+            self.run_api(window, cx);
+            return;
+        }
         if self.workspace.module == Module::Database {
             self.run_database(window, cx);
             return;
@@ -656,11 +658,6 @@ impl Workbench {
                 return;
             }
             self.run_action(self.tabs[index].draft.tool.actions()[0].0, window, cx)
-        }
-    }
-    fn hidden(&mut self, _: &OpenHidden, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.module == Module::Tools {
-            self.open_tool(Tool::Attendance, window, cx)
         }
     }
     fn theme(&mut self, _: &SwitchTheme, window: &mut Window, cx: &mut Context<Self>) {
@@ -955,50 +952,6 @@ impl Workbench {
             }
             return;
         }
-        if tool == Tool::Attendance {
-            let request = Request::from_draft(&self.tabs[index].draft, action);
-            let endpoint = match devkit::engine::attendance_url(&request) {
-                Ok(url) => url,
-                Err(error) => {
-                    self.tabs[index].message = error.to_string();
-                    self.tabs[index].error = true;
-                    cx.notify();
-                    return;
-                }
-            };
-            let label = tool
-                .actions()
-                .iter()
-                .find(|(key, _)| *key == action)
-                .map(|(_, label)| *label)
-                .unwrap_or(action);
-            let dialog = rfd::AsyncMessageDialog::new()
-                .set_parent(window)
-                .set_title("确认考勤操作")
-                .set_description(format!(
-                    "确认执行“{label}”？\n日期：{}\n接口：{}",
-                    request.option("date"),
-                    endpoint.origin().ascii_serialization()
-                ))
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .set_level(rfd::MessageLevel::Warning);
-            let id = self.tabs[index].draft.id.clone();
-            let generation = self.tabs[index].generation;
-            let action = action.to_string();
-            cx.spawn_in(window, async move |view, cx| {
-                if dialog.show().await == rfd::MessageDialogResult::Yes {
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        if let Some(current) = this.index().filter(|&i| {
-                            this.tabs[i].draft.id == id && this.tabs[i].generation == generation
-                        }) {
-                            this.dispatch_action(current, &action, None, window, cx);
-                        }
-                    });
-                }
-            })
-            .detach();
-            return;
-        }
         if matches!(action, "pdf" | "svg" | "png" | "jpeg") {
             let extension = if action == "jpeg" { "jpg" } else { action };
             let filename = format!(
@@ -1148,11 +1101,6 @@ impl Workbench {
                 self.tabs[index].message = "文档处理线程不可用".into();
                 self.tabs[index].error = true;
             }
-        } else if tool == Tool::Attendance {
-            std::thread::spawn(move || {
-                let result = Engine::new().execute(&request, cancel);
-                let _ = sender.send(result);
-            });
         } else if self
             .worker
             .send(Job {
@@ -1343,6 +1291,7 @@ impl Drop for Workbench {
         }
         self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
         self.workspace.database = self.database.snapshot();
+        self.workspace.api = self.api.snapshot();
         if !(self.status_error && self.status.contains("原文件保留")) {
             if let Err(error) = self.store.save(&self.workspace) {
                 log::error!("保存工作空间失败：{error:#}");
@@ -1437,7 +1386,6 @@ impl Workbench {
             (Module::Tools, "工具", assets::IconName::Blocks),
             (Module::Database, "数据库", assets::IconName::Database),
             (Module::Http, "API", assets::IconName::Send),
-            (Module::Elasticsearch, "ES", assets::IconName::SearchCode),
         ];
         div()
             .w(px(60.))
@@ -1482,6 +1430,9 @@ impl Workbench {
             .into_any_element()
     }
     fn explorer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.workspace.module == Module::Http {
+            return self.api_explorer(cx);
+        }
         if self.workspace.module == Module::Database {
             return self.database_explorer(cx);
         }
@@ -1493,35 +1444,6 @@ impl Workbench {
             .bg(p.background)
             .border_r_1()
             .border_color(p.border);
-        if self.workspace.module != Module::Tools {
-            let (label, empty) = match self.workspace.module {
-                Module::Http => ("请求集合", "暂无请求集合"),
-                Module::Elasticsearch => ("ES 集群", "暂无 ES 集群"),
-                Module::Tools | Module::Database => unreachable!(),
-            };
-            return body
-                .id(("module-explorer", self.workspace.module as usize))
-                .test_support()
-                .child(
-                    div()
-                        .p_3()
-                        .border_b_1()
-                        .border_color(p.border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(label)
-                        .child(Self::badge("规划", p)),
-                )
-                .child(
-                    div()
-                        .p_4()
-                        .text_size(px(12.))
-                        .text_color(p.muted)
-                        .child(empty),
-                )
-                .into_any_element();
-        }
         let mut list = div()
             .id("tools-explorer")
             .test_support()
@@ -2110,114 +2032,15 @@ impl Workbench {
             pair.into_any_element()
         }
     }
-    fn placeholder(&self) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let (title, description, create, execute, editor, result) = match self.workspace.module {
-            Module::Http => (
-                "API 工作台",
-                "管理请求集合、环境变量、鉴权和响应。",
-                "新建请求",
-                "发送请求",
-                "请求地址 / Params / Headers / Body / Auth",
-                "响应体 / Headers / 耗时",
-            ),
-            Module::Elasticsearch => (
-                "Elasticsearch 工作台",
-                "管理集群和索引、编写 DSL 查询、浏览文档。",
-                "新建集群",
-                "执行查询",
-                "DSL 查询编辑区",
-                "文档列表 / JSON / Mapping",
-            ),
-            Module::Tools | Module::Database => unreachable!(),
-        };
-        div()
-            .id(("module-workspace", self.workspace.module as usize))
-            .test_support()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(p.panel)
-            .child(
-                div()
-                    .px_5()
-                    .py_5()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(px(20.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(title),
-                            )
-                            .child(Self::badge("规划模块", p)),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .text_size(px(12.))
-                            .text_color(p.muted)
-                            .child(description),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(
-                        Button::new("future-connect")
-                            .label(create)
-                            .small()
-                            .disabled(true),
-                    )
-                    .child(
-                        Button::new("future-run")
-                            .label(execute)
-                            .small()
-                            .disabled(true),
-                    )
-                    .child(div().flex_1())
-                    .child(Self::badge("尚未启用连接和执行", p)),
-            )
-            .child(
-                v_resizable(("future-split", self.workspace.module as usize))
-                    .child(
-                        resizable_panel()
-                            .child(div().size_full().p_5().text_color(p.muted).child(editor)),
-                    )
-                    .child(
-                        resizable_panel().child(
-                            div()
-                                .size_full()
-                                .p_5()
-                                .border_t_1()
-                                .border_color(p.border)
-                                .text_color(p.muted)
-                                .child(result),
-                        ),
-                    ),
-            )
-            .into_any_element()
-    }
     fn center(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.workspace.module == Module::Http {
+            return self.api_center(cx);
+        }
         if self.workspace.module == Module::Database {
             return self.database_center(cx);
         }
         let p = Palette::new(self.workspace.dark);
         let mut center = div().size_full().min_w_0().flex().flex_col().bg(p.panel);
-        if self.workspace.module != Module::Tools {
-            return center.child(self.placeholder()).into_any_element();
-        }
         center = center.child(self.tabbar(cx));
         let Some(index) = self.index() else {
             return center
@@ -2301,7 +2124,6 @@ impl Workbench {
     fn overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let query = self.search.read(cx).value().to_lowercase();
-        let hidden = query == "考勤" || query == "attendance";
         let mut list = div()
             .id("command-results")
             .max_h(px(460.))
@@ -2313,7 +2135,7 @@ impl Workbench {
         for (index, &tool) in TOOLS
             .iter()
             .enumerate()
-            .filter(|(_, tool)| (tool != &&Tool::Attendance || hidden) && tool.matches(&query))
+            .filter(|(_, tool)| tool.matches(&query))
         {
             list = list.child(
                 Button::new(("command-tool", index))
@@ -2387,7 +2209,6 @@ fn tool_icon(tool: Tool) -> assets::IconName {
         Tool::Base64 => assets::IconName::Binary,
         Tool::Sm2 | Tool::Sm3 | Tool::Sm4 => assets::IconName::KeyRound,
         Tool::Jwt => assets::IconName::KeyRound,
-        Tool::Attendance => assets::IconName::Calendar,
     }
 }
 impl Render for Workbench {
@@ -2427,7 +2248,6 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::open_command))
             .on_action(cx.listener(Self::run_current))
             .on_action(cx.listener(Self::close_overlay))
-            .on_action(cx.listener(Self::hidden))
             .on_action(cx.listener(Self::theme))
             .child(self.titlebar(cx))
             .child(
@@ -2465,7 +2285,7 @@ impl Render for Workbench {
                     .child(match self.workspace.module {
                         Module::Tools => "本地优先",
                         Module::Database => "MySQL / MariaDB · PostgreSQL",
-                        _ => "规划模块 · 功能尚未启用",
+                        Module::Http => "HTTP / HTTPS · 本地 API 工作区",
                     }),
             )
             .when(self.database.form_open() || self.command_open, |el| {
