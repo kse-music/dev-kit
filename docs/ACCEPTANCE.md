@@ -407,3 +407,13 @@ GPUI 回归验证深浅主题与 1050×700 的空白初始界面、菜单内容�
 真实 Windows Release 隔离实例在 1050×700 下复核请求、响应、表达式、空名称项目表单、环境管理、导入、导出、设置和 Cookie 管理，以及浅色主题下的紧凑删除确认与取消。合成创建请求返回 201、ID 42，断言通过；最终构建再次发送成功，并确认函数目录独立滚动、timestamp 预览、响应区及底部状态不重叠，环境打开即选中且高度收紧、列表左对齐。桌面仅打开和取消删除确认，实际删除保护由自动测试覆盖。两次隔离实例均退出码 0，仅见既有 libpng 色彩配置警告；未访问用户日常工作空间或真实数据库。桌面日志为 `.work/api-layout/desktop.log` 和 `desktop-verified.log`，截图通过 computer-use 内联复核。
 
 最终 `cargo build --release --locked --bin devkit --example native_dialog_qa` 通过，记录为 `.work/api-layout/release-verified.log`。可运行副本 `.work/api-layout/DevKit-preview.exe` 与最终 `target/release/devkit.exe` 的 SHA-256 一致。本轮未重新打包 ZIP。
+
+### 2026-11-16 API 项目表单与请求操作栏
+
+新建项目弹窗只显示名称，默认留空并保留空名称校验；已有资源的编辑、复制表单继续保留说明，避免影响现有内容。移除 URL 旁的 `ƒ` 按钮。草稿保存按钮紧邻名称输入框，采用小号次要操作样式；发送按钮紧接 URL、与地址框等高，使用主题强调色及细边框。空闲时隐藏取消按钮，执行请求时显示取消操作。
+
+14 项 API 交互测试通过，包含名称表单无说明、复制表单保留说明、两种窗口尺寸与深浅主题下的保存/发送对齐、URL 快捷按钮移除，以及实际发送期间点击取消。全目标编译和完整回归通过：**93 项通过、0 项失败、16 项真实数据库测试默认忽略**。全仓格式检查最终通过；初次检查遇到并行数据库测试改动的格式差异，本轮未调整那些文件。日志位于 `.work/api-toolbar/ui-tests-final.log`、`all-tests.log`、`check-final.log` 和 `format-final.log`。
+
+`cargo build --release --locked --bin devkit --example native_dialog_qa` 通过。computer-use 在 1050×700 的标准隔离入口复核单名称弹窗、深浅主题下的请求草稿操作栏，实际发送本机合成 `/echo` 请求返回 200；随后通过名称旁的保存按钮入库，星号与保存按钮消失，已有响应保留。标准实例退出码 0，日志仅有既有 libpng 色彩配置警告。专用验收副本因桌面访问授权超时未能操作，已结束并改用此前获准的标准入口完成复核；不将该副本视为桌面验收成功。未使用用户日常工作空间或真实数据库。
+
+可运行程序为 `.work/api-toolbar/DevKit-preview.exe`，复制时已校验与本轮 Release 的 SHA-256 一致，校验记录为 `artifacts.json`。桌面日志为 `desktop-standard.log`，Release 构建日志为 `release.log`。本轮未重新打包 ZIP。

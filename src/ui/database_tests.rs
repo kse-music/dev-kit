@@ -83,6 +83,7 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 assert_eq!(form.database.read(cx).value(), kind.default_database());
                 let (profile, password) = form.values(cx).unwrap();
                 assert!(password.is_empty());
+                assert_eq!(profile.name, format!("127.0.0.1:{}", kind.port()));
                 assert_eq!(profile.config.kind(), kind);
                 if let ConnectionConfig::Mongodb(config) = profile.config {
                     assert_eq!(config.auth_database, "admin");
@@ -141,6 +142,43 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 .contains("非负整数")
         );
     });
+}
+
+#[gpui_kit::test]
+fn connection_form_uses_host_and_port_for_blank_names(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    for (index, kind) in super::DriverKind::ALL.into_iter().enumerate() {
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            form.kind.update(cx, |state, cx| {
+                state.set_selected_index(Some(IndexPath::new(index)), window, cx);
+                cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
+            });
+        });
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            form.host.update(cx, |state, cx| {
+                state.set_value(" db.example.test ", window, cx)
+            });
+            form.port
+                .update(cx, |state, cx| state.set_value("15432", window, cx));
+            for (name, expected) in [
+                ("", "db.example.test:15432"),
+                ("   ", "db.example.test:15432"),
+                ("  本地开发库  ", "本地开发库"),
+            ] {
+                form.name
+                    .update(cx, |state, cx| state.set_value(name, window, cx));
+                let (profile, _) = form.values(cx).unwrap();
+                assert_eq!(profile.name, expected, "{kind:?}: {name:?}");
+                assert_eq!(profile.config.endpoint().0, "db.example.test");
+                assert_eq!(profile.config.endpoint().1, 15432);
+            }
+        });
+    }
 }
 
 #[gpui_kit::test]

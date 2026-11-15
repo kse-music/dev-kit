@@ -354,7 +354,7 @@ impl ConnectionForm {
                     .clone()
                     .unwrap_or_else(|| format!("connection-{:016x}", rand::random::<u64>())),
                 name: if name.is_empty() {
-                    format!("{}@{host}:{}", kind.name(), config.endpoint().1)
+                    format!("{host}:{}", config.endpoint().1)
                 } else {
                     name
                 },
