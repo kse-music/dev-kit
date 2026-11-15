@@ -4,6 +4,38 @@
 
 本文保留 2026-11-14 至 2026-11-15 的历史验收结果，不代表每次修改后都重新执行了这些检查。文中的 `src/`、`tests/`、`examples/` 和 `.work/` 路径均相对于仓库根目录；`.work/` 中的脚本、日志及报告仅保存在本机，不随仓库分发。当前复现方法见[开发指南](DEVELOPMENT.md#验证)。
 
+## 2026-11-15 API 草稿测试与格式问题收尾
+
+复查时，当前工作区中的未保存 API 草稿发送测试已单独通过，全仓格式检查也已恢复通过。核对现有实现确认：执行上下文包含当前会话草稿，发送不要求先保存到请求库，持久化快照仍只包含已保存的请求定义。
+
+本轮补强 `new_request_drafts_send_and_switch_without_entering_the_repository_until_saved`：在发送、切换、保存和关闭草稿流程结束后，检查合成服务只收到一次请求，并核对原始请求行为 `GET /echo?pending=1 HTTP/1.1`，确保使用最新 URL 与查询参数；保留原有响应、历史、草稿及持久化边界断言。
+
+补强后 `cargo fmt --check`、`cargo check --all-targets --locked`、`cargo test --all-targets --locked --no-fail-fast` 全部通过：**91 项通过、0 项失败、16 项真实数据库测试按默认配置忽略**。本次仅使用本机回环合成服务和临时工作空间，未读取用户日常工作空间或连接真实数据库，也未重复原生桌面实操。
+
+`cargo build --release --locked --bin devkit --target-dir target/database-connections-qa` 通过，新版保存为 `.work/api-draft-fix/bin/devkit.exe`。复现、格式、编译、最终回归与构建日志位于 `.work/api-draft-fix/`。此记录替代前述首页排版验收中尚有 API 用例失败及格式差异的最终状态，历史失败记录仍保留。
+
+## 2026-11-15 首页搜索入口与结果排版调整
+
+移除标题栏右上角的搜索入口，保留主题按钮及原有鼠标拖动隔离。首页搜索结果改为整行内的图标、名称靠左排列；按钮仍保留可访问名称及点击、键盘激活行为，`Ctrl K` 快捷搜索继续可用。使用指南及原有标题栏回归同步更新。
+
+本次修改文件的格式检查、`cargo check --all-targets --locked` 和 `cargo test --bin devkit ui::tests:: --locked` 通过，首页与工具相关 **11 项测试通过**。全仓格式检查在本次开始时通过，交付前复查时其他正在修改的文件出现格式差异，保留原状，记录见 `final-fmt.log`。初次全量测试遇到正在调整的 API 部分的 8 项失败；这些文件后续更新后，以 `cargo test --all-targets --locked --no-fail-fast` 复测，结果为 **88 项通过、1 项 API 用例失败、16 项真实数据库测试按默认配置忽略**。剩余失败为 `ui::api::tests::new_request_drafts_send_and_switch_without_entering_the_repository_until_saved`，未改动该用例或对应 API 功能，不将全量回归记录为通过。
+
+`cargo build --release --locked --bin devkit --example native_dialog_qa --target-dir target/database-connections-qa` 通过。使用本次 Release 的独立临时工作空间进行原生验收：确认标题栏没有搜索按钮；首页输入 `k` 后 Markdown、JWT 两条结果的图标与名称均靠左；点击 JWT 进入对应工具；`Ctrl K` 仍打开搜索面板。验收窗口正常关闭，未读取或修改用户日常工作空间。
+
+本次新版可执行文件为 `.work/home-search-layout/bin/devkit.exe`，已核对与构建产物的 SHA256 一致。检查、测试及构建日志保存在 `.work/home-search-layout/`，不随仓库分发。
+
+## 2026-11-15 标题栏搜索与主题按钮点击修复
+
+修复前在独立临时工作空间的 Release 原生窗口中，用鼠标分别点击标题栏「搜索工具」和主题按钮，均没有触发功能。原因是按钮处于 `TitleBar` 的原生窗口拖动命中区域，Windows 将点击作为标题栏操作处理，模拟 GPUI 点击无法复现这一平台层问题。
+
+将两个按钮放入独立控件组，以鼠标命中遮挡隔离后方拖动区域，并阻止鼠标事件传播到标题栏拖动处理器。空白标题栏仍保留原有拖动和窗口控制。新增 GPUI 回归在两种窗口尺寸、四个模块中检查主题切换与持久化，在首页和工具区检查按钮打开搜索且不改变当前模块或创建工具标签。
+
+`cargo check --all-targets --locked`、`cargo test --all-targets --locked` 及本次修改文件的 rustfmt 检查通过：**84 项通过、0 项失败、16 项真实数据库测试按默认配置忽略**。完整格式检查在修复时通过；交付前复查时，其他正在修改的 `src/ui/api.rs` 存在一处格式差异，未改动该无关文件，记录见 `.work/titlebar-click/final-fmt.log`。本次未连接真实数据库，未读取或修改用户日常工作空间。
+
+修复后的 Release 独立窗口经 computer-use 原生鼠标实测：点击搜索按钮弹出工具搜索面板，Esc 可关闭；点击主题按钮从深色切至浅色，再次点击恢复深色；拖动标题栏空白区域后窗口位置发生变化。验收窗口正常关闭，用户原有窗口继续运行。
+
+`cargo build --release --locked --bin devkit --example native_dialog_qa` 已完成编译和链接，但最终覆盖 `target/release/devkit.exe` 时，运行中的旧程序占用该路径，命令以文件拒绝访问结束。将本次已链接的 `target/release/deps/devkit.exe` 复制为 `.work/titlebar-click/bin/devkit.exe` 供运行；原生验收使用本次编译的示例副本。单独 `cargo build --release --locked --example native_dialog_qa` 通过。检查与构建日志保存在 `.work/titlebar-click/`，不随仓库分发。
+
 ## 2026-11-15 Windows 窗口关闭修复
 
 修复原生 HWND 销毁后的重复清理、手势资源延迟释放和焦点回调，以及迟到的无障碍坐标查询引发的 panic。补丁固定在 `vendor/gpui-pre-windows/` 和 `vendor/accesskit_windows/`，保留原有数据库关闭保护及依赖版本，来源和移除条件见各目录说明。
@@ -228,3 +260,138 @@ HTTP/HTTPS 测试只使用独立回环合成服务，TLS 身份为测试专用�
 另构建并运行优化后的 Release 隔离验收入口，复核两步场景通过、真实保存窗口写出 `release-response.json`（ID 42）、慢请求取消、默认保留 302，以及在临时实例启用跟随后得到最终 200 和 `/echo` 回显。实例正常退出，进程退出码为 0。首次受限环境构建因 GPUI 的 HLSL include 搜索失败而中止，依赖文件核实存在；在允许本机构建工具访问依赖目录的环境离线重跑后通过，没有修改依赖源码或系统设置。失败与重跑日志分别为 `.work/api-desktop-qa/release-build.log`、`release-build-native.log`。
 
 最后独立执行正式 `cargo build --release --locked --offline -j 4` 通过；正式 EXE 与验收入口的 PE 主线程栈均核对为 8 MiB reserve / 4 KiB initial commit。便携包同步正式 EXE、UTF-8 使用说明及相互链接的仓库文档，ZIP CRC、包内 EXE 的 SHA-256 和文档逐字节一致性检查通过。三个可见验收实例均已关闭，用户工作空间与开始前的 SHA-256 一致。数据及退出检查报告为 `.work/api-desktop-qa/verification.json`，正式构建与打包报告分别为 `production-build.log`、`release-artifacts.json`。
+
+### 2026-11-15 API 项目层级与菜单布局
+
+请求库根级只允许项目，项目下可建请求与服务文件夹，服务下只能建请求。移除场景及步骤排序，首次操作改为新建项目。历史恢复、HTML 表单转换、导入及部分导出均保留项目归属。旧根级请求自动归入“历史请求”项目，旧场景与过深目录转换为普通项目/服务；保留请求 ID、内容和打开标签，并更新唯一的路径引用。失效父级或循环引用仍明确报错，不覆盖原文件。
+
+侧栏调整为历史/请求库、搜索和资源树。请求库管理及项目、服务、请求的次要操作收进各行右侧三点菜单；请求编辑区和响应区也使用三点菜单。1050×700 的 GPUI 检查覆盖菜单入口、父级选项及关键控件边界。回归还验证非法移动不修改数据、迁移幂等、部分导出保留祖先，以及拖动后已打开编辑器同步引用，防止旧路径再次写回。
+
+`cargo fmt --check`、`cargo check --all-targets --locked` 和 `cargo test --all-targets --locked` 通过，完整测试为 **77 项通过、0 项失败、12 项真实数据库测试忽略**。测试使用隔离工作空间和回环合成服务，没有连接用户数据库。日志位于 `.work/api-projects/final-check.log`、`final-tests.log`。
+
+真实 Windows 1050×700 窗口已检查项目菜单提供新建请求/服务、服务菜单只提供新建请求、次要操作未占满工具栏；发送合成创建请求返回 201 和 ID 42，断言通过。检查响应三点菜单包含复制、下载和转请求体。最终 Release 又实测把创建请求从服务拖到项目，已打开的验证请求立即更新引用并返回 200、断言通过；点击窗口关闭按钮后实例退出码为 0，没有无效窗口句柄或 panic 日志。截图及桌面日志位于 `.work/api-projects/`。此前验收记录中的场景、根级请求和显性操作栏属于历史行为，以本节及当前 [API 使用说明](API.md) 为准。
+
+`cargo build --release --locked --bin devkit --example native_dialog_qa` 通过，日志为 `.work/api-projects/final-release.log`。正式程序副本为 `.work/api-projects/DevKit-preview.exe`，本轮未重新打包 ZIP。
+
+### 2026-11-15 数据库连接弹窗与 NoSQL 界面编辑
+
+新建连接弹窗按类型切换字段和默认值，分区展示连接地址、身份认证及传输加密，表单内容可滚动且底部操作固定。MongoDB 单独显示认证数据库，Redis 使用整数数据库编号，Elasticsearch 隐藏数据库名；没有与当前类型无关的 MySQL 参数提示。用户自定义端口不随类型切换被覆盖。
+
+MongoDB、Redis、Elasticsearch 数据页均支持界面新增、编辑、删除、暂存、撤销及显式提交。MongoDB 编辑完整 canonical Extended JSON 并保留 BSON 类型，已有 `_id` 不可变；ES 编辑 `_source`，新增可自动生成 ID，替换和删除使用版本条件。Redis 支持 string、list、hash、set、zset、stream 的完整值及 TTL 编辑、二进制 Hex；stream 保留未改消息和消费者组，修改消息会以新 ID 追加。键名和类型在已有记录中不可变。格式及权限边界见 [使用说明](USAGE.md)。
+
+所有输入先校验再写入，按原文档、Redis DUMP 指纹或 ES 版本检测并发冲突。NoSQL 每条记录独立提交，整批没有 SQL 回滚语义；部分成功及响应丢失均明确提示并阻止整批重复提交，不自动重试写入。GPUI 回归实际走按钮处理器和回环驱动，检查暂存不落盘、空结果新增、隐藏令牌不进入复制、二进制、取消编辑及部分成功后禁止重提。
+
+代码功能完成后统一使用 computer-use 技能，在 Windows 的 Release 隔离验收入口 `native_dialog_qa --nosql --compact` 中完成以下操作。所有连接均为该入口自行创建的回环合成服务，工作空间为独立临时目录。
+
+| 范围 | 实际桌面检查 |
+| --- | --- |
+| MongoDB | 新增自动 ObjectId 文档、提交后回读；保留 `_id` 修改正文并回读；删除新增文档后仅剩种子文档 |
+| Redis | 新增 string 键、修改值并回读、删除该键；仅剩原合成键，隐藏版本字段未显示 |
+| Elasticsearch | 新增自动 ID 文档、修改 `_source` 并回读；暂存删除后撤销，文档保留；再次删除并提交后仅剩种子文档 |
+| 连接与布局 | 1050×700 下依次切换五种类型，核对字段和端口；ES 无数据库字段，MongoDB 认证库出现，Redis 编号为 0；底部按钮可见；检查深浅主题及最终 JSON 预览和新增编辑面板 |
+
+桌面检查发现多行 JSON 在单行表格中只露出开头，已改为仅在展示层压成单行；原始内容、复制及编辑仍保留完整值，新增回归核对这一点。合成服务另修正 Windows 空闲连接与退出读取的等待问题，并补充空闲连接有界停止检查；最终实例正常关闭。
+
+`cargo fmt --check`、`cargo check --all-targets --locked` 和完整 `cargo test --all-targets --locked` 通过：**83 项通过、0 项失败、15 项真实数据库环境测试忽略**。受限环境中的既有远程图片回环测试首次未收到请求，在允许本机回环网络后重跑通过。日志为 `.work/nosql-crud/final-check.log`、`final-tests-local-network.log`。Redis 的两项临时辅助检查还通过 fakeredis/Lua 实际执行生产脚本，覆盖六种类型、TTL 到期时间、冲突、临时键清理及 stream 消费者组；这是合成 Lua 服务，不能视为真实 Redis 引擎验收。
+
+最终 `cargo build --release --locked --bin devkit --example native_dialog_qa --target-dir target/database-connections-qa` 通过，日志为 `.work/nosql-crud/final-release-build.log`。本次可运行副本为 `.work/nosql-crud/bin/devkit.exe`，未重打包 ZIP。未使用用户日常连接或生产数据，也未执行依赖 `DEVKIT_TEST_*` 的真实 MongoDB、Redis、ES 服务器测试；上述原生实操验证界面与合成协议服务的完整链路，不代表所有真实服务端版本均已验证。
+
+### 2026-11-15 MongoDB、Redis、Elasticsearch 真实实例验收
+
+使用用户明确提供的内网测试实例，无认证连接 MongoDB、Redis 7.2.1 和 Elasticsearch 8.17.3。MySQL 与 PostgreSQL 不属于本轮要求，未使用其账号或连接。配置仅通过进程级 `DEVKIT_TEST_*` 及被忽略的 `.work/nosql-real-qa/` 提供，未写入仓库或用户日常工作空间。
+
+MongoDB 使用随机命名的专用数据库和集合；Redis 只读选择空的 14 号库，所有写入键均带本轮唯一前缀；ES 使用随机索引，创建前以 HEAD 确认不存在。没有清空共享数据库或修改已有业务集合、键和索引。
+
+真实驱动验收单独运行忽略测试：`nosql_editing` **4 项通过**，`nosql_integration` **3 项通过**，没有失败。前者经生产 Browser/Commit 契约检查文档、完整键值行与 Lua，后者检查命令执行；均实际连接上述服务器。
+
+| 范围 | 实际验证 |
+| --- | --- |
+| MongoDB | 完整文档新增、修改、删除及回读，自动 ObjectId、嵌套值与 i64 最大值的 BSON 类型保留；独立 Session 和 Browser 空闲 20 秒后仍可继续查询 |
+| Redis | string、list、hash、set、zset、stream 六种类型均执行真实 Lua 新增、修改、删除及值回读，检查 TTL 和旧快照删除冲突；list 包含二进制成员 |
+| Elasticsearch | 自动 ID 新增、正文替换、删除，逐步核对 `_source`、ID 和最终空结果，提交后等待搜索可见 |
+
+代码与真实驱动检查完成后，使用 computer-use 技能操作最终 Release 的 `native_dialog_qa --real-nosql --compact`。真实 Windows 窗口中，MongoDB 从空集合新增带 i64 大整数的文档，保留 ID 修改并回读，再删除至空；Redis 新增中文 string 值、修改并回读，再删除至空；ES 在专用空索引自动生成 ID、新增中文正文、修改并保留同一 ID，再删除至空。Redis 每一步另由独立客户端核对，ES 每一步另由独立 HTTP 查询核对。界面写入均点击显式提交完成。
+
+本轮发现并修复 MongoDB 空闲故障：当前线程 Tokio 运行时在命令线程等待输入时暂停后台监控，真实服务器的流式监控因而超时。新增只读的 20 秒空闲回归，在修复前复现 `server monitor timeout`，修复后通过。MongoDB 改用一个后台执行线程的运行时，心跳在空闲时持续运行；重试读写仍关闭，未通过重放命令掩盖故障。首轮报错的建集合操作经查询确认已生效，验收复用该集合，没有重复发送创建写入。
+
+最终已删除 MongoDB 专用数据库并刷新目录确认消失；Redis 独立核对 `DBSIZE=0`、验收键不存在；ES 文档为零后删除专用索引，独立 HEAD 返回 404。所有自动测试创建的临时集合、键和索引也已在各项成功路径中删除。原生实例退出码为 0，无 panic；stderr 只有既有 libpng 色彩配置警告。
+
+修复后 `cargo fmt --check`、`cargo check --all-targets --locked` 和完整常规测试通过：**83 项通过、0 项失败、16 项真库测试按默认配置忽略**；上述 7 项真实 NoSQL 测试另行运行并通过，不应将常规忽略状态理解为本轮未执行真实 NoSQL 验收。剩余 9 项 MySQL/PostgreSQL 真库测试本轮未执行。
+
+最终 `cargo build --release --locked --bin devkit --example native_dialog_qa --target-dir target/database-connections-qa` 通过。已更新 `.work/nosql-real-qa/bin/devkit.exe` 和上一轮交付的 `.work/nosql-crud/bin/devkit.exe`；本轮未重打包 ZIP。真实测试、空闲问题复现、常规回归、构建和独立回读记录均保存在 `.work/nosql-real-qa/`，其中最终日志为 `nosql_editing.log`、`nosql_integration.log`、`mongo-idle-before.log`、`final-all-targets-tests.log`、`final-release-build.log`。
+
+### 2026-11-15 MySQL 与 PostgreSQL 真实实例回归
+
+使用用户提供的真实 MySQL 8.0.23 与 PostgreSQL 18.4 测试实例，各创建两个随机命名的独立数据库，用于主库编辑和跨库浏览。只在这四个本轮创建的数据库中建表及读写，测试连接不使用用户日常工作空间。密码仅通过进程环境及原生界面的会话输入提供，未写入仓库、临时配置或验收日志。
+
+本轮 SQL 真库验收 **9 项通过、0 项失败**：`database_integration` 的 6 项驱动/目录用例，以及 `--bin devkit -- --ignored --test-threads=1` 的 3 项 GPUI 用例，后者每项均检查两种数据库。
+
+| 范围 | 实际检查 |
+| --- | --- |
+| 增删改与事务 | 当前表新增、修改、删除及回读；混合批次原子提交，重复主键失败整批回滚；原始行被其他会话修改后拒绝覆盖 |
+| 数据类型 | 中文、引号及换行、精确大数、二进制、NULL 与空字符串、DEFAULT、自动编号、生成列、复合与日期主键；PostgreSQL JSON/JSONB/domain 及重复 JSON 键原文保留 |
+| 权限与恢复 | 无主键表仅允许新增，MyISAM 非事务表拒绝暂存写入；命令错误后继续查询，查询取消及后续恢复，错误密码不泄露凭据，TLS 不静默降级 |
+| 目录与会话 | 真实库、schema、表、字段、注释和索引；205 行三页数据；浏览跨库不切换 SQL 会话、不干扰未提交事务；在线连接拖入分组仍保留会话、查询及结果 |
+| GPUI 编辑流程 | 双击编辑、未提交内容不写入、不持久化；新增/修改/删除显式提交，失败保留暂存并可撤销；关闭、断开和翻页保护；结果未知时阻止重提；连接表单、结果切换与剪贴板 |
+
+随后使用 computer-use 技能，在最终 Release 的独立 `native_dialog_qa --real-sql --compact` 窗口中实操两种数据库。分别通过原生表单填写遮蔽密码，点击测试连接并保存连接；打开本轮专用表，从种子行新增 ID 2，保留服务器默认值，提交后回读；双击正文修改为中文并提交；删除新增行并提交。每一步另由独立 MySQL/PostgreSQL 客户端核对准确行和值，最终只剩原种子行。窗口退出码为 0，没有 panic；stderr 仅见既有 libpng 色彩配置警告。
+
+首轮暴露的是验收用例兼容问题，未修改 SQL 产品逻辑：MySQL 的 TEXT 默认值改用括号表达式，依据 [MySQL 默认值规则](https://dev.mysql.com/doc/refman/8.0/en/data-type-defaults.html)；独立 SLEEP 被 KILL 后允许返回中断标记 1，同时仍严格检查取消标志、耗时小于 5 秒及后续查询可用，依据 [MySQL SLEEP 规则](https://dev.mysql.com/doc/refman/8.0/en/miscellaneous-functions.html)。共享实例的库列表较长，GPUI 拖拽目标一度位于视区外；用例改为通过原有界面按钮收起目录后拖拽，仍断言在线连接及数据结果保留。修正后完整重跑上述真库用例全部通过。
+
+`cargo fmt --check`、`cargo check --all-targets --locked` 及完整常规 `cargo test --all-targets --locked` 通过：**83 项通过、0 项失败、16 项真库测试默认忽略**；其中本轮 SQL 的 9 项已按上述方式单独执行。NoSQL 真库测试本轮未重复运行，结果见上一节。新增 `--real-sql` 可复用原生入口并通过 Release 编译，本轮未改正式 EXE 的产品逻辑或重新打包 ZIP。
+
+原生实例关闭后，按本轮创建清单删除四个专用数据库，再查询两种服务器的系统目录，均确认本轮测试库残留为 0。用户已有数据库及工作空间未参与写入。记录位于 `.work/sql-real-qa/`：最终驱动及 GPUI 日志为 `real-driver-tests.log`、`real-gpui-tests.log`，首轮失败日志另行保留；常规回归为 `all-targets-tests.log`，编译为 `check.log` 和 `release-build.log`，独立回读按引擎与阶段保存，清理结果为 `cleanup.json`。
+
+在上述真实服务器版本、数据类型和操作覆盖范围内，未发现本次 NoSQL 扩展及弹窗调整引入原有 MySQL/PostgreSQL 功能回归。
+
+### 2026-11-15 API 侧栏历史与应用内弹窗
+
+历史/请求库切换只替换左侧列表，保留右侧请求、草稿与响应。历史按地址分组，展示方法、路径、状态、耗时和时间，使用侧栏搜索；点击记录恢复到右侧编辑，重复点击当前记录不重复创建请求。无项目时仍要求先创建项目，不能借历史恢复产生根级请求。
+
+三点菜单中新建请求直接打开编辑器，其余资源和管理操作改为应用内弹层：新建项目/服务、重命名/移动、复制、环境、导入/导出、设置、Cookie、cURL 预览，以及批量执行确认。响应的复制/下载/转请求体也先在弹窗预览或确认。删除请求、项目、服务及历史记录使用同主题确认框，取消或 Esc 不修改数据；遮罩阻止背景点击，弹窗打开时不会通过主编辑区快捷键发起请求。文件选择和保存位置仍使用系统文件窗口。
+
+`cargo fmt --check`、`cargo check --all-targets --locked` 通过。完整 `cargo test --all-targets --locked` 为 **87 项通过、0 项失败、16 项真实数据库测试默认忽略**；最后仅调整资源表单按钮的顺序、位置及主按钮样式后，再次通过全目标编译与 11 项 API 交互测试。回归覆盖历史切换/搜索、恢复归属、重复点击、弹层保持当前编辑器、背景点击隔离、Esc/取消、确认后删除、复制前不修改数据、导出预选、确认批量执行前不发送，以及历史删除不影响已保存请求。日志为 `.work/api-modals/tests-final.log`、`ui-final.log`、`check-final.log`。
+
+真实 Windows Release 隔离实例在 1050×700 下完成合成创建请求（201、ID 42、断言通过）、历史侧栏切换且右侧内容保留、新建服务弹窗、导入管理弹窗、Esc 关闭、删除确认与取消、深浅主题切换及删除框主题检查。实际删除的数据变化由 GPUI 回归确认，桌面仅检查确认框与取消。没有使用用户工作空间或连接用户数据库；实例退出码为 0，日志仅见既有 libpng 色彩配置警告，没有 panic 或无效窗口句柄错误。截图和桌面日志位于 `.work/api-modals/`。
+
+最终 `cargo build --release --locked --bin devkit --example native_dialog_qa` 通过，日志为 `release-final.log`。再次启动最终入口，复核服务表单“取消 / 保存”位于右下且保存为主按钮，截图为 `service-form-final.jpg`，实例正常退出。正式程序副本 `.work/api-modals/DevKit-preview.exe` 与 `target/release/devkit.exe` 的 SHA-256 一致；本轮未重新打包 ZIP。
+
+### 2026-11-15 数据库连接列表与右键菜单
+
+移除侧栏“分组”“＋”和默认“未分组”节点，初始连接列表与工作区保持空白。原有连接、分组配置不清空，无分组的连接直接显示在根列表。空白处右键依次为“新建连接… / 新建组 / 刷新”；文件夹右键依次为“新建连接… / 新建组 / 删除组 / 重命名 / 刷新”，按参考图分隔。文件夹中新建连接使用该文件夹作为归属并在保存后展开；空白处新建连接不受当前选中组影响。删除组将连接移回根列表，保留会话、命令草稿与结果；拖动到文件夹和根列表空白处继续可用。
+
+GPUI 回归验证深浅主题与 1050×700 的空白初始界面、菜单内容及顺序、菜单 Esc 取消、两种菜单的新建连接归属、分组新建/重命名/删除、空名与重名校验、根列表与分组间拖动、旧配置缺失分组引用的兼容、保存不含密码。独立回环 ES 合成服务验证文件夹刷新仅影响该组、空白处刷新所有在线连接，未连接项不自动连接，表数据暂存及原始服务器文档不变。五种驱动的动态连接表单及 NoSQL 增删改界面回归仍通过。
+
+`cargo fmt --check`、`cargo check --all-targets --locked`、`cargo test --all-targets --locked` 通过：**91 项通过、0 项失败、16 项真库测试默认忽略**。本轮修改仅涉及连接列表交互，真实数据库增删改未重复运行，历史结果见前述五种数据库验收记录。首轮受限环境阻止回环套接字，改用允许本地网络的测试进程后通过；测试增加连接失败原因断言，避免以空表格列数掩盖连接错误。
+
+`cargo build --release --locked --bin devkit --example native_dialog_qa --target-dir target/database-connections-qa` 通过。常规回归及 Release 日志在 `.work/database-context-menu/`；正式程序副本为 `.work/database-context-menu/DevKit-preview.exe`，桌面入口使用独立临时工作空间，不接触日常连接配置。
+
+首轮原生窗口已通过 `--compact` 启动，但 computer-use 仅成功列出窗口，后续读取窗口状态即返回 `Computer Use helper already has an active request`。轻量重试及重置 JavaScript 会话后仍返回同一错误，未进行实际菜单操作，也未完成原生桌面验收；该轮界面行为结果来自 GPUI 回归，不视为桌面实测。首轮未终止其他任务的验收窗口或重启共享桌面工具。
+
+### 2026-11-15 数据库连接列表桌面补验
+
+使用 computer-use 操作同一 Release 的 `native_dialog_qa.exe`，在 1050×700 下分别启动空白临时工作空间（`--compact`）及三个本机合成连接（`--nosql --compact`），完成此前被工具占用阻塞的原生桌面验收：
+
+- 深浅主题下初始连接列表和工作区均为空白，无“分组”“＋”或“未分组”节点。空白处右键三项操作及分隔线正确；靠近底部打开时菜单仍处于窗口内。新建连接弹窗打开及取消正常，取消不创建连接。
+- 文件夹右键依次为“新建连接… / 新建组 / 删除组 / 重命名 / 刷新”，五项操作与分隔线符合参考图。分别从空白处和文件夹菜单创建 A、B 两个组，再通过菜单将 A 重命名，名称立即更新；文件夹的新建连接入口打开及取消正常。
+- 连接合成 MongoDB，执行只读 `{"ping":1}` 返回 `ok=1.0`。将在线连接从根列表拖入 A、从 A 拖入折叠的 B、从 B 拖回根列表空白处，再拖回 B，折叠目标自动展开。通过折叠文件夹核对连接归属，移动过程保留在线状态、命令草稿及已有结果。
+- 再把合成 Redis 连接拖入 B；折叠 B 后，MongoDB 和 Redis 同时隐藏，Elasticsearch 仍在根列表。实际删除 B 后，MongoDB、Redis 均移回根列表，连同 Elasticsearch 共三条连接全部保留；MongoDB 仍显示已连接，原命令及结果保留，未重新连接便再次执行 ping 成功。
+- 分组“刷新”和空白处“刷新”均实际执行，目录可用且命令及已有结果保留；离线 Redis、Elasticsearch 未自动连接。
+
+两个隔离实例均通过窗口关闭快捷键退出，退出码均为 0；未操作用户日常工作空间、真实数据库或其他任务窗口。本轮未修改产品代码或重新构建，复用上节已通过常规回归的 Release。桌面日志及退出码位于 `.work/database-context-menu/desktop-{empty,groups}.*`，检查摘要为 `desktop-acceptance.json`。
+
+剩余观察：空白实例日志仅有既有 libpng 色彩配置警告；带连接实例在最后关闭时（21:45:35）额外记录一条“无效的窗口句柄。 (0x80070578)”，没有 panic，进程退出码仍为 0。此次所要求的页面、菜单、分组和拖动功能均完成实测；关闭日志错误的原因尚未定位，不将其描述为无错误退出。
+
+### 2026-11-15 API 新请求首次手动保存
+
+新建请求、历史恢复和 HTML 表单生成的新请求先进入独立会话草稿，标签显示 `*`。名称栏移到 URL 上方，右侧提供“保存”。保存前可发送和切换标签，发送记录进入历史，但请求定义不加入资源树、导出、目录批量执行或工作空间请求列表；其他模块的自动保存也不能顺带保存草稿。首次保存成功后进入请求库，后续编辑仍沿用此前自动保存行为。
+
+手动保存先同步和校验输入、名称及项目归属，原子写入成功后才清除草稿；写入失败保留内容与未保存标记。关闭草稿提供保存并关闭、不保存、取消；退出仍有草稿时显示应用内确认。保存后的请求及未保存草稿在资源移动/重命名后均同步唯一引用路径，旧结果失效与敏感内容隔离规则保持。
+
+`cargo fmt --check`、全目标 `cargo check --all-targets --locked` 和 `cargo test --all-targets --locked` 通过，最终常规测试 **91 项通过、0 项失败、16 项真库测试默认忽略**。13 项 API 交互测试包含保存前发送、多草稿切换、磁盘不含草稿定义/标签、首次保存入库、非法名称、文件写入失败后保留、关闭保存/放弃/取消、退出取消，以及未保存草稿引用的移动同步。首轮完整编译遇到数据库并行修改的字段不一致，待相关代码同步后重跑通过，未修改数据库实现。
+
+真实 Release 1050×700 隔离实例已实际新建草稿，输入本机合成接口并返回 200；标签仍带 `*`、请求库不新增。按 Alt F4 出现应用内退出保护，取消后内容保留；点击保存后资源树才出现该请求、标签星号消失且响应保留，随后退出码为 0。截图为 `.work/api-request-drafts/before-save.jpg`、`quit-guard.jpg`、`after-save.jpg`。验收只使用独立临时工作空间和回环服务，没有连接用户数据库。
+
+本轮退出日志再次捕获一次无效 HWND，增加验收入口日志源文件/行号后定位至 `vendor/gpui-pre-windows/src/platform.rs` 的 VSync `RedrawWindow`。原生窗口已销毁但平台关闭通知仍排队，刷新线程仍可能访问旧句柄。已共享窗口刷新生命周期锁：销毁前等待在途刷新结束并停止后续刷新，正常存活窗口的其他错误仍保留。单独执行 `cargo test -p gpui-pre-windows --lib --locked frame_invalidation_skips_destroyed_window` 通过：使用真实 Win32 窗口，确认销毁后的直接重绘失败，而排队线程经生命周期保护不再调用它。修复后诊断实例正常退出，未出现句柄错误；Debug 日志有缺少 DXGI 调试 SDK 并降级关闭调试功能的既有提示。
+
+生命周期修复后，格式检查、全目标编译及上述 91 项常规测试再次通过。最终 Release 构建通过，`release-fixed.log` 有记录；正式程序副本为 `.work/api-request-drafts/DevKit-preview.exe`，与 `target/release/devkit.exe` 的 SHA-256 一致。最终 Release 独立实例启动并按 Alt F4 关闭，退出码为 0，`desktop-final.log` 仅有既有 libpng 色彩配置警告，没有无效句柄或 panic。未重新打包 ZIP。

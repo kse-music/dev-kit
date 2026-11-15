@@ -1,12 +1,199 @@
 use super::super::tests::Harness;
 use super::{Cell, DatabaseState, IndexPath, Store, Tool};
 use gpui_kit::TestAppContext;
+use gpui_kit::{AppContext, px, size, test::TestWindowExt};
+
+pub(super) fn choose_tree_menu(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    trigger: impl Into<gpui_kit::ElementId>,
+    label: &str,
+) {
+    let trigger = trigger.into();
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(trigger, cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let target = window.within("popup-menu").find_by_label(label);
+        assert!(target.visible());
+        let id = target.path().last().unwrap().clone();
+        window.within("popup-menu").click(id, cx);
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
+#[test]
+fn nosql_json_preview_fits_one_line_without_changing_cell_contents() {
+    let text = "{\n  \"name\": \"第一行\\n第二行\",\n  \"items\": [1, 2]\n}";
+    let mut grid = super::ResultGrid {
+        data: super::ResultSet {
+            columns: vec!["document".into()],
+            rows: vec![vec![Cell::Text(text.into())]],
+            ..Default::default()
+        },
+        compact_json: true,
+        ..Default::default()
+    };
+    let preview = grid.cell_preview(0, 0);
+    assert!(!preview.contains(['\r', '\n']));
+    assert!(preview.contains("第一行\\n第二行"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&preview).unwrap(),
+        serde_json::from_str::<serde_json::Value>(text).unwrap()
+    );
+    assert_eq!(grid.data.rows[0][0].text(), text);
+    grid.compact_json = false;
+    assert_eq!(grid.cell_preview(0, 0), text);
+}
+
+#[gpui_kit::test]
+fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &mut TestAppContext) {
+    use super::{ConnectionConfig, DriverKind};
+    let h = Harness::new(cx, Tool::Base64, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    for dark in [true, false] {
+        h.update(cx, |view, window, cx| {
+            if view.workspace.dark != dark {
+                view.theme(&super::super::SwitchTheme, window, cx);
+            }
+        });
+        for (index, kind) in DriverKind::ALL.into_iter().enumerate() {
+            h.update(cx, |view, window, cx| {
+                view.database
+                    .form
+                    .as_ref()
+                    .unwrap()
+                    .kind
+                    .update(cx, |state, cx| {
+                        state.set_selected_index(Some(IndexPath::new(index)), window, cx);
+                        cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
+                    });
+            });
+            h.settle(cx);
+            h.update(cx, |view, _, cx| {
+                let form = view.database.form.as_ref().unwrap();
+                assert_eq!(form.driver(cx), kind);
+                assert_eq!(form.port.read(cx).value(), kind.port().to_string());
+                assert_eq!(form.database.read(cx).value(), kind.default_database());
+                let (profile, password) = form.values(cx).unwrap();
+                assert!(password.is_empty());
+                assert_eq!(profile.config.kind(), kind);
+                if let ConnectionConfig::Mongodb(config) = profile.config {
+                    assert_eq!(config.auth_database, "admin");
+                }
+            });
+            cx.update_window(h.window.into(), |_, window, _| {
+                let panel = window.find("database-connection-form").bounds();
+                assert!(panel.left() >= px(0.) && panel.right() <= px(1050.));
+                assert!(panel.top() >= px(0.) && panel.bottom() <= px(700.));
+                for id in [
+                    "database-form-save",
+                    "database-form-cancel",
+                    "database-test",
+                    "database-form-host",
+                    "database-form-user",
+                ] {
+                    let element = window.find(id);
+                    assert!(element.visible(), "{kind:?}: {id}");
+                    let bounds = element.bounds();
+                    assert!(
+                        bounds.top() >= panel.top() && bounds.bottom() <= panel.bottom(),
+                        "{kind:?}: {id} outside dialog"
+                    );
+                }
+                assert_eq!(
+                    !window.find_all("database-form-database").is_empty(),
+                    kind != DriverKind::Elasticsearch
+                );
+                assert_eq!(
+                    !window.find_all("database-form-auth-database").is_empty(),
+                    kind == DriverKind::Mongodb
+                );
+            })
+            .unwrap();
+        }
+    }
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        form.port
+            .update(cx, |state, cx| state.set_value("12345", window, cx));
+        form.kind.update(cx, |state, cx| {
+            state.set_selected_index(Some(IndexPath::new(3)), window, cx);
+            cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
+        });
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.port.read(cx).value(), "12345");
+        form.database
+            .update(cx, |state, cx| state.set_value("not-a-number", window, cx));
+        assert!(
+            form.values(cx)
+                .unwrap_err()
+                .to_string()
+                .contains("非负整数")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAppContext) {
+    use super::DriverKind;
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    for index in 2..5 {
+        h.update(cx, |view, window, cx| {
+            view.database
+                .form
+                .as_ref()
+                .unwrap()
+                .kind
+                .update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::new(index)), window, cx);
+                    cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
+                });
+        });
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            form.password.update(cx, |state, cx| {
+                state.set_value("SYNTHETIC_NOSQL_SECRET", window, cx)
+            });
+            form.user
+                .update(cx, |state, cx| state.set_value("synthetic", window, cx));
+            let (profile, password) = form.values(cx).unwrap();
+            assert_eq!(password, "SYNTHETIC_NOSQL_SECRET");
+            let saved = serde_json::to_string(&profile).unwrap();
+            assert!(!saved.contains("SYNTHETIC_NOSQL_SECRET"));
+            assert!(!saved.contains("auth_database") || index == 2);
+            if index == 4 {
+                assert!(!saved.contains("\"database\""));
+            }
+            let loaded: super::ConnectionProfile = serde_json::from_str(&saved).unwrap();
+            assert_eq!(loaded.config.kind(), DriverKind::ALL[index]);
+            let connection = super::DatabaseConnection::new(loaded, window, cx);
+            assert!(connection.password.is_empty());
+            assert_eq!(
+                connection.editor.read(cx).language_name().as_ref(),
+                DriverKind::ALL[index].language()
+            );
+        });
+    }
+}
 
 #[gpui_kit::test]
 fn connection_form_validates_before_saving_and_cancel_preserves_tools(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "工具草稿保留");
     h.click(cx, ("module", 1usize));
-    h.click(cx, "database-create-first");
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
     h.update(cx, |view, window, cx| {
         let form = view.database.form.as_ref().unwrap();
         form.host
@@ -44,7 +231,7 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
         let password = value("PASSWORD");
         let h = Harness::new(cx, Tool::Base64, "工具区内容");
         h.click(cx, ("module", 1usize));
-        h.click(cx, "database-create-first");
+        choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
             form.kind.update(cx, |state, cx| {

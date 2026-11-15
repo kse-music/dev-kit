@@ -168,7 +168,7 @@ impl Store {
         workspace.version = 3;
         workspace
             .api
-            .validate()
+            .normalize_hierarchy()
             .context("API 工作空间资源关系无效")?;
         workspace.tabs.retain(|tab| !tab.tool.sensitive());
         if !workspace
@@ -285,6 +285,19 @@ mod tests {
         assert!(loaded.active_tab.is_none());
     }
     #[test]
+    fn invalid_api_parent_is_reported_without_rewriting_the_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.json"));
+        let mut saved = serde_json::to_value(Workspace::default()).unwrap();
+        saved["api"] = serde_json::json!({"requests":[{"id":"get","parent":"missing"}]});
+        let original = serde_json::to_vec(&saved).unwrap();
+        fs::write(store.path(), &original).unwrap();
+        let error = store.load().unwrap_err();
+        assert!(format!("{error:#}").contains("父级不存在"));
+        assert_eq!(fs::read(store.path()).unwrap(), original);
+    }
+
+    #[test]
     fn removed_es_workspace_restores_tools_without_losing_saved_data() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().join("workspace.json"));
@@ -314,6 +327,13 @@ mod tests {
             fs::write(store.path(), &original).unwrap();
 
             let loaded = store.load().unwrap();
+            assert_eq!(loaded.api.containers.len(), 1);
+            let project = &loaded.api.containers[0];
+            assert_eq!(project.name, "历史请求");
+            assert_eq!(project.kind, crate::api::ContainerKind::Project);
+            assert!(project.parent.is_none());
+            expected.api.containers.push(project.clone());
+            expected.api.requests[0].parent = Some(project.id.clone());
             assert_eq!(
                 serde_json::to_value(&loaded).unwrap(),
                 serde_json::to_value(&expected).unwrap()

@@ -46,8 +46,14 @@ cargo test --bin devkit --locked
 # API 表达式、断言、导入导出及数据保护
 cargo test --lib api:: --locked
 
-# API 回环 HTTP/HTTPS 服务：真实请求字节、文件、Cookie、取消与场景
+# API 回环 HTTP/HTTPS 服务：真实请求字节、文件、Cookie、取消与批量执行
 cargo test --test api_integration --locked
+
+# NoSQL 回环协议服务：MongoDB 游标、Redis RESP、ES HTTP、取消及写入不重试
+cargo test --test nosql_integration --locked
+
+# NoSQL 界面增删改契约、并发冲突、部分成功及结果未知
+cargo test --test nosql_editing --locked
 
 # API 原生处理器、虚拟窗口、文件对话框及旧结果失效
 cargo test --bin devkit api::tests --locked
@@ -61,12 +67,15 @@ API 测试只绑定 `127.0.0.1` 随机端口，不访问业务接口；`tests/fi
 
 真实数据库测试默认标记为 `ignored`，不会随常规测试访问服务器。它们会创建、修改和删除测试表，只能连接专门创建、可丢弃的测试数据库，不得使用日常或生产数据库。
 
-通过进程环境变量提供配置。MySQL / MariaDB 和 PostgreSQL 分别使用以下前缀，两者所需字段相同：
+通过进程环境变量提供配置，各驱动使用以下前缀和字段：
 
 | 前缀 | 字段 |
 | --- | --- |
 | `DEVKIT_TEST_MYSQL_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
 | `DEVKIT_TEST_POSTGRES_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
+| `DEVKIT_TEST_MONGODB_` | `HOST`、`PORT`、`USER`、`DATABASE`、`AUTH_DATABASE`、`PASSWORD`、`TLS` |
+| `DEVKIT_TEST_REDIS_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`TLS` |
+| `DEVKIT_TEST_ES_` | `HOST`、`PORT`、`USER`、`PASSWORD`、`TLS` |
 
 例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前真实驱动测试配置使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。
 
@@ -79,6 +88,8 @@ cargo test --bin devkit --locked -- --ignored
 
 端口、账号、密码及数据库实例的数据目录仅保存在本机，辅助启动脚本、凭据文件和日志统一放入 `.work/<任务名>/`，不得提交。
 
+NoSQL 的 `TLS` 填写 `true` 或 `false`，无认证时 `USER`/`PASSWORD` 可留空；`nosql_editing` 的真实验收也允许省略这两个变量。MongoDB 的 `DATABASE`、Redis 的整数 `DATABASE` 及 ES 实例同样必须独立可丢弃。测试创建随机名称的集合/键/索引，验证写入、查询并删除；Redis 测试键另设 60 秒过期，测试中断后仍应检查遗留的合成数据。准备后执行 `cargo test --test nosql_integration --locked -- --ignored` 和 `cargo test --test nosql_editing --locked -- --ignored`；后者通过浏览/提交契约验证完整界面写入链路，其中 Redis 会实际执行 Lua 脚本。普通测试只访问自行绑定的 `127.0.0.1` 随机端口，不连接真实数据库；受限沙箱若禁止回环连接，需要在允许本地网络的环境运行。
+
 ### 可复用验收入口
 
 `examples/` 中的入口属于长期维护的开发工具，需要随仓库提交并接受常规编译检查。它们与一次性临时脚本分开管理：
@@ -87,12 +98,24 @@ cargo test --bin devkit --locked -- --ignored
 # 启动真实 Windows 工作台，使用隔离的临时工作空间，默认展示首页
 cargo run --example native_dialog_qa --locked
 
-# API 桌面验收：独立临时工作空间、本地合成服务与预置场景；启动后点击 API
+# API 桌面验收：独立临时工作空间、本地合成服务与预置项目；启动后点击 API
 # 会打开真实窗口；仅在用户告知屏幕可用后运行
 cargo run --example native_dialog_qa --locked -- --api
 
 # 以最小支持尺寸 1050×700 检查 API 布局
 cargo run --example native_dialog_qa --locked -- --api --compact
+
+# 三种 NoSQL 界面验收：内置独立合成服务和临时工作空间，不访问日常数据库
+# 全部开发和自动化验证完成后，再统一使用 computer-use 检查增删改和提交保护
+cargo run --example native_dialog_qa --release --locked -- --nosql --compact
+
+# 真实 NoSQL 桌面验收：先配置上表 DEVKIT_TEST_*，只使用可丢弃的数据库
+# 不自动连接或写入；需要密码时在界面中填写，仅保留在会话
+cargo run --example native_dialog_qa --release --locked -- --real-nosql --compact
+
+# 真实 MySQL/PostgreSQL 桌面回归：使用独立 DATABASE/OTHER_DATABASE
+# 先配置 DEVKIT_TEST_MYSQL_* / DEVKIT_TEST_POSTGRES_*，密码在界面填写
+cargo run --example native_dialog_qa --release --locked -- --real-sql --compact
 
 # 对已提交的合成输入生成离线对照结果
 New-Item -ItemType Directory -Force .work/acceptance-probe | Out-Null

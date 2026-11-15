@@ -103,7 +103,11 @@ pub fn import(source: &str) -> Result<ImportReport> {
             || !report.api.environments.is_empty(),
         "导入内容没有可用资源"
     );
-    report.api.validate()?;
+    if report.api.normalize_hierarchy()? {
+        report
+            .warnings
+            .push("已按项目 / 服务文件夹 / 请求整理资源层级，保留全部请求并更新路径引用".into());
+    }
     Ok(report)
 }
 fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Result<()> {
@@ -212,7 +216,7 @@ fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Re
         let container = Container {
             kind: match kind.as_str() {
                 "Service" => ContainerKind::Service,
-                "Scenario" => ContainerKind::Scenario,
+                "Scenario" => ContainerKind::Service,
                 _ => ContainerKind::Project,
             },
             name: text(entity, "name"),
@@ -222,27 +226,14 @@ fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Re
         };
         let parent_id = container.id.clone();
         report.api.containers.push(container);
+        if kind == "Scenario" {
+            report.warnings.push(format!(
+                "场景“{}”已转为普通文件夹，不保留场景执行顺序",
+                text(entity, "name")
+            ));
+        }
         for child in list(node, "children") {
-            let before_r = report.api.requests.len();
-            let before_c = report.api.containers.len();
             talend(child, Some(parent_id.clone()), report)?;
-            let child_id = if report.api.containers.len() > before_c {
-                Some(report.api.containers[before_c].id.clone())
-            } else if report.api.requests.len() > before_r {
-                Some(report.api.requests[before_r].id.clone())
-            } else {
-                None
-            };
-            if let Some(child_id) = child_id {
-                report
-                    .api
-                    .containers
-                    .iter_mut()
-                    .find(|c| c.id == parent_id)
-                    .unwrap()
-                    .order
-                    .push(child_id);
-            }
         }
     } else {
         report.warnings.push(format!("跳过未知资源类型：{kind}"));
@@ -295,38 +286,33 @@ fn talend_node(api: &SavedApi, id: &str) -> Value {
             )
             .collect();
         children.sort_by_key(|id| {
-            container
-                .order
+            api.requests
                 .iter()
-                .position(|c| c == id)
-                .unwrap_or(usize::MAX)
+                .find(|r| &r.id == id)
+                .map(|r| r.name.clone())
+                .or_else(|| {
+                    api.containers
+                        .iter()
+                        .find(|c| &c.id == id)
+                        .map(|c| c.name.clone())
+                })
+                .unwrap_or_default()
         });
-        json!({"entity":{"type":match container.kind {ContainerKind::Project=>"Project",ContainerKind::Service=>"Service",ContainerKind::Scenario=>"Scenario"},"id":container.id,"name":container.name,"description":container.description},"children":children.iter().map(|id|talend_node(api,id)).collect::<Vec<_>>()})
+        json!({"entity":{"type":match container.kind {ContainerKind::Project=>"Project",ContainerKind::Service=>"Service"},"id":container.id,"name":container.name,"description":container.description},"children":children.iter().map(|id|talend_node(api,id)).collect::<Vec<_>>()})
     }
 }
 pub fn export(api: &SavedApi, selected: Option<&str>) -> Result<String> {
     api.validate()?;
     let api = api.disk_snapshot();
-    let entities = if let Some(id) = selected {
-        ensure!(
-            api.requests.iter().any(|r| r.id == id) || api.containers.iter().any(|c| c.id == id),
-            "导出资源不存在"
-        );
-        vec![talend_node(&api, id)]
-    } else {
-        api.containers
-            .iter()
-            .filter(|c| c.parent.is_none())
-            .map(|c| c.id.clone())
-            .chain(
-                api.requests
-                    .iter()
-                    .filter(|r| r.parent.is_none())
-                    .map(|r| r.id.clone()),
-            )
-            .map(|id| talend_node(&api, &id))
-            .collect()
-    };
+    if let Some(id) = selected {
+        return export_selected(&api, &[id.to_string()]);
+    }
+    let entities: Vec<_> = api
+        .containers
+        .iter()
+        .filter(|c| c.parent.is_none())
+        .map(|c| talend_node(&api, &c.id))
+        .collect();
     let environments:Vec<_>=api.environments.iter().map(|env| {let variables=env.variables.iter().map(|f|(id(),json!({"name":f.name,"value":f.value,"enabled":f.enabled,"private":f.secret}))).collect::<serde_json::Map<_,_>>();json!({"id":env.id,"name":env.name,"variables":variables})}).collect();
     serde_json::to_string_pretty(
         &json!({"version":6,"entities":entities,"environments":environments}),
@@ -359,7 +345,6 @@ pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Res
     for c in &mut incoming.containers {
         c.id = ids[&c.id].clone();
         c.parent = c.parent.as_ref().and_then(|p| ids.get(p).cloned());
-        c.order = c.order.iter().filter_map(|x| ids.get(x).cloned()).collect();
     }
     for r in &mut incoming.requests {
         r.id = ids[&r.id].clone();
@@ -397,49 +382,48 @@ pub fn export_selected(api: &SavedApi, selected: &[String]) -> Result<String> {
     if selected.is_empty() {
         return export(api, None);
     }
-    let mut entities = Vec::new();
-    let mut environments = Vec::new();
+    api.validate()?;
     for id in selected {
-        if let Some(env) = api.environments.iter().find(|e| &e.id == id) {
-            let mut only = SavedApi::default();
-            only.environments.push(env.clone());
-            let value: Value = serde_json::from_str(&export(&only, None)?)?;
-            environments.extend(list(&value, "environments").iter().cloned());
-            continue;
-        }
-        let mut parent = api
-            .requests
-            .iter()
-            .find(|r| &r.id == id)
-            .and_then(|r| r.parent.as_ref())
-            .or_else(|| {
-                api.containers
-                    .iter()
-                    .find(|c| &c.id == id)
-                    .and_then(|c| c.parent.as_ref())
-            });
-        let mut covered = false;
-        for _ in 0..api.containers.len() {
-            let Some(current) = parent else { break };
-            if selected.contains(current) {
-                covered = true;
-                break;
+        ensure!(
+            api.requests.iter().any(|r| &r.id == id)
+                || api.containers.iter().any(|c| &c.id == id)
+                || api.environments.iter().any(|e| &e.id == id),
+            "导出资源不存在"
+        );
+    }
+    let mut included = selected.to_vec();
+    for _ in 0..api.containers.len() {
+        for container in &api.containers {
+            if container
+                .parent
+                .as_ref()
+                .is_some_and(|p| included.contains(p))
+                && !included.contains(&container.id)
+            {
+                included.push(container.id.clone());
             }
-            parent = api
-                .containers
-                .iter()
-                .find(|c| &c.id == current)
-                .and_then(|c| c.parent.as_ref());
-        }
-        if !covered {
-            let value: Value = serde_json::from_str(&export(api, Some(id))?)?;
-            entities.extend(list(&value, "entities").iter().cloned());
         }
     }
-    serde_json::to_string_pretty(
-        &json!({"version":6,"entities":entities,"environments":environments}),
-    )
-    .context("导出选择失败")
+    let mut subset = api.clone();
+    subset.requests.retain(|r| {
+        included.contains(&r.id) || r.parent.as_ref().is_some_and(|p| included.contains(p))
+    });
+    let mut parents = included.clone();
+    parents.extend(subset.requests.iter().filter_map(|r| r.parent.clone()));
+    for _ in 0..api.containers.len() {
+        for container in &api.containers {
+            if parents.contains(&container.id) {
+                if let Some(parent) = &container.parent {
+                    if !parents.contains(parent) {
+                        parents.push(parent.clone());
+                    }
+                }
+            }
+        }
+    }
+    subset.containers.retain(|c| parents.contains(&c.id));
+    subset.environments.retain(|e| selected.contains(&e.id));
+    export(&subset, None)
 }
 fn postman_text(value: &str) -> String {
     regex::Regex::new(r"\{\{([^{}]+)\}\}")
@@ -660,7 +644,7 @@ fn postman_items(
 }
 fn har(root: &Value, report: &mut ImportReport) -> Result<()> {
     let c = Container {
-        kind: ContainerKind::Scenario,
+        kind: ContainerKind::Project,
         name: format!("HAR {}", chrono::Utc::now().to_rfc3339()),
         ..Container::default()
     };
@@ -712,7 +696,6 @@ fn har(root: &Value, report: &mut ImportReport) -> Result<()> {
         if r.body.kind == BodyKind::Urlencoded && r.body.fields.is_empty() {
             r.body.fields = parse_query(&r.body.text);
         }
-        report.api.containers[0].order.push(r.id.clone());
         report.api.requests.push(r);
     }
     Ok(())
@@ -1020,6 +1003,34 @@ fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn nested_imports_and_partial_exports_always_keep_project_ancestry() {
+        let report = import(r#"{"info":{"name":"P"},"item":[{"name":"A","item":[{"name":"B","item":[{"name":"Get","request":{"method":"GET","url":"https://example.test"}}]}]},{"name":"Other","request":{"method":"GET","url":"https://example.test/other"}}]}"#).unwrap();
+        report.api.validate().unwrap();
+        assert!(
+            report
+                .api
+                .containers
+                .iter()
+                .any(|c| c.name == "A / B" && c.kind == ContainerKind::Service)
+        );
+        assert!(!report.warnings.is_empty());
+        let request = report
+            .api
+            .requests
+            .iter()
+            .find(|r| r.name == "Get")
+            .unwrap();
+        let selected = export_selected(&report.api, &[request.id.clone()]).unwrap();
+        let restored = import(&selected).unwrap();
+        restored.api.validate().unwrap();
+        assert_eq!(restored.api.requests.len(), 1);
+        assert_eq!(
+            restored.api.path(&restored.api.requests[0]),
+            ["P", "A / B", "Get"]
+        );
+        assert_eq!(restored.api.containers.len(), 2);
+    }
+    #[test]
     fn talend_postman_har_openapi_and_roundtrip() {
         let vendor = include_str!("../../tests/fixtures/api/talend.json");
         let mut report = import(vendor).unwrap();
@@ -1040,7 +1051,7 @@ mod tests {
         let har = include_str!("../../tests/fixtures/api/har.json");
         let h = import(har).unwrap();
         assert_eq!(h.api.requests[0].query.len(), 2);
-        assert_eq!(h.api.containers[0].kind, ContainerKind::Scenario);
+        assert_eq!(h.api.containers[0].kind, ContainerKind::Project);
         let o=import("openapi: 3.1.0\ninfo:\n  title: Example\nservers:\n  - url: https://example.test\npaths:\n  /items/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          schema:\n            type: integer\n            default: 42\n      responses: {}\n").unwrap();
         assert!(o.api.requests[0].url.contains("${\"id\"}"));
         assert_eq!(o.api.environments[0].variables[1].value, "42");
@@ -1067,16 +1078,21 @@ mod tests {
             .headers
             .push(Field::new("Accept", "application/json"));
         api.requests.push(request);
+        api.normalize_hierarchy().unwrap();
         let mut wire: Value = serde_json::from_str(&export(&api, None).unwrap()).unwrap();
-        let entity = wire["entities"][0]["entity"].as_object_mut().unwrap();
+        let entity = wire["entities"][0]["children"][0]["entity"]
+            .as_object_mut()
+            .unwrap();
         entity.remove("devkit");
         assert_eq!(entity["uri"]["query"]["items"][0]["value"], "a/b");
         assert_eq!(entity["assertions"][0]["subject"], "ResponseStatus");
         let restored = import(&wire.to_string()).unwrap();
         assert_eq!(query_string(&restored.api.requests[0].query), "key=a%2Fb");
         assert_eq!(restored.api.requests[0].assertions.len(), 1);
-        wire["entities"][0]["entity"]["uri"]["query"]["items"][0]["encoded"] = true.into();
-        wire["entities"][0]["entity"]["uri"]["query"]["items"][0]["value"] = "a%2Fb".into();
+        wire["entities"][0]["children"][0]["entity"]["uri"]["query"]["items"][0]["encoded"] =
+            true.into();
+        wire["entities"][0]["children"][0]["entity"]["uri"]["query"]["items"][0]["value"] =
+            "a%2Fb".into();
         assert_eq!(
             query_string(&import(&wire.to_string()).unwrap().api.requests[0].query),
             "key=a%2Fb"

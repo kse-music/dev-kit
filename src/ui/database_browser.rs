@@ -1,6 +1,54 @@
 use super::*;
 use devkit::database::catalog::edit::{CommitOutcome, EditMetadata, EditValue, RowChange};
 use devkit::database::catalog::{BrowseReply, BrowseRequest, Browser, TABLE_PAGE_SIZE, TableRef};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+
+fn tree_menu_item(
+    view: &WeakEntity<Workbench>,
+    label: &str,
+    action: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+) -> PopupMenuItem {
+    let view = view.clone();
+    PopupMenuItem::new(label.to_owned()).on_click(move |_, window, cx| {
+        let _ = view.update(cx, |this, cx| action(this, window, cx));
+    })
+}
+
+fn tree_menu(view: &WeakEntity<Workbench>, group: Option<String>, menu: PopupMenu) -> PopupMenu {
+    let destination = group.clone();
+    let mut menu = menu
+        .item(tree_menu_item(
+            view,
+            "新建连接…",
+            move |this, window, cx| {
+                this.database.active_group = destination.clone();
+                this.open_database_form(false, window, cx);
+            },
+        ))
+        .separator()
+        .item(tree_menu_item(view, "新建组", |this, window, cx| {
+            this.open_database_group(None, window, cx);
+        }));
+    if let Some(id) = &group {
+        let remove = id.clone();
+        let rename = id.clone();
+        menu = menu
+            .item(tree_menu_item(view, "删除组", move |this, _, cx| {
+                this.remove_database_group(&remove, cx);
+            }))
+            .item(tree_menu_item(
+                view,
+                "重命名",
+                move |this, window, cx| {
+                    this.open_database_group(Some(rename.clone()), window, cx);
+                },
+            ));
+    }
+    menu.separator()
+        .item(tree_menu_item(view, "刷新", move |this, window, cx| {
+            this.refresh_database_tree(group.as_deref(), window, cx);
+        }))
+}
 
 #[path = "database_editing.rs"]
 mod editing;
@@ -128,6 +176,11 @@ impl TablePage {
         let data = self.selected_data();
         self.grid.update(cx, |grid, cx| {
             grid.delegate_mut().data = data;
+            grid.delegate_mut().compact_json = self.mode == TableMode::Data
+                && self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.kind.language() != "sql");
             grid.delegate_mut().row_marks = if self.mode == TableMode::Data {
                 self.draft
                     .as_ref()
@@ -553,7 +606,10 @@ impl Workbench {
                         has_more,
                         editing,
                     }) => {
-                        table.draft = Some(TableDraft::new(&result, editing));
+                        table.draft = Some(
+                            TableDraft::new(&result, editing)
+                                .with_kind(connection.profile.config.kind()),
+                        );
                         table.data = Some((result, page, has_more));
                     }
                     Ok(BrowseReply::Structure { columns, indexes }) => {
@@ -679,8 +735,6 @@ impl Workbench {
                 group.and_then(|id| self.database.groups.iter_mut().find(|group| group.id == id))
             {
                 group.collapsed = false;
-            } else {
-                self.database.ungrouped_collapsed = false;
             }
             self.persist(cx);
             cx.notify();
@@ -763,8 +817,29 @@ impl Workbench {
         if self.database.active_group.as_deref() == Some(id) {
             self.database.active_group = None;
         }
-        self.database.ungrouped_collapsed = false;
         self.persist(cx);
+        cx.notify();
+    }
+    fn refresh_database_tree(
+        &mut self,
+        group: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<_> = self
+            .database
+            .connections
+            .iter()
+            .filter(|connection| {
+                connection.connected
+                    && !connection.browse.working()
+                    && group.is_none_or(|id| connection.profile.group.as_deref() == Some(id))
+            })
+            .map(|connection| connection.profile.id.clone())
+            .collect();
+        for id in ids {
+            self.load_database_catalog(id, None, window, cx);
+        }
         cx.notify();
     }
     fn database_node(
@@ -984,22 +1059,16 @@ impl Workbench {
         }
         body.into_any_element()
     }
-    fn database_group_row(&self, group_index: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+    fn database_group_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
-        let group = group_index.map(|index| &self.database.groups[index]);
-        let id = group.map(|group| group.id.clone());
-        let destination = id.clone();
-        let click_id = id.clone();
-        let collapsed = group
-            .map(|group| group.collapsed)
-            .unwrap_or(self.database.ungrouped_collapsed);
-        let mut header = div()
-            .id(SharedString::from(format!(
-                "database-group-header-{}",
-                group_index
-                    .map(|index| index.to_string())
-                    .unwrap_or_else(|| "ungrouped".into())
-            )))
+        let group = &self.database.groups[index];
+        let destination = group.id.clone();
+        let click_id = group.id.clone();
+        let select_id = group.id.clone();
+        let menu_group = group.id.clone();
+        let view = cx.entity().downgrade();
+        let header = div()
+            .id(SharedString::from(format!("database-group-header-{index}")))
             .test_support()
             .flex()
             .items_center()
@@ -1007,8 +1076,13 @@ impl Workbench {
             .px_1()
             .py_1()
             .cursor_pointer()
+            .bg(if self.database.active_group.as_ref() == Some(&group.id) {
+                palette.tint
+            } else {
+                palette.background
+            })
             .child(
-                Icon::new(if collapsed {
+                Icon::new(if group.collapsed {
                     assets::IconName::ChevronRight
                 } else {
                     assets::IconName::ChevronDown
@@ -1022,59 +1096,31 @@ impl Workbench {
                     .min_w_0()
                     .text_ellipsis()
                     .text_size(px(12.))
-                    .child(
-                        group
-                            .map(|group| group.name.clone())
-                            .unwrap_or_else(|| "未分组".into()),
-                    ),
+                    .child(group.name.clone()),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    this.database.active_group = Some(select_id.clone());
+                    cx.notify();
+                }),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.database.active_group = click_id.clone();
-                if let Some(group) = click_id.as_ref().and_then(|id| {
-                    this.database
-                        .groups
-                        .iter_mut()
-                        .find(|group| &group.id == id)
-                }) {
+                this.database.active_group = Some(click_id.clone());
+                if let Some(group) = this
+                    .database
+                    .groups
+                    .iter_mut()
+                    .find(|group| group.id == click_id)
+                {
                     group.collapsed = !group.collapsed;
-                } else {
-                    this.database.ungrouped_collapsed = !this.database.ungrouped_collapsed;
                 }
                 this.persist(cx);
                 cx.notify();
-            }));
-        if let Some(index) = group_index {
-            let rename = id.clone().unwrap();
-            let remove = rename.clone();
-            header = header
-                .child(
-                    Button::new(("database-rename-group", index))
-                        .ghost()
-                        .small()
-                        .label("改名")
-                        .tooltip("重命名分组")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_database_group(Some(rename.clone()), window, cx);
-                        })),
-                )
-                .child(
-                    Button::new(("database-remove-group", index))
-                        .ghost()
-                        .small()
-                        .label("×")
-                        .tooltip("删除分组，连接移至未分组")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.remove_database_group(&remove, cx);
-                        })),
-                );
-        }
-        let element_id = group_index
-            .map(|index| ElementId::from(("database-group", index)))
-            .unwrap_or_else(|| "database-ungrouped".into());
+            }))
+            .context_menu(move |menu, _, _| tree_menu(&view, Some(menu_group.clone()), menu));
         let mut body = div()
-            .id(element_id)
+            .id(("database-group", index))
             .test_support()
             .flex()
             .flex_col()
@@ -1085,30 +1131,19 @@ impl Workbench {
                 style.border_color(palette.accent).bg(palette.tint)
             })
             .on_drop(cx.listener(move |this, payload: &ConnectionDrag, _, cx| {
-                this.move_database_connection(&payload.id, destination.clone(), cx)
+                cx.stop_propagation();
+                this.move_database_connection(&payload.id, Some(destination.clone()), cx)
             }))
             .child(header);
-        if !collapsed {
-            let connections: Vec<_> = self
-                .database
-                .connections
-                .iter()
-                .enumerate()
-                .filter(|(_, connection)| connection.profile.group == id)
-                .collect();
-            if connections.is_empty() {
-                body = body.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_size(px(10.))
-                        .text_color(palette.muted)
-                        .child("拖动连接到此分组"),
-                );
-            }
+        if !group.collapsed {
             body = body.children(
-                connections
-                    .into_iter()
+                self.database
+                    .connections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, connection)| {
+                        connection.profile.group.as_deref() == Some(&group.id)
+                    })
                     .map(|(index, _)| self.database_connection_row(index, cx)),
             );
         }
@@ -1116,10 +1151,7 @@ impl Workbench {
     }
     pub(super) fn database_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
-        let refresh_disabled = self.database.index().is_none_or(|index| {
-            !self.database.connections[index].connected
-                || self.database.connections[index].browse.working()
-        });
+        let view = cx.entity().downgrade();
         div()
             .id(("module-explorer", Module::Database as usize))
             .test_support()
@@ -1132,70 +1164,43 @@ impl Workbench {
             .child(
                 div()
                     .p_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
                     .border_b_1()
                     .border_color(palette.border)
-                    .child(div().flex_1().child("数据库连接"))
-                    .child(
-                        Button::new("database-new-group")
-                            .small()
-                            .ghost()
-                            .label("分组")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_database_group(None, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("database-new")
-                            .small()
-                            .ghost()
-                            .icon(Icon::new(assets::IconName::Plus))
-                            .tooltip("新建连接")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_database_form(false, window, cx)
-                            })),
-                    ),
+                    .child("数据库连接"),
             )
             .child(
                 div()
                     .id("database-connections")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_col()
                     .overflow_y_scroll()
                     .p_1()
-                    .child(self.database_group_row(None, cx))
+                    .drag_over::<ConnectionDrag>(move |style, _, _, _| style.bg(palette.tint))
+                    .on_drop(cx.listener(|this, payload: &ConnectionDrag, _, cx| {
+                        this.move_database_connection(&payload.id, None, cx)
+                    }))
                     .children(
                         (0..self.database.groups.len())
-                            .map(|index| self.database_group_row(Some(index), cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .p_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .child(
-                        Button::new("database-refresh-tree")
-                            .label("刷新库表")
-                            .small()
-                            .disabled(refresh_disabled)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(index) = this.database.index() {
-                                    let id = this.database.connections[index].profile.id.clone();
-                                    this.load_database_catalog(id, None, window, cx);
-                                }
-                            })),
+                            .map(|index| self.database_group_row(index, cx)),
+                    )
+                    .children(
+                        self.database
+                            .connections
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, connection)| connection.profile.group.is_none())
+                            .map(|(index, _)| self.database_connection_row(index, cx)),
                     )
                     .child(
                         div()
-                            .text_size(px(10.))
-                            .text_color(palette.muted)
-                            .child("双击表打开"),
+                            .id("database-tree-blank")
+                            .test_support()
+                            .flex_1()
+                            .min_h(px(36.))
+                            .context_menu(move |menu, _, _| tree_menu(&view, None, menu)),
                     ),
             )
             .into_any_element()
@@ -1219,7 +1224,7 @@ impl Workbench {
                 Button::new("database-query-page")
                     .ghost()
                     .small()
-                    .label("SQL 查询")
+                    .label(connection.profile.config.kind().command_label())
                     .when(!connection.browse.has_active_table(), |button| {
                         button.primary()
                     })
@@ -1403,31 +1408,37 @@ impl Workbench {
         if table.mode == TableMode::Structure {
             body = body.child(
                 div().flex().gap_2().px_3().py_2().children(
-                    ["字段", "索引"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(part, label)| {
-                            Button::new(("database-structure-part", part))
-                                .label(label)
-                                .small()
-                                .ghost()
-                                .when(part == table.structure_index, |button| button.primary())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(index) = this.database.index() {
-                                        let connection = &mut this.database.connections[index];
-                                        if let Some(table) =
-                                            connection.browse.active_table.and_then(|index| {
-                                                connection.browse.tables.get_mut(index)
-                                            })
-                                        {
-                                            table.structure_index = part;
-                                            table.refresh_grid(cx);
-                                            cx.notify();
-                                        }
+                    (if connection.profile.config.kind() == DriverKind::Elasticsearch {
+                        ["Mapping", "Settings"]
+                    } else if connection.profile.config.kind() == DriverKind::Mongodb {
+                        ["样本字段", "索引"]
+                    } else {
+                        ["字段", "索引"]
+                    })
+                    .into_iter()
+                    .enumerate()
+                    .map(|(part, label)| {
+                        Button::new(("database-structure-part", part))
+                            .label(label)
+                            .small()
+                            .ghost()
+                            .when(part == table.structure_index, |button| button.primary())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(index) = this.database.index() {
+                                    let connection = &mut this.database.connections[index];
+                                    if let Some(table) = connection
+                                        .browse
+                                        .active_table
+                                        .and_then(|index| connection.browse.tables.get_mut(index))
+                                    {
+                                        table.structure_index = part;
+                                        table.refresh_grid(cx);
+                                        cx.notify();
                                     }
-                                }))
-                                .into_any_element()
-                        }),
+                                }
+                            }))
+                            .into_any_element()
+                    }),
                 ),
             );
         }

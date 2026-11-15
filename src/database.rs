@@ -15,6 +15,7 @@ pub const ROW_LIMIT: usize = 1000;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub mod catalog;
+mod nosql;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -22,22 +23,73 @@ pub enum DriverKind {
     #[default]
     Mysql,
     Postgres,
+    Mongodb,
+    Redis,
+    Elasticsearch,
 }
 impl DriverKind {
+    pub const ALL: [Self; 5] = [
+        Self::Mysql,
+        Self::Postgres,
+        Self::Mongodb,
+        Self::Redis,
+        Self::Elasticsearch,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Mysql => "MySQL / MariaDB",
             Self::Postgres => "PostgreSQL",
+            Self::Mongodb => "MongoDB",
+            Self::Redis => "Redis",
+            Self::Elasticsearch => "Elasticsearch",
         }
     }
     pub fn port(self) -> u16 {
         match self {
             Self::Mysql => 3306,
             Self::Postgres => 5432,
+            Self::Mongodb => 27017,
+            Self::Redis => 6379,
+            Self::Elasticsearch => 9200,
         }
     }
     pub fn language(self) -> &'static str {
-        "sql"
+        match self {
+            Self::Mysql | Self::Postgres => "sql",
+            Self::Mongodb => "json",
+            Self::Redis | Self::Elasticsearch => "plaintext",
+        }
+    }
+    pub fn command_label(self) -> &'static str {
+        match self {
+            Self::Mysql | Self::Postgres => "SQL 查询",
+            Self::Mongodb => "JSON 命令",
+            Self::Redis => "Redis 命令",
+            Self::Elasticsearch => "HTTP 请求",
+        }
+    }
+    pub fn command_hint(self) -> &'static str {
+        match self {
+            Self::Mysql | Self::Postgres => "执行编辑器全部内容 · 更改按 SQL 和事务生效",
+            Self::Mongodb => "JSON 数据库命令，例如 {\"find\":\"users\",\"filter\":{}}",
+            Self::Redis => "单条命令，例如 GET key 或 SET key \"hello world\"",
+            Self::Elasticsearch => "请求行 + JSON 正文，例如 GET /_search",
+        }
+    }
+    pub fn default_user(self) -> &'static str {
+        match self {
+            Self::Mysql => "root",
+            Self::Postgres => "postgres",
+            _ => "",
+        }
+    }
+    pub fn default_database(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Mongodb => "test",
+            Self::Redis => "0",
+            _ => "",
+        }
     }
 }
 
@@ -50,6 +102,33 @@ pub struct ServerConfig {
     #[serde(default)]
     pub tls: bool,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MongoConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: String,
+    pub auth_database: String,
+    #[serde(default)]
+    pub tls: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RedisConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: u32,
+    #[serde(default)]
+    pub tls: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ElasticsearchConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    #[serde(default)]
+    pub tls: bool,
+}
 // Provider-specific tagged configurations allow file, URI and other non-SQL
 // connections to introduce their own fields without changing existing profiles.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,29 +136,59 @@ pub struct ServerConfig {
 pub enum ConnectionConfig {
     Mysql(ServerConfig),
     Postgres(ServerConfig),
+    Mongodb(MongoConfig),
+    Redis(RedisConfig),
+    Elasticsearch(ElasticsearchConfig),
 }
 impl ConnectionConfig {
     pub fn kind(&self) -> DriverKind {
         match self {
             Self::Mysql(_) => DriverKind::Mysql,
             Self::Postgres(_) => DriverKind::Postgres,
+            Self::Mongodb(_) => DriverKind::Mongodb,
+            Self::Redis(_) => DriverKind::Redis,
+            Self::Elasticsearch(_) => DriverKind::Elasticsearch,
         }
     }
-    pub fn server(&self) -> &ServerConfig {
+    pub fn endpoint(&self) -> (&str, u16, &str, bool) {
         match self {
-            Self::Mysql(server) | Self::Postgres(server) => server,
+            Self::Mysql(s) | Self::Postgres(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Mongodb(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Redis(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Elasticsearch(s) => (&s.host, s.port, &s.user, s.tls),
+        }
+    }
+    pub fn database(&self) -> String {
+        match self {
+            Self::Mysql(s) | Self::Postgres(s) => s.database.clone(),
+            Self::Mongodb(s) => s.database.clone(),
+            Self::Redis(s) => s.database.to_string(),
+            Self::Elasticsearch(_) => String::new(),
         }
     }
     pub fn validate(&self) -> Result<()> {
-        let server = self.server();
-        ensure!(!server.host.trim().is_empty(), "主机不能为空");
-        ensure!(server.port > 0, "端口必须在 1–65535 之间");
-        ensure!(!server.user.trim().is_empty(), "用户名不能为空");
-        if self.kind() == DriverKind::Postgres {
-            ensure!(
-                !server.database.trim().is_empty(),
-                "PostgreSQL 数据库名不能为空"
-            );
+        let (host, port, _, _) = self.endpoint();
+        ensure!(!host.trim().is_empty(), "主机不能为空");
+        ensure!(port > 0, "端口必须在 1–65535 之间");
+        ensure!(
+            !host.contains(['/', '?', '#', '@']),
+            "主机只能填写主机名或 IP 地址"
+        );
+        match self {
+            Self::Mysql(s) | Self::Postgres(s) => {
+                ensure!(!s.user.trim().is_empty(), "用户名不能为空");
+                if self.kind() == DriverKind::Postgres {
+                    ensure!(!s.database.trim().is_empty(), "PostgreSQL 数据库名不能为空");
+                }
+            }
+            Self::Mongodb(s) => {
+                ensure!(!s.database.trim().is_empty(), "MongoDB 数据库名不能为空");
+                ensure!(
+                    s.user.is_empty() || !s.auth_database.trim().is_empty(),
+                    "认证数据库不能为空"
+                );
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -257,7 +366,7 @@ impl Session {
         ))
     }
     pub fn execute(&self, command: String) -> Result<oneshot::Receiver<Execution>> {
-        ensure!(!command.trim().is_empty(), "请输入 SQL");
+        ensure!(!command.trim().is_empty(), "请输入命令");
         ensure!(
             !self.running.swap(true, Ordering::AcqRel),
             "当前连接正在执行查询"
@@ -394,6 +503,9 @@ fn connect_driver(
                 cancel,
             ))
         }
+        ConnectionConfig::Mongodb(config) => nosql::connect_mongo(config, password),
+        ConnectionConfig::Redis(config) => nosql::connect_redis(config, password),
+        ConnectionConfig::Elasticsearch(config) => nosql::connect_elasticsearch(config, password),
     }
 }
 

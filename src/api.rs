@@ -347,8 +347,8 @@ pub fn query_string(fields: &[Field]) -> String {
 pub enum ContainerKind {
     #[default]
     Project,
+    #[serde(alias = "scenario")]
     Service,
-    Scenario,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -358,7 +358,6 @@ pub struct Container {
     pub parent: Option<String>,
     pub description: String,
     pub kind: ContainerKind,
-    pub order: Vec<String>,
 }
 impl Default for Container {
     fn default() -> Self {
@@ -368,7 +367,6 @@ impl Default for Container {
             parent: None,
             description: String::new(),
             kind: ContainerKind::Project,
-            order: vec![],
         }
     }
 }
@@ -470,7 +468,7 @@ impl SavedApi {
         path.reverse();
         path
     }
-    pub fn validate(&self) -> Result<()> {
+    fn validate_links(&self) -> Result<()> {
         let mut ids = std::collections::BTreeSet::new();
         for (id, parent) in self
             .containers
@@ -502,10 +500,114 @@ impl SavedApi {
         }
         Ok(())
     }
+    /// Migrate older free-form trees without dropping requests or their references.
+    pub fn normalize_hierarchy(&mut self) -> Result<bool> {
+        self.validate_links()?;
+        let previous = self.clone();
+        for container in &mut self.containers {
+            let mut ancestry = vec![container.clone()];
+            while let Some(parent) = ancestry.last().and_then(|c| c.parent.as_ref()) {
+                ancestry.push(
+                    previous
+                        .containers
+                        .iter()
+                        .find(|c| &c.id == parent)
+                        .unwrap()
+                        .clone(),
+                );
+            }
+            if ancestry.len() == 1 {
+                container.kind = ContainerKind::Project;
+            } else {
+                container.kind = ContainerKind::Service;
+                container.parent = Some(ancestry.last().unwrap().id.clone());
+                if ancestry.len() > 2 {
+                    container.name = ancestry[..ancestry.len() - 1]
+                        .iter()
+                        .rev()
+                        .map(|c| c.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                }
+            }
+        }
+        for i in 0..self.containers.len() {
+            let current = &self.containers[i];
+            let old = &previous.containers[i];
+            if current.name == old.name && current.parent == old.parent {
+                continue;
+            }
+            let base = current.name.clone();
+            let mut suffix = 2;
+            while self.containers.iter().enumerate().any(|(j, other)| {
+                i != j
+                    && other.parent == self.containers[i].parent
+                    && other.name == self.containers[i].name
+            }) {
+                self.containers[i].name = format!("{base} ({suffix})");
+                suffix += 1;
+            }
+        }
+        if self.requests.iter().any(|r| r.parent.is_none()) {
+            let mut project = Container {
+                name: "历史请求".into(),
+                ..Container::default()
+            };
+            let mut suffix = 2;
+            while self
+                .containers
+                .iter()
+                .any(|c| c.parent.is_none() && c.name == project.name)
+            {
+                project.name = format!("历史请求 ({suffix})");
+                suffix += 1;
+            }
+            for request in self.requests.iter_mut().filter(|r| r.parent.is_none()) {
+                request.parent = Some(project.id.clone());
+            }
+            self.containers.push(project);
+        }
+        self.validate()?;
+        let changed = self.containers.len() != previous.containers.len()
+            || self
+                .containers
+                .iter()
+                .zip(&previous.containers)
+                .any(|(a, b)| a.kind != b.kind || a.parent != b.parent || a.name != b.name)
+            || self
+                .requests
+                .iter()
+                .zip(&previous.requests)
+                .any(|(a, b)| a.parent != b.parent);
+        if changed {
+            self.rewrite_reference_paths(&previous);
+        }
+        Ok(changed)
+    }
+    pub fn validate(&self) -> Result<()> {
+        self.validate_links()?;
+        for container in &self.containers {
+            match container.kind {
+                ContainerKind::Project => {
+                    ensure!(container.parent.is_none(), "项目只能位于请求库根级")
+                }
+                ContainerKind::Service => ensure!(
+                    self.containers.iter().any(|parent| {
+                        Some(&parent.id) == container.parent.as_ref()
+                            && parent.kind == ContainerKind::Project
+                    }),
+                    "服务文件夹必须直接属于项目，服务下只能创建请求"
+                ),
+            }
+        }
+        for request in &self.requests {
+            ensure!(request.parent.is_some(), "请求必须属于项目或服务文件夹");
+        }
+        Ok(())
+    }
     pub fn run_order(&self, container_id: &str) -> Result<Vec<Request>> {
         self.validate()?;
-        let container = self
-            .containers
+        self.containers
             .iter()
             .find(|c| c.id == container_id)
             .context("目录不存在")?;
@@ -521,17 +623,7 @@ impl SavedApi {
                     .map(|c| (c.name.clone(), c.id.clone(), false)),
             )
             .collect();
-        if container.kind == ContainerKind::Scenario {
-            children.sort_by_key(|(_, id, _)| {
-                container
-                    .order
-                    .iter()
-                    .position(|x| x == id)
-                    .unwrap_or(usize::MAX)
-            });
-        } else {
-            children.sort_by(|a, b| a.0.cmp(&b.0));
-        }
+        children.sort_by(|a, b| a.0.cmp(&b.0));
         let mut out = Vec::new();
         for (_, id, request) in children {
             if request {
@@ -551,12 +643,6 @@ impl SavedApi {
         } else {
             bail!("资源不存在");
         }
-        for c in &mut next.containers {
-            c.order.retain(|id| id != resource);
-            if Some(&c.id) == parent.as_ref() {
-                c.order.push(resource.into());
-            }
-        }
         next.validate()?;
         next.rewrite_reference_paths(self);
         *self = next;
@@ -568,7 +654,14 @@ impl SavedApi {
             if let Some(old) = previous.requests.iter().find(|r| r.id == request.id) {
                 let old_path = previous.path(old);
                 let new_path = self.path(request);
-                if old_path != new_path {
+                if old_path != new_path
+                    && previous
+                        .requests
+                        .iter()
+                        .filter(|r| previous.path(r) == old_path)
+                        .count()
+                        == 1
+                {
                     changes.push((old_path, new_path));
                 }
                 if old.name != request.name
@@ -659,11 +752,6 @@ impl SavedApi {
         for mut c in containers {
             c.id = remap[&c.id].clone();
             c.parent = c.parent.map(|p| remap.get(&p).cloned().unwrap_or(p));
-            c.order = c
-                .order
-                .iter()
-                .filter_map(|id| remap.get(id).cloned())
-                .collect();
             copy.containers.push(c);
         }
         for mut r in requests {
@@ -709,9 +797,6 @@ impl SavedApi {
         self.containers.retain(|c| !ids.contains(&c.id));
         self.open_tabs
             .retain(|id| self.requests.iter().any(|r| &r.id == id));
-        for c in &mut self.containers {
-            c.order.retain(|id| !ids.contains(id));
-        }
         if !self
             .requests
             .iter()
@@ -836,6 +921,74 @@ impl Response {
 mod tests {
     use super::*;
     #[test]
+    fn hierarchy_requires_projects_and_limits_services_to_request_children() {
+        let project = Container::default();
+        let service = Container {
+            parent: Some(project.id.clone()),
+            kind: ContainerKind::Service,
+            ..Container::default()
+        };
+        let request = Request {
+            parent: Some(service.id.clone()),
+            ..Request::default()
+        };
+        let mut api = SavedApi {
+            containers: vec![project.clone(), service.clone()],
+            requests: vec![request.clone()],
+            ..SavedApi::default()
+        };
+        let other_project = Container::default();
+        api.containers.push(other_project.clone());
+        api.validate().unwrap();
+        for (resource, parent) in [
+            (&request.id, None),
+            (&service.id, None),
+            (&service.id, Some(service.id.clone())),
+            (&project.id, Some(service.id.clone())),
+            (&project.id, Some(other_project.id.clone())),
+        ] {
+            let before = serde_json::to_value(&api).unwrap();
+            assert!(api.move_resource(resource, parent).is_err());
+            assert_eq!(serde_json::to_value(&api).unwrap(), before);
+        }
+        let mut nested = service.clone();
+        nested.id = id();
+        nested.parent = Some(service.id.clone());
+        api.containers.push(nested);
+        assert!(api.validate().is_err());
+    }
+    #[test]
+    fn legacy_hierarchy_migration_preserves_requests_and_rewrites_references_once() {
+        let mut api: SavedApi = serde_json::from_value(serde_json::json!({
+            "containers": [
+                {"id":"project", "name":"P", "kind":"project"},
+                {"id":"folder", "name":"A", "kind":"service", "parent":"project"},
+                {"id":"legacy", "name":"B", "kind":"scenario", "parent":"folder", "order":["get"]}
+            ],
+            "requests": [
+                {"id":"get", "name":"Get", "parent":"legacy", "url":"https://example.test"},
+                {"id":"loose", "name":"Loose", "url":"${\"P\".\"A\".\"B\".\"Get\".\"response\".\"body\"}"}
+            ],
+            "active_request":"get", "open_tabs":["get", "loose"]
+        })).unwrap();
+        assert!(api.normalize_hierarchy().unwrap());
+        api.validate().unwrap();
+        assert_eq!(api.requests.len(), 2);
+        assert_eq!(api.requests[0].parent.as_deref(), Some("legacy"));
+        assert_eq!(api.path(&api.requests[0]), ["P", "A / B", "Get"]);
+        assert_eq!(api.path(&api.requests[1]), ["历史请求", "Loose"]);
+        assert_eq!(
+            api.requests[1].url,
+            "${\"P\".\"A / B\".\"Get\".\"response\".\"body\"}"
+        );
+        assert_eq!(api.active_request.as_deref(), Some("get"));
+        assert_eq!(api.open_tabs, ["get", "loose"]);
+        let once = serde_json::to_value(&api).unwrap();
+        assert!(!once.to_string().contains("scenario"));
+        assert!(!api.normalize_hierarchy().unwrap());
+        assert_eq!(serde_json::to_value(&api).unwrap(), once);
+    }
+    #[test]
     fn snapshot_and_resource_operations() {
         let mut api = SavedApi::default();
         let root = Container::default();
@@ -923,10 +1076,19 @@ mod tests {
                 .unwrap()
                 .contains("PRIVATE_VALUE")
         );
-        api.move_resource(&create_id, None).unwrap();
+        assert!(api.move_resource(&create_id, None).is_err());
+        let service = Container {
+            kind: ContainerKind::Service,
+            name: "Folder".into(),
+            parent: Some(parent.clone()),
+            ..Container::default()
+        };
+        let service_id = service.id.clone();
+        api.containers.push(service);
+        api.move_resource(&create_id, Some(service_id)).unwrap();
         assert_eq!(
             api.requests[1].url,
-            "http://example.test/${\"Create\".\"response\".\"body\".\"id\"}"
+            "http://example.test/${\"Project\".\"Folder\".\"Create\".\"response\".\"body\".\"id\"}"
         );
         api.move_resource(&create_id, Some(parent.clone())).unwrap();
         let before = api.clone();

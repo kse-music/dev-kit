@@ -145,7 +145,12 @@ fn acceptance(prefix: &str, postgres: bool) {
     block_on(session.cancel().unwrap()).unwrap().unwrap();
     let cancelled = block_on(slow).unwrap();
     assert!(cancelled.cancelled);
-    assert!(cancelled.error.is_some());
+    if cancelled.error.is_none() {
+        // MySQL may return 1 for an interrupted standalone SLEEP instead of an error.
+        assert!(!postgres);
+        assert_eq!(cancelled.results.len(), 1);
+        assert_eq!(cancelled.results[0].rows[0][0].text(), "1");
+    }
     assert!(cancelled.elapsed < Duration::from_secs(5));
     successful(&session, "SELECT 1");
     let deleted = successful(&session, "DELETE FROM devkit_acceptance WHERE id = 2");
@@ -154,6 +159,7 @@ fn acceptance(prefix: &str, postgres: bool) {
     let mut secure_configuration = configuration.clone();
     match &mut secure_configuration {
         ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => server.tls = true,
+        _ => unreachable!("SQL acceptance only"),
     }
     let (secure, ready) = Session::connect(secure_configuration, password.clone()).unwrap();
     assert!(
@@ -185,7 +191,7 @@ fn editing_acceptance(prefix: &str, postgres: bool) {
     let (setup, ready) = Session::connect(configuration.clone(), password.clone()).unwrap();
     block_on(ready).unwrap().unwrap();
     let table = TableRef {
-        database: configuration.server().database.clone(),
+        database: configuration.database(),
         schema: postgres.then(|| "public".into()),
         name: "edit `\";记录".into(),
     };
@@ -424,7 +430,7 @@ fn editing_acceptance(prefix: &str, postgres: bool) {
     successful(
         &setup,
         &format!(
-            "DROP TABLE IF EXISTS {automatic_sql}; CREATE TABLE {automatic_sql}(id {} PRIMARY KEY,note TEXT DEFAULT '自动默认')",
+            "DROP TABLE IF EXISTS {automatic_sql}; CREATE TABLE {automatic_sql}(id {} PRIMARY KEY,note TEXT DEFAULT ('自动默认'))",
             if postgres {
                 "INTEGER GENERATED ALWAYS AS IDENTITY"
             } else {
@@ -607,6 +613,7 @@ fn browser_acceptance(prefix: &str, postgres: bool) {
         ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => {
             server.database = other.clone()
         }
+        _ => unreachable!("SQL acceptance only"),
     }
     let (setup, ready) = Session::connect(other_config, password.clone()).unwrap();
     block_on(ready).unwrap().unwrap();
@@ -670,7 +677,7 @@ fn browser_acceptance(prefix: &str, postgres: bool) {
     let browser = Browser::new(configuration.clone(), password).unwrap();
     match browse(&browser, BrowseRequest::Databases) {
         BrowseReply::Names(names) => {
-            assert!(names.contains(&configuration.server().database));
+            assert!(names.contains(&configuration.database()));
             assert!(names.contains(&other));
         }
         _ => panic!("expected database names"),
@@ -750,7 +757,7 @@ fn browser_acceptance(prefix: &str, postgres: bool) {
     );
     assert_eq!(
         current.results[0].rows[0][0],
-        Cell::Text(configuration.server().database.clone())
+        Cell::Text(configuration.database())
     );
     successful(&main, "ROLLBACK");
     let rolled_back = successful(&main, "SELECT COUNT(*) FROM devkit_browser_transaction");

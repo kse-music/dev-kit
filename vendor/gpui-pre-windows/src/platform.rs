@@ -42,11 +42,20 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    frame_active: Arc<RwLock<bool>>,
 }
 
 impl TrackedWindow {
     fn as_raw(&self) -> HWND {
         self.handle.as_raw()
+    }
+    fn invalidate(&self) -> Result<()> {
+        let active = self.frame_active.read();
+        if !*active {
+            return Ok(());
+        }
+        unsafe { RedrawWindow(Some(self.as_raw()), None, None, RDW_INVALIDATE).ok() }
+            .context("invalidating a live window")
     }
 }
 
@@ -475,9 +484,7 @@ impl WindowsPlatform {
                                     hwnd.frame_signal.take();
                                 }
                             }
-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                .ok()
-                                .log_err();
+                            hwnd.invalidate().log_err();
                         }
                     }
                 }
@@ -752,6 +759,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_active: window.state.frame_active.clone(),
         });
 
         Ok(Box::new(window))
@@ -1928,6 +1936,53 @@ mod tests {
     use windows::core::{PCWSTR, PWSTR};
 
     use super::{encode_restart_arguments, username_and_password};
+
+    #[test]
+    fn frame_invalidation_skips_destroyed_window() {
+        use std::sync::{Arc, Barrier};
+        use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+        };
+        use windows::core::w;
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("DevKit frame lifetime test"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let window = Arc::new(super::TrackedWindow {
+            handle: hwnd.into(),
+            frame_signal: Arc::new(gpui::PlatformFrameSignal::new()),
+            frame_active: Arc::new(parking_lot::RwLock::new(true)),
+        });
+        window.invalidate().unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let worker = {
+            let window = window.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                window.invalidate()
+            })
+        };
+        *window.frame_active.write() = false;
+        unsafe { DestroyWindow(hwnd) }.unwrap();
+        assert!(unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE).ok() }.is_err());
+        barrier.wait();
+        worker.join().unwrap().unwrap();
+    }
 
     #[test]
     fn test_read_credential_with_username() {

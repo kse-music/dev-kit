@@ -1,6 +1,195 @@
 use super::super::super::tests::Harness;
+use super::super::tests::choose_tree_menu;
 use super::super::{ConnectionConfig, ConnectionProfile, DatabaseConnection, ServerConfig};
 use gpui_kit::{AppContext, SharedString, TestAppContext, test::TestWindowExt};
+
+#[path = "../../tests/support/nosql_crud_server.rs"]
+#[allow(dead_code)]
+mod nosql_crud_server;
+#[path = "../../tests/support/nosql_server.rs"]
+#[allow(dead_code)]
+mod nosql_server;
+
+#[gpui_kit::test]
+fn empty_database_has_only_the_blank_tree_menu_in_both_themes(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let h = Harness::new(cx, super::super::Tool::Base64, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.click(cx, ("module", 1usize));
+    for dark in [true, false] {
+        h.update(cx, |view, window, cx| {
+            if view.workspace.dark != dark {
+                view.theme(&super::super::super::SwitchTheme, window, cx);
+            }
+            assert!(view.database.connections.is_empty());
+            assert!(view.database.groups.is_empty());
+        });
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            for removed in [
+                "database-new",
+                "database-new-group",
+                "database-ungrouped",
+                "database-create-first",
+                "database-refresh-tree",
+            ] {
+                assert!(window.try_find(removed).is_none(), "{removed}");
+            }
+            window.right_click("database-tree-blank", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let menu = window.within("popup-menu");
+            for label in ["新建连接…", "新建组", "刷新"] {
+                assert!(menu.find_by_label(label).visible());
+            }
+            for label in ["删除组", "重命名"] {
+                assert!(menu.try_find_by_label(label).is_none());
+            }
+            let bounds = window.find("popup-menu").bounds();
+            assert!(bounds.left() >= px(0.) && bounds.right() <= px(1050.));
+            assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(700.));
+            window.press("escape", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |view, _, _| assert!(!view.database.form_open()));
+    }
+}
+
+#[gpui_kit::test]
+fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
+    cx: &mut TestAppContext,
+) {
+    use super::super::IndexPath;
+    let server = nosql_crud_server::EsFixture::new();
+    let h = Harness::new(cx, super::super::Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建组");
+    name_group(&h, cx, "开发");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.right_click("database-group-header-0", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let menu = window.within("popup-menu");
+        let mut previous = None;
+        for label in ["新建连接…", "新建组", "删除组", "重命名", "刷新"] {
+            let item = menu.find_by_label(label);
+            assert!(item.visible());
+            let y = item.bounds().top();
+            assert!(previous.is_none_or(|previous| y > previous));
+            previous = Some(y);
+        }
+        window.press("escape", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    choose_tree_menu(&h, cx, "database-group-header-0", "新建组");
+    name_group(&h, cx, "测试");
+    for (trigger, expected_group) in [
+        ("database-group-header-0", true),
+        ("database-tree-blank", false),
+    ] {
+        // The selected folder deliberately differs from the menu destination.
+        h.update(cx, |view, _, cx| {
+            view.database.active_group = Some(view.database.groups[1].id.clone());
+            view.database.groups[0].collapsed = true;
+            cx.notify();
+        });
+        choose_tree_menu(&h, cx, trigger, "新建连接…");
+        h.update(cx, |view, window, cx| {
+            view.database
+                .form
+                .as_ref()
+                .unwrap()
+                .kind
+                .update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::new(4)), window, cx);
+                    cx.emit(super::super::SelectEvent::Confirm(
+                        state.selected_value().cloned(),
+                    ));
+                });
+        });
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            form.name
+                .update(cx, |state, cx| state.set_value(trigger, window, cx));
+            form.port.update(cx, |state, cx| {
+                state.set_value(server.server.port.to_string(), window, cx)
+            });
+        });
+        h.click(cx, "database-form-save");
+        h.update(cx, |view, _, _| {
+            let connection = view.database.connections.last().unwrap();
+            assert!(connection.connected, "{}", connection.message);
+            assert!(
+                connection.browse.error.is_none(),
+                "{:?}",
+                connection.browse.error
+            );
+            let group = expected_group.then(|| view.database.groups[0].id.as_str());
+            assert_eq!(connection.profile.group.as_deref(), group);
+            if expected_group {
+                assert!(!view.database.groups[0].collapsed);
+            }
+        });
+    }
+    add_connection(&h, cx, "offline");
+    h.update(cx, |view, window, cx| {
+        view.database.active = Some(view.database.connections[1].profile.id.clone());
+        view.open_database_table(
+            view.database.active.clone().unwrap(),
+            super::TableRef {
+                database: "indices".into(),
+                schema: None,
+                name: "items".into(),
+            },
+            window,
+            cx,
+        );
+    });
+    h.settle(cx);
+    h.click(cx, "database-row-add");
+    let token = h.update(cx, |view, _, cx| {
+        for connection in &mut view.database.connections[..2] {
+            connection.browse.nodes.clear();
+        }
+        cx.notify();
+        let table = &view.database.connections[1].browse.tables[0];
+        assert!(table.pending());
+        table.token
+    });
+    choose_tree_menu(&h, cx, "database-group-header-0", "刷新");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.connections[0].browse.nodes.len(), 1);
+        assert!(view.database.connections[1].browse.nodes.is_empty());
+    });
+    choose_tree_menu(&h, cx, "database-tree-blank", "刷新");
+    h.update(cx, |view, _, cx| {
+        assert_eq!(view.database.connections[1].browse.nodes.len(), 1);
+        let table = &view.database.connections[1].browse.tables[0];
+        assert_eq!(table.token, token);
+        assert!(table.pending());
+        assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 2);
+        assert!(!view.database.connections[2].connected);
+        assert!(view.database.connections[2].session.is_none());
+    });
+    assert_eq!(server.documents.lock().unwrap().len(), 1);
+    // A connection row must not accidentally open the enclosing blank/folder menu.
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.right_click(("database-connection", 1usize), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("popup-menu").is_none());
+    })
+    .unwrap();
+}
 
 fn add_connection(h: &Harness, cx: &mut TestAppContext, id: &str) {
     h.update(cx, |view, window, cx| {
@@ -54,7 +243,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
     add_connection(&h, cx, "first");
     add_connection(&h, cx, "second");
     h.click(cx, ("module", 1usize));
-    h.click(cx, "database-new-group");
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建组");
     name_group(&h, cx, "开发环境");
     drag(&h, cx, ("database-group", 0usize));
     let first_group = h.update(cx, |view, _, cx| {
@@ -69,13 +258,13 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
         );
         group.id.clone()
     });
-    h.click(cx, ("database-rename-group", 0usize));
+    choose_tree_menu(&h, cx, "database-group-header-0", "重命名");
     name_group(&h, cx, "测试环境");
     h.update(cx, |view, _, _| {
         assert_eq!(view.database.groups[0].id, first_group);
         assert_eq!(view.database.groups[0].name, "测试环境");
     });
-    h.click(cx, "database-new-group");
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建组");
     name_group(&h, cx, "");
     h.update(cx, |view, _, _| {
         assert!(
@@ -111,17 +300,12 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
             Some(view.database.groups[1].id.as_str())
         );
     });
-    h.click(cx, "database-group-header-ungrouped");
+    drag(&h, cx, "database-tree-blank");
     h.update(cx, |view, _, _| {
-        assert!(view.database.ungrouped_collapsed);
-    });
-    drag(&h, cx, "database-ungrouped");
-    h.update(cx, |view, _, _| {
-        assert!(!view.database.ungrouped_collapsed);
         assert!(view.database.connections[0].profile.group.is_none())
     });
     drag(&h, cx, ("database-group", 1usize));
-    h.click(cx, ("database-remove-group", 1usize));
+    choose_tree_menu(&h, cx, "database-group-header-1", "删除组");
     h.update(cx, |view, _, cx| {
         assert_eq!(view.database.connections.len(), 2);
         assert_eq!(view.database.groups.len(), 1);
@@ -147,7 +331,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
 }
 
 #[gpui_kit::test]
-fn missing_group_references_return_connections_to_ungrouped(cx: &mut TestAppContext) {
+fn missing_group_references_return_connections_to_root(cx: &mut TestAppContext) {
     let h = Harness::new(cx, super::super::Tool::Base64, "");
     add_connection(&h, cx, "existing");
     h.update(cx, |view, window, cx| {
@@ -298,6 +482,8 @@ fn real_tree_double_click_table_structure_paging_and_live_connection_drag(cx: &m
         })
         .unwrap();
         h.settle(cx);
+        // Shared servers may list many databases; expose the drop target first.
+        h.click(cx, ("database-expand-connection", 0usize));
         let generation = h.update(cx, |view, _, cx| {
             assert_eq!(view.database.connections[0].browse.tables.len(), 1);
             view.database.groups.push(super::super::ConnectionGroup {

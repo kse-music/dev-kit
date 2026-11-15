@@ -22,11 +22,13 @@ impl DraftRow {
 pub(super) struct TableDraft {
     pub(super) metadata: EditMetadata,
     rows: Vec<DraftRow>,
+    pub(super) kind: DriverKind,
 }
 impl TableDraft {
     pub(super) fn new(data: &ResultSet, metadata: EditMetadata) -> Self {
         Self {
             metadata,
+            kind: DriverKind::Mysql,
             rows: data
                 .rows
                 .iter()
@@ -37,6 +39,10 @@ impl TableDraft {
                 })
                 .collect(),
         }
+    }
+    pub(super) fn with_kind(mut self, kind: DriverKind) -> Self {
+        self.kind = kind;
+        self
     }
     pub(super) fn changes(&self) -> Vec<RowChange> {
         self.rows
@@ -76,11 +82,17 @@ impl TableDraft {
             .collect()
     }
     pub(super) fn display(&self) -> ResultSet {
+        let visible = self
+            .metadata
+            .columns
+            .len()
+            .saturating_sub(self.metadata.hidden_columns);
         ResultSet {
             columns: self
                 .metadata
                 .columns
                 .iter()
+                .take(visible)
                 .map(|column| column.name.clone())
                 .collect(),
             rows: self
@@ -89,8 +101,16 @@ impl TableDraft {
                 .map(|row| {
                     row.values
                         .iter()
+                        .take(visible)
                         .map(|value| match value {
-                            EditValue::Default => Cell::Text("DEFAULT".into()),
+                            EditValue::Default => Cell::Text(
+                                if self.kind.language() == "sql" {
+                                    "DEFAULT"
+                                } else {
+                                    "自动"
+                                }
+                                .into(),
+                            ),
                             EditValue::Value(value) => value.clone(),
                         })
                         .collect()
@@ -103,7 +123,10 @@ impl TableDraft {
     fn editable(&self, row: usize, column: usize) -> bool {
         self.metadata.read_only_reason.is_none()
             && self.rows.get(row).is_some_and(|row| {
-                !row.deleted && (row.original.is_none() || !self.metadata.primary_key.is_empty())
+                !row.deleted
+                    && (row.original.is_none()
+                        || (!self.metadata.primary_key.is_empty()
+                            && !self.metadata.immutable_columns.contains(&column)))
             })
             && self
                 .metadata
@@ -115,6 +138,7 @@ impl TableDraft {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ValueMode {
     Value,
+    Hex,
     Null,
     Default,
 }
@@ -225,7 +249,14 @@ impl Workbench {
         let (mode, value) = match &draft.rows[row].values[column] {
             EditValue::Default => (ValueMode::Default, String::new()),
             EditValue::Value(Cell::Null) => (ValueMode::Null, String::new()),
-            EditValue::Value(Cell::Binary(bytes)) => (ValueMode::Value, hex::encode(bytes)),
+            EditValue::Value(Cell::Binary(bytes)) => (
+                if draft.kind == DriverKind::Redis {
+                    ValueMode::Hex
+                } else {
+                    ValueMode::Value
+                },
+                hex::encode(bytes),
+            ),
             EditValue::Value(Cell::Text(value)) => (
                 ValueMode::Value,
                 if draft.metadata.columns[column].binary {
@@ -235,7 +266,16 @@ impl Workbench {
                 },
             ),
         };
-        let value = cx.new(|cx| EditorState::new(window, cx).default_value(value));
+        let json = draft.metadata.columns[column].json_type.is_some()
+            || (draft.kind == DriverKind::Redis
+                && column == 2
+                && draft.rows[row].values.get(1)
+                    != Some(&EditValue::Value(Cell::Text("string".into()))));
+        let value = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(if json { "json" } else { "plaintext" })
+                .default_value(value)
+        });
         value.read(cx).focus_handle(cx).focus(window, cx);
         table.editor = Some(CellEditor {
             row,
@@ -259,9 +299,9 @@ impl Workbench {
         let value = match editor.mode {
             ValueMode::Default => EditValue::Default,
             ValueMode::Null => EditValue::Value(Cell::Null),
-            ValueMode::Value => {
+            ValueMode::Value | ValueMode::Hex => {
                 let value = editor.value.read(cx).value().to_string();
-                if draft.metadata.columns[editor.column].binary {
+                if editor.mode == ValueMode::Hex || draft.metadata.columns[editor.column].binary {
                     match hex::decode(value.strip_prefix("0x").unwrap_or(&value).trim()) {
                         Ok(value) => EditValue::Value(Cell::Binary(value)),
                         Err(_) => {
@@ -278,6 +318,28 @@ impl Workbench {
                 }
             }
         };
+        if draft.kind == DriverKind::Redis
+            && editor.column == 1
+            && draft.rows[editor.row].values[1] != value
+        {
+            let sample = match &value {
+                EditValue::Value(Cell::Text(kind)) => match kind.as_str() {
+                    "string" => Some(""),
+                    "list" | "set" => Some(r#"[""]"#),
+                    "hash" => Some(r#"[["field",""]]"#),
+                    "zset" => Some(r#"[["member",0]]"#),
+                    "stream" => Some(r#"[{"id":"*","fields":[["field",""]]}]"#),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(sample) = sample else {
+                table.error = Some("请选择 string、list、hash、set、zset 或 stream 类型".into());
+                cx.notify();
+                return false;
+            };
+            draft.rows[editor.row].values[2] = EditValue::Value(Cell::Text(sample.into()));
+        }
         draft.rows[editor.row].values[editor.column] = value;
         table.editor = None;
         table.error = None;
@@ -302,16 +364,31 @@ impl Workbench {
             return;
         }
         let row = draft.rows.len();
+        let mut values = vec![EditValue::Default; draft.metadata.columns.len()];
+        match draft.kind {
+            DriverKind::Mongodb => values[0] = EditValue::Value(Cell::Text("{}".into())),
+            DriverKind::Elasticsearch => values[1] = EditValue::Value(Cell::Text("{}".into())),
+            DriverKind::Redis => {
+                for (index, value) in ["", "string", "", "-1"].into_iter().enumerate() {
+                    values[index] = EditValue::Value(Cell::Text(value.into()));
+                }
+            }
+            _ => {}
+        }
         draft.rows.push(DraftRow {
             original: None,
-            values: vec![EditValue::Default; draft.metadata.columns.len()],
+            values,
             deleted: false,
         });
-        let column = draft
-            .metadata
-            .columns
-            .iter()
-            .position(|column| !column.generated);
+        let column = if draft.kind == DriverKind::Elasticsearch {
+            Some(1)
+        } else {
+            draft
+                .metadata
+                .columns
+                .iter()
+                .position(|column| !column.generated)
+        };
         table.refresh_grid(cx);
         table.grid.update(cx, |grid, cx| {
             grid.scroll_to_row(row, cx);
@@ -357,7 +434,7 @@ impl Workbench {
             return;
         }
         if let (Some(draft), Some((data, _, _))) = (&mut table.draft, &table.data) {
-            *draft = TableDraft::new(data, draft.metadata.clone());
+            *draft = TableDraft::new(data, draft.metadata.clone()).with_kind(draft.kind);
         }
         table.editor = None;
         table.error = None;
@@ -460,9 +537,11 @@ impl Workbench {
                         this.load_database_table(id, object, TableMode::Data, page, window, cx);
                     }
                     CommitOutcome::Rejected { message } => {
-                        table.error = Some(format!(
-                            "未写入（事务已回滚或尚未开始）：{message}。暂存改动已保留"
-                        ));
+                        table.error = Some(if connection.profile.config.kind().language() == "sql" { format!("未写入（事务已回滚或尚未开始）：{message}。暂存改动已保留") } else { format!("本次未写入：{message}。暂存改动已保留") });
+                    }
+                    CommitOutcome::Partial { rows, message } => {
+                        table.uncertain = true;
+                        table.error = Some(format!("已有 {rows} 项写入成功；{message}。禁止整批重复提交，请核对后清除暂存并刷新"));
                     }
                     CommitOutcome::Unknown { message } => {
                         table.uncertain = true;
@@ -480,10 +559,27 @@ impl Workbench {
         let connection = &self.database.connections[self.database.index().unwrap()];
         let table = &connection.browse.tables[connection.browse.active_table.unwrap()];
         let draft = table.draft.as_ref();
+        let kind = connection.profile.config.kind();
+        let item = if kind == DriverKind::Redis {
+            "键"
+        } else {
+            "文档"
+        };
         let disabled = table.busy
             || table.uncertain
             || draft.is_none_or(|draft| draft.metadata.read_only_reason.is_some());
         let selection = table.grid.read(cx).selected_cell();
+        let edit_selection = selection.map(|(row, column)| {
+            (
+                row,
+                match kind {
+                    DriverKind::Mongodb => 0,
+                    DriverKind::Redis => 2,
+                    DriverKind::Elasticsearch => 1,
+                    _ => column,
+                },
+            )
+        });
         let selected = selection.and_then(|(row, _)| draft?.rows.get(row));
         let can_modify = selected.is_some_and(|row| {
             row.original.is_none()
@@ -507,7 +603,11 @@ impl Workbench {
                     .child(
                         Button::new("database-row-add")
                             .small()
-                            .label("新增行")
+                            .label(if kind.language() == "sql" {
+                                "新增行".into()
+                            } else {
+                                format!("新增{item}")
+                            })
                             .disabled(disabled)
                             .on_click(
                                 cx.listener(|this, _, window, cx| {
@@ -518,16 +618,18 @@ impl Workbench {
                     .child(
                         Button::new("database-cell-edit")
                             .small()
-                            .label("编辑单元格")
+                            .label(if kind.language() == "sql" {
+                                "编辑单元格"
+                            } else {
+                                "编辑内容"
+                            })
                             .disabled(
                                 disabled
                                     || !can_modify
                                     || table.editor.is_some()
                                     || selected.is_some_and(|row| row.deleted)
-                                    || selection.is_none_or(|(_, column)| {
-                                        draft.is_none_or(|draft| {
-                                            draft.metadata.columns[column].generated
-                                        })
+                                    || edit_selection.is_none_or(|(row, column)| {
+                                        draft.is_none_or(|draft| !draft.editable(row, column))
                                     }),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -541,6 +643,12 @@ impl Workbench {
                                         if let Some((row, column)) =
                                             table.grid.read(cx).selected_cell()
                                         {
+                                            let column = match connection.profile.config.kind() {
+                                                DriverKind::Mongodb => 0,
+                                                DriverKind::Redis => 2,
+                                                DriverKind::Elasticsearch => 1,
+                                                _ => column,
+                                            };
                                             this.open_database_cell(
                                                 &connection.profile.id.clone(),
                                                 &table.object.clone(),
@@ -557,10 +665,21 @@ impl Workbench {
                     .child(
                         Button::new("database-row-delete")
                             .small()
-                            .label(if selected.is_some_and(|row| row.deleted) {
-                                "恢复行"
+                            .label(if kind.language() == "sql" {
+                                if selected.is_some_and(|row| row.deleted) {
+                                    "恢复行".into()
+                                } else {
+                                    "删除行".into()
+                                }
                             } else {
-                                "删除行"
+                                format!(
+                                    "{}{item}",
+                                    if selected.is_some_and(|row| row.deleted) {
+                                        "恢复"
+                                    } else {
+                                        "删除"
+                                    }
+                                )
                             })
                             .disabled(disabled || !can_modify || table.editor.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.delete_database_row(cx))),
@@ -594,6 +713,21 @@ impl Workbench {
                     ),
             );
         if let Some(draft) = draft {
+            let hint = match kind {
+                DriverKind::Mongodb => Some(
+                    "完整 Extended JSON 文档；已有 _id 不可修改。每个文档独立提交，整批不保证回滚。",
+                ),
+                DriverKind::Elasticsearch => Some(
+                    "_source 为 JSON 对象；已有 ID 不可修改，新增 ID 可自动生成。每个文档独立提交。",
+                ),
+                DriverKind::Redis => Some(
+                    "键名和类型创建后不可修改；TTL 为 -1 或正整数秒，未编辑则保留原到期时间。集合值用 JSON 数组；每个键独立提交。",
+                ),
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                toolbar = toolbar.child(div().px_3().pb_2().text_size(px(11.)).child(hint));
+            }
             let hint = draft.metadata.read_only_reason.as_deref().or_else(|| {
                 draft
                     .metadata
@@ -612,6 +746,30 @@ impl Workbench {
             }
         }
         if let Some(editor) = &table.editor {
+            let redis_type = draft
+                .and_then(|draft| draft.rows[editor.row].values.get(1))
+                .and_then(|value| match value {
+                    EditValue::Value(Cell::Text(value)) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("string");
+            let format_hint = if kind == DriverKind::Redis && editor.column == 2 {
+                Some(match redis_type {
+                    "list" | "set" => {
+                        "数组示例：[\"a\",\"b\"]；二进制成员用 {\"$binary\":\"00ff\"}"
+                    }
+                    "hash" => "字段和值示例：[[\"field\",\"value\"]]",
+                    "zset" => "成员和分数示例：[[\"member\",1.5]]",
+                    "stream" => {
+                        "消息示例：[{\"id\":\"*\",\"fields\":[[\"field\",\"value\"]]}]；修改已有消息会删除旧 ID 并以新 ID 追加，保留消费者组。"
+                    }
+                    _ => "普通字符串使用值模式；二进制选择 Hex 并输入完整十六进制字节。",
+                })
+            } else if kind == DriverKind::Redis && editor.column == 3 {
+                Some("TTL：-1 表示永久，正整数表示从提交时开始的秒数；不编辑则保留原到期时间。")
+            } else {
+                None
+            };
             let name = draft
                 .map(|draft| draft.metadata.columns[editor.column].name.clone())
                 .unwrap_or_default();
@@ -643,13 +801,42 @@ impl Workbench {
                                     (ValueMode::Value, "值"),
                                     (ValueMode::Null, "NULL"),
                                     (ValueMode::Default, "DEFAULT"),
+                                    (ValueMode::Hex, "Hex"),
                                 ]
                                 .into_iter()
                                 .enumerate()
+                                .filter(|(_, (mode, _))| {
+                                    if kind.language() == "sql" {
+                                        *mode != ValueMode::Hex
+                                    } else {
+                                        *mode == ValueMode::Value
+                                            || (kind == DriverKind::Redis
+                                                && (editor.column == 0
+                                                    || (editor.column == 2
+                                                        && draft.is_some_and(|draft| {
+                                                            draft.rows[editor.row].values[1]
+                                                                == EditValue::Value(Cell::Text(
+                                                                    "string".into(),
+                                                                ))
+                                                        })))
+                                                && *mode == ValueMode::Hex)
+                                            || (kind == DriverKind::Elasticsearch
+                                                && editor.column == 0
+                                                && *mode == ValueMode::Default)
+                                    }
+                                })
                                 .map(|(index, (mode, label))| {
                                     Button::new(("database-cell-mode", index))
                                         .small()
-                                        .label(label)
+                                        .label(
+                                            if kind.language() != "sql"
+                                                && mode == ValueMode::Default
+                                            {
+                                                "自动生成"
+                                            } else {
+                                                label
+                                            },
+                                        )
                                         .when(editor.mode == mode, |button| button.primary())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(table) = this.active_database_table_mut() {
@@ -681,10 +868,40 @@ impl Workbench {
                                     })),
                             ),
                     )
+                    .when(kind == DriverKind::Redis && editor.column == 1, |body| {
+                        body.child(
+                            div().flex().gap_2().children(
+                                ["string", "list", "hash", "set", "zset", "stream"]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(index, kind)| {
+                                        Button::new(("database-redis-type", index))
+                                            .small()
+                                            .label(kind)
+                                            .tooltip("选择类型；暂存后为新键填入可编辑示例值")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let Some(page) = this.active_database_table_mut()
+                                                {
+                                                    if let Some(editor) = &mut page.editor {
+                                                        editor.mode = ValueMode::Value;
+                                                        editor.value.update(cx, |state, cx| {
+                                                            state.set_value(kind, window, cx)
+                                                        });
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }))
+                                    }),
+                            ),
+                        )
+                    })
+                    .when_some(format_hint, |body, hint| {
+                        body.child(div().text_size(px(11.)).child(hint))
+                    })
                     .child(
                         Editor::new(&editor.value)
-                            .h(px(82.))
-                            .disabled(editor.mode != ValueMode::Value)
+                            .h(px(if kind.language() == "sql" { 82. } else { 150. }))
+                            .disabled(!matches!(editor.mode, ValueMode::Value | ValueMode::Hex))
                             .aria_label("单元格值"),
                     ),
             );

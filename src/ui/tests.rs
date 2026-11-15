@@ -171,6 +171,33 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn titlebar_only_shows_theme_and_persists_it_without_changing_workspace(cx: &mut TestAppContext) {
+    let h = Harness::with_workspace(cx, Workspace::default());
+    for dimensions in [size(px(1440.), px(940.)), size(px(1050.), px(700.))] {
+        cx.simulate_window_resize(h.window.into(), dimensions);
+        for module in [Module::Home, Module::Tools, Module::Database, Module::Http] {
+            h.click(cx, ("module", module as usize));
+            cx.update_window(h.window.into(), |_, window, _| {
+                assert!(window.try_find("tool-search").is_none());
+            })
+            .unwrap();
+            let was_dark = h.update(cx, |view, _, _| view.workspace.dark);
+            h.click(cx, "theme");
+            h.update(cx, |view, _, _| {
+                assert_eq!(view.workspace.module, module);
+                assert_eq!(view.workspace.dark, !was_dark);
+                assert!(view.tabs.is_empty());
+                assert!(!view.command_open);
+            });
+            let saved = Store::at(h.directory.path().join("workspace.json"))
+                .load()
+                .unwrap();
+            assert_eq!(saved.dark, !was_dark);
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut TestAppContext) {
     for previous in [Module::Tools, Module::Database, Module::Http, Module::Home] {
         let mut first = Draft::new(Tool::Json);
@@ -402,7 +429,7 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
     cx.update_window(h.window.into(), |_, window, _| {
         assert!(window.find("tools-explorer").visible());
         assert!(window.find("workspace-tabs").visible());
-        assert!(window.find("tool-search").visible());
+        assert!(window.try_find("tool-search").is_none());
         assert!(window.try_find("project-picker").is_none());
         assert!(window.try_find(("resource", 0usize)).is_none());
     })

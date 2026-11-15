@@ -6,6 +6,273 @@ use devkit::database::catalog::edit::EditColumn;
 use devkit::database::{ConnectionConfig, ConnectionProfile, ResultSet, ServerConfig, Session};
 use futures::executor::block_on;
 use gpui_kit::{AppContext, SharedString, TestAppContext, test::TestWindowExt};
+#[path = "../../tests/support/nosql_crud_server.rs"]
+#[allow(dead_code)]
+mod nosql_crud_server;
+#[path = "../../tests/support/nosql_server.rs"]
+#[allow(dead_code)]
+mod nosql_server;
+
+#[gpui_kit::test]
+fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut TestAppContext) {
+    use devkit::database::DriverKind;
+    use nosql_crud_server::*;
+    let mongo = MongoFixture::new();
+    let redis = RedisFixture::new();
+    let es = EsFixture::new();
+    for config in [mongo.config(), redis.config(), es.config()] {
+        let kind = config.kind();
+        let database = if kind == DriverKind::Elasticsearch {
+            "indices".into()
+        } else {
+            config.database()
+        };
+        let object = TableRef {
+            database,
+            schema: None,
+            name: if kind == DriverKind::Redis {
+                "keys"
+            } else {
+                "items"
+            }
+            .into(),
+        };
+        let h = Harness::new(cx, super::super::Tool::Base64, "工具草稿");
+        h.update(cx, |view, window, cx| {
+            view.database.connections.push(DatabaseConnection::new(
+                ConnectionProfile {
+                    id: "nosql-crud".into(),
+                    name: kind.name().into(),
+                    config,
+                    command: String::new(),
+                    group: None,
+                },
+                window,
+                cx,
+            ));
+            view.database.active = Some("nosql-crud".into());
+            cx.notify();
+        });
+        h.click(cx, ("module", 1usize));
+        h.click(cx, "database-connect");
+        h.update(cx, |view, window, cx| {
+            let connection = &view.database.connections[0];
+            assert!(
+                connection.connected,
+                "{}: {}",
+                kind.name(),
+                connection.message
+            );
+            view.open_database_table("nosql-crud".into(), object.clone(), window, cx)
+        });
+        h.settle(cx);
+        let column = match kind {
+            DriverKind::Mongodb => 0,
+            DriverKind::Redis => 2,
+            _ => 1,
+        };
+        let replacement = h.update(cx, |view, _, cx| {
+            let page = view.active_database_table_mut().unwrap();
+            assert!(page.error.is_none(), "{}: {:?}", kind.name(), page.error);
+            let data = &page.grid.read(cx).delegate().data;
+            assert_eq!(
+                data.columns.len(),
+                if kind == DriverKind::Mongodb {
+                    1
+                } else if kind == DriverKind::Redis {
+                    4
+                } else {
+                    2
+                }
+            );
+            if kind == DriverKind::Redis {
+                "GUI暂存".into()
+            } else {
+                let mut value: serde_json::Value =
+                    serde_json::from_str(&data.rows[0][column].text()).unwrap();
+                value["name"] = serde_json::json!("GUI暂存");
+                value.to_string()
+            }
+        });
+        h.update(cx, |view, _, cx| {
+            view.active_database_table_mut()
+                .unwrap()
+                .grid
+                .update(cx, |grid, cx| grid.set_selected_cell(0, 0, cx));
+        });
+        h.settle(cx);
+        h.click(cx, "database-cell-edit");
+        input(&h, cx, &replacement);
+        h.click(cx, "database-cell-apply");
+        match kind {
+            DriverKind::Mongodb => assert_eq!(
+                mongo.documents.lock().unwrap()[0].get_str("name").unwrap(),
+                "hello"
+            ),
+            DriverKind::Redis => assert_eq!(
+                redis.keys.lock().unwrap()[b"greeting".as_slice()].value,
+                redis::Value::BulkString(b"hello".to_vec())
+            ),
+            _ => assert_eq!(es.documents.lock().unwrap()["1"].0["name"], "hello"),
+        }
+        h.click(cx, ("module", 0usize));
+        h.click(cx, ("module", 1usize));
+        h.update(cx, |view, window, cx| {
+            assert!(view.active_database_table_mut().unwrap().pending());
+            assert!(!view.guard_database_close(window, cx));
+        });
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("继续编辑");
+        h.settle(cx);
+        h.click(cx, "database-table-submit");
+        h.update(cx, |view, _, _| {
+            let page = view.active_database_table_mut().unwrap();
+            assert!(page.error.is_none(), "{:?}", page.error);
+            assert!(!page.pending());
+        });
+        h.click(cx, "database-row-add");
+        input(
+            &h,
+            cx,
+            if kind == DriverKind::Redis {
+                "gui-added"
+            } else {
+                r#"{"name":"GUI新增"}"#
+            },
+        );
+        h.click(cx, "database-cell-apply");
+        if kind == DriverKind::Redis {
+            double_click(&h, cx, 1, 2);
+            input(&h, cx, "GUI新增");
+            h.click(cx, "database-cell-apply");
+        }
+        h.click(cx, "database-table-submit");
+        h.update(cx, |view, _, cx| {
+            let page = view.active_database_table_mut().unwrap();
+            assert!(page.error.is_none(), "{:?}", page.error);
+            let rows = &page.grid.read(cx).delegate().data.rows;
+            assert_eq!(rows.len(), 2);
+            let index = rows
+                .iter()
+                .position(|row| row.iter().any(|cell| cell.text().contains("GUI新增")))
+                .unwrap();
+            page.grid
+                .update(cx, |grid, cx| grid.set_selected_cell(index, 0, cx));
+        });
+        h.settle(cx);
+        h.click(cx, "database-row-delete");
+        h.update(cx, |view, _, _| {
+            assert!(view.active_database_table_mut().unwrap().pending())
+        });
+        h.click(cx, "database-table-submit");
+        h.update(cx, |view, _, cx| {
+            let page = view.active_database_table_mut().unwrap();
+            assert!(page.error.is_none(), "{:?}", page.error);
+            assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 1);
+        });
+        h.click(cx, "database-table-copy");
+        cx.update(|cx| {
+            let text = cx.read_from_clipboard().unwrap().text().unwrap();
+            assert!(
+                !text.contains("_seq_no")
+                    && !text.contains("_primary_term")
+                    && !text.contains("version")
+            );
+        });
+        h.update(cx, |view, _, cx| {
+            view.active_database_table_mut()
+                .unwrap()
+                .grid
+                .update(cx, |grid, cx| grid.set_selected_cell(0, 0, cx));
+        });
+        h.settle(cx);
+        h.click(cx, "database-row-delete");
+        h.click(cx, "database-table-submit");
+        h.update(cx, |view, _, cx| {
+            let page = view.active_database_table_mut().unwrap();
+            assert!(page.grid.read(cx).delegate().data.rows.is_empty());
+        });
+        h.click(cx, "database-row-add");
+        input(
+            &h,
+            cx,
+            if kind == DriverKind::Redis {
+                "empty-recreated"
+            } else {
+                "{}"
+            },
+        );
+        h.click(cx, "database-table-submit");
+        h.update(cx, |view, _, cx| {
+            let page = view.active_database_table_mut().unwrap();
+            assert!(page.error.is_none(), "{:?}", page.error);
+            assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 1);
+        });
+        if kind == DriverKind::Redis {
+            h.click(cx, "database-row-add");
+            input(&h, cx, "binary-ui");
+            h.click(cx, "database-cell-apply");
+            double_click(&h, cx, 1, 1);
+            h.click(cx, ("database-redis-type", 2usize));
+            h.click(cx, "database-cell-cancel");
+            h.update(cx, |view, _, _| {
+                let row = &view
+                    .active_database_table_mut()
+                    .unwrap()
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .rows[1];
+                assert_eq!(row.values[1], EditValue::Value(Cell::Text("string".into())));
+                assert_eq!(row.values[2], EditValue::Value(Cell::Text("".into())));
+            });
+            double_click(&h, cx, 1, 2);
+            h.click(cx, ("database-cell-mode", 3usize));
+            h.update(cx, |view, window, cx| {
+                view.active_database_table_mut()
+                    .unwrap()
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .update(cx, |state, cx| state.set_value("00ff", window, cx));
+            });
+            h.click(cx, "database-table-submit");
+            assert_eq!(
+                redis.keys.lock().unwrap()[b"binary-ui".as_slice()].value,
+                redis::Value::BulkString(vec![0, 255])
+            );
+        }
+        if kind == DriverKind::Mongodb {
+            for body in [r#"{"name":"partial-ok"}"#, r#"{"name":"REJECT"}"#] {
+                h.click(cx, "database-row-add");
+                input(&h, cx, body);
+                h.click(cx, "database-cell-apply");
+            }
+            h.click(cx, "database-table-submit");
+            let before = mongo.server.trace.lock().unwrap().len();
+            h.update(cx, |view, window, cx| {
+                let page = view.active_database_table_mut().unwrap();
+                assert!(page.uncertain);
+                assert!(page.error.as_ref().unwrap().contains("已有 1 项"));
+                view.submit_database_rows(window, cx);
+            });
+            h.settle(cx);
+            assert_eq!(mongo.server.trace.lock().unwrap().len(), before);
+            h.click(cx, "database-table-revert");
+            h.click(cx, "database-table-refresh");
+            h.update(cx, |view, _, cx| {
+                let page = view.active_database_table_mut().unwrap();
+                assert!(!page.uncertain);
+                assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 2);
+            });
+        }
+        h.update(cx, |view, _, cx| view.persist(cx));
+        let saved = std::fs::read_to_string(h.directory.path().join("workspace.json")).unwrap();
+        assert!(!saved.contains("GUI暂存"));
+        assert!(!saved.contains("GUI新增"));
+    }
+}
 
 #[test]
 fn staging_distinguishes_defaults_null_empty_and_reverts_to_clean() {
@@ -172,7 +439,7 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         };
         let qualified = table.qualified_name(config.kind()).unwrap();
         query(&format!(
-            "DROP TABLE IF EXISTS {qualified}; CREATE TABLE {qualified}(id INTEGER PRIMARY KEY,note TEXT DEFAULT '默认'); INSERT INTO {qualified} VALUES(1,'old'),(2,'two')"
+            "DROP TABLE IF EXISTS {qualified}; CREATE TABLE {qualified}(id INTEGER PRIMARY KEY,note TEXT DEFAULT ('默认')); INSERT INTO {qualified} VALUES(1,'old'),(2,'two')"
         ));
         let h = Harness::new(cx, super::super::Tool::Base64, "工具草稿保留");
         h.update(cx, |view, window, cx| {

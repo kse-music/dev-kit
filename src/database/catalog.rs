@@ -26,6 +26,7 @@ impl TableRef {
                 .schema
                 .as_ref()
                 .context("PostgreSQL 表必须指定 schema")?,
+            _ => anyhow::bail!("该驱动不使用 SQL 表名"),
         };
         Ok(format!(
             "{}.{}",
@@ -37,7 +38,7 @@ impl TableRef {
 fn quote_identifier(kind: DriverKind, name: &str) -> String {
     match kind {
         DriverKind::Mysql => format!("`{}`", name.replace('`', "``")),
-        DriverKind::Postgres => format!("\"{}\"", name.replace('"', "\"\"")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
 }
 
@@ -121,10 +122,10 @@ impl Browser {
                     let target = if config.kind() == DriverKind::Postgres {
                         job.request
                             .database()
-                            .unwrap_or(&config.server().database)
+                            .unwrap_or(&config.database())
                             .to_string()
                     } else {
-                        config.server().database.clone()
+                        config.database()
                     };
                     let result = (|| {
                         if connection

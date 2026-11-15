@@ -1,8 +1,8 @@
 use super::*;
 use anyhow::Context as _;
 use devkit::database::{
-    Cell, ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, Execution, ResultSet,
-    SavedDatabase, ServerConfig, Session,
+    Cell, ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, ElasticsearchConfig,
+    Execution, MongoConfig, RedisConfig, ResultSet, SavedDatabase, ServerConfig, Session,
 };
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 
@@ -16,6 +16,20 @@ mod tests;
 struct ResultGrid {
     data: ResultSet,
     row_marks: Vec<u8>,
+    compact_json: bool,
+}
+impl ResultGrid {
+    fn cell_preview(&self, row: usize, column: usize) -> String {
+        let text = self.data.rows[row][column].text();
+        if self.compact_json && text.contains(['\r', '\n']) {
+            if let Ok(value @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) =
+                serde_json::from_str::<serde_json::Value>(&text)
+            {
+                return value.to_string();
+            }
+        }
+        text
+    }
 }
 impl TableDelegate for ResultGrid {
     fn columns_count(&self, _: &App) -> usize {
@@ -26,7 +40,11 @@ impl TableDelegate for ResultGrid {
     }
     fn column(&self, index: usize, _: &App) -> Column {
         Column::new(index.to_string(), self.data.columns[index].clone())
-            .width(px(180.))
+            .width(px(match self.data.columns[index].as_str() {
+                "document" => 600.,
+                "_source" => 480.,
+                _ => 180.,
+            }))
             .movable(false)
     }
     fn render_td(
@@ -53,7 +71,7 @@ impl TableDelegate for ResultGrid {
             } else {
                 palette.text
             })
-            .child(cell.text())
+            .child(self.cell_preview(row, column))
     }
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
         Some(self.data.rows[row][column].text().into())
@@ -147,7 +165,6 @@ pub(super) struct DatabaseState {
     form: Option<ConnectionForm>,
     groups: Vec<ConnectionGroup>,
     active_group: Option<String>,
-    ungrouped_collapsed: bool,
     group_form: Option<browser::GroupForm>,
 }
 impl DatabaseState {
@@ -197,7 +214,6 @@ impl DatabaseState {
             form: None,
             groups,
             active_group,
-            ungrouped_collapsed: false,
             group_form: None,
         }
     }
@@ -260,6 +276,8 @@ struct ConnectionForm {
     user: Entity<InputState>,
     password: Entity<InputState>,
     database: Entity<InputState>,
+    auth_database: Entity<InputState>,
+    previous_kind: DriverKind,
     tls: Entity<ChoiceState>,
     message: String,
     error: bool,
@@ -267,17 +285,15 @@ struct ConnectionForm {
     _subscription: Subscription,
 }
 impl ConnectionForm {
+    fn driver(&self, cx: &App) -> DriverKind {
+        let selected = self.kind.read(cx).selected_value();
+        DriverKind::ALL
+            .into_iter()
+            .find(|kind| selected.is_some_and(|value| value.as_ref() == kind.name()))
+            .unwrap_or_default()
+    }
     fn values(&self, cx: &App) -> anyhow::Result<(ConnectionProfile, String)> {
-        let kind = if self
-            .kind
-            .read(cx)
-            .selected_value()
-            .is_some_and(|value| value.as_ref() == "PostgreSQL")
-        {
-            DriverKind::Postgres
-        } else {
-            DriverKind::Mysql
-        };
+        let kind = self.driver(cx);
         let host = self.host.read(cx).value().trim().to_string();
         let server = ServerConfig {
             host: host.clone(),
@@ -298,8 +314,38 @@ impl ConnectionForm {
         let config = match kind {
             DriverKind::Mysql => ConnectionConfig::Mysql(server),
             DriverKind::Postgres => ConnectionConfig::Postgres(server),
+            DriverKind::Mongodb => ConnectionConfig::Mongodb(MongoConfig {
+                host: server.host,
+                port: server.port,
+                user: server.user,
+                database: server.database,
+                auth_database: self.auth_database.read(cx).value().trim().into(),
+                tls: server.tls,
+            }),
+            DriverKind::Redis => ConnectionConfig::Redis(RedisConfig {
+                host: server.host,
+                port: server.port,
+                user: server.user,
+                database: server
+                    .database
+                    .parse::<u32>()
+                    .context("Redis 数据库编号必须是非负整数")?,
+                tls: server.tls,
+            }),
+            DriverKind::Elasticsearch => ConnectionConfig::Elasticsearch(ElasticsearchConfig {
+                host: server.host,
+                port: server.port,
+                user: server.user,
+                tls: server.tls,
+            }),
         };
         config.validate()?;
+        anyhow::ensure!(
+            !matches!(kind, DriverKind::Mongodb | DriverKind::Elasticsearch)
+                || !config.endpoint().2.is_empty()
+                || self.password.read(cx).value().is_empty(),
+            "使用密码认证时请填写用户名"
+        );
         let name = self.name.read(cx).value().trim().to_string();
         Ok((
             ConnectionProfile {
@@ -308,7 +354,7 @@ impl ConnectionForm {
                     .clone()
                     .unwrap_or_else(|| format!("connection-{:016x}", rand::random::<u64>())),
                 name: if name.is_empty() {
-                    format!("{}@{host}:{}", kind.name(), config.server().port)
+                    format!("{}@{host}:{}", kind.name(), config.endpoint().1)
                 } else {
                     name
                 },
@@ -341,12 +387,22 @@ impl Workbench {
             .map(|connection| connection.profile.config.kind())
             .unwrap_or_default();
         let server = connection
-            .map(|connection| connection.profile.config.server().clone())
+            .map(|connection| {
+                let config = &connection.profile.config;
+                let (host, port, user, tls) = config.endpoint();
+                ServerConfig {
+                    host: host.into(),
+                    port,
+                    user: user.into(),
+                    database: config.database(),
+                    tls,
+                }
+            })
             .unwrap_or_else(|| ServerConfig {
                 host: "127.0.0.1".into(),
                 port: kind.port(),
-                user: "root".into(),
-                database: String::new(),
+                user: kind.default_user().into(),
+                database: kind.default_database().into(),
                 tls: false,
             });
         let name_value = connection
@@ -356,6 +412,10 @@ impl Workbench {
             .map(|connection| connection.password.clone())
             .unwrap_or_default();
         let editing = connection.map(|connection| connection.profile.id.clone());
+        let auth_value = match connection.map(|connection| &connection.profile.config) {
+            Some(ConnectionConfig::Mongodb(config)) => config.auth_database.clone(),
+            _ => "admin".into(),
+        };
         let input = |value: String,
                      placeholder: &'static str,
                      window: &mut Window,
@@ -366,7 +426,7 @@ impl Workbench {
                     .placeholder(placeholder)
             })
         };
-        let name = input(name_value, "连接名称（可选）", window, cx);
+        let name = input(name_value, "例如：本地开发库", window, cx);
         let host = input(server.host, "主机或 IP 地址", window, cx);
         let port = input(server.port.to_string(), "端口", window, cx);
         let user = input(server.user, "用户名", window, cx);
@@ -376,15 +436,30 @@ impl Workbench {
                 .placeholder("密码仅保留在当前会话")
                 .masked(true)
         });
-        let database = input(server.database, "数据库名", window, cx);
+        let database = input(
+            server.database,
+            if kind == DriverKind::Redis {
+                "0"
+            } else {
+                "数据库名"
+            },
+            window,
+            cx,
+        );
+        let auth_database = input(auth_value, "admin", window, cx);
+        let initial_kind = kind;
         let kind = cx.new(|cx| {
             SelectState::new(
-                vec!["MySQL / MariaDB".into(), "PostgreSQL".into()],
-                Some(IndexPath::new(if kind == DriverKind::Mysql {
-                    0
-                } else {
-                    1
-                })),
+                DriverKind::ALL
+                    .into_iter()
+                    .map(|kind| kind.name().into())
+                    .collect::<Vec<SharedString>>(),
+                Some(IndexPath::new(
+                    DriverKind::ALL
+                        .iter()
+                        .position(|value| *value == kind)
+                        .unwrap(),
+                )),
                 window,
                 cx,
             )
@@ -402,27 +477,39 @@ impl Workbench {
             window,
             |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
                 if let Some(form) = &mut this.database.form {
-                    let postgres = form
-                        .kind
-                        .read(cx)
-                        .selected_value()
-                        .is_some_and(|value| value.as_ref() == "PostgreSQL");
+                    let kind = form.driver(cx);
+                    let previous = form.previous_kind;
+                    if kind == previous {
+                        return;
+                    }
                     let current_port = form.port.read(cx).value();
-                    if current_port == "3306" || current_port == "5432" {
+                    if current_port == previous.port().to_string() {
                         form.port.update(cx, |state, cx| {
-                            state.set_value(if postgres { "5432" } else { "3306" }, window, cx)
+                            state.set_value(kind.port().to_string(), window, cx)
                         });
                     }
                     let current_user = form.user.read(cx).value();
-                    if current_user == "root" || current_user == "postgres" {
+                    if current_user == previous.default_user() {
                         form.user.update(cx, |state, cx| {
-                            state.set_value(if postgres { "postgres" } else { "root" }, window, cx)
+                            state.set_value(kind.default_user(), window, cx)
                         });
                     }
-                    if postgres && form.database.read(cx).value().is_empty() {
-                        form.database
-                            .update(cx, |state, cx| state.set_value("postgres", window, cx));
-                    }
+                    form.database.update(cx, |state, cx| {
+                        state.set_value(kind.default_database(), window, cx);
+                        state.set_placeholder(
+                            if kind == DriverKind::Redis {
+                                "0"
+                            } else {
+                                "数据库名"
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                    form.previous_kind = kind;
+                    form.message.clear();
+                    form.error = false;
+                    cx.notify();
                 }
             },
         );
@@ -436,6 +523,8 @@ impl Workbench {
             user,
             password,
             database,
+            auth_database,
+            previous_kind: initial_kind,
             tls,
             message: String::new(),
             error: false,
@@ -471,9 +560,14 @@ impl Workbench {
             if connection.working() {
                 return;
             }
-            profile.command = connection.profile.command.clone();
             profile.group = connection.profile.group.clone();
-            connection.profile = profile;
+            if profile.config.kind() != connection.profile.config.kind() {
+                let replacement = DatabaseConnection::new(profile, window, cx);
+                *connection = replacement;
+            } else {
+                profile.command = connection.profile.command.clone();
+                connection.profile = profile;
+            }
             connection.password = password;
             connection.session = None;
             connection.connected = false;
@@ -481,6 +575,14 @@ impl Workbench {
             connection.browse = browser::ConnectionBrowser::default();
         } else {
             profile.group = self.database.active_group.clone();
+            if let Some(group) = self
+                .database
+                .groups
+                .iter_mut()
+                .find(|group| Some(&group.id) == profile.group.as_ref())
+            {
+                group.collapsed = false;
+            }
             let mut connection = DatabaseConnection::new(profile, window, cx);
             connection.password = password;
             self.database.connections.push(connection);
@@ -641,7 +743,7 @@ impl Workbench {
         let id = connection.profile.id.clone();
         let generation = connection.generation;
         connection.busy = true;
-        connection.message = "正在执行 SQL…".into();
+        connection.message = "正在执行…".into();
         connection.error = false;
         connection.execution = Execution::default();
         connection.selected_result = None;
@@ -807,36 +909,20 @@ impl Workbench {
             .flex_col()
             .bg(palette.panel);
         let Some(index) = self.database.index() else {
-            return body
-                .items_center()
-                .justify_center()
-                .gap_4()
-                .child(div().text_size(px(24.)).child("连接数据库"))
-                .child(
-                    div()
-                        .text_color(palette.muted)
-                        .child("MySQL / MariaDB · PostgreSQL"),
-                )
-                .child(
-                    Button::new("database-create-first")
-                        .label("新建连接")
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_database_form(false, window, cx)
-                        })),
-                )
-                .into_any_element();
+            return body.into_any_element();
         };
         let connection = &self.database.connections[index];
-        let server = connection.profile.config.server();
+        let config = &connection.profile.config;
+        let (host, port, _, _) = config.endpoint();
+        let database = config.database();
         let endpoint = format!(
             "{}:{}{}",
-            server.host,
-            server.port,
-            if server.database.is_empty() {
+            host,
+            port,
+            if database.is_empty() {
                 String::new()
             } else {
-                format!(" / {}", server.database)
+                format!(" / {database}")
             }
         );
         let mut results = div().size_full().min_h_0().flex().flex_col();
@@ -898,7 +984,7 @@ impl Workbench {
                 )
             } else if result.truncated() {
                 format!(
-                    "共 {} 行 · 仅展示和复制前 {} 行，请用 WHERE / LIMIT 缩小范围",
+                    "已读取 {} 行 · 仅展示和复制前 {} 行，请缩小查询范围或设置 limit",
                     result.row_count,
                     result.rows.len()
                 )
@@ -1087,7 +1173,11 @@ impl Workbench {
                     )
                     .child(
                         Button::new("database-execute")
-                            .label("执行 SQL　Ctrl Enter")
+                            .label(if config.kind().language() == "sql" {
+                                "执行 SQL　Ctrl Enter"
+                            } else {
+                                "执行命令　Ctrl Enter"
+                            })
                             .primary()
                             .small()
                             .disabled(connection.working() || !connection.connected)
@@ -1113,7 +1203,7 @@ impl Workbench {
                         div()
                             .text_size(px(10.))
                             .text_color(palette.muted)
-                            .child("执行编辑器全部内容 · 更改按 SQL 和事务生效"),
+                            .child(config.kind().command_hint()),
                     ),
             )
             .child(
@@ -1156,6 +1246,7 @@ impl Workbench {
         }
         let palette = Palette::new(self.workspace.dark);
         let form = self.database.form.as_ref().expect("connection form open");
+        let kind = form.driver(cx);
         let field = |label: &'static str, id: &'static str, input: &Entity<InputState>| {
             div()
                 .flex_1()
@@ -1165,26 +1256,33 @@ impl Workbench {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(palette.muted)
                         .child(label),
                 )
-                .child(div().id(id).child(Input::new(input).disabled(form.testing)))
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .child(Input::new(input).disabled(form.testing)),
+                )
         };
         div()
             .absolute()
             .inset_0()
             .bg(hsla(0., 0., 0., 0.45))
             .flex()
-            .items_start()
+            .items_center()
             .justify_center()
-            .pt(px(75.))
+            .p_6()
             .child(
                 div()
                     .id("database-connection-form")
                     .test_support()
-                    .w(px(560.))
-                    .p_5()
+                    .w(px(640.))
+                    .max_w_full()
+                    .max_h_full()
+                    .overflow_hidden()
                     .rounded_lg()
                     .bg(palette.panel)
                     .border_1()
@@ -1192,60 +1290,135 @@ impl Workbench {
                     .shadow_lg()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .child(div().text_size(px(20.)).child(if form.editing.is_some() {
-                        "编辑数据库连接"
-                    } else {
-                        "新建数据库连接"
-                    }))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child("数据库类型"),
-                    )
-                    .child(Select::new(&form.kind).disabled(form.testing))
-                    .child(field("连接名称", "database-form-name", &form.name))
-                    .child(
-                        div()
+                            .flex_none()
+                            .px_6()
+                            .pt_5()
+                            .pb_4()
+                            .border_b_1()
+                            .border_color(palette.border)
                             .flex()
-                            .gap_3()
-                            .child(field("主机", "database-form-host", &form.host))
-                            .child(div().w(px(120.)).child(field(
-                                "端口",
-                                "database-form-port",
-                                &form.port,
-                            ))),
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_size(px(20.)).child(if form.editing.is_some() {
+                                "编辑数据库连接"
+                            } else {
+                                "新建数据库连接"
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.muted)
+                                    .child("配置连接信息，测试成功后即可开始使用。"),
+                            ),
                     )
                     .child(
                         div()
+                            .id("database-form-body")
+                            .min_h_0()
+                            .max_h(px(460.))
+                            .overflow_y_scroll()
+                            .px_6()
+                            .py_4()
                             .flex()
-                            .gap_3()
-                            .child(field("用户名", "database-form-user", &form.user))
-                            .child(field("密码", "database-form-password", &form.password)),
-                    )
-                    .child(field(
-                        "数据库（MySQL 可留空）",
-                        "database-form-database",
-                        &form.database,
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child("传输加密"),
-                    )
-                    .child(Select::new(&form.tls).disabled(form.testing))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child("密码不会写入配置文件，重启后请编辑连接重新输入。"),
+                            .flex_col()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(palette.muted)
+                                                    .child("数据库类型"),
+                                            )
+                                            .child(Select::new(&form.kind).disabled(form.testing)),
+                                    )
+                                    .child(field("连接名称", "database-form-name", &form.name)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("连接地址"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_4()
+                                    .child(field("主机", "database-form-host", &form.host))
+                                    .child(div().w(px(112.)).flex_none().child(field(
+                                        "端口",
+                                        "database-form-port",
+                                        &form.port,
+                                    ))),
+                            )
+                            .when(kind != DriverKind::Elasticsearch, |body| {
+                                body.child(
+                                    div()
+                                        .flex()
+                                        .gap_4()
+                                        .child(field(
+                                            if kind == DriverKind::Redis {
+                                                "数据库编号"
+                                            } else {
+                                                "数据库"
+                                            },
+                                            "database-form-database",
+                                            &form.database,
+                                        ))
+                                        .when(kind == DriverKind::Mongodb, |row| {
+                                            row.child(field(
+                                                "认证数据库",
+                                                "database-form-auth-database",
+                                                &form.auth_database,
+                                            ))
+                                        }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("身份认证"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_4()
+                                    .child(field("用户名", "database-form-user", &form.user))
+                                    .child(field("密码", "database-form-password", &form.password)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.muted)
+                                    .child("传输加密"),
+                            )
+                            .child(Select::new(&form.tls).disabled(form.testing))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(palette.muted)
+                                    .child("密码仅在当前会话使用，重启后需重新输入。"),
+                            ),
                     )
                     .when(!form.message.is_empty(), |el| {
                         el.child(
                             div()
-                                .max_h(px(100.))
+                                .max_h(px(72.))
+                                .flex_none()
+                                .mx_6()
+                                .mb_3()
                                 .id("database-form-message")
                                 .overflow_y_scroll()
                                 .text_size(px(12.))
@@ -1260,8 +1433,13 @@ impl Workbench {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap_2()
+                            .px_6()
+                            .py_4()
+                            .border_t_1()
+                            .border_color(palette.border)
                             .child(
                                 Button::new("database-test")
                                     .label(if form.testing {

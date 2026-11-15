@@ -9,6 +9,14 @@ mod api_server;
 mod image_http;
 #[cfg(not(test))]
 #[allow(dead_code)]
+#[path = "../tests/support/nosql_crud_server.rs"]
+mod nosql_crud_server;
+#[cfg(not(test))]
+#[allow(dead_code)]
+#[path = "../tests/support/nosql_server.rs"]
+mod nosql_server;
+#[cfg(not(test))]
+#[allow(dead_code)]
 #[path = "../src/ui.rs"]
 mod ui;
 #[cfg(not(test))]
@@ -18,12 +26,118 @@ use gpui_kit::*;
 
 #[cfg(not(test))]
 fn main() -> anyhow::Result<()> {
-    env_logger::init();
+    env_logger::Builder::from_default_env()
+        .format_file(true)
+        .format_line_number(true)
+        .init();
     let directory = tempfile::Builder::new()
         .prefix("devkit-native-dialog-qa-")
         .tempdir()?;
     let store = Store::at(directory.path().join("workspace.json"));
     let compact = std::env::args().any(|arg| arg == "--compact");
+    let real_nosql = std::env::args().any(|arg| arg == "--real-nosql");
+    let real_sql = std::env::args().any(|arg| arg == "--real-sql");
+    let nosql_fixture = std::env::args().any(|arg| arg == "--nosql").then(|| {
+        (
+            nosql_crud_server::MongoFixture::new(),
+            nosql_crud_server::RedisFixture::new(),
+            nosql_crud_server::EsFixture::new(),
+        )
+    });
+    anyhow::ensure!(
+        !real_nosql || nosql_fixture.is_none(),
+        "不能同时使用 --nosql 和 --real-nosql"
+    );
+    anyhow::ensure!(
+        !real_sql || (!real_nosql && nosql_fixture.is_none()),
+        "--real-sql 不能与 NoSQL 验收模式同时使用"
+    );
+    let nosql_configs = if real_nosql {
+        use devkit::database::{ConnectionConfig, ElasticsearchConfig, MongoConfig, RedisConfig};
+        let get = |prefix: &str, field: &str| -> anyhow::Result<String> {
+            std::env::var(format!("DEVKIT_TEST_{prefix}_{field}"))
+                .map_err(|_| anyhow::anyhow!("缺少 DEVKIT_TEST_{prefix}_{field}"))
+        };
+        Some([
+            ConnectionConfig::Mongodb(MongoConfig {
+                host: get("MONGODB", "HOST")?,
+                port: get("MONGODB", "PORT")?.parse()?,
+                user: get("MONGODB", "USER").unwrap_or_default(),
+                database: get("MONGODB", "DATABASE")?,
+                auth_database: get("MONGODB", "AUTH_DATABASE")?,
+                tls: get("MONGODB", "TLS")?.parse()?,
+            }),
+            ConnectionConfig::Redis(RedisConfig {
+                host: get("REDIS", "HOST")?,
+                port: get("REDIS", "PORT")?.parse()?,
+                user: get("REDIS", "USER").unwrap_or_default(),
+                database: get("REDIS", "DATABASE")?.parse()?,
+                tls: get("REDIS", "TLS")?.parse()?,
+            }),
+            ConnectionConfig::Elasticsearch(ElasticsearchConfig {
+                host: get("ES", "HOST")?,
+                port: get("ES", "PORT")?.parse()?,
+                user: get("ES", "USER").unwrap_or_default(),
+                tls: get("ES", "TLS")?.parse()?,
+            }),
+        ])
+    } else {
+        nosql_fixture
+            .as_ref()
+            .map(|(mongo, redis, es)| [mongo.config(), redis.config(), es.config()])
+    };
+    if let Some(configs) = nosql_configs {
+        let mut workspace = devkit::workspace::Workspace::default();
+        for config in configs {
+            workspace
+                .database
+                .connections
+                .push(devkit::database::ConnectionProfile {
+                    id: format!("qa-{}", config.kind().name()),
+                    name: format!(
+                        "{} {}验收",
+                        config.kind().name(),
+                        if real_nosql { "真实实例" } else { "界面" }
+                    ),
+                    config,
+                    command: String::new(),
+                    group: None,
+                });
+        }
+        workspace.database.active_connection = Some(workspace.database.connections[0].id.clone());
+        store.save(&workspace)?;
+    }
+    if real_sql {
+        use devkit::database::{ConnectionConfig, ConnectionProfile, ServerConfig};
+        let mut workspace = devkit::workspace::Workspace::default();
+        for (prefix, postgres) in [("MYSQL", false), ("POSTGRES", true)] {
+            let get = |field: &str| -> anyhow::Result<String> {
+                std::env::var(format!("DEVKIT_TEST_{prefix}_{field}"))
+                    .map_err(|_| anyhow::anyhow!("缺少 DEVKIT_TEST_{prefix}_{field}"))
+            };
+            let server = ServerConfig {
+                host: get("HOST")?,
+                port: get("PORT")?.parse()?,
+                user: get("USER")?,
+                database: get("DATABASE")?,
+                tls: false,
+            };
+            let config = if postgres {
+                ConnectionConfig::Postgres(server)
+            } else {
+                ConnectionConfig::Mysql(server)
+            };
+            workspace.database.connections.push(ConnectionProfile {
+                id: format!("qa-{prefix}"),
+                name: format!("{} 真实实例验收", config.kind().name()),
+                config,
+                command: String::new(),
+                group: None,
+            });
+        }
+        workspace.database.active_connection = Some(workspace.database.connections[0].id.clone());
+        store.save(&workspace)?;
+    }
     let api_fixture = std::env::args()
         .any(|arg| arg == "--api")
         .then(api_server::Server::new);
@@ -40,13 +154,21 @@ fn main() -> anyhow::Result<()> {
             variables: vec![api::Field::new("base", server.url(""))],
         });
         workspace.api.active_environment = Some("local".into());
-        let scenario = api::Container {
-            name: "本地场景".into(),
-            kind: api::ContainerKind::Scenario,
+        let project = api::Container {
+            name: "本地项目".into(),
+            kind: api::ContainerKind::Project,
             ..api::Container::default()
         };
-        let parent = scenario.id.clone();
-        workspace.api.containers.push(scenario);
+        let project_id = project.id.clone();
+        workspace.api.containers.push(project);
+        let service = api::Container {
+            name: "数据接口".into(),
+            kind: api::ContainerKind::Service,
+            parent: Some(project_id),
+            ..api::Container::default()
+        };
+        let parent = service.id.clone();
+        workspace.api.containers.push(service);
         let create = api::Request {
             name: "创建".into(),
             parent: Some(parent.clone()),
@@ -66,7 +188,7 @@ fn main() -> anyhow::Result<()> {
         let verify = api::Request {
             name: "验证".into(),
             parent: Some(parent),
-            url: "${\"base\"}/items/${\"本地场景\".\"创建\".\"response\".\"body\".\"id\"}".into(),
+            url: "${\"base\"}/items/${\"本地项目\".\"数据接口\".\"创建\".\"response\".\"body\".\"id\"}".into(),
             assertions: vec![Assertion {
                 target: Target::JsonPath,
                 selector: "$.verified".into(),
@@ -75,7 +197,6 @@ fn main() -> anyhow::Result<()> {
             }],
             ..api::Request::default()
         };
-        workspace.api.containers[0].order = vec![create.id.clone(), verify.id.clone()];
         workspace.api.active_request = Some(create.id.clone());
         workspace.api.open_tabs.push(create.id.clone());
         workspace.api.requests = vec![create, verify];
@@ -90,6 +211,7 @@ fn main() -> anyhow::Result<()> {
         ] {
             workspace.api.requests.push(api::Request {
                 name: name.into(),
+                parent: Some(workspace.api.containers[0].id.clone()),
                 url: format!("${{\"base\"}}{path}"),
                 ..api::Request::default()
             });

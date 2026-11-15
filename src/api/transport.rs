@@ -456,7 +456,6 @@ pub fn run_with_progress(
 ) -> Vec<Step> {
     let mut evaluation = Evaluation::new(api, previous);
     let mut steps = Vec::new();
-    let mut failed_scenarios = std::collections::BTreeSet::new();
     // A new run cannot accidentally consume a response left over from an earlier run.
     for request in &requests {
         evaluation.insert(api.path(request), request, None);
@@ -464,20 +463,6 @@ pub fn run_with_progress(
     for request in requests {
         if cancel.load(Ordering::Relaxed) {
             break;
-        }
-        let mut scenarios = Vec::new();
-        let mut parent = request.parent.as_ref();
-        for _ in 0..api.containers.len() {
-            let Some(container) = api.containers.iter().find(|c| Some(&c.id) == parent) else {
-                break;
-            };
-            if container.kind == super::ContainerKind::Scenario {
-                scenarios.push(container.id.clone());
-            }
-            parent = container.parent.as_ref();
-        }
-        if scenarios.iter().any(|id| failed_scenarios.contains(id)) {
-            continue;
         }
         let result = session.execute(&request, &api.settings, &evaluation, cancel);
         let step = match result {
@@ -500,9 +485,6 @@ pub fn run_with_progress(
             },
         };
         let stop = stop_on_failure && !step.passed();
-        if !step.passed() {
-            failed_scenarios.extend(scenarios);
-        }
         progress(&step);
         steps.push(step);
         if stop {

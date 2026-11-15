@@ -56,6 +56,7 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    pub frame_active: Arc<parking_lot::RwLock<bool>>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -174,6 +175,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_active: Arc::new(parking_lot::RwLock::new(true)),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -262,6 +264,9 @@ impl WindowsWindowState {
 
 impl WindowsWindowInner {
     pub(crate) fn prepare_for_destroy(&self) {
+        // Wait for any in-flight invalidation, then prevent further VSync work
+        // before Win32 invalidates HWND. The platform's close message is queued.
+        *self.state.frame_active.write() = false;
         if self.state.destroyed.get() {
             return;
         }

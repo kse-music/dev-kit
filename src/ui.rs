@@ -287,7 +287,9 @@ impl Workbench {
         let close_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             close_view
-                .update(cx, |view, cx| view.guard_database_close(window, cx))
+                .update(cx, |view, cx| {
+                    view.guard_api_close(window, cx) && view.guard_database_close(window, cx)
+                })
                 .unwrap_or(true)
         });
         cx.defer_in(window, |this, window, cx| {
@@ -1377,30 +1379,29 @@ impl Workbench {
                     .child(self.workspace.module.name()),
             )
             .child(div().flex_1())
-            .when(
-                matches!(self.workspace.module, Module::Home | Module::Tools),
-                |el| {
-                    el.child(
-                        Button::new("tool-search")
-                            .icon(Icon::new(assets::IconName::Search))
-                            .label("搜索工具　Ctrl K")
+            .child(
+                div()
+                    .id("titlebar-actions")
+                    .test_support()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_3()
+                    // Keep app actions out of native caption hit-testing and titlebar dragging.
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("theme")
+                            .icon(Icon::new(if self.workspace.dark {
+                                assets::IconName::Sun
+                            } else {
+                                assets::IconName::Moon
+                            }))
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_command(&OpenCommand, window, cx)
+                                this.theme(&SwitchTheme, window, cx)
                             })),
-                    )
-                },
-            )
-            .child(
-                Button::new("theme")
-                    .icon(Icon::new(if self.workspace.dark {
-                        assets::IconName::Sun
-                    } else {
-                        assets::IconName::Moon
-                    }))
-                    .small()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.theme(&SwitchTheme, window, cx)),
                     ),
             )
             .into_any_element();
@@ -2332,10 +2333,13 @@ impl Render for Workbench {
                     .child(div().flex_1())
                     .child(match self.workspace.module {
                         Module::Home | Module::Tools => "本地优先",
-                        Module::Database => "MySQL / MariaDB · PostgreSQL",
+                        Module::Database => {
+                            "MySQL / MariaDB · PostgreSQL · MongoDB · Redis · Elasticsearch"
+                        }
                         Module::Http => "HTTP / HTTPS · 本地 API 工作区",
                     }),
             )
+            .when(self.api_modal_open(), |el| el.child(self.api_overlay(cx)))
             .when(self.database.form_open() || self.command_open, |el| {
                 el.child(if self.database.form_open() {
                     self.database_overlay(cx)

@@ -76,11 +76,20 @@ impl Workbench {
             for tool in matches {
                 results = results.child(
                     Button::new(("home-result", tool as usize))
-                        .label(tool.name())
-                        .icon(Icon::new(tool_icon(tool)))
+                        .accessibility_label(tool.name())
                         .ghost()
                         .w_full()
-                        .justify_start()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .justify_start()
+                                .gap_2()
+                                .child(Icon::new(tool_icon(tool)).size(px(16.)))
+                                .child(div().min_w_0().text_ellipsis().child(tool.name())),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_tool(tool, window, cx);
                         })),

@@ -30,15 +30,18 @@ pub struct EditMetadata {
     pub columns: Vec<EditColumn>,
     pub primary_key: Vec<usize>,
     pub read_only_reason: Option<String>,
+    pub hidden_columns: usize,
+    pub immutable_columns: Vec<usize>,
 }
 #[derive(Clone, Debug)]
 pub enum CommitOutcome {
     Committed { rows: usize },
     Rejected { message: String },
+    Partial { rows: usize, message: String },
     Unknown { message: String },
 }
 impl EditMetadata {
-    fn validate(&self, columns: &[String], changes: &[RowChange]) -> Result<()> {
+    pub(crate) fn validate(&self, columns: &[String], changes: &[RowChange]) -> Result<()> {
         ensure!(
             self.read_only_reason.is_none(),
             "{}",
@@ -69,6 +72,14 @@ impl EditMetadata {
             }
             if let Some(values) = values {
                 ensure!(values.len() == columns.len(), "编辑行与表结构不匹配");
+                if let Some(original) = original {
+                    ensure!(
+                        self.immutable_columns.iter().all(
+                            |&index| values[index] == EditValue::Value(original[index].clone())
+                        ),
+                        "已有记录的标识不能修改"
+                    );
+                }
                 for (index, column) in self.columns.iter().enumerate() {
                     if column.generated {
                         ensure!(
@@ -132,6 +143,7 @@ fn metadata(columns: ResultSet, keys: Vec<String>, reason: Option<String>) -> Ed
         columns,
         primary_key,
         read_only_reason: reason,
+        ..Default::default()
     }
 }
 fn mysql_value(value: &Cell) -> mysql::Value {

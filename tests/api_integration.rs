@@ -188,13 +188,13 @@ fn request_bytes_bodies_authentication_redirects_and_cookies() {
     );
 }
 #[test]
-fn scenario_uses_current_run_responses_and_stops_on_failure() {
+fn batch_uses_current_run_responses_and_supports_stop_on_failure() {
     let server = Server::new();
     let session = Session::default();
     let mut api = SavedApi::default();
     let c = Container {
         name: "Workflow".into(),
-        kind: ContainerKind::Scenario,
+        kind: ContainerKind::Project,
         ..Container::default()
     };
     let parent = c.id.clone();
@@ -229,7 +229,6 @@ fn scenario_uses_current_run_responses_and_stops_on_failure() {
         }],
         ..Request::default()
     };
-    api.containers[0].order = vec![create.id.clone(), verify.id.clone()];
     api.requests = vec![create, verify];
     let steps = run(
         &session,
@@ -263,11 +262,12 @@ fn scenario_uses_current_run_responses_and_stops_on_failure() {
     assert!(!steps[0].passed());
     assert_eq!(server.requests.lock().unwrap().len(), before + 1);
     // Reversing order cannot read the response from a previous successful run.
-    api.containers[0].order.reverse();
+    let mut reversed = api.run_order(&parent).unwrap();
+    reversed.reverse();
     let steps = run(
         &session,
         &api,
-        api.run_order(&parent).unwrap(),
+        reversed,
         &BTreeMap::new(),
         true,
         &AtomicBool::new(false),
