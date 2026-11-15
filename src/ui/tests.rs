@@ -24,16 +24,25 @@ pub(super) struct Harness {
 
 impl Harness {
     pub(super) fn new(cx: &mut TestAppContext, tool: Tool, input: &str) -> Self {
+        let mut draft = Draft::new(tool);
+        draft.input = input.into();
+        let workspace = Workspace {
+            active_tab: Some(draft.id.clone()),
+            tabs: vec![draft],
+            module: Module::Tools,
+            ..Workspace::default()
+        };
+        let result = Self::with_workspace(cx, workspace);
+        result.click(cx, ("module", Module::Tools as usize));
+        result
+    }
+
+    fn with_workspace(cx: &mut TestAppContext, workspace: Workspace) -> Self {
         // The production workers perform real filesystem/rendering I/O on OS threads.
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let store = Store::at(directory.path().join("workspace.json"));
-        let mut workspace = Workspace::default();
-        let mut draft = Draft::new(tool);
-        draft.input = input.into();
-        workspace.active_tab = Some(draft.id.clone());
-        workspace.tabs = vec![draft];
         store.save(&workspace).unwrap();
         let (window, view) = cx.update(|cx| {
             gpui_kit::open_window(
@@ -143,14 +152,195 @@ impl Harness {
     }
 }
 
+fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.find("home-workspace").visible());
+        for id in [
+            "tools-explorer",
+            "workspace-tabs",
+            "tool-options",
+            "home-search-results",
+        ] {
+            assert!(
+                window.try_find(id).is_none(),
+                "unexpected startup content: {id}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut TestAppContext) {
+    for previous in [Module::Tools, Module::Database, Module::Http, Module::Home] {
+        let mut first = Draft::new(Tool::Json);
+        first.input = "{\"draft\":1}".into();
+        first.secondary = "第一份草稿".into();
+        let mut second = Draft::new(Tool::Json);
+        second.input = "{\"draft\":2}".into();
+        second.options.insert("indent".into(), "4".into());
+        let active = second.id.clone();
+        let workspace = Workspace {
+            module: previous,
+            active_tab: Some(active.clone()),
+            tabs: vec![first, second],
+            ..Workspace::default()
+        };
+        let expected = serde_json::to_value(workspace.disk_snapshot()).unwrap();
+        let h = Harness::with_workspace(cx, workspace);
+        assert_home_visible(&h, cx);
+        h.update(cx, |view, _, cx| {
+            assert_eq!(view.workspace.module, Module::Home);
+            assert_eq!(view.workspace.active_tab.as_deref(), Some(active.as_str()));
+            assert_eq!(view.tabs.len(), 2);
+            for tab in &view.tabs {
+                assert!(!tab.busy);
+                assert_eq!(tab.generation, 0, "startup must not compute a hidden draft");
+                assert!(tab.output.read(cx).value().is_empty());
+            }
+        });
+        let store = Store::at(h.directory.path().join("workspace.json"));
+        assert_eq!(
+            serde_json::to_value(store.load().unwrap()).unwrap(),
+            expected
+        );
+        h.click(cx, ("home-tool", Tool::Json as usize));
+        h.update(cx, |view, window, cx| {
+            assert_eq!(view.workspace.module, Module::Tools);
+            assert_eq!(view.workspace.active_tab.as_deref(), Some(active.as_str()));
+            assert_eq!(view.tabs.len(), 2);
+            assert_eq!(view.tabs[0].draft.secondary, "第一份草稿");
+            assert_eq!(view.tabs[1].draft.option("indent"), "4");
+            assert!(
+                view.tabs[1]
+                    .output
+                    .read(cx)
+                    .value()
+                    .contains("\"draft\": 2")
+            );
+            view.tabs[1].input.update(cx, |input, cx| {
+                input.replace_all("{\"edited\":true}", window, cx)
+            });
+        });
+        h.settle(cx);
+        h.click(cx, ("module", Module::Home as usize));
+        assert_home_visible(&h, cx);
+        let saved = store.load().unwrap();
+        assert_eq!(saved.tabs.len(), 2);
+        assert_eq!(saved.active_tab.as_deref(), Some(active.as_str()));
+        assert_eq!(saved.tabs[1].input, "{\"edited\":true}");
+        let reopened = Harness::with_workspace(cx, saved);
+        assert_home_visible(&reopened, cx);
+        reopened.click(cx, ("home-module", Module::Tools as usize));
+        reopened.update(cx, |view, _, cx| {
+            assert_eq!(view.workspace.active_tab.as_deref(), Some(active.as_str()));
+            assert_eq!(view.tabs.len(), 2);
+            assert_eq!(view.tabs[1].input.read(cx).value(), "{\"edited\":true}");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn home_search_only_opens_an_explicit_matching_selection(cx: &mut TestAppContext) {
+    let h = Harness::with_workspace(cx, Workspace::default());
+    assert_home_visible(&h, cx);
+    h.click(cx, "home-search");
+    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.workspace.module, Module::Home);
+        assert!(view.tabs.is_empty());
+    });
+    h.update(cx, |view, window, cx| {
+        view.home_search
+            .update(cx, |input, cx| input.set_value("不存在的工具", window, cx));
+    });
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert!(window.find("home-search-empty").visible());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        assert!(view.tabs.is_empty());
+        view.home_search
+            .update(cx, |input, cx| input.set_value(" Base64 ", window, cx));
+    });
+    h.settle(cx);
+    h.click(cx, ("home-result", Tool::Base64 as usize));
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.workspace.module, Module::Tools);
+        assert_eq!(view.tabs.len(), 1);
+        assert_eq!(view.tabs[0].draft.tool, Tool::Base64);
+    });
+    h.click(cx, ("module", Module::Home as usize));
+    h.update(cx, |view, window, cx| {
+        assert!(view.home_search.read(cx).value().is_empty());
+        view.open_command(&super::OpenCommand, window, cx);
+        assert!(view.command_open);
+        assert_eq!(view.workspace.module, Module::Home);
+    });
+    h.settle(cx);
+    h.click(cx, "close-command");
+    h.click(cx, "home-search");
+    h.update(cx, |view, window, cx| {
+        view.home_search
+            .update(cx, |input, cx| input.set_value("文本比较", window, cx));
+    });
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.tabs.len(), 2);
+        assert_eq!(view.tabs[view.index().unwrap()].draft.tool, Tool::Diff);
+    });
+}
+
+#[gpui_kit::test]
+fn home_entries_fit_minimum_window_and_do_not_create_default_tool(cx: &mut TestAppContext) {
+    let h = Harness::with_workspace(cx, Workspace::default());
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    for dark in [true, false] {
+        h.update(cx, |view, window, cx| {
+            if view.workspace.dark != dark {
+                view.theme(&super::SwitchTheme, window, cx);
+            }
+        });
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, _| {
+            let home = window.find("home-workspace").bounds();
+            for module in [Module::Tools, Module::Database, Module::Http] {
+                let card = window.find(("home-module", module as usize));
+                assert!(card.visible());
+                let bounds = card.bounds();
+                assert!(bounds.left() >= home.left() && bounds.right() <= home.right());
+                assert!(bounds.top() >= home.top() && bounds.bottom() <= home.bottom());
+            }
+        })
+        .unwrap();
+    }
+    for module in [Module::Tools, Module::Database, Module::Http] {
+        h.click(cx, ("home-module", module as usize));
+        h.update(cx, |view, _, _| {
+            assert_eq!(view.workspace.module, module);
+            assert!(view.tabs.is_empty());
+        });
+        h.click(cx, ("module", Module::Home as usize));
+        assert_home_visible(&h, cx);
+    }
+}
+
 #[gpui_kit::test]
 fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "独立工作区草稿");
     cx.update_window(h.window.into(), |_, window, _| {
-        for index in 0..3usize {
+        for index in 0..4usize {
             assert!(window.find(("module", index)).visible());
         }
-        assert!(window.try_find(("module", 3usize)).is_none());
+        assert!(window.try_find(("module", 4usize)).is_none());
     })
     .unwrap();
     let original = h.update(cx, |view, _, cx| {

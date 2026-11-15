@@ -537,7 +537,13 @@ impl ApiState {
             section: "Body",
             selected_container: None,
             collapsed: vec![],
-            search: input("", Change::General, &mut subscriptions, window, cx),
+            search: {
+                let search = input("", Change::General, &mut subscriptions, window, cx);
+                search.update(cx, |state, cx| {
+                    state.set_placeholder("搜索请求名称或 URL", window, cx)
+                });
+                search
+            },
             source: editor("", "json", Change::Import, &mut subscriptions, window, cx),
             import_url: input("", Change::General, &mut subscriptions, window, cx),
             import: None,

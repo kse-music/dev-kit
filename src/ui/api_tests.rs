@@ -1,10 +1,65 @@
 use super::Page;
 use crate::ui::Tool;
 use crate::ui::tests::Harness;
-use gpui_kit::TestAppContext;
+use gpui_kit::{AppContext, TestAppContext, px, size, test::TestWindowExt};
 #[allow(dead_code)]
 #[path = "../../tests/support/api_server.rs"]
 mod api_server;
+
+#[gpui_kit::test]
+fn api_compact_layout_keeps_navigation_and_primary_actions_reachable(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Json, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.click(cx, ("module", 2usize));
+    cx.update_window(h.window.into(), |_, window, _| {
+        let sidebar = window.find(("module-explorer", 2usize)).bounds();
+        for i in 0..7usize {
+            let entry = window.find(("api-page", i));
+            assert!(entry.visible());
+            let bounds = entry.bounds();
+            assert!(bounds.left() >= sidebar.left() && bounds.right() <= sidebar.right());
+            assert!(bounds.top() >= sidebar.top() && bounds.bottom() <= sidebar.bottom());
+        }
+        assert_eq!(
+            window.find(("api-page", 0usize)).bounds().top(),
+            window.find(("api-page", 2usize)).bounds().top()
+        );
+    })
+    .unwrap();
+    h.click(cx, "api-empty-import");
+    h.update(cx, |view, _, _| assert!(view.api.page == Page::Import));
+    h.click(cx, ("api-page", 0usize));
+    h.click(cx, "api-empty-new-request");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.saved.requests.len(), 1)
+    });
+    cx.update_window(h.window.into(), |_, window, _| {
+        let workspace = window.find(("module-workspace", 2usize)).bounds();
+        for id in [
+            "api-send",
+            "api-save-request",
+            "api-response-copy",
+            "api-response-download",
+        ] {
+            let action = window.find(id);
+            assert!(action.visible(), "{id} must remain visible");
+            let bounds = action.bounds();
+            assert!(
+                bounds.left() >= workspace.left() && bounds.right() <= workspace.right(),
+                "{id} is clipped horizontally"
+            );
+            assert!(
+                bounds.top() >= workspace.top() && bounds.bottom() <= workspace.bottom(),
+                "{id} is clipped vertically"
+            );
+        }
+        assert!(
+            window.find("api-response-copy").bounds().bottom()
+                <= window.find(("api-response-view", 0usize)).bounds().top()
+        );
+    })
+    .unwrap();
+}
 
 #[gpui_kit::test]
 fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {

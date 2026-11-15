@@ -9,16 +9,18 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Module {
-    #[default]
     #[serde(alias = "Elasticsearch")]
     Tools,
     Database,
     Http,
+    #[default]
+    Home,
 }
 
 impl Module {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Home => "首页",
             Self::Tools => "工具",
             Self::Database => "数据库",
             Self::Http => "API",
@@ -109,12 +111,11 @@ fn default_dark() -> bool {
 }
 impl Default for Workspace {
     fn default() -> Self {
-        let tab = Draft::new(Tool::Json);
         Self {
             version: 3,
-            active_tab: Some(tab.id.clone()),
-            tabs: vec![tab],
-            module: Module::Tools,
+            active_tab: None,
+            tabs: vec![],
+            module: Module::Home,
             dark: true,
             database: Default::default(),
             api: Default::default(),
@@ -198,10 +199,22 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn new_workspace_starts_on_home_without_tool_drafts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.json"));
+        let workspace = store.load().unwrap();
+        assert_eq!(workspace.module, Module::Home);
+        assert!(workspace.tabs.is_empty());
+        assert!(workspace.active_tab.is_none());
+        assert!(!store.path().exists());
+    }
+
+    #[test]
     fn sensitive_drafts_never_reach_disk() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().join("workspace.json"));
         let mut w = Workspace::default();
+        w.tabs.push(Draft::new(Tool::Json));
         for tool in [Tool::Sm2, Tool::Sm3, Tool::Sm4, Tool::Jwt] {
             let mut t = Draft::new(tool);
             t.input = "PRIVATE_TOKEN_DO_NOT_PERSIST".into();
@@ -359,7 +372,9 @@ mod tests {
     fn malformed_supported_tabs_are_reported_and_preserved() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().join("workspace.json"));
-        let saved = serde_json::to_value(Workspace::default()).unwrap();
+        let mut workspace = Workspace::default();
+        workspace.tabs.push(Draft::new(Tool::Json));
+        let saved = serde_json::to_value(workspace).unwrap();
         for tool in [serde_json::json!("json"), serde_json::Value::Null] {
             let mut malformed = saved.clone();
             malformed["tabs"][0]["tool"] = tool;

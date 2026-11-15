@@ -13,7 +13,7 @@
 | 文档 | Markdown 实时预览与 PDF 导出；Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
 | 数据库 | MySQL / MariaDB、PostgreSQL 连接与 SQL 执行；库表浏览、结构查看、分页、数据暂存编辑与事务提交、连接分组 |
 | API | HTTP/HTTPS 请求、认证、环境表达式、历史、JSONPath/XPath 断言、场景及批量执行；Talend / Postman / OpenAPI / HAR 导入与 Talend 仓库导出 |
-| 工作台 | 独立模块工作区、多标签、草稿恢复、深浅主题、后台任务与取消 |
+| 工作台 | 默认首页与工具搜索、独立模块工作区、多标签、草稿保留与手动恢复、深浅主题、后台任务与取消 |
 
 API 功能和兼容边界见 [API 使用说明](docs/API.md)，Windows 实操范围见 [API 桌面验收记录](docs/ACCEPTANCE.md#2026-11-15-api-windows-原生桌面验收)。
 

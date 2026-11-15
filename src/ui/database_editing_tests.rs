@@ -73,6 +73,71 @@ fn input(h: &Harness, cx: &mut TestAppContext, value: &str) {
     });
 }
 #[gpui_kit::test]
+fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, super::super::Tool::Json, "");
+    h.update(cx, |view, window, cx| {
+        let profile = ConnectionProfile {
+            id: "close-regression".into(),
+            name: "合成退出测试".into(),
+            config: ConnectionConfig::Mysql(ServerConfig {
+                host: "127.0.0.1".into(),
+                port: 1,
+                user: "synthetic".into(),
+                database: "synthetic".into(),
+                tls: false,
+            }),
+            command: String::new(),
+            group: None,
+        };
+        view.database
+            .connections
+            .push(DatabaseConnection::new(profile, window, cx));
+        view.database.active = Some("close-regression".into());
+        // This disconnected connection only constructs the table UI; it never opens a socket.
+        view.open_database_table(
+            "close-regression".into(),
+            TableRef {
+                database: "synthetic".into(),
+                schema: None,
+                name: "items".into(),
+            },
+            window,
+            cx,
+        );
+        let mut draft = TableDraft::new(
+            &ResultSet {
+                columns: vec!["note".into()],
+                rows: vec![vec![Cell::Text("before".into())]],
+                ..Default::default()
+            },
+            EditMetadata::default(),
+        );
+        draft.rows[0].values[0] = EditValue::Value(Cell::Text("after".into()));
+        let table = view.active_database_table_mut().unwrap();
+        table.draft = Some(draft);
+        table.submitting = true;
+        assert!(!view.guard_database_close(window, cx));
+        assert!(view.status.contains("正在提交"));
+    });
+    assert!(!cx.has_pending_prompt());
+    h.update(cx, |view, window, cx| {
+        view.active_database_table_mut().unwrap().submitting = false;
+        assert!(!view.guard_database_close(window, cx));
+    });
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("继续编辑");
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        assert!(view.active_database_table_mut().unwrap().pending());
+        assert!(!view.guard_database_close(window, cx));
+    });
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("丢弃并退出");
+    cx.run_until_parked();
+    assert!(cx.update_window(h.window.into(), |_, _, _| ()).is_err());
+}
+
+#[gpui_kit::test]
 #[ignore = "requires disposable MySQL and PostgreSQL servers"]
 fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_changes(
     cx: &mut TestAppContext,

@@ -8,6 +8,8 @@
 
 `gpui-kit` 固定为 `0.9.1`，配套 GPUI 版本由 Kit 管理。`Cargo.lock` 必须提交；日常构建与验证使用 `--locked`，只有主动升级依赖时才更新锁文件。构建和运行不需要 npm 或 JavaScript 构建链。
 
+Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-windows 0.3.12](../vendor/gpui-pre-windows/README.md) 在原生窗口销毁前释放关联资源、停止退出期间的焦点回调，并避免重复销毁；[accesskit_windows 0.34.0](../vendor/accesskit_windows/README.md) 将窗口销毁后的迟到坐标查询转换为元素失效错误，避免跨 COM 边界 panic。补丁不升级 GPUI 配套版本，窗口退出保留数据库提交保护和未提交修改确认。来源、差异及移除条件见各补丁说明。
+
 ## 验证
 
 根据变更影响选择检查；涉及 Rust 实现、依赖或目标配置时执行：
@@ -16,6 +18,12 @@
 cargo fmt --check
 cargo check --all-targets --locked
 cargo test --all-targets --locked
+```
+
+修改无障碍补丁时，在 Windows 上另执行原生句柄生命周期回归；它创建并销毁独立的隐藏测试窗口，不读取用户工作空间：
+
+```powershell
+cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --lib --target-dir target retained_provider_returns_element_not_available_after_window_destruction
 ```
 
 涉及打包、Windows 资源或运行行为时，另执行 `cargo build --release --locked` 及对应的 Release 实测。仅文档或忽略规则变更，检查相对链接、路径引用和 Git 忽略范围即可，无需重新构建应用。
@@ -76,10 +84,10 @@ cargo test --bin devkit --locked -- --ignored
 `examples/` 中的入口属于长期维护的开发工具，需要随仓库提交并接受常规编译检查。它们与一次性临时脚本分开管理：
 
 ```powershell
-# 启动真实 Windows 工作台，使用隔离的临时工作空间
+# 启动真实 Windows 工作台，使用隔离的临时工作空间，默认展示首页
 cargo run --example native_dialog_qa --locked
 
-# API 桌面验收：独立临时工作空间、本地合成服务与预置场景
+# API 桌面验收：独立临时工作空间、本地合成服务与预置场景；启动后点击 API
 # 会打开真实窗口；仅在用户告知屏幕可用后运行
 cargo run --example native_dialog_qa --locked -- --api
 

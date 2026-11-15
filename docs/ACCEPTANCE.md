@@ -4,6 +4,17 @@
 
 本文保留 2026-11-14 至 2026-11-15 的历史验收结果，不代表每次修改后都重新执行了这些检查。文中的 `src/`、`tests/`、`examples/` 和 `.work/` 路径均相对于仓库根目录；`.work/` 中的脚本、日志及报告仅保存在本机，不随仓库分发。当前复现方法见[开发指南](DEVELOPMENT.md#验证)。
 
+## 2026-11-15 Windows 窗口关闭修复
+
+修复原生 HWND 销毁后的重复清理、手势资源延迟释放和焦点回调，以及迟到的无障碍坐标查询引发的 panic。补丁固定在 `vendor/gpui-pre-windows/` 和 `vendor/accesskit_windows/`，保留原有数据库关闭保护及依赖版本，来源和移除条件见各目录说明。
+
+- `cargo fmt --check`、`cargo check --all-targets --locked`、`cargo test --all-targets --locked --no-fail-fast`、`cargo build --release --locked` 通过；项目测试 61 项通过，9 项真实数据库用例按约定忽略。
+- AccessKit 原生回归通过：保留 COM provider 和 context，销毁独立隐藏 HWND 后，坐标及命中查询返回 `UIA_E_ELEMENTNOTAVAILABLE`；窗口存活时坐标查询仍正确。
+- Release 桌面验收复用独立临时工作空间入口，启用 UI Automation 访问后分别通过 Alt+F4 和标题栏关闭按钮退出；两次退出码均为 0，标准错误日志均为空。未操作用户原有窗口和工作空间。
+- 新增合成 GPUI 回归验证提交中阻止退出、未提交修改可继续编辑、确认丢弃后退出；该回归不连接数据库。真实服务器场景未在本次接入。
+
+本机日志和验收构建记录位于 `.work/window-close/`，不随仓库分发。上述结果只对应本次修改。
+
 ## 完成标准与结果
 
 1. 对照原工具的输入、选项、动作和错误行为，修复内容丢失、错误成功及关键交互遗漏。

@@ -5,6 +5,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 ## 模块职责
 
 - `src/ui.rs`：GPUI Kit 原生工作台、独立模块工作区、工具标签、输入控件及任务回调。
+- `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/catalog.rs`：工具目录、选项与动作契约。
 - `src/workspace.rs`：工具草稿持久化、旧版数据兼容和敏感内容隔离。
 - `src/api.rs`：API 请求、资源树、环境、历史与 v3 持久化快照；敏感值隔离，以及资源移动、复制和表达式引用更新。
@@ -23,6 +24,8 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/documents.rs`：Rust Mermaid → SVG，resvg 图片栅格化、svg2pdf 矢量 PDF、pulldown-cmark / ironpress Markdown PDF；无需外部浏览器渲染进程。字体使用本机字体库，支持中文。
 - `assets/`：12 个内置 Mermaid 模板、工具示例和应用图标；没有可执行脚本。
 - `build.rs` / `assets/devkit.rc`：将 `assets/devkit.ico` 编译到 Windows EXE 的资源 1，供资源管理器和 GPUI 窗口使用；Debug、Release 均包含图标。
+- `vendor/accesskit_windows/`：固定版本的 Windows 无障碍适配器补丁，将已销毁窗口的坐标查询转换为 UI Automation 的元素失效错误，保留上游许可证和原生回归。
+- `vendor/gpui-pre-windows/`：固定版本的 Windows 平台生命周期补丁，在窗口销毁前释放原生资源，并避免重复销毁及退出后焦点回调。
 
 主要 Rust 库：jsonschema、serde_yaml_ng、toml、roxmltree、markup_fmt、malva、dprint-plugin-typescript、similar，以及 RustCrypto 的 sm2 / sm3 / sm4。嵌入 HTML 的脚本仅作为文本交给 Rust 解析器格式化，不会执行；原 HTML 格式化器无法解析的嵌入语法同样保留原文。
 

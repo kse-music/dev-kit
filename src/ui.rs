@@ -36,6 +36,8 @@ use std::{
 mod api;
 #[path = "ui/database.rs"]
 mod database;
+#[path = "ui/home.rs"]
+mod home;
 #[cfg(test)]
 #[path = "ui/tests.rs"]
 mod tests;
@@ -120,6 +122,7 @@ pub struct Workbench {
     document_worker: mpsc::Sender<DocumentJob>,
     focus: FocusHandle,
     search: Entity<InputState>,
+    home_search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     command_open: bool,
     status: String,
@@ -166,7 +169,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Self> {
-        let (workspace, status, status_error) = match store.load() {
+        let (mut workspace, status, status_error) = match store.load() {
             Ok(w) => (w, String::new(), false),
             Err(e) => (
                 Workspace::default(),
@@ -174,6 +177,7 @@ impl Workbench {
                 true,
             ),
         };
+        workspace.module = Module::Home;
         Theme::change(
             if workspace.dark {
                 ThemeMode::Dark
@@ -217,19 +221,39 @@ impl Workbench {
                 }
             })?;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索工具…"));
-        let subscriptions = vec![cx.subscribe_in(
-            &search,
-            window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let query = this.search.read(cx).value().to_lowercase();
-                    if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
-                        this.open_tool(tool, window, cx);
+        let home_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索工具，例如 JSON、Base64、文本比较")
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        let query = this.search.read(cx).value().to_lowercase();
+                        if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
+                            this.open_tool(tool, window, cx);
+                        }
                     }
-                }
-                cx.notify();
-            },
-        )];
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &home_search,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        let query = this.home_search.read(cx).value().trim().to_lowercase();
+                        if !query.is_empty() {
+                            if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
+                                this.open_tool(tool, window, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
+                },
+            ),
+        ];
         let drafts = workspace.tabs.clone();
         let database = database::DatabaseState::new(workspace.database.clone(), window, cx);
         let api = api::ApiState::new(workspace.api.clone(), window, cx);
@@ -244,6 +268,7 @@ impl Workbench {
             document_worker,
             focus: cx.focus_handle(),
             search,
+            home_search,
             _subscriptions: subscriptions,
             command_open: false,
             status,
@@ -581,7 +606,7 @@ impl Workbench {
         cx.notify();
     }
     fn open_command(&mut self, _: &OpenCommand, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.module != Module::Tools {
+        if !matches!(self.workspace.module, Module::Home | Module::Tools) {
             return;
         }
         self.command_open = true;
@@ -631,6 +656,8 @@ impl Workbench {
     fn select_module(&mut self, module: Module, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.module = module;
         self.command_open = false;
+        self.home_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
         self.focus_current(window, cx);
         if module == Module::Tools {
             self.restore_output(window, cx);
@@ -1350,17 +1377,20 @@ impl Workbench {
                     .child(self.workspace.module.name()),
             )
             .child(div().flex_1())
-            .when(self.workspace.module == Module::Tools, |el| {
-                el.child(
-                    Button::new("tool-search")
-                        .icon(Icon::new(assets::IconName::Search))
-                        .label("搜索工具　Ctrl K")
-                        .small()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_command(&OpenCommand, window, cx)
-                        })),
-                )
-            })
+            .when(
+                matches!(self.workspace.module, Module::Home | Module::Tools),
+                |el| {
+                    el.child(
+                        Button::new("tool-search")
+                            .icon(Icon::new(assets::IconName::Search))
+                            .label("搜索工具　Ctrl K")
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_command(&OpenCommand, window, cx)
+                            })),
+                    )
+                },
+            )
             .child(
                 Button::new("theme")
                     .icon(Icon::new(if self.workspace.dark {
@@ -1383,6 +1413,7 @@ impl Workbench {
     fn rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let entries = [
+            (Module::Home, "首页", assets::IconName::House),
             (Module::Tools, "工具", assets::IconName::Blocks),
             (Module::Database, "数据库", assets::IconName::Database),
             (Module::Http, "API", assets::IconName::Send),
@@ -1399,34 +1430,29 @@ impl Workbench {
             .gap_2()
             .py_3()
             .px_1()
-            .children(
-                entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (module, label, icon))| {
-                        let active = self.workspace.module == module;
-                        div()
-                            .id(("module", index))
-                            .test_support()
-                            .h(px(54.))
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if active { p.tint } else { p.soft })
-                            .text_color(if active { p.accent } else { p.muted })
-                            .child(Icon::new(icon).size(px(19.)))
-                            .child(div().text_size(px(10.)).child(label))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_module(module, window, cx);
-                            }))
-                            .into_any_element()
-                    }),
-            )
+            .children(entries.into_iter().map(|(module, label, icon)| {
+                let active = self.workspace.module == module;
+                div()
+                    .id(("module", module as usize))
+                    .test_support()
+                    .h(px(54.))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if active { p.tint } else { p.soft })
+                    .text_color(if active { p.accent } else { p.muted })
+                    .child(Icon::new(icon).size(px(19.)))
+                    .child(div().text_size(px(10.)).child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_module(module, window, cx);
+                    }))
+                    .into_any_element()
+            }))
             .into_any_element()
     }
     fn explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2232,6 +2258,25 @@ impl Render for Workbench {
                     .into_any_element();
             }
         }
+        let workspace = if self.workspace.module == Module::Home {
+            self.home(cx)
+        } else {
+            h_resizable(("workspace-layout", self.workspace.module as usize))
+                .child(
+                    resizable_panel()
+                        .size(px(if self.workspace.module == Module::Http {
+                            252.
+                        } else {
+                            220.
+                        }))
+                        .when(self.workspace.module == Module::Http, |panel| {
+                            panel.size_range(px(228.)..px(380.)).fixed()
+                        })
+                        .child(self.explorer(cx)),
+                )
+                .child(resizable_panel().child(self.center(cx)))
+                .into_any_element()
+        };
         div()
             .id("devkit-workbench")
             .key_context("DevKit")
@@ -2251,13 +2296,12 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::theme))
             .child(self.titlebar(cx))
             .child(
-                div().flex_1().min_h_0().flex().child(self.rail(cx)).child(
-                    div().flex_1().min_w_0().child(
-                        h_resizable(("workspace-layout", self.workspace.module as usize))
-                            .child(resizable_panel().size(px(220.)).child(self.explorer(cx)))
-                            .child(resizable_panel().child(self.center(cx))),
-                    ),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.rail(cx))
+                    .child(div().flex_1().min_w_0().child(workspace)),
             )
             .child(
                 div()
@@ -2277,13 +2321,17 @@ impl Render for Workbench {
                         p.muted
                     })
                     .child(if self.status.is_empty() {
-                        format!("● {}工作区", self.workspace.module.name())
+                        if self.workspace.module == Module::Home {
+                            "● 首页".into()
+                        } else {
+                            format!("● {}工作区", self.workspace.module.name())
+                        }
                     } else {
                         self.status.clone()
                     })
                     .child(div().flex_1())
                     .child(match self.workspace.module {
-                        Module::Tools => "本地优先",
+                        Module::Home | Module::Tools => "本地优先",
                         Module::Database => "MySQL / MariaDB · PostgreSQL",
                         Module::Http => "HTTP / HTTPS · 本地 API 工作区",
                     }),
