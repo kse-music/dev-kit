@@ -47,6 +47,16 @@ fn page(h: &Harness, cx: &mut TestAppContext, index: usize) {
         );
     }
 }
+fn name_resource(h: &Harness, cx: &mut TestAppContext, name: &str) {
+    h.update(cx, |view, window, cx| {
+        view.api
+            .resource
+            .as_ref()
+            .unwrap()
+            .name
+            .update(cx, |s, cx| s.set_value(name, window, cx));
+    });
+}
 fn new_request(h: &Harness, cx: &mut TestAppContext) {
     new_draft(h, cx);
     h.click(cx, "api-save-request");
@@ -54,6 +64,19 @@ fn new_request(h: &Harness, cx: &mut TestAppContext) {
 fn new_draft(h: &Harness, cx: &mut TestAppContext) {
     if h.update(cx, |view, _, _| view.api.saved.containers.is_empty()) {
         h.click(cx, "api-empty-new-project");
+        h.update(cx, |view, _, cx| {
+            assert!(
+                view.api
+                    .resource
+                    .as_ref()
+                    .unwrap()
+                    .name
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            )
+        });
+        name_resource(h, cx, "测试项目");
         h.click(cx, "api-resource-save");
     }
     let parent = h.update(cx, |view, _, _| view.api.request_parent().unwrap());
@@ -239,6 +262,7 @@ fn api_compact_repository_menus_enforce_project_and_folder_hierarchy(cx: &mut Te
         assert!(view.api.saved.requests.is_empty());
         assert!(view.api.resource.as_ref().unwrap().parents == vec![None]);
     });
+    name_resource(&h, cx, "测试项目");
     h.click(cx, "api-resource-save");
     let project = h.update(cx, |view, _, _| view.api.project_parent().unwrap());
     choose_menu(
@@ -409,17 +433,21 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
         view.api.saved.active_request.clone().unwrap()
     });
     choose_menu(&h, cx, "api-repository-more", "新建项目");
-    h.update(cx, |view, window, cx| {
+    h.update(cx, |view, _, cx| {
         assert_eq!(
             view.api.saved.active_request.as_deref(),
             Some(request.as_str())
         );
-        view.api
-            .resource
-            .as_ref()
-            .unwrap()
-            .name
-            .update(cx, |s, cx| s.set_value("", window, cx));
+        assert!(
+            view.api
+                .resource
+                .as_ref()
+                .unwrap()
+                .name
+                .read(cx)
+                .value()
+                .is_empty()
+        );
     });
     h.click(cx, "api-resource-save");
     h.update(cx, |view, _, _| {
@@ -439,6 +467,10 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
         assert!(view.api_modal_open());
         assert_eq!(view.api.saved.requests.len(), 1);
     });
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.find("api-resource-description").visible());
+    })
+    .unwrap();
     h.click(cx, "api-resource-save");
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.saved.requests.len(), 2);
@@ -568,7 +600,7 @@ fn moving_a_request_keeps_the_open_editors_reference_in_sync(cx: &mut TestAppCon
     h.update(cx, |view, window, cx| {
         view.api.editor.as_ref().unwrap().url.update(cx, |s, cx| {
             s.replace_all(
-                "${\"新建项目\".\"Create\".\"response\".\"body\"}",
+                "${\"测试项目\".\"Create\".\"response\".\"body\"}",
                 window,
                 cx,
             )
@@ -632,6 +664,7 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
         assert!(view.api.saved.requests.is_empty());
         assert!(view.api.resource.is_some());
     });
+    name_resource(&h, cx, "历史项目");
     h.click(cx, "api-resource-save");
     page(&h, cx, 1);
     h.click(cx, ("api-history-open", 0usize));
@@ -883,6 +916,21 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
         assert!(view.api.request().unwrap().url.ends_with("/echo"));
         assert_eq!(view.api.saved.history.len(), 1);
     });
+    h.update(cx, |view, window, cx| {
+        view.api
+            .editor
+            .as_ref()
+            .unwrap()
+            .url
+            .update(cx, |s, cx| s.replace_all(server.url("/stall"), window, cx));
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| view.run_api(window, cx));
+    h.click(cx, "api-cancel");
+    h.update(cx, |view, _, _| {
+        assert!(!view.api.busy);
+        assert_eq!(view.api.saved.history.len(), 1);
+    });
 }
 #[gpui_kit::test]
 fn renaming_in_the_request_editor_updates_dependent_paths(cx: &mut TestAppContext) {
@@ -947,4 +995,203 @@ fn failed_send_never_displays_an_earlier_successful_response(cx: &mut TestAppCon
         assert!(view.api.responses.is_empty());
         assert!(view.api.output.read(cx).value().is_empty());
     });
+}
+
+fn assert_dialog_controls(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    controls: &[&'static str],
+    max_height: f32,
+) {
+    cx.update_window(h.window.into(), |_, window, _| {
+        let dialog = window.find("api-modal").bounds();
+        assert!(
+            dialog.size.height <= px(max_height),
+            "dialog too tall: {dialog:?}"
+        );
+        for id in controls {
+            let control = window.find(*id);
+            assert!(control.visible(), "{id} is hidden");
+            let bounds = control.bounds();
+            assert!(
+                bounds.left() >= dialog.left() && bounds.right() <= dialog.right(),
+                "{id}: {bounds:?} outside {dialog:?}"
+            );
+            assert!(
+                bounds.top() >= dialog.top() && bounds.bottom() <= dialog.bottom(),
+                "{id}: {bounds:?} outside {dialog:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
+    cx: &mut TestAppContext,
+) {
+    let h = Harness::new(cx, Tool::Json, "");
+    h.click(cx, ("module", 2usize));
+    new_draft(&h, cx);
+    h.click(cx, ("api-request-section", 0usize));
+    h.click(cx, "api-add-query");
+    let project = h.update(cx, |view, _, _| view.api.project_parent().unwrap());
+    h.update(cx, |view, window, cx| {
+        view.api
+            .saved
+            .requests
+            .extend((0..10).map(|i| devkit::api::Request {
+                name: format!("参考请求 {i}"),
+                parent: Some(project.clone()),
+                ..devkit::api::Request::default()
+            }));
+        let id = view.api.saved.active_request.clone().unwrap();
+        view.api.responses.insert(
+            id,
+            devkit::api::Response {
+                status: 200,
+                body: br#"{"id":42}"#.to_vec(),
+                ..devkit::api::Response::default()
+            },
+        );
+        view.api_refresh_output(window, cx);
+        view.api.saved.environments.push(devkit::api::Environment {
+            id: "layout-env".into(),
+            name: "布局验证".into(),
+            variables: vec![devkit::api::Field::new("base", "http://example.test")],
+        });
+        view.api.saved.active_environment = Some("layout-env".into());
+    });
+    for dimensions in [size(px(1050.), px(700.)), size(px(1440.), px(940.))] {
+        cx.simulate_window_resize(h.window.into(), dimensions);
+        for _ in 0..2 {
+            h.update(cx, |view, _, _| {
+                view.api.message = "执行完成：1/1 通过".into()
+            });
+            h.settle(cx);
+            cx.update_window(h.window.into(), |_, window, _| {
+                let name = window.find("api-request-name").bounds();
+                let url = window.find("api-request-url").bounds();
+                let send = window.find("api-send").bounds();
+                let save = window.find("api-save-request").bounds();
+                assert!(name.size.width <= px(480.));
+                assert!(url.size.width >= px(280.));
+                assert_eq!(send.size.height, url.size.height);
+                assert!(save.size.width <= px(80.) && save.size.height <= px(32.));
+                assert_eq!(save.top(), name.top());
+                assert_eq!(save.size.height, name.size.height);
+                assert!(save.left() >= name.right() && save.left() <= name.right() + px(12.));
+                assert!(send.left() >= url.right() && send.left() <= url.right() + px(12.));
+                assert!(window.try_find("api-url-expression").is_none());
+                assert!(window.try_find("api-cancel").is_none());
+                let key = window.find("api-row-name-query-0").bounds();
+                let value = window.find("api-row-value-query-0").bounds();
+                let delete = window.find("api-query-delete-0").bounds();
+                let fields = window.find("api-rows-query").bounds();
+                assert!(key.size.width >= px(120.) && value.size.width >= px(120.));
+                assert!(key.right() <= value.left() && value.right() <= delete.left());
+                assert!(delete.right() <= fields.right());
+            })
+            .unwrap();
+            h.click(cx, ("api-request-section", 6usize));
+            cx.update_window(h.window.into(), |_, window, _| {
+                let editor = window.find("api-expression-editor").bounds();
+                let catalog = window.find("api-expression-scroll").bounds();
+                assert!(editor.right() <= catalog.left());
+                assert!(editor.size.width >= px(240.) && catalog.size.width >= px(300.));
+            })
+            .unwrap();
+            for section in [2usize, 6, 1, 3, 4, 5, 0] {
+                h.click(cx, ("api-request-section", section));
+                cx.update_window(h.window.into(), |_, window, _| {
+                    let response = window.find("api-response-panel").bounds();
+                    let content = window.find("api-response-content").bounds();
+                    let message = window.find("api-workspace-message").bounds();
+                    assert!(response.size.height >= px(160.));
+                    assert!(
+                        content.size.height >= px(80.),
+                        "response squeezed by section {section}: {content:?}"
+                    );
+                    assert!(
+                        content.bottom() <= message.top(),
+                        "response overlaps status: {content:?} / {message:?}"
+                    );
+                })
+                .unwrap();
+            }
+            h.click(cx, ("api-request-section", 0usize));
+            choose_menu(&h, cx, "api-repository-more", "新建项目");
+            h.update(cx, |view, _, cx| {
+                assert!(
+                    view.api
+                        .resource
+                        .as_ref()
+                        .unwrap()
+                        .name
+                        .read(cx)
+                        .value()
+                        .is_empty()
+                )
+            });
+            assert_dialog_controls(
+                &h,
+                cx,
+                &[
+                    "api-resource-name",
+                    "api-resource-dismiss",
+                    "api-resource-save",
+                ],
+                210.,
+            );
+            cx.update_window(h.window.into(), |_, window, _| {
+                assert!(window.try_find("api-resource-description").is_none());
+            })
+            .unwrap();
+            choose_menu(
+                &h,
+                cx,
+                gpui_kit::SharedString::from(format!("api-resource-more-{project}")),
+                "删除",
+            );
+            assert_dialog_controls(&h, cx, &["api-action-cancel", "api-action-confirm"], 210.);
+            h.click(cx, "api-action-cancel");
+            for (index, controls, height) in [
+                (
+                    2,
+                    vec![
+                        "api-env-new",
+                        "api-env-copy",
+                        "api-env-delete",
+                        "api-add-environment",
+                    ],
+                    400.,
+                ),
+                (
+                    3,
+                    vec!["api-import-file", "api-import-preview", "api-import-apply"],
+                    480.,
+                ),
+                (4, vec!["api-export-all", "api-export-selected"], 400.),
+                (5, vec!["api-setting-redirects", "api-setting-save"], 480.),
+                (6, vec!["api-cookie-add", "api-cookie-clear"], 400.),
+            ] {
+                page(&h, cx, index);
+                if index == 2 {
+                    h.update(cx, |view, _, _| {
+                        assert_eq!(view.api.environment.as_ref().unwrap().id, "layout-env")
+                    });
+                    cx.update_window(h.window.into(), |_, window, _| {
+                        let list = window.find("api-environment-list").bounds();
+                        let detail = window.find("api-environment-detail").bounds();
+                        assert!(list.right() <= detail.left());
+                        assert!(detail.size.width >= px(500.));
+                    })
+                    .unwrap();
+                }
+                assert_dialog_controls(&h, cx, &controls, height);
+            }
+            h.click(cx, "api-modal-close");
+            h.click(cx, "theme");
+        }
+    }
 }

@@ -221,6 +221,7 @@ fn editor(
     let state = cx.new(|cx| {
         EditorState::new(window, cx)
             .language(language)
+            .line_number(language != "markdown")
             .default_value(value.into())
     });
     subscriptions.push(cx.subscribe_in(
@@ -718,6 +719,17 @@ impl Workbench {
         self.api.action = None;
         self.api.message.clear();
         self.api.error = false;
+        if page == Page::Environments && self.api.environment.is_none() {
+            let id = self
+                .api
+                .saved
+                .active_environment
+                .clone()
+                .or_else(|| self.api.saved.environments.first().map(|e| e.id.clone()));
+            if let Some(id) = id {
+                self.api_open_environment(&id, window, cx);
+            }
+        }
         self.api.dialog_focus.focus(window, cx);
         cx.notify();
     }
@@ -1471,7 +1483,7 @@ impl Workbench {
         } else {
             (
                 match kind {
-                    ContainerKind::Project => "新建项目",
+                    ContainerKind::Project => "",
                     ContainerKind::Service => "新建服务",
                 }
                 .into(),
@@ -1512,10 +1524,16 @@ impl Workbench {
             id,
             copy_from: None,
             kind,
-            name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
+            name: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("请输入名称")
+                    .default_value(name)
+            }),
             description: cx.new(|cx| {
                 EditorState::new(window, cx)
                     .language("markdown")
+                    .line_number(false)
+                    .placeholder("添加说明（可选）")
                     .default_value(description)
             }),
             parent: cx

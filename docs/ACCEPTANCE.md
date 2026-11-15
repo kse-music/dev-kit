@@ -395,3 +395,15 @@ GPUI 回归验证深浅主题与 1050×700 的空白初始界面、菜单内容�
 本轮退出日志再次捕获一次无效 HWND，增加验收入口日志源文件/行号后定位至 `vendor/gpui-pre-windows/src/platform.rs` 的 VSync `RedrawWindow`。原生窗口已销毁但平台关闭通知仍排队，刷新线程仍可能访问旧句柄。已共享窗口刷新生命周期锁：销毁前等待在途刷新结束并停止后续刷新，正常存活窗口的其他错误仍保留。单独执行 `cargo test -p gpui-pre-windows --lib --locked frame_invalidation_skips_destroyed_window` 通过：使用真实 Win32 窗口，确认销毁后的直接重绘失败，而排队线程经生命周期保护不再调用它。修复后诊断实例正常退出，未出现句柄错误；Debug 日志有缺少 DXGI 调试 SDK 并降级关闭调试功能的既有提示。
 
 生命周期修复后，格式检查、全目标编译及上述 91 项常规测试再次通过。最终 Release 构建通过，`release-fixed.log` 有记录；正式程序副本为 `.work/api-request-drafts/DevKit-preview.exe`，与 `target/release/devkit.exe` 的 SHA-256 一致。最终 Release 独立实例启动并按 Alt F4 关闭，退出码为 0，`desktop-final.log` 仅有既有 libpng 色彩配置警告，没有无效句柄或 panic。未重新打包 ZIP。
+
+### 2026-11-15 API 布局密度与控件比例
+
+新建项目的名称默认留空，使用输入提示并保留空名称校验，说明可选。统一 API 按钮和输入框的密度，紧凑排列名称、URL、发送操作及请求/响应标签。参数行按名称、值和操作对齐，编码标记移到字段下方；认证、说明和断言区域分组并支持滚动。表达式左侧编辑与预览、右侧变量/请求数据/函数目录分别滚动，请求与响应的伸缩区域限定在剩余高度内，避免内容或状态提示互相挤占。
+
+资源表单和确认框按内容收缩。环境管理改为左右分栏，首次打开优先展示运行环境或首个环境，高度随变量数调整；导入并排显示源内容和预览，导出和 Cookie 列表独立滚动，设置操作收在表单底部。列表文字左对齐，长内容省略，原有保存、取消、确认、私密值隔离和请求失效机制保持。
+
+`cargo fmt --check`、`cargo check --all-targets --locked`、`cargo test --all-targets --locked` 均通过：**92 项通过、0 项失败、16 项真实数据库测试默认忽略**。新增布局回归覆盖深浅主题、1050×700 / 1440×940、字段可编辑宽度、按钮对齐、各管理弹窗边界、多个请求引用及连续切换请求标签时的响应可读高度。新建项目空值与禁止空名保存纳入原有交互测试。最终全量回归也通过 HTML 表单转换；期间定位并修复该页面在 Debug 渲染中的栈溢出，将公共字段行、文件选项和请求头建议分开渲染。初轮网络测试受沙箱套接字权限限制，最终测试在允许测试自身回环服务通信的进程中通过。日志为 `.work/api-layout/check-verified.log`、`tests-verified.log`。
+
+真实 Windows Release 隔离实例在 1050×700 下复核请求、响应、表达式、空名称项目表单、环境管理、导入、导出、设置和 Cookie 管理，以及浅色主题下的紧凑删除确认与取消。合成创建请求返回 201、ID 42，断言通过；最终构建再次发送成功，并确认函数目录独立滚动、timestamp 预览、响应区及底部状态不重叠，环境打开即选中且高度收紧、列表左对齐。桌面仅打开和取消删除确认，实际删除保护由自动测试覆盖。两次隔离实例均退出码 0，仅见既有 libpng 色彩配置警告；未访问用户日常工作空间或真实数据库。桌面日志为 `.work/api-layout/desktop.log` 和 `desktop-verified.log`，截图通过 computer-use 内联复核。
+
+最终 `cargo build --release --locked --bin devkit --example native_dialog_qa` 通过，记录为 `.work/api-layout/release-verified.log`。可运行副本 `.work/api-layout/DevKit-preview.exe` 与最终 `target/release/devkit.exe` 的 SHA-256 一致。本轮未重新打包 ZIP。
