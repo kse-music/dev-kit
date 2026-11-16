@@ -120,6 +120,35 @@ struct EnvironmentEditor {
     rows: Vec<Row>,
     _subscriptions: Vec<Subscription>,
 }
+impl EnvironmentEditor {
+    fn new(env: &api::Environment, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+        let mut subscriptions = Vec::new();
+        Self {
+            id: env.id.clone(),
+            name: input(
+                env.name.clone(),
+                Change::Environment,
+                &mut subscriptions,
+                window,
+                cx,
+            ),
+            rows: env
+                .variables
+                .iter()
+                .map(|f| {
+                    row(
+                        f.clone(),
+                        Change::Environment,
+                        &mut subscriptions,
+                        window,
+                        cx,
+                    )
+                })
+                .collect(),
+            _subscriptions: subscriptions,
+        }
+    }
+}
 struct ResourceEditor {
     id: Option<String>,
     copy_from: Option<String>,
@@ -699,6 +728,7 @@ impl Workbench {
             }
             self.api.resource = None;
             self.api.action = None;
+            self.api.environment = None;
             self.api.page = Page::Requests;
             self.api.expression_target = None;
             if self.api.section == "表达式" {
@@ -751,30 +781,18 @@ impl Workbench {
                 self.schedule_save(window, cx);
             }
             Change::Environment => {
-                self.api.cancel();
+                self.api.message.clear();
+                self.api.error = false;
                 if let Some(e) = &mut self.api.environment {
                     for row in &mut e.rows {
                         if row.read(cx).sensitive() {
                             row.value.secret = true;
                         }
-                    }
-                    if let Some(env) = self
-                        .api
-                        .saved
-                        .environments
-                        .iter_mut()
-                        .find(|v| v.id == e.id)
-                    {
-                        env.name = e.name.read(cx).value().into();
-                        env.variables = e.rows.iter().map(|r| r.read(cx)).collect();
-                        for row in &e.rows {
-                            let secret = row.read(cx).sensitive();
-                            row.input
-                                .update(cx, |s, cx| s.set_masked(secret, window, cx));
-                        }
+                        let secret = row.read(cx).sensitive();
+                        row.input
+                            .update(cx, |s, cx| s.set_masked(secret, window, cx));
                     }
                 }
-                self.schedule_save(window, cx);
             }
             Change::Import => self.api.import = None,
             Change::General => (),
@@ -1420,34 +1438,47 @@ impl Workbench {
     }
     fn api_open_environment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(env) = self.api.saved.environments.iter().find(|e| e.id == id) {
-            let mut subscriptions = Vec::new();
-            self.api.environment = Some(EnvironmentEditor {
-                id: id.into(),
-                name: input(
-                    env.name.clone(),
-                    Change::Environment,
-                    &mut subscriptions,
-                    window,
-                    cx,
-                ),
-                rows: env
-                    .variables
-                    .iter()
-                    .map(|f| {
-                        row(
-                            f.clone(),
-                            Change::Environment,
-                            &mut subscriptions,
-                            window,
-                            cx,
-                        )
-                    })
-                    .collect(),
-                _subscriptions: subscriptions,
-            });
+            self.api.environment = Some(EnvironmentEditor::new(env, window, cx));
             self.api.page = Page::Environments;
+            self.api.message.clear();
+            self.api.error = false;
             cx.notify();
         }
+    }
+    fn api_save_environment(&mut self, cx: &mut Context<Self>) {
+        let result = (|| -> Result<()> {
+            let e = self.api.environment.as_ref().context("没有待保存的环境")?;
+            let env = api::Environment {
+                id: e.id.clone(),
+                name: e.name.read(cx).value().trim().into(),
+                variables: e.rows.iter().map(|r| r.read(cx)).collect(),
+            };
+            ensure!(!env.name.is_empty(), "环境名称不能为空");
+            let mut environments = self.api.saved.environments.clone();
+            if let Some(existing) = environments.iter_mut().find(|v| v.id == env.id) {
+                *existing = env;
+            } else {
+                environments.push(env);
+            }
+            ensure!(
+                !(self.status_error && self.status.contains("原文件保留")),
+                "原工作空间无法写入，请先修复工作空间文件"
+            );
+            let mut workspace = self.workspace.clone();
+            workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
+            workspace.database = self.database.snapshot();
+            workspace.api = self.api.snapshot();
+            workspace.api.environments = environments.clone();
+            self.store.save(&workspace).context("保存环境失败")?;
+            self.workspace = workspace;
+            self.api.saved.environments = environments;
+            self.api.cancel();
+            self.api.message = "环境已保存".into();
+            self.api.error = false;
+            Ok(())
+        })();
+        self.api.result(result);
+        cx.notify();
     }
     fn api_resource_form(
         &mut self,

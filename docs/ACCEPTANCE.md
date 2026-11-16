@@ -417,3 +417,13 @@ GPUI 回归验证深浅主题与 1050×700 的空白初始界面、菜单内容�
 `cargo build --release --locked --bin devkit --example native_dialog_qa` 通过。computer-use 在 1050×700 的标准隔离入口复核单名称弹窗、深浅主题下的请求草稿操作栏，实际发送本机合成 `/echo` 请求返回 200；随后通过名称旁的保存按钮入库，星号与保存按钮消失，已有响应保留。标准实例退出码 0，日志仅有既有 libpng 色彩配置警告。专用验收副本因桌面访问授权超时未能操作，已结束并改用此前获准的标准入口完成复核；不将该副本视为桌面验收成功。未使用用户日常工作空间或真实数据库。
 
 可运行程序为 `.work/api-toolbar/DevKit-preview.exe`，复制时已校验与本轮 Release 的 SHA-256 一致，校验记录为 `artifacts.json`。桌面日志为 `desktop-standard.log`，Release 构建日志为 `release.log`。本轮未重新打包 ZIP。
+
+### 2026-11-16 API 请求栏与分体下拉按钮
+
+移除顶部请求标签栏，将名称输入框铺满名称行，与下方方法和 URL 区域的左右边界对齐。保存、发送使用现有组件库的分体按钮，两个按钮组等宽等高，主动作和箭头区域上下对齐。原编辑器独立三点菜单收进保存箭头；未保存草稿切换、关闭草稿和关闭请求也通过该菜单访问。发送箭头提供 cURL 预览和取消请求；发送过程中只禁用主按钮，保留菜单入口用于取消。已保存请求的保存主按钮置灰，菜单保持可用，按钮组不消失或移位。
+
+14 项 API 交互测试通过，覆盖无标签栏、1050×700 / 1440×940 与深浅主题下的输入区右边界、两个主按钮及箭头区域的精确对齐、多个未保存草稿切换、关闭取消/放弃/保存保护、原资源复制/导出/删除确认，以及通过发送菜单实际取消正在执行的请求。`cargo fmt --check`、`cargo check --all-targets --locked`、`cargo test --all-targets --locked` 均通过，完整回归 **93 项通过、0 项失败、16 项真实数据库测试默认忽略**。日志位于 `.work/api-request-header/` 的 `ui-tests-final.log`、`check-final.log` 和 `all-tests.log`。
+
+`cargo build --release --locked --bin devkit --example native_dialog_qa` 通过。标准原生隔离入口在 1050×700 下复核深浅主题、无标签栏、对齐输入区和分体按钮；实际打开保存/发送箭头菜单，新建草稿后通过主按钮发送本机合成请求返回 200，再保存入库，响应保留且保存主按钮置灰。标准实例退出码 0，日志仅见既有 libpng 色彩配置警告，没有使用日常工作空间或真实数据库。桌面记录为 `desktop.log`、`desktop.exit`，截图通过 computer-use 内联复核。
+
+交付副本为 `.work/api-request-header/DevKit-preview.exe`，复制时已核对与本轮 Release 的 SHA-256 相同，记录于 `artifacts.json`；构建日志为 `release.log`。本轮未重新打包 ZIP。
