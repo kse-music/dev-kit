@@ -431,15 +431,6 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
     cx: &mut TestAppContext,
 ) {
     let h = Harness::new(cx, Tool::Json, "");
-    cx.update(|cx| {
-        for context in ["DevKit", "DevKit > Input"] {
-            cx.bind_keys([gpui_kit::KeyBinding::new(
-                "escape",
-                crate::ui::CloseOverlay,
-                Some(context),
-            )]);
-        }
-    });
     cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
     h.click(cx, ("module", 2usize));
     new_request(&h, cx);

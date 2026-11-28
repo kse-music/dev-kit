@@ -165,7 +165,10 @@ pub(super) struct DatabaseState {
     form: Option<ConnectionForm>,
     groups: Vec<ConnectionGroup>,
     active_group: Option<String>,
-    group_form: Option<browser::GroupForm>,
+    group_editor: Option<browser::GroupEditor>,
+    group_focus: FocusHandle,
+    tree_scroll: ScrollHandle,
+    group_delete_prompt: bool,
 }
 impl DatabaseState {
     pub(super) fn new(
@@ -214,7 +217,10 @@ impl DatabaseState {
             form: None,
             groups,
             active_group,
-            group_form: None,
+            group_editor: None,
+            group_focus: cx.focus_handle(),
+            tree_scroll: ScrollHandle::new(),
+            group_delete_prompt: false,
         }
     }
     pub(super) fn snapshot(&self) -> SavedDatabase {
@@ -236,10 +242,6 @@ impl DatabaseState {
         })
     }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(form) = &self.group_form {
-            form.name.read(cx).focus_handle(cx).focus(window, cx);
-            return;
-        }
         if let Some(form) = &self.form {
             form.name.read(cx).focus_handle(cx).focus(window, cx);
         } else if let Some(index) = self.index() {
@@ -254,11 +256,21 @@ impl DatabaseState {
         }
     }
     pub(super) fn form_open(&self) -> bool {
-        self.form.is_some() || self.group_form.is_some()
+        self.form.is_some()
     }
     pub(super) fn close_form(&mut self) {
         self.form = None;
-        self.group_form = None;
+    }
+    pub(super) fn cancel_group_edit(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        if self.group_editor.take().is_none() {
+            return false;
+        }
+        if self.active_group.is_some() {
+            self.group_focus.focus(window, cx);
+        } else {
+            self.focus(window, cx);
+        }
+        true
     }
     #[cfg(test)]
     pub(super) fn working(&self) -> bool {
@@ -374,7 +386,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.database.group_form = None;
+        self.database.group_editor = None;
         let connection = editing
             .then(|| self.database.index())
             .flatten()
@@ -714,7 +726,7 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn run_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.database.form_open() {
+        if self.database.form_open() || self.database.group_editor.is_some() {
             return;
         }
         let Some(index) = self.database.index() else {
@@ -1241,9 +1253,6 @@ impl Workbench {
             .into_any_element()
     }
     pub(super) fn database_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.database.group_form.is_some() {
-            return self.database_group_overlay(cx);
-        }
         let palette = Palette::new(self.workspace.dark);
         let form = self.database.form.as_ref().expect("connection form open");
         let kind = form.driver(cx);

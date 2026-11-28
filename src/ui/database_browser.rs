@@ -6,48 +6,65 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 fn tree_menu_item(
     view: &WeakEntity<Workbench>,
     label: &str,
+    icon: assets::IconName,
     action: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
 ) -> PopupMenuItem {
     let view = view.clone();
-    PopupMenuItem::new(label.to_owned()).on_click(move |_, window, cx| {
-        let _ = view.update(cx, |this, cx| action(this, window, cx));
-    })
+    PopupMenuItem::new(label.to_owned())
+        .icon(Icon::new(icon))
+        .on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| action(this, window, cx));
+        })
 }
 
 fn tree_menu(view: &WeakEntity<Workbench>, group: Option<String>, menu: PopupMenu) -> PopupMenu {
     let destination = group.clone();
-    let mut menu = menu
+    let menu = menu
         .item(tree_menu_item(
             view,
             "新建连接…",
+            assets::IconName::DatabasePlus,
             move |this, window, cx| {
                 this.database.active_group = destination.clone();
                 this.open_database_form(false, window, cx);
             },
         ))
         .separator()
-        .item(tree_menu_item(view, "新建组", |this, window, cx| {
-            this.open_database_group(None, window, cx);
-        }));
-    if let Some(id) = &group {
-        let remove = id.clone();
-        let rename = id.clone();
-        menu = menu
-            .item(tree_menu_item(view, "删除组", move |this, _, cx| {
-                this.remove_database_group(&remove, cx);
-            }))
-            .item(tree_menu_item(
-                view,
+        .item(tree_menu_item(
+            view,
+            "新建组",
+            assets::IconName::FolderPlus,
+            |this, window, cx| {
+                this.open_database_group(None, window, cx);
+            },
+        ));
+    if group.is_some() {
+        return menu
+            .menu_with_icon(
+                "删除组",
+                Icon::new(assets::IconName::Trash),
+                Box::new(DeleteDatabaseGroup),
+            )
+            .menu_with_icon(
                 "重命名",
-                move |this, window, cx| {
-                    this.open_database_group(Some(rename.clone()), window, cx);
-                },
-            ));
+                Icon::new(assets::IconName::FolderPen),
+                Box::new(RenameDatabaseGroup),
+            )
+            .separator()
+            .menu_with_icon(
+                "刷新",
+                Icon::new(assets::IconName::RefreshCw),
+                Box::new(RefreshDatabaseGroup),
+            );
     }
-    menu.separator()
-        .item(tree_menu_item(view, "刷新", move |this, window, cx| {
-            this.refresh_database_tree(group.as_deref(), window, cx);
-        }))
+    menu.separator().item(tree_menu_item(
+        view,
+        "刷新",
+        assets::IconName::RefreshCw,
+        |this, window, cx| {
+            this.refresh_database_tree(None, window, cx);
+        },
+    ))
 }
 
 #[path = "database_editing.rs"]
@@ -234,10 +251,11 @@ impl ConnectionBrowser {
         }
     }
 }
-pub(super) struct GroupForm {
+pub(super) struct GroupEditor {
     id: Option<String>,
-    pub(super) name: Entity<InputState>,
+    name: Entity<InputState>,
     error: String,
+    _subscription: Subscription,
 }
 #[derive(Clone)]
 struct ConnectionDrag {
@@ -756,17 +774,43 @@ impl Workbench {
                 .default_value(name)
                 .placeholder("分组名称")
         });
-        self.database.form = None;
-        self.database.group_form = Some(GroupForm {
+        let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            if !this
+                .database
+                .group_editor
+                .as_ref()
+                .is_some_and(|editor| &editor.name == input)
+            {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { .. } => this.save_database_group(window, cx),
+                InputEvent::Blur => {
+                    this.database.group_editor = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        if id.is_none() {
+            self.database
+                .tree_scroll
+                .scroll_to_item(self.database.groups.len());
+        }
+        self.database.group_editor = Some(GroupEditor {
             id,
             name: input,
             error: String::new(),
+            _subscription: subscription,
         });
-        self.database.focus(window, cx);
         cx.notify();
     }
-    fn save_database_group(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.database.group_form else {
+    fn save_database_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.database.group_editor else {
             return;
         };
         let name = form.name.read(cx).value().trim().to_string();
@@ -803,22 +847,87 @@ impl Workbench {
             });
             self.database.active_group = Some(id);
         }
-        self.database.group_form = None;
+        self.database.group_editor = None;
+        self.database.group_focus.focus(window, cx);
         self.persist(cx);
         cx.notify();
     }
-    fn remove_database_group(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.database.groups.retain(|group| group.id != id);
-        for connection in &mut self.database.connections {
-            if connection.profile.group.as_deref() == Some(id) {
-                connection.profile.group = None;
-            }
+    fn remove_database_group(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.database.group_delete_prompt {
+            return;
         }
-        if self.database.active_group.as_deref() == Some(id) {
-            self.database.active_group = None;
-        }
-        self.persist(cx);
-        cx.notify();
+        let Some(group) = self.database.groups.iter().find(|group| group.id == id) else {
+            return;
+        };
+        let members = self
+            .database
+            .connections
+            .iter()
+            .filter(|c| c.profile.group.as_deref() == Some(id));
+        let busy = members.clone().any(DatabaseConnection::working);
+        let member_ids: Vec<_> = members
+            .map(|connection| connection.profile.id.clone())
+            .collect();
+        let answer = if busy {
+            window.prompt(
+                PromptLevel::Info,
+                "暂时无法删除分组",
+                Some("组内连接有正在进行的操作，请在操作结束后删除。"),
+                &[PromptButton::ok("知道了")],
+                cx,
+            )
+        } else {
+            let count = member_ids.len();
+            let detail = if count == 0 {
+                "此分组为空。".to_owned()
+            } else {
+                format!(
+                    "将一并删除组内 {count} 个本地连接配置，关闭这些会话并丢弃命令草稿和未提交的表数据改动。服务器上的数据会保留。"
+                )
+            };
+            window.prompt(
+                PromptLevel::Warning,
+                &format!("删除分组“{}”？", group.name),
+                Some(&detail),
+                &[PromptButton::cancel("取消"), PromptButton::new("删除分组")],
+                cx,
+            )
+        };
+        self.database.group_delete_prompt = true;
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |view, cx| {
+            let confirmed = answer.await.ok() == Some(1);
+            let _ = view.update_in(cx, |this, window, cx| {
+                let db = &mut this.database;
+                db.group_delete_prompt = false;
+                if !confirmed {
+                    return;
+                }
+                let members = db
+                    .connections
+                    .iter()
+                    .filter(|c| c.profile.group.as_ref() == Some(&id));
+                if members.clone().any(DatabaseConnection::working)
+                    || members.map(|c| &c.profile.id).ne(&member_ids)
+                {
+                    this.remove_database_group(&id, window, cx);
+                    return;
+                }
+                db.connections
+                    .retain(|c| c.profile.group.as_ref() != Some(&id));
+                db.groups.retain(|group| group.id != id);
+                if db.index().is_none() {
+                    db.active = db.connections.first().map(|c| c.profile.id.clone());
+                }
+                db.active_group = db
+                    .index()
+                    .and_then(|i| db.connections[i].profile.group.clone());
+                db.focus(window, cx);
+                this.persist(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     fn refresh_database_tree(
         &mut self,
@@ -1063,13 +1172,81 @@ impl Workbench {
         let palette = Palette::new(self.workspace.dark);
         let group = &self.database.groups[index];
         let destination = group.id.clone();
+        let header = if let Some(editor) = self
+            .database
+            .group_editor
+            .as_ref()
+            .filter(|e| e.id.as_ref() == Some(&group.id))
+        {
+            Self::database_group_input(editor)
+        } else {
+            self.database_group_header(index, cx)
+        };
+        let mut body = div()
+            .id(("database-group", index))
+            .test_support()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(palette.background)
+            .drag_over::<ConnectionDrag>(move |style, _, _, _| {
+                style.border_color(palette.accent).bg(palette.tint)
+            })
+            .on_drop(cx.listener(move |this, payload: &ConnectionDrag, _, cx| {
+                this.move_database_connection(&payload.id, Some(destination.clone()), cx)
+            }))
+            .child(header);
+        if !group.collapsed {
+            body = body.child(
+                div().pl_3().children(
+                    self.database
+                        .connections
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, connection)| {
+                            connection.profile.group.as_deref() == Some(&group.id)
+                        })
+                        .map(|(index, _)| self.database_connection_row(index, cx)),
+                ),
+            );
+        }
+        body.into_any_element()
+    }
+    fn database_group_header(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let palette = Palette::new(self.workspace.dark);
+        let group = &self.database.groups[index];
         let click_id = group.id.clone();
         let select_id = group.id.clone();
         let menu_group = group.id.clone();
+        let rename = group.id.clone();
+        let refresh = group.id.clone();
+        let delete = group.id.clone();
+        let focus = self.database.group_focus.clone();
         let view = cx.entity().downgrade();
-        let header = div()
+        div()
             .id(SharedString::from(format!("database-group-header-{index}")))
             .test_support()
+            .key_context("DatabaseFolder")
+            .when(
+                self.database.active_group.as_ref() == Some(&group.id),
+                |el| el.track_focus(&focus),
+            )
+            .on_action(
+                cx.listener(move |this, _: &RenameDatabaseGroup, window, cx| {
+                    this.open_database_group(Some(rename.clone()), window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(move |this, _: &RefreshDatabaseGroup, window, cx| {
+                    this.refresh_database_tree(Some(&refresh), window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(move |this, _: &DeleteDatabaseGroup, window, cx| {
+                    this.remove_database_group(&delete, window, cx)
+                }),
+            )
             .flex()
             .items_center()
             .gap_1()
@@ -1100,13 +1277,16 @@ impl Workbench {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     this.database.active_group = Some(select_id.clone());
+                    this.database.group_focus.focus(window, cx);
+                    window.prevent_default();
                     cx.notify();
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.database.active_group = Some(click_id.clone());
+                this.database.group_focus.focus(window, cx);
                 if let Some(group) = this
                     .database
                     .groups
@@ -1118,36 +1298,14 @@ impl Workbench {
                 this.persist(cx);
                 cx.notify();
             }))
-            .context_menu(move |menu, _, _| tree_menu(&view, Some(menu_group.clone()), menu));
-        let mut body = div()
-            .id(("database-group", index))
-            .test_support()
-            .flex()
-            .flex_col()
-            .rounded_md()
-            .border_1()
-            .border_color(palette.background)
-            .drag_over::<ConnectionDrag>(move |style, _, _, _| {
-                style.border_color(palette.accent).bg(palette.tint)
+            .context_menu(move |menu, _, _| {
+                tree_menu(
+                    &view,
+                    Some(menu_group.clone()),
+                    menu.action_context(focus.clone()),
+                )
             })
-            .on_drop(cx.listener(move |this, payload: &ConnectionDrag, _, cx| {
-                cx.stop_propagation();
-                this.move_database_connection(&payload.id, Some(destination.clone()), cx)
-            }))
-            .child(header);
-        if !group.collapsed {
-            body = body.children(
-                self.database
-                    .connections
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, connection)| {
-                        connection.profile.group.as_deref() == Some(&group.id)
-                    })
-                    .map(|(index, _)| self.database_connection_row(index, cx)),
-            );
-        }
-        body.into_any_element()
+            .into_any_element()
     }
     pub(super) fn database_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
@@ -1177,14 +1335,21 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
+                    .track_scroll(&self.database.tree_scroll)
                     .p_1()
-                    .drag_over::<ConnectionDrag>(move |style, _, _, _| style.bg(palette.tint))
                     .on_drop(cx.listener(|this, payload: &ConnectionDrag, _, cx| {
                         this.move_database_connection(&payload.id, None, cx)
                     }))
                     .children(
                         (0..self.database.groups.len())
                             .map(|index| self.database_group_row(index, cx)),
+                    )
+                    .children(
+                        self.database
+                            .group_editor
+                            .as_ref()
+                            .filter(|e| e.id.is_none())
+                            .map(Self::database_group_input),
                     )
                     .children(
                         self.database
@@ -1200,6 +1365,9 @@ impl Workbench {
                             .test_support()
                             .flex_1()
                             .min_h(px(36.))
+                            .drag_over::<ConnectionDrag>(move |style, _, _, _| {
+                                style.bg(palette.tint)
+                            })
                             .context_menu(move |menu, _, _| tree_menu(&view, None, menu)),
                     ),
             )
@@ -1547,66 +1715,34 @@ impl Workbench {
         }
         body.into_any_element()
     }
-    pub(super) fn database_group_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
-        let form = self.database.group_form.as_ref().unwrap();
+    fn database_group_input(editor: &GroupEditor) -> AnyElement {
         div()
-            .absolute()
-            .inset_0()
-            .bg(hsla(0., 0., 0., 0.45))
+            .id("database-group-editor")
+            .test_support()
             .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(120.))
+            .flex_col()
+            .px_1()
             .child(
                 div()
-                    .id("database-group-form")
-                    .test_support()
-                    .w(px(420.))
-                    .p_5()
-                    .rounded_lg()
-                    .bg(palette.panel)
-                    .border_1()
-                    .border_color(palette.border)
                     .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(div().text_size(px(19.)).child(if form.id.is_some() {
-                        "重命名分组"
-                    } else {
-                        "新建连接分组"
-                    }))
-                    .child(Input::new(&form.name))
-                    .when(!form.error.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_color(rgb(0xe58b98))
-                                .text_size(px(12.))
-                                .child(form.error.clone()),
-                        )
-                    })
+                    .items_center()
+                    .gap_1()
+                    .child(Icon::new(assets::IconName::FolderPen).size(px(14.)))
                     .child(
                         div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(Button::new("database-group-cancel").label("取消").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.database.close_form();
-                                    this.database.focus(window, cx);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(
-                                Button::new("database-group-save")
-                                    .label("保存")
-                                    .primary()
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.save_database_group(cx)),
-                                    ),
-                            ),
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&editor.name).small()),
                     ),
             )
+            .when(!editor.error.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(rgb(0xe58b98))
+                        .text_size(px(12.))
+                        .child(editor.error.clone()),
+                )
+            })
             .into_any_element()
     }
 }

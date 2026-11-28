@@ -168,6 +168,15 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
         assert_eq!(view.database.connections[0].browse.nodes.len(), 1);
         assert!(view.database.connections[1].browse.nodes.is_empty());
     });
+    h.update(cx, |view, _, _| {
+        view.database.connections[0].browse.nodes.clear()
+    });
+    h.click(cx, "database-group-header-0");
+    press(&h, cx, "f5");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.connections[0].browse.nodes.len(), 1);
+        assert!(view.database.connections[1].browse.nodes.is_empty());
+    });
     choose_tree_menu(&h, cx, "database-tree-blank", "刷新");
     h.update(cx, |view, _, cx| {
         assert_eq!(view.database.connections[1].browse.nodes.len(), 1);
@@ -189,6 +198,36 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
         assert!(window.try_find("popup-menu").is_none());
     })
     .unwrap();
+    // Move the live session with its staged row, then delete only its local profile.
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.drag_to(
+            ("database-connection", 1usize),
+            "database-group-header-1",
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        let connection = &view.database.connections[1];
+        assert_eq!(
+            connection.profile.group.as_ref(),
+            Some(&view.database.groups[1].id)
+        );
+        assert!(connection.connected);
+        assert_eq!(connection.browse.tables[0].token, token);
+        assert!(connection.browse.tables[0].pending());
+    });
+    choose_tree_menu(&h, cx, "database-group-header-1", "删除组");
+    assert!(cx.pending_prompt().unwrap().1.contains("未提交"));
+    cx.simulate_prompt_answer("删除分组");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.connections.len(), 2);
+        assert!(view.database.connections[0].connected);
+        assert_eq!(view.database.connections[1].profile.id, "offline");
+    });
+    assert_eq!(server.documents.lock().unwrap().len(), 1);
 }
 
 fn add_connection(h: &Harness, cx: &mut TestAppContext, id: &str) {
@@ -217,13 +256,18 @@ fn add_connection(h: &Harness, cx: &mut TestAppContext, id: &str) {
 fn name_group(h: &Harness, cx: &mut TestAppContext, name: &str) {
     h.update(cx, |view, window, cx| {
         view.database
-            .group_form
+            .group_editor
             .as_ref()
             .unwrap()
             .name
             .update(cx, |state, cx| state.set_value(name, window, cx));
     });
-    h.click(cx, "database-group-save");
+    press(h, cx, "enter");
+}
+fn press(h: &Harness, cx: &mut TestAppContext, key: &str) {
+    cx.update_window(h.window.into(), |_, window, cx| window.press(key, cx))
+        .unwrap();
+    h.settle(cx);
 }
 fn drag(h: &Harness, cx: &mut TestAppContext, target: impl Into<gpui_kit::ElementId>) {
     let target = target.into();
@@ -245,7 +289,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建组");
     name_group(&h, cx, "开发环境");
-    drag(&h, cx, ("database-group", 0usize));
+    drag(&h, cx, "database-group-header-0");
     let first_group = h.update(cx, |view, _, cx| {
         let group = &view.database.groups[0];
         let connection = &view.database.connections[0];
@@ -259,9 +303,38 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
         group.id.clone()
     });
     choose_tree_menu(&h, cx, "database-group-header-0", "重命名");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(
+            window
+                .within(("database-group", 0usize))
+                .find("database-group-editor")
+                .visible()
+        );
+    })
+    .unwrap();
     name_group(&h, cx, "测试环境");
     h.update(cx, |view, _, _| {
         assert_eq!(view.database.groups[0].id, first_group);
+        assert_eq!(view.database.groups[0].name, "测试环境");
+    });
+    press(&h, cx, "f2");
+    press(&h, cx, "delete");
+    h.update(cx, |view, _, cx| {
+        assert!(
+            view.database
+                .group_editor
+                .as_ref()
+                .unwrap()
+                .name
+                .read(cx)
+                .value()
+                .is_empty()
+        )
+    });
+    assert!(!cx.has_pending_prompt());
+    press(&h, cx, "escape");
+    h.update(cx, |view, _, _| {
+        assert!(view.database.group_editor.is_none());
         assert_eq!(view.database.groups[0].name, "测试环境");
     });
     choose_tree_menu(&h, cx, "database-tree-blank", "新建组");
@@ -269,7 +342,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
     h.update(cx, |view, _, _| {
         assert!(
             view.database
-                .group_form
+                .group_editor
                 .as_ref()
                 .unwrap()
                 .error
@@ -280,7 +353,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
     h.update(cx, |view, _, _| {
         assert!(
             view.database
-                .group_form
+                .group_editor
                 .as_ref()
                 .unwrap()
                 .error
@@ -292,7 +365,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
         view.database.groups[1].collapsed = true;
         cx.notify();
     });
-    drag(&h, cx, ("database-group", 1usize));
+    drag(&h, cx, "database-group-header-1");
     h.update(cx, |view, _, _| {
         assert!(!view.database.groups[1].collapsed);
         assert_eq!(
@@ -304,16 +377,43 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
     h.update(cx, |view, _, _| {
         assert!(view.database.connections[0].profile.group.is_none())
     });
-    drag(&h, cx, ("database-group", 1usize));
+    drag(&h, cx, "database-group-header-1");
+    add_connection(&h, cx, "third");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.drag_to(
+            ("database-connection", 2usize),
+            "database-group-header-1",
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
     choose_tree_menu(&h, cx, "database-group-header-1", "删除组");
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert!(title.contains("生产环境"));
+    assert!(detail.contains("2 个本地连接配置"));
+    cx.simulate_prompt_answer("取消");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.groups.len(), 2);
+        assert_eq!(view.database.connections.len(), 3);
+        assert_eq!(
+            view.database.connections[2].profile.group.as_ref(),
+            Some(&view.database.groups[1].id)
+        );
+    });
+    press(&h, cx, "delete");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("删除分组");
+    h.settle(cx);
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.database.connections.len(), 2);
+        assert_eq!(view.database.connections.len(), 1);
         assert_eq!(view.database.groups.len(), 1);
         assert!(view.database.connections[0].profile.group.is_none());
-        assert!(view.database.connections[1].profile.group.is_none());
+        assert_eq!(view.database.active.as_deref(), Some("second"));
         assert_eq!(
             view.database.connections[0].editor.read(cx).value(),
-            "SELECT 'first' AS draft"
+            "SELECT 'second' AS draft"
         );
         assert_eq!(view.tabs[0].input.read(cx).value(), "原工具草稿");
     });
@@ -321,13 +421,60 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
         .load()
         .unwrap();
     assert_eq!(saved.database.groups[0].name, "测试环境");
-    assert_eq!(saved.database.connections.len(), 2);
+    assert_eq!(saved.database.connections.len(), 1);
+    assert_eq!(saved.database.connections[0].id, "second");
     assert!(saved.database.connections[0].group.is_none());
     assert!(
         !std::fs::read_to_string(h.directory.path().join("workspace.json"))
             .unwrap()
             .contains("SYNTHETIC_GROUP_SESSION_PASSWORD")
     );
+    h.click(cx, "database-group-header-0");
+    press(&h, cx, "delete");
+    assert!(cx.pending_prompt().unwrap().1.contains("为空"));
+    cx.simulate_prompt_answer("删除分组");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(view.database.groups.is_empty());
+        assert_eq!(view.database.active.as_deref(), Some("second"));
+    });
+}
+
+#[gpui_kit::test]
+fn group_delete_rechecks_members_and_running_operations_before_removing_anything(
+    cx: &mut TestAppContext,
+) {
+    let h = Harness::new(cx, super::super::Tool::Base64, "");
+    add_connection(&h, cx, "moving");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建组");
+    name_group(&h, cx, "临时");
+    press(&h, cx, "delete");
+    assert!(cx.pending_prompt().unwrap().1.contains("为空"));
+    h.update(cx, |view, _, cx| {
+        view.move_database_connection("moving", Some(view.database.groups[0].id.clone()), cx);
+    });
+    cx.simulate_prompt_answer("删除分组");
+    h.settle(cx);
+    assert!(cx.pending_prompt().unwrap().1.contains("1 个本地连接配置"));
+    h.update(cx, |view, _, _| view.database.connections[0].busy = true);
+    cx.simulate_prompt_answer("删除分组");
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("正在进行"));
+    cx.simulate_prompt_answer("知道了");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.connections.len(), 1);
+        assert_eq!(view.database.groups.len(), 1);
+        view.database.connections[0].busy = false;
+    });
+    h.settle(cx);
+    h.click(cx, ("database-connection", 0usize));
+    press(&h, cx, "f2");
+    press(&h, cx, "delete");
+    assert!(!cx.has_pending_prompt());
+    h.update(cx, |view, _, _| {
+        assert!(view.database.group_editor.is_none())
+    });
 }
 
 #[gpui_kit::test]

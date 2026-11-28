@@ -41,6 +41,7 @@ impl Harness {
         // The production workers perform real filesystem/rendering I/O on OS threads.
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
+        cx.update(super::bind_keys);
         let directory = tempfile::tempdir().unwrap();
         let store = Store::at(directory.path().join("workspace.json"));
         store.save(&workspace).unwrap();

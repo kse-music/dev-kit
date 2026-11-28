@@ -230,14 +230,7 @@ fn main() -> anyhow::Result<()> {
                 }
             })
             .detach();
-            for context in ["DevKit", "DevKit > Input"] {
-                cx.bind_keys([
-                    KeyBinding::new("ctrl-k", ui::OpenCommand, Some(context)),
-                    KeyBinding::new("ctrl-enter", ui::RunTool, Some(context)),
-                    KeyBinding::new("escape", ui::CloseOverlay, Some(context)),
-                    KeyBinding::new("ctrl-shift-l", ui::SwitchTheme, Some(context)),
-                ]);
-            }
+            ui::bind_keys(cx);
             let dimensions = if compact {
                 size(px(1050.), px(700.))
             } else {

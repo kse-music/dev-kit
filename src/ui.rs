@@ -42,7 +42,36 @@ mod home;
 #[path = "ui/tests.rs"]
 mod tests;
 
-actions!(devkit, [OpenCommand, RunTool, CloseOverlay, SwitchTheme]);
+actions!(
+    devkit,
+    [
+        OpenCommand,
+        RunTool,
+        CloseOverlay,
+        SwitchTheme,
+        RenameDatabaseGroup,
+        RefreshDatabaseGroup,
+        DeleteDatabaseGroup
+    ]
+);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    // Override the input's own submit/newline bindings at its context depth.
+    for context in ["DevKit", "DevKit > Input"] {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-k", OpenCommand, Some(context)),
+            KeyBinding::new("ctrl-enter", RunTool, Some(context)),
+            KeyBinding::new("escape", CloseOverlay, Some(context)),
+            KeyBinding::new("ctrl-shift-l", SwitchTheme, Some(context)),
+        ]);
+    }
+    let folder = Some("DatabaseFolder");
+    cx.bind_keys([
+        KeyBinding::new("f2", RenameDatabaseGroup, folder),
+        KeyBinding::new("f5", RefreshDatabaseGroup, folder),
+        KeyBinding::new("delete", DeleteDatabaseGroup, folder),
+    ]);
+}
 
 type ChoiceState = SelectState<Vec<SharedString>>;
 enum Control {
@@ -618,6 +647,10 @@ impl Workbench {
     }
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
         self.api_close_overlay(cx);
+        if self.database.cancel_group_edit(window, cx) {
+            cx.notify();
+            return;
+        }
         if self.workspace.module == Module::Database && self.cancel_database_cell() {
             self.database.focus(window, cx);
             cx.notify();
