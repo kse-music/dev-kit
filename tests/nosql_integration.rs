@@ -1,11 +1,14 @@
 use devkit::database::catalog::{BrowseReply, BrowseRequest, Browser, TableRef};
 use devkit::database::{
-    Cell, ConnectionConfig, ElasticsearchConfig, Execution, MongoConfig, RedisConfig, Session,
+    Cell, ConnectionConfig, ElasticsearchConfig, Execution, MongoConfig, RedisConfig,
+    RedisTopology, Session,
 };
 use futures::executor::block_on;
 use std::time::{Duration, Instant};
 #[path = "support/nosql_server.rs"]
 mod fixture;
+#[path = "support/redis_config.rs"]
+mod redis_config;
 
 #[test]
 fn idle_fixture_connections_stop_without_waiting_for_the_client() {
@@ -53,7 +56,7 @@ fn catalog(browser: &Browser, database: &str) -> TableRef {
     ) else {
         panic!()
     };
-    let table = tables[0].clone();
+    let table = tables[0].table.clone();
     let BrowseReply::Data {
         result,
         editing,
@@ -180,6 +183,7 @@ fn mongodb_wire_commands_cursor_batches_catalog_and_no_write_replay() {
 fn redis_wire_auth_database_quoted_values_binary_catalog_and_cancellation() {
     let server = fixture::Server::new(fixture::redis);
     let config = ConnectionConfig::Redis(RedisConfig {
+        topology: Default::default(),
         host: "127.0.0.1".into(),
         port: server.port,
         user: "synthetic-user".into(),
@@ -208,6 +212,8 @@ fn redis_wire_auth_database_quoted_values_binary_catalog_and_cancellation() {
     );
     assert!(trace.iter().any(|value| value == "SELECT|2"));
     let browser = Browser::new(config.clone(), "synthetic-password".into()).unwrap();
+    assert!(matches!(browse(&browser, BrowseRequest::Databases),
+        BrowseReply::Names(names) if names == ["0", "1", "2", "3"]));
     assert_eq!(catalog(&browser, "2").name, "keys");
     let failed = block_on(session.execute("MISSING key".into()).unwrap()).unwrap();
     assert!(failed.error.is_some() && !failed.disconnected);
@@ -243,6 +249,242 @@ fn redis_wire_auth_database_quoted_values_binary_catalog_and_cancellation() {
             .count(),
         1
     );
+}
+
+#[test]
+fn redis_catalog_discovers_empty_databases_without_config_access() {
+    for allow_select in [true, false] {
+        let server = fixture::Server::new(move |socket, trace| {
+            let mut selected = 0;
+            fixture::redis_connection(socket, trace, |args| {
+                Some(match args[0].as_slice() {
+                    b"CLIENT" => b"+OK\r\n".to_vec(),
+                    b"PING" => b"+PONG\r\n".to_vec(),
+                    b"CONFIG" => b"-NOPERM CONFIG is restricted\r\n".to_vec(),
+                    b"SELECT" if !allow_select => b"-NOPERM SELECT is restricted\r\n".to_vec(),
+                    b"SELECT" => {
+                        let db = std::str::from_utf8(&args[1])
+                            .unwrap()
+                            .parse::<u32>()
+                            .unwrap();
+                        if db < 3 {
+                            selected = db;
+                            b"+OK\r\n".to_vec()
+                        } else {
+                            b"-ERR DB index is out of range\r\n".to_vec()
+                        }
+                    }
+                    b"SCAN" if selected == 0 => b"*2\r\n:0\r\n*0\r\n".to_vec(),
+                    _ => b"-ERR unexpected database or command\r\n".to_vec(),
+                })
+            })
+        });
+        let config = ConnectionConfig::Redis(RedisConfig {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: "".into(),
+            tls: false,
+            database: 0,
+            topology: RedisTopology::Standalone,
+        });
+        let browser = Browser::new(config, "".into()).unwrap();
+        let BrowseReply::Names(names) = browse(&browser, BrowseRequest::Databases) else {
+            panic!()
+        };
+        assert_eq!(
+            names,
+            if allow_select {
+                vec!["0", "1", "2"]
+            } else {
+                vec!["0"]
+            }
+        );
+        let table = TableRef {
+            database: "0".into(),
+            schema: None,
+            name: "keys".into(),
+        };
+        assert!(
+            matches!(browse(&browser, BrowseRequest::Data {table, page: 0}), BrowseReply::Data {result, ..} if result.rows.is_empty())
+        );
+    }
+}
+
+#[test]
+fn redis_sentinel_discovers_named_primary_and_keeps_auth_at_its_destination() {
+    let primary = fixture::Server::new(|socket, trace| {
+        fixture::redis_connection(socket, trace, |args| {
+            Some(match args[0].as_slice() {
+                b"AUTH" | b"CLIENT" => b"+OK\r\n".to_vec(),
+                b"PING" => b"+PONG\r\n".to_vec(),
+                b"ROLE" => b"*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n".to_vec(),
+                b"GET" => b"+from-primary\r\n".to_vec(),
+                _ => b"-ERR unknown command\r\n".to_vec(),
+            })
+        })
+    });
+    let port = primary.port;
+    let sentinel = fixture::Server::new(move |socket, trace| {
+        fixture::redis_connection(socket, trace, |args| {
+            Some(match args[0].as_slice() {
+            b"CLIENT" | b"AUTH" => b"+OK\r\n".to_vec(),
+            b"ROLE" => b"*2\r\n$8\r\nsentinel\r\n*1\r\n$5\r\ncache\r\n".to_vec(),
+            b"SENTINEL" if args[1] == b"MASTERS" => format!("*1\r\n*8\r\n+name\r\n+cache\r\n+ip\r\n+127.0.0.1\r\n+port\r\n+{port}\r\n+flags\r\n+master\r\n").into_bytes(),
+            _ => b"-ERR unknown command\r\n".to_vec(),
+        })
+        })
+    });
+    for authenticate_sentinel in [false, true] {
+        sentinel.trace.lock().unwrap().clear();
+        let config = ConnectionConfig::Redis(RedisConfig {
+            host: "127.0.0.1".into(),
+            port: sentinel.port,
+            user: "synthetic".into(),
+            database: 0,
+            tls: false,
+            topology: RedisTopology::Sentinel {
+                service: "cache".into(),
+                nodes: vec![],
+                authenticate_sentinel,
+            },
+        });
+        let session = connect(config, "synthetic-password");
+        assert_eq!(
+            query(&session, "GET item").results[0].rows[0][0].text(),
+            "from-primary"
+        );
+        let trace = sentinel.trace.lock().unwrap();
+        assert_eq!(
+            trace.iter().any(|cmd| cmd.starts_with("AUTH|")),
+            authenticate_sentinel
+        );
+        assert!(!trace.iter().any(|cmd| cmd.starts_with("GET|")));
+        assert!(
+            primary
+                .trace
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|cmd| cmd == "AUTH|synthetic|synthetic-password")
+        );
+    }
+}
+
+#[test]
+fn redis_cluster_routes_keys_scans_each_primary_and_never_replays_a_lost_write() {
+    use devkit::database::catalog::edit::{CommitOutcome, RowChange};
+    use std::sync::{Arc, OnceLock};
+    let slots = Arc::new(OnceLock::<String>::new());
+    let node = |key: &'static str| {
+        let slots = slots.clone();
+        fixture::Server::new(move |socket, trace| {
+            fixture::redis_connection(socket, trace, |args| {
+                Some(match args[0].as_slice() {
+                    b"CLIENT" => b"+OK\r\n".to_vec(),
+                    b"PING" => b"+PONG\r\n".to_vec(),
+                    b"CLUSTER" if args[1] == b"SLOTS" => slots.get().unwrap().as_bytes().to_vec(),
+                    b"GET" => format!("+{key}\r\n").into_bytes(),
+                    b"SCAN" if args[1] == b"0" => b"*2\r\n:17\r\n*0\r\n".to_vec(),
+                    b"SCAN" if args[1] == b"17" => {
+                        format!("*2\r\n:0\r\n*1\r\n${}\r\n{key}\r\n", key.len()).into_bytes()
+                    }
+                    b"EVAL" if args[3] == key.as_bytes() && args[2] == b"1" => {
+                        b"*4\r\n+string\r\n:-1\r\n+version\r\n+value\r\n".to_vec()
+                    }
+                    b"EVAL" if args[3] == key.as_bytes() && args[2] == b"2" => {
+                        assert_eq!(
+                            redis::cluster_routing::Slot::for_key(&args[3]),
+                            redis::cluster_routing::Slot::for_key(&args[4])
+                        );
+                        b"*2\r\n:1\r\n+OK\r\n".to_vec()
+                    }
+                    _ => b"-ERR unexpected command or key on this node\r\n".to_vec(),
+                })
+            })
+        })
+    };
+    let low = node("bar");
+    let high = node("foo");
+    let range = |start, end, port| {
+        format!("*3\r\n:{start}\r\n:{end}\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n")
+    };
+    slots
+        .set(format!(
+            "*2\r\n{}{}",
+            range(0, 8191, low.port),
+            range(8192, 16383, high.port)
+        ))
+        .unwrap();
+    let config = ConnectionConfig::Redis(RedisConfig {
+        host: "127.0.0.1".into(),
+        port: low.port,
+        user: "".into(),
+        database: 0,
+        tls: false,
+        topology: RedisTopology::Cluster { nodes: vec![] },
+    });
+    let session = connect(config.clone(), "");
+    for key in ["bar", "foo"] {
+        assert_eq!(
+            query(&session, &format!("GET {key}")).results[0].rows[0][0].text(),
+            key
+        );
+    }
+    let browser = Browser::new(config, "".into()).unwrap();
+    let table = TableRef {
+        database: "0".into(),
+        schema: None,
+        name: "keys".into(),
+    };
+    assert!(
+        matches!(browse(&browser, BrowseRequest::Databases), BrowseReply::Names(names) if names == ["0"])
+    );
+    let BrowseReply::Data { result, .. } = browse(
+        &browser,
+        BrowseRequest::Data {
+            table: table.clone(),
+            page: 0,
+        },
+    ) else {
+        panic!()
+    };
+    let mut keys = result
+        .rows
+        .iter()
+        .map(|row| row[0].text())
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(keys, ["bar", "foo"]);
+    let changes = result
+        .rows
+        .into_iter()
+        .map(|original| RowChange::Delete { original })
+        .collect();
+    assert!(matches!(
+        browse(
+            &browser,
+            BrowseRequest::Commit {
+                table,
+                columns: result.columns,
+                changes
+            }
+        ),
+        BrowseReply::Commit(CommitOutcome::Committed { rows: 2 })
+    ));
+    let lost = block_on(session.execute("SET drop-response value".into()).unwrap()).unwrap();
+    assert!(lost.error.is_some() && lost.disconnected, "{lost:?}");
+    let writes: usize = [&low, &high]
+        .iter()
+        .map(|node| {
+            node.trace
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.starts_with("SET|"))
+                .count()
+        })
+        .sum();
+    assert_eq!(writes, 1);
 }
 
 #[test]
@@ -352,14 +594,8 @@ fn real_mongodb_crud() {
 #[test]
 #[ignore = "requires a disposable Redis database via DEVKIT_TEST_REDIS_*"]
 fn real_redis_crud() {
-    let config = ConnectionConfig::Redis(RedisConfig {
-        host: environment("REDIS", "HOST"),
-        port: environment("REDIS", "PORT").parse().unwrap(),
-        user: environment("REDIS", "USER"),
-        database: environment("REDIS", "DATABASE").parse().unwrap(),
-        tls: environment("REDIS", "TLS").parse().unwrap(),
-    });
-    let session = connect(config, &environment("REDIS", "PASSWORD"));
+    let (config, password) = redis_config::disposable_redis();
+    let session = connect(config, &password);
     let key = format!("devkit:acceptance:{}", uuid::Uuid::new_v4());
     query(&session, &format!("SET {key} \"中文 value\" EX 60"));
     assert_eq!(

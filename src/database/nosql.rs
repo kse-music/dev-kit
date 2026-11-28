@@ -1,6 +1,6 @@
 use super::*;
 use catalog::{
-    BrowseReply, TableRef,
+    BrowseReply, CatalogEntry, TableRef,
     edit::{CommitOutcome, EditColumn, EditMetadata, EditValue, RowChange},
 };
 use serde_json::Value;
@@ -138,18 +138,6 @@ fn editable_data(mut result: ResultSet, page: u64, editing: EditMetadata) -> Bro
         has_more,
         editing,
     }
-}
-fn tables(database: &str, names: Vec<String>) -> BrowseReply {
-    BrowseReply::Tables(
-        names
-            .into_iter()
-            .map(|name| TableRef {
-                database: database.into(),
-                schema: None,
-                name,
-            })
-            .collect(),
-    )
 }
 
 #[cfg(test)]

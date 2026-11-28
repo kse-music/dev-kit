@@ -200,9 +200,13 @@ impl DatabaseDriver for ElasticsearchDriver {
             match request {
                 catalog::BrowseRequest::Databases => Ok(BrowseReply::Names(vec!["indices".into()])),
                 catalog::BrowseRequest::Tables { database, .. } => {
-                    let values = self.request(Method::GET, "/_cat/indices?format=json&h=index", None).await?;
-                    let names = values.as_array().context("Elasticsearch 索引列表格式无效")?.iter().filter_map(|value| value["index"].as_str().map(str::to_string)).collect();
-                    Ok(tables(database, names))
+                    let values = self.request(Method::GET, "/_cat/indices?format=json&h=index,health,docs.count,store.size", None).await?;
+                    let entries = values.as_array().context("Elasticsearch 索引列表格式无效")?.iter().filter_map(|value| {
+                        let name = value["index"].as_str()?;
+                        let details = ["health", "docs.count", "store.size"].map(|key| value[key].as_str().unwrap_or_default().to_owned());
+                        Some(CatalogEntry::new(database, None, name.into(), details.into()))
+                    }).collect();
+                    Ok(BrowseReply::Tables(entries))
                 }
                 catalog::BrowseRequest::Data { table, page } => {
                     let offset = page.checked_mul(catalog::TABLE_PAGE_SIZE as u64).context("分页位置超出范围")?;

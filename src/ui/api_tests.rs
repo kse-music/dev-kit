@@ -925,19 +925,15 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     std::fs::write(&file, include_str!("../../tests/fixtures/api/talend.json")).unwrap();
     page(&h, cx, 3);
     h.click(cx, "api-import-file");
-    assert!(cx.did_prompt_for_paths());
-    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
-    h.settle(cx);
+    h.choose_path(cx, &file);
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.import.as_ref().unwrap().api.requests.len(), 1)
     });
     h.click(cx, "api-import-apply");
     page(&h, cx, 4);
     h.click(cx, "api-export-all");
-    assert!(cx.did_prompt_for_new_path());
     let exported = h.directory.path().join("exported.json");
-    cx.simulate_new_path_selection(|_| Some(exported.clone()));
-    h.settle(cx);
+    h.save_to(cx, &exported);
     assert_eq!(
         devkit::api::exchange::import(&std::fs::read_to_string(exported).unwrap())
             .unwrap()
@@ -1026,8 +1022,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     choose_menu(&h, cx, "api-response-more", "下载");
     h.click(cx, "api-action-confirm");
     let download = h.directory.path().join("response.bin");
-    cx.simulate_new_path_selection(|_| Some(download.clone()));
-    h.settle(cx);
+    h.save_to(cx, &download);
     assert_eq!(std::fs::read(download).unwrap(), bytes);
     choose_menu(&h, cx, "api-response-more", "转请求体");
     h.click(cx, "api-action-confirm");
@@ -1039,6 +1034,13 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
             std::fs::read(request.body.path.as_ref().unwrap()).unwrap(),
             bytes
         );
+    });
+    page(&h, cx, 0);
+    h.click(cx, ("api-request-section", 2usize));
+    h.click(cx, "api-binary-file");
+    h.choose_path(cx, &file);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().body.path.as_ref(), Some(&file));
     });
     for i in 0..7usize {
         page(&h, cx, i);

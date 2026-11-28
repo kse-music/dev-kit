@@ -32,9 +32,17 @@ impl MongoFixture {
                         doc! {"ok":1.0,"isWritablePrimary":true,"ismaster":true,"minWireVersion":0,"maxWireVersion":25,"maxBsonObjectSize":16777216,"maxMessageSizeBytes":48000000,"maxWriteBatchSize":100000}
                     }
                     "ping" | "killcursors" => doc! {"ok":1.0},
-                    "listdatabases" => doc! {"ok":1.0,"databases":[{"name":"test"}]},
+                    "listdatabases" => {
+                        doc! {"ok":1.0,"databases":[{"name":"test"}, {"name":"archive"}]}
+                    }
                     "listcollections" => {
-                        doc! {"ok":1.0,"cursor":{"id":0i64,"ns":"test.items","firstBatch":[{"name":"items"}]}}
+                        let database = request.get_str("$db").unwrap();
+                        let collections = if database == "test" {
+                            vec![doc! {"name":"items"}]
+                        } else {
+                            vec![]
+                        };
+                        doc! {"ok":1.0,"cursor":{"id":0i64,"ns":format!("{database}.$cmd.listCollections"),"firstBatch":collections}}
                     }
                     "listindexes" => {
                         doc! {"ok":1.0,"cursor":{"id":0i64,"ns":"test.items","firstBatch":[{"name":"_id_"}]}}
@@ -127,7 +135,10 @@ impl EsFixture {
                     return Some((200, json!({"version":{"number":"9.0.0"}})));
                 }
                 if url.path() == "/_cat/indices" {
-                    return Some((200, json!([{"index":"items"}])));
+                    return Some((
+                        200,
+                        json!([{"index":"items","health":"green","docs.count":documents.len().to_string(),"store.size":"2kb"}]),
+                    ));
                 }
                 if url.path().ends_with("/_search") {
                     let skip = body["from"].as_u64().unwrap_or(0) as usize;
@@ -304,14 +315,29 @@ impl RedisFixture {
                 ttl: -1,
             },
         )])));
-        let state = keys.clone();
+        let mut databases = vec![keys.clone()];
+        databases.resize_with(16, Default::default);
         let server = Server::new(move |socket, trace| {
-            let state = state.clone();
+            let mut db = 0usize;
             redis_connection(socket, trace, |args| {
-                let mut keys = state.lock().unwrap();
+                let mut keys = databases[db].lock().unwrap();
                 let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
                 let reply = match name.as_str() {
-                    "AUTH" | "SELECT" | "CLIENT" => R::SimpleString("OK".into()),
+                    "AUTH" | "CLIENT" => R::SimpleString("OK".into()),
+                    "CONFIG" if args[1] == b"GET" && args[2] == b"databases" => {
+                        R::Array(vec![bulk("databases"), bulk(databases.len().to_string())])
+                    }
+                    "SELECT" => {
+                        let index = std::str::from_utf8(&args[1])
+                            .unwrap()
+                            .parse::<usize>()
+                            .unwrap();
+                        if index >= databases.len() {
+                            return Some(b"-ERR DB index is out of range\r\n".to_vec());
+                        }
+                        db = index;
+                        R::SimpleString("OK".into())
+                    }
                     "PING" => R::SimpleString("PONG".into()),
                     "SCAN" => R::Array(vec![bulk("0"), R::Array(keys.keys().map(bulk).collect())]),
                     "EVAL" if args[2] == b"1" => match keys.get(&args[3]) {
@@ -385,6 +411,7 @@ impl RedisFixture {
     }
     pub fn config(&self) -> ConnectionConfig {
         ConnectionConfig::Redis(RedisConfig {
+            topology: Default::default(),
             host: "127.0.0.1".into(),
             port: self.server.port,
             user: "".into(),

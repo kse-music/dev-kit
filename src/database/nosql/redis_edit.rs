@@ -249,8 +249,30 @@ fn commands(kind: &str, value: &EditValue, original: Option<&[Cell]>) -> Result<
         })
         .collect())
 }
+fn temporary_key(key: &[u8], clustered: bool) -> String {
+    let id = uuid::Uuid::new_v4().simple();
+    if !clustered {
+        return format!("__devkit_edit_{id}");
+    }
+    use redis::cluster_routing::Slot;
+    use std::{collections::HashMap, sync::LazyLock};
+    // A numeric hash tag per slot also works for binary keys and empty or unmatched braces.
+    static TAGS: LazyLock<HashMap<Slot, u32>> = LazyLock::new(|| {
+        let mut tags = HashMap::new();
+        for tag in 0u32.. {
+            tags.entry(Slot::for_key(tag.to_string())).or_insert(tag);
+            if tags.len() == 16384 {
+                break;
+            }
+        }
+        tags
+    });
+    let tag = TAGS[&Slot::for_key(key)];
+    format!("__devkit_edit_{{{tag}}}_{id}")
+}
+
 pub(super) async fn commit(
-    connection: &mut MultiplexedConnection,
+    connection: &mut RedisConnection,
     columns: &[String],
     changes: &[RowChange],
 ) -> CommitOutcome {
@@ -327,7 +349,10 @@ pub(super) async fn commit(
             .arg(COMMIT)
             .arg(2)
             .arg(&edit.key)
-            .arg(format!("__devkit_edit_{}", uuid::Uuid::new_v4().simple()))
+            .arg(temporary_key(
+                &edit.key,
+                matches!(connection, RedisConnection::Cluster(_)),
+            ))
             .arg(edit.mode)
             .arg(edit.expected)
             .arg(edit.ttl)
@@ -336,7 +361,7 @@ pub(super) async fn commit(
         for args in edit.commands {
             command.arg(args.len()).arg(args);
         }
-        match command.query_async::<(i64, String)>(connection).await {
+        match connection.query::<(i64, String)>(&command).await {
             Ok((1, _)) => {}
             Ok((_, reason)) => {
                 return write_failure(WriteFailure::Rejected(anyhow::anyhow!(reason)), done);

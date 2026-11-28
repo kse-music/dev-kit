@@ -203,6 +203,9 @@ pub fn redis(socket: Socket, trace: Trace) {
         let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
         Some(match name.as_str() {
             "AUTH" | "SELECT" | "CLIENT" => b"+OK\r\n".to_vec(),
+            "CONFIG" if args[1] == b"GET" && args[2] == b"databases" => {
+                b"*2\r\n+databases\r\n$1\r\n4\r\n".to_vec()
+            }
             "PING" => b"+PONG\r\n".to_vec(),
             "SET" => {
                 stored = args[2].clone();

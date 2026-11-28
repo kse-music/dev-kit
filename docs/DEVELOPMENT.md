@@ -40,7 +40,7 @@ cargo test --test formatting_acceptance --locked
 # 12 种 Mermaid 模板与图片、PDF 导出
 cargo test --lib documents::tests::document_exports_and_all_templates --locked
 
-# GPUI 工作台、按钮和文件选择回调；文件选择由测试平台回答
+# GPUI 虚拟窗口验证按钮和应用内确认，测试平台模拟系统文件选择框返回路径或取消
 cargo test --bin devkit --locked
 
 # API 表达式、断言、导入导出及数据保护
@@ -74,7 +74,7 @@ API 测试只绑定 `127.0.0.1` 随机端口，不访问业务接口；`tests/fi
 | `DEVKIT_TEST_MYSQL_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
 | `DEVKIT_TEST_POSTGRES_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
 | `DEVKIT_TEST_MONGODB_` | `HOST`、`PORT`、`USER`、`DATABASE`、`AUTH_DATABASE`、`PASSWORD`、`TLS` |
-| `DEVKIT_TEST_REDIS_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`TLS` |
+| `DEVKIT_TEST_REDIS_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`TLS`；Redis 集成测试可设置 `MODE` 为 `standalone`（默认）、`cluster` 或 `sentinel`，哨兵模式还需填写 `SERVICE` 主服务名。单机或哨兵可另设 `OTHER_DATABASE`，用第二个独立可丢弃的库验证同名键的读写隔离 |
 | `DEVKIT_TEST_ES_` | `HOST`、`PORT`、`USER`、`PASSWORD`、`TLS` |
 
 例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前真实驱动测试配置使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。
@@ -110,7 +110,7 @@ cargo run --example native_dialog_qa --locked -- --api --compact
 cargo run --example native_dialog_qa --release --locked -- --nosql --compact
 
 # 真实 NoSQL 桌面验收：先配置上表 DEVKIT_TEST_*，只使用可丢弃的数据库
-# 不自动连接或写入；需要密码时在界面中填写，仅保留在会话
+# 需要密码时在界面中填写；点击保存后，Windows 将密码加密保存在隔离的工作空间中
 cargo run --example native_dialog_qa --release --locked -- --real-nosql --compact
 
 # 真实 MySQL/PostgreSQL 桌面回归：使用独立 DATABASE/OTHER_DATABASE

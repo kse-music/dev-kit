@@ -617,6 +617,22 @@ fn browser_acceptance(prefix: &str, postgres: bool) {
     }
     let (setup, ready) = Session::connect(other_config, password.clone()).unwrap();
     block_on(ready).unwrap().unwrap();
+    successful(
+        &setup,
+        "CREATE OR REPLACE VIEW devkit_catalog_view AS SELECT 1 AS fixture_value",
+    );
+    if postgres {
+        successful(
+            &setup,
+            "CREATE OR REPLACE FUNCTION devkit_catalog_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        );
+    } else {
+        successful(&setup, "DROP FUNCTION IF EXISTS devkit_catalog_fn");
+        successful(
+            &setup,
+            "CREATE FUNCTION devkit_catalog_fn() RETURNS INTEGER DETERMINISTIC RETURN 1",
+        );
+    }
     let schema = "业务 \"schema";
     if postgres {
         successful(
@@ -700,7 +716,7 @@ fn browser_acceptance(prefix: &str, postgres: bool) {
             schema: table.schema.clone(),
         },
     ) {
-        BrowseReply::Tables(tables) => assert!(tables.contains(&table)),
+        BrowseReply::Tables(tables) => assert!(tables.iter().any(|entry| entry.table == table)),
         _ => panic!("expected tables"),
     }
     for (page, first, count, more) in [

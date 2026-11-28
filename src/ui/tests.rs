@@ -15,7 +15,6 @@ use std::{
 };
 
 // These tests use the real Workbench, button handlers and background workers.
-// OS file chooser responses use GPUI's test platform.
 pub(super) struct Harness {
     pub(super) window: WindowHandle<Root>,
     view: Entity<Workbench>,
@@ -41,6 +40,7 @@ impl Harness {
         // The production workers perform real filesystem/rendering I/O on OS threads.
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
         cx.update(super::bind_keys);
         let directory = tempfile::tempdir().unwrap();
         let store = Store::at(directory.path().join("workspace.json"));
@@ -101,7 +101,7 @@ impl Harness {
         self.click_with_button(cx, id, MouseButton::Left);
     }
 
-    fn click_with_button(
+    pub(super) fn click_with_button(
         &self,
         cx: &mut TestAppContext,
         id: impl Into<ElementId>,
@@ -117,8 +117,45 @@ impl Harness {
         self.settle(cx);
     }
 
+    pub(super) fn confirmation(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.try_find("confirm-title")?;
+            let detail = window.try_find("confirm-detail");
+            Some((
+                title.label()?.to_owned(),
+                detail
+                    .as_ref()
+                    .and_then(|d| d.label())
+                    .unwrap_or("")
+                    .to_owned(),
+            ))
+        })
+        .unwrap()
+    }
+
+    pub(super) fn answer_confirmation(&self, cx: &mut TestAppContext, label: &str) {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let id = ["confirm-action", "confirm-cancel"]
+                .into_iter()
+                .find(|id| {
+                    window
+                        .try_find(*id)
+                        .is_some_and(|button| button.label() == Some(label))
+                })
+                .expect("confirmation button with requested label");
+            window.click(id, cx);
+        })
+        .unwrap();
+    }
+
     fn import(&self, cx: &mut TestAppContext, path: &Path) {
         self.click(cx, ("common-action", 0usize));
+        self.choose_path(cx, path);
+    }
+
+    pub(super) fn choose_path(&self, cx: &mut TestAppContext, path: &Path) {
         assert!(cx.did_prompt_for_paths());
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && !options.directories && !options.multiple);
@@ -127,7 +164,7 @@ impl Harness {
         self.settle(cx);
     }
 
-    fn save_to(&self, cx: &mut TestAppContext, path: &Path) {
+    pub(super) fn save_to(&self, cx: &mut TestAppContext, path: &Path) {
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(path.to_owned()));
         self.settle(cx);

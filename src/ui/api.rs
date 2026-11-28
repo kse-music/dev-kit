@@ -1875,17 +1875,12 @@ impl Workbench {
         cx.notify();
     }
     fn api_file_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("导入 API 文件".into()),
-        });
+        let prompt = dialogs::open_file("导入 API 文件", cx);
         cx.spawn_in(window, async move |view, cx| {
             let selected = prompt.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 let result = (|| -> Result<()> {
-                    let Some(path) = selected??.and_then(|p| p.into_iter().next()) else {
+                    let Some(path) = selected? else {
                         return Ok(());
                     };
                     let source = std::fs::read_to_string(path).context("读取 API 导入文件失败")?;
@@ -1969,15 +1964,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let directory = directories::UserDirs::new()
-            .map(|d| d.document_dir().unwrap_or(d.home_dir()).to_owned())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let prompt = cx.prompt_for_new_path(&directory, Some(name));
+        let prompt = dialogs::save_file(name, cx);
         cx.spawn_in(window, async move |view, cx| {
             let selected = prompt.await;
             let _ = view.update_in(cx, |this, _, cx| {
                 let result = (|| -> Result<()> {
-                    if let Some(path) = selected?? {
+                    if let Some(path) = selected? {
                         use std::io::Write;
                         let mut temporary = tempfile::NamedTempFile::new_in(
                             path.parent().context("保存目录无效")?,
@@ -2006,12 +1998,7 @@ impl Workbench {
         let Some(request_id) = self.api.saved.active_request.clone() else {
             return;
         };
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("选择上传文件".into()),
-        });
+        let prompt = dialogs::open_file("选择上传文件", cx);
         cx.spawn_in(window, async move |view, cx| {
             let selected = prompt.await;
             let _ = view.update_in(cx, |this, window, cx| {
@@ -2021,7 +2008,7 @@ impl Workbench {
                     return;
                 }
                 let result = (|| -> Result<()> {
-                    if let Some(path) = selected??.and_then(|paths| paths.into_iter().next()) {
+                    if let Some(path) = selected? {
                         if let Some(index) = index {
                             if let Some(row) =
                                 this.api.editor.as_mut().and_then(|e| e.form.get_mut(index))

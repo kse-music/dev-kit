@@ -16,6 +16,8 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub mod catalog;
 mod nosql;
+mod password;
+pub use password::ProtectedPassword;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -87,7 +89,6 @@ impl DriverKind {
         match self {
             Self::Postgres => "postgres",
             Self::Mongodb => "test",
-            Self::Redis => "0",
             _ => "",
         }
     }
@@ -117,9 +118,86 @@ pub struct RedisConfig {
     pub host: String,
     pub port: u16,
     pub user: String,
+    #[serde(default)]
     pub database: u32,
     #[serde(default)]
+    pub topology: RedisTopology,
+    #[serde(default)]
     pub tls: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum RedisTopology {
+    #[default]
+    Standalone,
+    Cluster {
+        nodes: Vec<RedisNode>,
+    },
+    Sentinel {
+        nodes: Vec<RedisNode>,
+        service: String,
+        authenticate_sentinel: bool,
+    },
+}
+
+impl RedisTopology {
+    pub fn nodes(&self) -> &[RedisNode] {
+        match self {
+            Self::Standalone => &[],
+            Self::Cluster { nodes } | Self::Sentinel { nodes, .. } => nodes,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedisNode {
+    pub host: String,
+    pub port: u16,
+}
+
+impl RedisNode {
+    fn validate(host: &str, port: u16) -> Result<()> {
+        ensure!(port > 0, "Redis 节点端口必须在 1–65535 之间");
+        ensure!(
+            !host.is_empty()
+                && !host.contains(char::is_whitespace)
+                && !host.contains(['/', '?', '#', '@', ',', '[', ']'])
+                && (!host.contains(':') || host.parse::<std::net::Ipv6Addr>().is_ok()),
+            "Redis 节点主机必须是主机名或 IP 地址"
+        );
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for RedisNode {
+    type Err = anyhow::Error;
+    fn from_str(value: &str) -> Result<Self> {
+        let (host, port) = value
+            .trim()
+            .rsplit_once(':')
+            .context("Redis 节点格式应为 主机:端口")?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let port = port.parse().context("Redis 节点端口必须在 1–65535 之间")?;
+        Self::validate(host, port)?;
+        Ok(Self {
+            host: host.into(),
+            port,
+        })
+    }
+}
+
+impl std::fmt::Display for RedisNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ElasticsearchConfig {
@@ -188,6 +266,19 @@ impl ConnectionConfig {
                     "认证数据库不能为空"
                 );
             }
+            Self::Redis(s) => {
+                RedisNode::validate(&s.host, s.port)?;
+                for node in s.topology.nodes() {
+                    RedisNode::validate(&node.host, node.port)?;
+                }
+                if let RedisTopology::Sentinel { service, .. } = &s.topology {
+                    ensure!(!service.trim().is_empty(), "请填写哨兵监控的主服务名");
+                }
+                ensure!(
+                    !matches!(s.topology, RedisTopology::Cluster { .. }) || s.database == 0,
+                    "Redis 集群连接使用 0 号库"
+                );
+            }
             _ => {}
         }
         Ok(())
@@ -219,6 +310,15 @@ pub struct SavedDatabase {
     pub active_connection: Option<String>,
     #[serde(default)]
     pub groups: Vec<ConnectionGroup>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub queries: std::collections::BTreeMap<String, Vec<SqlDraft>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub protected_passwords: std::collections::BTreeMap<String, ProtectedPassword>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SqlDraft {
+    pub database: String,
+    pub command: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -417,9 +517,16 @@ fn connect_driver(
                     .write_timeout(Some(QUERY_TIMEOUT))
                     .ssl_opts(server.tls.then(mysql::SslOpts::default)),
             );
-            let connection = mysql::Conn::new(opts.clone()).context("MySQL 连接失败")?;
+            let mut connection = mysql::Conn::new(opts.clone()).context("MySQL 连接失败")?;
             let id = connection.connection_id();
-            let (major, minor, patch) = connection.server_version();
+            let version: String = connection
+                .query_first("SELECT VERSION()")?
+                .context("缺少 MySQL 服务器版本")?;
+            let vendor = if version.to_ascii_lowercase().contains("mariadb") {
+                "MariaDB"
+            } else {
+                "MySQL"
+            };
             let cancel: CancelAction = Arc::new(move || {
                 let mut control = mysql::Conn::new(opts.clone()).context("无法创建查询取消连接")?;
                 control
@@ -428,7 +535,7 @@ fn connect_driver(
             });
             Ok((
                 Box::new(MysqlDriver(connection)),
-                format!("MySQL / MariaDB {major}.{minor}.{patch}"),
+                format!("{vendor} {version}"),
                 cancel,
             ))
         }

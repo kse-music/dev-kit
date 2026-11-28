@@ -68,6 +68,7 @@ fn main() -> anyhow::Result<()> {
                 tls: get("MONGODB", "TLS")?.parse()?,
             }),
             ConnectionConfig::Redis(RedisConfig {
+                topology: Default::default(),
                 host: get("REDIS", "HOST")?,
                 port: get("REDIS", "PORT")?.parse()?,
                 user: get("REDIS", "USER").unwrap_or_default(),

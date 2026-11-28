@@ -26,6 +26,15 @@ pub(super) fn choose_tree_menu(
     h.settle(cx);
 }
 
+pub(super) fn choose_connection_menu(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    index: usize,
+    label: &str,
+) {
+    choose_tree_menu(h, cx, ("database-connection", index), label);
+}
+
 #[test]
 fn nosql_json_preview_fits_one_line_without_changing_cell_contents() {
     let text = "{\n  \"name\": \"第一行\\n第二行\",\n  \"items\": [1, 2]\n}";
@@ -48,6 +57,72 @@ fn nosql_json_preview_fits_one_line_without_changing_cell_contents() {
     assert_eq!(grid.data.rows[0][0].text(), text);
     grid.compact_json = false;
     assert_eq!(grid.cell_preview(0, 0), text);
+}
+
+#[gpui_kit::test]
+fn form_focus_keeps_the_normal_field_border_in_both_themes(cx: &mut TestAppContext) {
+    use gpui_kit::{ElementId, Focusable};
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    for dark in [true, false] {
+        let fields = h.update(cx, |view, window, cx| {
+            if view.workspace.dark != dark {
+                view.theme(&super::super::SwitchTheme, window, cx);
+            }
+            let form = view.database.form.as_ref().unwrap();
+            [
+                (
+                    ElementId::from("database-form-name"),
+                    form.name.focus_handle(cx),
+                ),
+                (
+                    ("select", form.kind.entity_id()).into(),
+                    form.kind.focus_handle(cx),
+                ),
+            ]
+        });
+        for (id, focus) in fields {
+            h.update(cx, |_, window, cx| focus.focus(window, cx));
+            h.settle(cx);
+            h.update(cx, |_, window, cx| {
+                assert!(focus.is_focused(window));
+                let field = window.find(id).bounds();
+                let area = field.dilate(px(8.)).scale(window.scale_factor());
+                let center = field.center().scale(window.scale_factor());
+                let borders: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| {
+                        quad.bounds.contains(&center)
+                            && quad.bounds.is_contained_within(&area)
+                            && quad.border_widths.top > 0.0.into()
+                    })
+                    .map(|quad| (quad.border_widths.top, quad.border_color))
+                    .collect();
+                let normal = (
+                    px(1.).scale(window.scale_factor()),
+                    cx.global::<super::Theme>().input,
+                );
+                assert!(
+                    !borders.is_empty() && borders.iter().all(|border| *border == normal),
+                    "{borders:?}"
+                );
+            });
+        }
+        h.click(cx, "database-form-name");
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.input("x", cx);
+            window.press("tab", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            assert!(form.name.read(cx).value().ends_with('x'));
+            assert!(!form.name.focus_handle(cx).is_focused(window));
+        });
+    }
 }
 
 #[gpui_kit::test]
@@ -85,12 +160,24 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 assert!(password.is_empty());
                 assert_eq!(profile.name, format!("127.0.0.1:{}", kind.port()));
                 assert_eq!(profile.config.kind(), kind);
+                assert!(!profile.config.endpoint().3, "{kind:?}");
                 if let ConnectionConfig::Mongodb(config) = profile.config {
                     assert_eq!(config.auth_database, "admin");
                 }
             });
             cx.update_window(h.window.into(), |_, window, _| {
                 let panel = window.find("database-connection-form").bounds();
+                let fields = window.within("database-connection-form").elements();
+                assert!(
+                    fields
+                        .iter()
+                        .any(|field| field.value() == Some(kind.name()))
+                );
+                assert!(
+                    fields
+                        .iter()
+                        .all(|field| !matches!(field.value(), Some("关闭" | "TLS（验证证书）")))
+                );
                 assert!(panel.left() >= px(0.) && panel.right() <= px(1050.));
                 assert!(panel.top() >= px(0.) && panel.bottom() <= px(700.));
                 for id in [
@@ -110,7 +197,11 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 }
                 assert_eq!(
                     !window.find_all("database-form-database").is_empty(),
-                    kind != DriverKind::Elasticsearch
+                    !matches!(kind, DriverKind::Elasticsearch | DriverKind::Redis)
+                );
+                assert_eq!(
+                    !window.find_all("database-form-redis-mode").is_empty(),
+                    kind == DriverKind::Redis
                 );
                 assert_eq!(
                     !window.find_all("database-form-auth-database").is_empty(),
@@ -133,14 +224,86 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
     h.update(cx, |view, window, cx| {
         let form = view.database.form.as_ref().unwrap();
         assert_eq!(form.port.read(cx).value(), "12345");
-        form.database
-            .update(cx, |state, cx| state.set_value("not-a-number", window, cx));
+        form.redis_mode.update(cx, |state, cx| {
+            state.set_selected_index(Some(IndexPath::new(2)), window, cx);
+            cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
+        });
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.port.read(cx).value(), "12345");
         assert!(
             form.values(cx)
                 .unwrap_err()
                 .to_string()
-                .contains("非负整数")
+                .contains("主服务名")
         );
+        form.sentinel_service
+            .update(cx, |state, cx| state.set_value("cache", window, cx));
+        form.redis_nodes.update(cx, |state, cx| {
+            state.set_value("[::1]:26380, other.test:0", window, cx)
+        });
+        assert!(form.values(cx).unwrap_err().to_string().contains("端口"));
+        form.redis_nodes
+            .update(cx, |state, cx| state.set_value("[::1]:26380", window, cx));
+        view.save_database_form(window, cx);
+        let id = view.database.connections.last().unwrap().profile.id.clone();
+        view.open_database_form(Some(&id), None, window, cx);
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.redis_mode(cx), "哨兵");
+        assert_eq!(form.redis_nodes.read(cx).value(), "[::1]:26380");
+        assert_eq!(form.sentinel_service.read(cx).value(), "cache");
+        assert_eq!(form.values(cx).unwrap().0.config.database(), "0");
+    });
+}
+
+#[gpui_kit::test]
+fn legacy_redis_profile_preserves_its_database_and_switches_topologies(cx: &mut TestAppContext) {
+    use super::{ConnectionConfig, ConnectionProfile, DatabaseConnection, RedisTopology};
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    h.update(cx, |view, window, cx| {
+        let profile = ConnectionProfile {
+            id: "legacy".into(), name: "legacy".into(), command: "".into(), group: None,
+            config: serde_json::from_str(r#"{"driver":"redis","settings":{"host":"127.0.0.1","port":6379,"user":"","database":7,"tls":true}}"#).unwrap(),
+        };
+        view.database.connections.push(DatabaseConnection::new(profile, window, cx));
+        view.open_database_form(Some("legacy"), None, window, cx);
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.redis_mode(cx), "单机");
+        assert_eq!(form.values(cx).unwrap().0.config.database(), "7");
+    });
+    for (index, port) in [(2, "26379"), (1, "6379")] {
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            form.redis_mode.update(cx, |state, cx| {
+                state.set_selected_index(Some(IndexPath::new(index)), window, cx);
+                cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
+            });
+        });
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            assert_eq!(form.port.read(cx).value(), port);
+            assert!(window.find_all("database-form-database").is_empty());
+            assert!(!window.find_all("database-form-redis-nodes").is_empty());
+            assert_eq!(
+                !window.find_all("database-form-sentinel-service").is_empty(),
+                index == 2
+            );
+        });
+    }
+    h.update(cx, |view, window, cx| {
+        view.save_database_form(window, cx);
+        view.open_database_form(Some("legacy"), None, window, cx);
+        let form = view.database.form.as_ref().unwrap();
+        let ConnectionConfig::Redis(config) = form.values(cx).unwrap().0.config else {
+            panic!()
+        };
+        assert!(matches!(config.topology, RedisTopology::Cluster { .. }));
+        assert_eq!(config.database, 0);
+        assert!(config.tls);
     });
 }
 
@@ -220,7 +383,7 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
             let connection = super::DatabaseConnection::new(loaded, window, cx);
             assert!(connection.password.is_empty());
             assert_eq!(
-                connection.editor.read(cx).language_name().as_ref(),
+                connection.main.editor.read(cx).language_name().as_ref(),
                 DriverKind::ALL[index].language()
             );
         });
@@ -293,23 +456,30 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
             assert!(form.message.starts_with("连接成功"));
         });
         h.click(cx, "database-form-save");
+        choose_connection_menu(&h, cx, 0, "打开连接");
+        let [_, _, _, folder] = super::browser::tests::open_sql_folders(&h, cx, &value("DATABASE"));
+        choose_tree_menu(&h, cx, folder, "新建查询");
         h.update(cx, |view, window, cx| {
             assert!(!view.database.form_open());
             let connection = &view.database.connections[0];
-            assert!(connection.connected, "{}", connection.message);
-            connection.editor.update(cx, |state, cx| state.set_value("SELECT 42 AS answer, '中文结果' AS label, NULL AS optional_value; SELECT 7 AS second_result;", window, cx));
+            assert!(connection.query_tabs[&0].connected, "{}", connection.query_tabs[&0].message);
+            connection.query_tabs[&0].editor.update(cx, |state, cx| state.set_value("SELECT 42 AS answer, '中文结果' AS label, NULL AS optional_value; SELECT 7 AS second_result;", window, cx));
         });
         h.click(cx, "database-execute");
         h.update(cx, |view, _, _| {
             let connection = &view.database.connections[0];
-            assert!(!connection.error, "{}", connection.message);
-            assert_eq!(connection.execution.results.len(), 2);
-            assert_eq!(connection.selected_result, Some(1));
+            assert!(
+                !connection.query_tabs[&0].error,
+                "{}",
+                connection.query_tabs[&0].message
+            );
+            assert_eq!(connection.query_tabs[&0].execution.results.len(), 2);
+            assert_eq!(connection.query_tabs[&0].selected_result, Some(1));
         });
         h.click(cx, ("database-result", 0usize));
         h.update(cx, |view, _, cx| {
             let connection = &view.database.connections[0];
-            let grid = connection.grid.read(cx);
+            let grid = connection.query_tabs[&0].grid.read(cx);
             assert_eq!(
                 grid.delegate().data.columns,
                 ["answer", "label", "optional_value"]
@@ -322,7 +492,7 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
                     Cell::Null
                 ]
             );
-            connection
+            connection.query_tabs[&0]
                 .grid
                 .update(cx, |grid, cx| grid.set_selected_cell(0, 1, cx));
         });
@@ -342,22 +512,26 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
             )
         });
         h.update(cx, |view, window, cx| {
-            view.database.connections[0].editor.update(cx, |state, cx| {
-                state.set_value("SELECT * FROM devkit_ui_missing_table", window, cx)
-            });
+            view.database.connections[0].query_tabs[&0]
+                .editor
+                .update(cx, |state, cx| {
+                    state.set_value("SELECT * FROM devkit_ui_missing_table", window, cx)
+                });
         });
         h.click(cx, "database-execute");
         h.update(cx, |view, _, _| {
             let connection = &view.database.connections[0];
-            assert!(connection.error);
-            assert!(connection.connected);
-            assert!(connection.execution.results.is_empty());
-            assert!(connection.selected_result.is_none());
+            assert!(connection.query_tabs[&0].error);
+            assert!(connection.query_tabs[&0].connected);
+            assert!(connection.query_tabs[&0].execution.results.is_empty());
+            assert!(connection.query_tabs[&0].selected_result.is_none());
         });
         h.update(cx, |view, window, cx| {
-            view.database.connections[0].editor.update(cx, |state, cx| {
-                state.set_value("SELECT 99 AS recovered", window, cx)
-            });
+            view.database.connections[0].query_tabs[&0]
+                .editor
+                .update(cx, |state, cx| {
+                    state.set_value("SELECT 99 AS recovered", window, cx)
+                });
         });
         h.click(cx, "database-execute");
         h.click(cx, ("module", 0usize));
@@ -367,7 +541,7 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
         h.click(cx, ("module", 1usize));
         h.update(cx, |view, _, cx| {
             assert_eq!(
-                view.database.connections[0]
+                view.database.connections[0].query_tabs[&0]
                     .grid
                     .read(cx)
                     .delegate()
@@ -376,9 +550,9 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
                 Cell::Text("99".into())
             );
         });
-        h.click(cx, "database-disconnect");
+        choose_connection_menu(&h, cx, 0, "关闭连接");
         h.update(cx, |view, _, _| {
-            assert!(!view.database.connections[0].connected)
+            assert!(!view.database.connections[0].main.connected)
         });
         let contents = std::fs::read_to_string(h.directory.path().join("workspace.json")).unwrap();
         assert!(!contents.contains(&password));
@@ -387,16 +561,26 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
             .unwrap();
         assert_eq!(loaded.database.connections.len(), 1);
         assert_eq!(
-            loaded.database.connections[0].command,
+            loaded.database.queries[&loaded.database.connections[0].id][0].command,
             "SELECT 99 AS recovered"
         );
         h.update(cx, |view, window, cx| {
             view.database = DatabaseState::new(loaded.database, window, cx);
             let connection = &view.database.connections[0];
-            assert!(!connection.connected);
-            assert!(connection.password.is_empty());
-            assert!(connection.execution.results.is_empty());
-            assert_eq!(connection.editor.read(cx).value(), "SELECT 99 AS recovered");
+            assert!(!connection.main.connected);
+            #[cfg(windows)]
+            assert!(connection.saved_password().unwrap() == password);
+            assert!(connection.main.execution.results.is_empty());
+            assert_eq!(connection.drafts[0].command, "SELECT 99 AS recovered");
+            assert!(connection.query_tabs.is_empty());
         });
+        #[cfg(windows)]
+        {
+            choose_connection_menu(&h, cx, 0, "打开连接");
+            h.update(cx, |view, _, _| {
+                let pane = &view.database.connections[0].main;
+                assert!(pane.connected, "{}", pane.message);
+            });
+        }
     }
 }

@@ -1,8 +1,13 @@
 use super::*;
 
+#[path = "table_design.rs"]
+pub mod design;
 #[path = "catalog_edit.rs"]
 pub mod edit;
+#[path = "table_change.rs"]
+mod table_change;
 use edit::{CommitOutcome, EditMetadata, RowChange};
+pub use table_change::{NewColumn, TableChange};
 
 pub const TABLE_PAGE_SIZE: usize = 100;
 
@@ -35,7 +40,7 @@ impl TableRef {
         ))
     }
 }
-fn quote_identifier(kind: DriverKind, name: &str) -> String {
+pub fn quote_identifier(kind: DriverKind, name: &str) -> String {
     match kind {
         DriverKind::Mysql => format!("`{}`", name.replace('`', "``")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
@@ -43,10 +48,19 @@ fn quote_identifier(kind: DriverKind, name: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SqlObjectKind {
+    View,
+    Function,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowseRequest {
     Databases,
     Schemas {
         database: String,
+    },
+    SqlObjects {
+        database: String,
+        kind: SqlObjectKind,
     },
     Tables {
         database: String,
@@ -59,6 +73,16 @@ pub enum BrowseRequest {
     Structure {
         table: TableRef,
     },
+    ColumnNames {
+        table: TableRef,
+    },
+    Design {
+        table: TableRef,
+    },
+    ChangeTable {
+        table: TableRef,
+        change: TableChange,
+    },
     Commit {
         table: TableRef,
         columns: Vec<String>,
@@ -66,20 +90,80 @@ pub enum BrowseRequest {
     },
 }
 impl BrowseRequest {
-    fn database(&self) -> Option<&str> {
+    pub(super) fn database(&self) -> Option<&str> {
         match self {
             Self::Databases => None,
-            Self::Schemas { database } | Self::Tables { database, .. } => Some(database),
-            Self::Data { table, .. } | Self::Structure { table } | Self::Commit { table, .. } => {
-                Some(&table.database)
-            }
+            Self::Schemas { database }
+            | Self::Tables { database, .. }
+            | Self::SqlObjects { database, .. } => Some(database),
+            Self::Data { table, .. }
+            | Self::Structure { table }
+            | Self::ColumnNames { table }
+            | Self::Design { table }
+            | Self::Commit { table, .. }
+            | Self::ChangeTable { table, .. } => Some(&table.database),
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct CatalogEntry {
+    pub table: TableRef,
+    /// Values following the name, in the order defined by `object_columns`.
+    pub details: Vec<String>,
+}
+impl CatalogEntry {
+    pub(super) fn new(
+        database: &str,
+        schema: Option<&str>,
+        name: String,
+        details: Vec<String>,
+    ) -> Self {
+        Self {
+            table: TableRef {
+                database: database.into(),
+                schema: schema.map(str::to_owned),
+                name,
+            },
+            details,
+        }
+    }
+    fn from_rows(database: &str, schema: Option<&str>, data: ResultSet) -> Result<Vec<Self>> {
+        data.rows
+            .into_iter()
+            .map(|row| {
+                let mut cells = row.into_iter();
+                let Some(Cell::Text(name)) = cells.next() else {
+                    anyhow::bail!("数据库目录返回了无效名称")
+                };
+                let details = cells
+                    .map(|cell| {
+                        if matches!(cell, Cell::Null) {
+                            String::new()
+                        } else {
+                            cell.text()
+                        }
+                    })
+                    .collect();
+                Ok(Self::new(database, schema, name, details))
+            })
+            .collect()
+    }
+}
+impl DriverKind {
+    pub fn object_columns(self) -> &'static [&'static str] {
+        match self {
+            Self::Mysql => &["名称", "行", "数据长度", "引擎", "修改日期", "注释"],
+            Self::Postgres => &["名称", "模式", "类型", "注释"],
+            Self::Mongodb => &["名称", "类型"],
+            Self::Redis => &["名称", "数据库"],
+            Self::Elasticsearch => &["名称", "健康状态", "文档数", "存储大小"],
         }
     }
 }
 #[derive(Clone, Debug)]
 pub enum BrowseReply {
     Names(Vec<String>),
-    Tables(Vec<TableRef>),
+    Tables(Vec<CatalogEntry>),
     Data {
         result: ResultSet,
         page: u64,
@@ -91,6 +175,8 @@ pub enum BrowseReply {
         indexes: ResultSet,
     },
     Commit(CommitOutcome),
+    TableChanged,
+    Design(Box<design::DesignCatalog>),
 }
 
 struct BrowseJob {
@@ -139,9 +225,32 @@ impl Browser {
                             let (driver, _, _) = connect_driver(&selected, &password)?;
                             connection = Some((target.clone(), driver));
                         }
-                        connection.as_mut().unwrap().1.browse(&job.request)
+                        connection
+                            .as_mut()
+                            .unwrap()
+                            .1
+                            .browse(&job.request)
+                            .map_err(|error| {
+                                let lost = error
+                                    .downcast_ref::<mysql::Error>()
+                                    .is_some_and(mysql::Error::is_connectivity_error)
+                                    || error
+                                        .downcast_ref::<tokio_postgres::Error>()
+                                        .is_some_and(|e| e.is_closed());
+                                if lost && matches!(job.request, BrowseRequest::ChangeTable { .. })
+                                {
+                                    error.context("连接中断，表操作结果未确认，请刷新目录核对")
+                                } else {
+                                    error
+                                }
+                            })
                     })();
-                    if result.is_err() || matches!(job.request, BrowseRequest::Commit { .. }) {
+                    if result.is_err()
+                        || matches!(
+                            job.request,
+                            BrowseRequest::Commit { .. } | BrowseRequest::ChangeTable { .. }
+                        )
+                    {
                         connection = None;
                     }
                     let _ = job.response.send(result);
@@ -234,20 +343,35 @@ impl MysqlDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::Design { table } => {
+                Ok(BrowseReply::Design(Box::new(self.table_design(table)?)))
+            }
             BrowseRequest::Databases => Ok(BrowseReply::Names(self.0.query("SHOW DATABASES")?)),
+            BrowseRequest::ColumnNames { table } => Ok(BrowseReply::Names(self.0.exec(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
+                (&table.database, &table.name),
+            )?)),
+            BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
             BrowseRequest::Schemas { .. } => anyhow::bail!("MySQL 数据库下直接展示表"),
+            BrowseRequest::SqlObjects { database, kind } => {
+                let sql = match kind {
+                    SqlObjectKind::View => {
+                        "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
+                    }
+                    SqlObjectKind::Function => {
+                        "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION' ORDER BY ROUTINE_NAME"
+                    }
+                };
+                Ok(BrowseReply::Names(self.0.exec(sql, (database,))?))
+            }
             BrowseRequest::Tables { database, .. } => {
-                let names: Vec<String> = self.0.exec("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME", (database,))?;
-                Ok(BrowseReply::Tables(
-                    names
-                        .into_iter()
-                        .map(|name| TableRef {
-                            database: database.clone(),
-                            schema: None,
-                            name,
-                        })
-                        .collect(),
-                ))
+                let rows = self.metadata(
+                    "SELECT TABLE_NAME, TABLE_ROWS, CONCAT(DATA_LENGTH, ' B'), ENGINE, CAST(UPDATE_TIME AS CHAR), TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
+                    (database,).into(),
+                )?;
+                Ok(BrowseReply::Tables(CatalogEntry::from_rows(
+                    database, None, rows,
+                )?))
             }
             BrowseRequest::Data { table, page } => {
                 let editing = self.edit_metadata(table)?;
@@ -336,12 +460,28 @@ impl PostgresDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::Design { table } => Ok(BrowseReply::Design(Box::new(self.table_design(table)?))),
+            BrowseRequest::ColumnNames { table } => {
+                let schema = table.schema.as_ref().context("请选择 PostgreSQL schema")?;
+                Ok(BrowseReply::Names(self.names(
+                    "SELECT a.attname::text FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                     JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2
+                     AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum", &[schema, &table.name])?))
+            }
             BrowseRequest::Databases => Ok(BrowseReply::Names(self.names("SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate AND has_database_privilege(oid, 'CONNECT') ORDER BY datname", &[])?)),
+            BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
             BrowseRequest::Schemas { .. } => Ok(BrowseReply::Names(self.names("SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname", &[])?)),
+            BrowseRequest::SqlObjects { kind, .. } => {
+                let sql = match kind {
+                    SqlObjectKind::View => "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v','m') AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') ORDER BY 1",
+                    SqlObjectKind::Function => "SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid)) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.prokind IN ('f','w') AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'USAGE') AND has_function_privilege(p.oid, 'EXECUTE') ORDER BY 1",
+                };
+                Ok(BrowseReply::Names(self.names(sql, &[])?))
+            }
             BrowseRequest::Tables { database, schema } => {
                 let schema = schema.as_ref().context("请选择 PostgreSQL schema")?;
-                let names = self.names("SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind IN ('r','p') ORDER BY c.relname", &[schema])?;
-                Ok(BrowseReply::Tables(names.into_iter().map(|name| TableRef { database: database.clone(), schema: Some(schema.clone()), name }).collect()))
+                let rows = self.metadata("SELECT c.relname::text, n.nspname::text, CASE c.relkind WHEN 'p' THEN '分区表' ELSE '表' END, pg_catalog.obj_description(c.oid, 'pg_class') FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind IN ('r','p') ORDER BY c.relname", &[schema])?;
+                Ok(BrowseReply::Tables(CatalogEntry::from_rows(database, Some(schema), rows)?))
             }
             BrowseRequest::Data { table, page } => {
                 let editing = self.edit_metadata(table)?;

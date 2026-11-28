@@ -159,13 +159,14 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.database.connections.iter().any(|connection| {
-            connection
-                .browse
-                .tables
-                .iter()
-                .any(|table| table.submitting)
+            connection.browse.changing_table.is_some()
+                || connection
+                    .browse
+                    .tables
+                    .iter()
+                    .any(|table| table.submitting)
         }) {
-            self.status = "表数据正在提交，请等待结果后退出".into();
+            self.status = "表操作正在提交，请等待结果后退出".into();
             cx.notify();
             return false;
         }
@@ -173,7 +174,7 @@ impl Workbench {
             .database
             .connections
             .iter()
-            .any(|connection| connection.browse.pending())
+            .any(|connection| connection.browse.pending(cx))
         {
             return true;
         }
@@ -181,15 +182,16 @@ impl Workbench {
             return false;
         }
         self.database_close_prompt = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "仍有未提交的表数据改动",
-            Some("退出会丢弃本地暂存，不会自动提交。若之前提示提交结果未知，请先核对数据库。"),
-            &["继续编辑", "丢弃并退出"],
+        let answer = dialogs::confirm(
+            "仍有未保存的表设计或数据改动",
+            "退出会丢弃本地暂存，不会自动提交。若之前提示提交结果未知，请先核对数据库。",
+            Some("继续编辑"),
+            "丢弃并退出",
+            window,
             cx,
         );
         cx.spawn_in(window, async move |view, cx| {
-            let discard = answer.await.ok() == Some(1);
+            let discard = answer.await.unwrap_or(false);
             let _ = view.update_in(cx, |this, window, cx| {
                 this.database_close_prompt = false;
                 if discard {
@@ -204,10 +206,8 @@ impl Workbench {
     fn active_database_table_mut(&mut self) -> Option<&mut TablePage> {
         let index = self.database.index()?;
         let connection = self.database.connections.get_mut(index)?;
-        connection
-            .browse
-            .tables
-            .get_mut(connection.browse.active_table?)
+        let active = connection.browse.active_table()?;
+        connection.browse.tables.get_mut(active)
     }
     pub(super) fn open_database_cell(
         &mut self,
@@ -460,7 +460,7 @@ impl Workbench {
         let connection = &mut self.database.connections[index];
         let Some(table) = connection
             .browse
-            .active_table
+            .active_table()
             .and_then(|index| connection.browse.tables.get_mut(index))
         else {
             return;
@@ -557,7 +557,7 @@ impl Workbench {
     }
     pub(super) fn database_edit_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let connection = &self.database.connections[self.database.index().unwrap()];
-        let table = &connection.browse.tables[connection.browse.active_table.unwrap()];
+        let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
         let draft = table.draft.as_ref();
         let kind = connection.profile.config.kind();
         let item = if kind == DriverKind::Redis {
@@ -637,7 +637,7 @@ impl Workbench {
                                     let connection = &this.database.connections[index];
                                     if let Some(table) = connection
                                         .browse
-                                        .active_table
+                                        .active_table()
                                         .and_then(|index| connection.browse.tables.get(index))
                                     {
                                         if let Some((row, column)) =

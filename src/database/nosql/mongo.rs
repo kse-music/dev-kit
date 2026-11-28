@@ -188,7 +188,10 @@ impl DatabaseDriver for MongoDriver {
                 }
                 catalog::BrowseRequest::Tables { database, .. } => {
                     let names = command(&self.client, database, doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true }, ROW_LIMIT).await?;
-                    Ok(tables(database, names.iter().filter_map(|value| value["name"].as_str().map(str::to_string)).collect()))
+                    Ok(BrowseReply::Tables(names.iter().filter_map(|value| {
+                        let name = value["name"].as_str()?;
+                        Some(CatalogEntry::new(database, None, name.into(), vec![value["type"].as_str().unwrap_or_default().into()]))
+                    }).collect()))
                 }
                 catalog::BrowseRequest::Data { table, page } => {
                     let offset = page.checked_mul(catalog::TABLE_PAGE_SIZE as u64).and_then(|value| i64::try_from(value).ok()).context("分页位置超出范围")?;

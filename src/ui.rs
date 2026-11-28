@@ -4,7 +4,7 @@ use devkit::{
     engine::{Engine, Output, Request},
     workspace::{Draft, Module, Store, Workspace},
 };
-use futures::{FutureExt, channel::oneshot};
+use futures::channel::oneshot;
 use gpui_kit::base::ResizeHandleState;
 use gpui_kit::component::{
     Disableable, Icon, IndexPath, Sizable, Theme, ThemeMode,
@@ -36,6 +36,8 @@ use std::{
 mod api;
 #[path = "ui/database.rs"]
 mod database;
+#[path = "ui/dialogs.rs"]
+mod dialogs;
 #[path = "ui/home.rs"]
 mod home;
 #[cfg(test)]
@@ -50,8 +52,10 @@ actions!(
         CloseOverlay,
         SwitchTheme,
         RenameDatabaseGroup,
+        RenameDatabaseTable,
         RefreshDatabaseGroup,
-        DeleteDatabaseGroup
+        DeleteDatabaseGroup,
+        DeleteDatabaseTable
     ]
 );
 
@@ -66,7 +70,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ]);
     }
     let folder = Some("DatabaseFolder");
+    let tables = Some("DatabaseTableBrowser");
     cx.bind_keys([
+        KeyBinding::new("f2", RenameDatabaseTable, tables),
+        KeyBinding::new("delete", DeleteDatabaseTable, tables),
         KeyBinding::new("f2", RenameDatabaseGroup, folder),
         KeyBinding::new("f5", RefreshDatabaseGroup, folder),
         KeyBinding::new("delete", DeleteDatabaseGroup, folder),
@@ -189,6 +196,20 @@ impl Palette {
         }
     }
 }
+
+fn apply_theme(dark: bool, window: &mut Window, cx: &mut App) {
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, Some(window), cx);
+    Theme::update(cx, |theme| {
+        theme.focus_ring = false;
+        theme.colors.ring = theme.colors.input;
+    });
+}
+
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<Self> {
         Self::with_store(Store::standard()?, window, cx)
@@ -207,15 +228,7 @@ impl Workbench {
             ),
         };
         workspace.module = Module::Home;
-        Theme::change(
-            if workspace.dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        apply_theme(workspace.dark, window, cx);
         let (worker, receiver) = mpsc::channel::<Job>();
         let (document_worker, document_receiver) = mpsc::channel::<DocumentJob>();
         std::thread::Builder::new()
@@ -558,17 +571,24 @@ impl Workbench {
         }));
     }
     fn persist(&mut self, cx: &mut Context<Self>) {
-        self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
-        self.workspace.database = self.database.snapshot();
-        self.workspace.api = self.api.snapshot();
         if self.status_error && self.status.contains("原文件保留") {
             return;
         }
-        if let Err(error) = self.store.save(&self.workspace) {
+        if let Err(error) = self.save_workspace(self.database.snapshot()) {
             self.status = format!("保存草稿失败：{error:#}");
             self.status_error = true;
             cx.notify();
         }
+    }
+    fn save_workspace(&mut self, database: devkit::database::SavedDatabase) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !(self.status_error && self.status.contains("原文件保留")),
+            "工作空间无法保存，原文件保留"
+        );
+        self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
+        self.workspace.api = self.api.snapshot();
+        self.workspace.database = database;
+        self.store.save(&self.workspace)
     }
     fn open_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.command_open = false;
@@ -724,15 +744,7 @@ impl Workbench {
     }
     fn theme(&mut self, _: &SwitchTheme, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.dark = !self.workspace.dark;
-        Theme::change(
-            if self.workspace.dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        apply_theme(self.workspace.dark, window, cx);
         self.persist(cx);
         for tab in &mut self.tabs {
             if tab.draft.tool == Tool::Mermaid {
@@ -1040,21 +1052,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selection = if let Some(filename) = filename {
-            let directory = directories::UserDirs::new()
-                .map(|dirs| dirs.document_dir().unwrap_or(dirs.home_dir()).to_owned())
-                .unwrap_or_else(|| PathBuf::from("."));
-            let response = cx.prompt_for_new_path(&directory, Some(&filename));
-            async move { response.await? }.boxed_local()
-        } else {
-            let response = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("导入文件".into()),
-            });
-            async move { Ok(response.await??.and_then(|paths| paths.into_iter().next())) }
-                .boxed_local()
+        let selection = match filename {
+            Some(name) => dialogs::save_file(&name, cx),
+            None => dialogs::open_file("导入文件", cx),
         };
         let id = self.tabs[index].draft.id.clone();
         let generation = self.tabs[index].generation;

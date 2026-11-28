@@ -11,6 +11,8 @@ mod nosql_crud_server;
 #[path = "support/nosql_server.rs"]
 #[allow(dead_code)]
 mod nosql_server;
+#[path = "support/redis_config.rs"]
+mod redis_config;
 use nosql_crud_server::*;
 fn table(database: &str) -> TableRef {
     TableRef {
@@ -304,6 +306,96 @@ fn elasticsearch_interface_crud_uses_versions_encoded_ids_and_never_replays_lost
     );
 }
 #[test]
+fn redis_browsing_and_committing_use_the_database_of_each_tab() {
+    let fixture = RedisFixture::new();
+    let browser = browser(fixture.config());
+    check_redis_database_isolation(&browser, "0", "15");
+    let trace = fixture.server.trace.lock().unwrap().len();
+    let request = BrowseRequest::Commit {
+        table: TableRef {
+            database: "16".into(),
+            ..table("0")
+        },
+        columns: vec![],
+        changes: vec![],
+    };
+    let err = block_on(browser.load(request).unwrap())
+        .unwrap()
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("DB index is out of range"));
+    assert!(
+        !fixture.server.trace.lock().unwrap()[trace..]
+            .iter()
+            .any(|cmd| cmd.starts_with("EVAL|"))
+    );
+}
+
+fn check_redis_database_isolation(browser: &Browser, first: &str, second: &str) {
+    let BrowseReply::Names(names) = block_on(browser.load(BrowseRequest::Databases).unwrap())
+        .unwrap()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(names.iter().any(|name| name == first) && names.iter().any(|name| name == second));
+    assert_ne!(first, second);
+    let first = TableRef {
+        database: first.into(),
+        ..table("0")
+    };
+    let second = TableRef {
+        database: second.into(),
+        ..table("0")
+    };
+    let key = format!("devkit:db-isolation:{}", uuid::Uuid::new_v4());
+    for (tab, payload) in [(&first, "first"), (&second, "second")] {
+        let schema = data(browser, tab);
+        success(
+            commit(
+                browser,
+                tab,
+                &schema,
+                vec![RowChange::Insert {
+                    values: vec![
+                        text(&key),
+                        text("string"),
+                        text(payload),
+                        text("60"),
+                        EditValue::Default,
+                    ],
+                }],
+            ),
+            1,
+        );
+    }
+    let (schema, original) = redis_row(browser, &second, &key);
+    assert_eq!(original[2].text(), "second");
+    assert_eq!(redis_row(browser, &first, &key).1[2].text(), "first");
+    success(
+        commit(
+            browser,
+            &second,
+            &schema,
+            vec![updated(&original, 2, "updated")],
+        ),
+        1,
+    );
+    for (tab, payload) in [(&first, "first"), (&second, "updated")] {
+        let (schema, row) = redis_row(browser, tab, &key);
+        assert_eq!(row[2].text(), payload);
+        success(
+            commit(
+                browser,
+                tab,
+                &schema,
+                vec![RowChange::Delete { original: row }],
+            ),
+            1,
+        );
+    }
+}
+
+#[test]
 fn redis_interface_edits_complete_values_all_six_types_ttl_conflicts_partial_and_unknown() {
     let fixture = RedisFixture::new();
     let browser = browser(fixture.config());
@@ -421,25 +513,16 @@ fn redis_interface_edits_complete_values_all_six_types_ttl_conflicts_partial_and
 #[test]
 #[ignore = "requires a disposable Redis database via DEVKIT_TEST_REDIS_*"]
 fn real_redis_gui_commits_execute_lua_for_all_types() {
-    use devkit::database::RedisConfig;
-    let env = |name: &str| {
-        std::env::var(format!("DEVKIT_TEST_REDIS_{name}"))
-            .expect("missing disposable Redis configuration")
-    };
-    let config = ConnectionConfig::Redis(RedisConfig {
-        host: env("HOST"),
-        port: env("PORT").parse().unwrap(),
-        user: std::env::var("DEVKIT_TEST_REDIS_USER").unwrap_or_default(),
-        database: env("DATABASE").parse().unwrap(),
-        tls: env("TLS").parse().unwrap(),
-    });
-    let password = std::env::var("DEVKIT_TEST_REDIS_PASSWORD").unwrap_or_default();
+    let (config, password) = redis_config::disposable_redis();
     let table = TableRef {
         database: config.database(),
         schema: None,
         name: "keys".into(),
     };
     let browser = Browser::new(config, password).unwrap();
+    if let Ok(second) = std::env::var("DEVKIT_TEST_REDIS_OTHER_DATABASE") {
+        check_redis_database_isolation(&browser, &table.database, &second);
+    }
     let schema = data(&browser, &table);
     let prefix = format!("devkit:gui:{}:", uuid::Uuid::new_v4());
     for (kind, value, next) in [

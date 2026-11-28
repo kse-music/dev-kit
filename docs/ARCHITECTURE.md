@@ -12,12 +12,19 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
 - `src/api/expressions.rs` / `assertions.rs`：原生表达式、JSONPath/XPath、哈希/日期函数及类型化断言；数值断言避免大数经浮点转换后误判。
 - `src/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
-- `src/ui/api.rs` / `api_views.rs`：API 独立原生状态与界面，模拟文件对话框的交互回归在 `api_tests.rs`。
+- `src/ui/api.rs` / `api_views.rs`：API 独立原生状态与界面，文件导入、导出、上传和下载的交互回归在 `api_tests.rs`。
+- `src/ui/dialogs.rs` 提供工作台内的业务确认与提示。工具与 API 的文件打开、保存入口通过 GPUI 异步调用系统文件选择框，覆盖确认由系统保存窗口处理。
 - `src/database.rs`：五种驱动的类型化连接配置、独立后台会话、取消命令和结果数据；MySQL 使用 mysql，PostgreSQL 使用 tokio-postgres。
 - `src/database/nosql.rs` / `nosql/`：MongoDB 官方驱动、redis-rs 和 Elasticsearch HTTP 驱动；JSON/键值浏览与增删改、超时取消及写入不重试。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
 - `src/ui/database.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
+- `src/database/password.rs` 使用 Windows DPAPI 的当前用户保护范围，按连接 ID 和认证目标加密密码。密文与配置在同一次工作空间保存中原子替换，编辑或打开连接时才解密。
 - `src/database/catalog.rs`：通用目录/分页契约、SQL 字段和索引查询，以及独立浏览会话；NoSQL 各自实现集合、键和索引浏览。
 - `src/ui/database_browser.rs`：库表树、双击表标签、数据和结构视图、连接分组与拖拽。
+- `src/ui/database_queries.rs` 管理按数据库创建的 SQL 查询标签和独立会话。草稿保存在工作空间，结果和会话仅保存在内存。
+- `src/ui/database_objects.rs` 负责“对象”页，根据驱动显示目录列，从已加载的目录打开数据或结构。
+- `src/ui/database_table_actions.rs` 为数据库树与对象列表提供表菜单和应用内确认。`src/database/table_change.rs` 在独立浏览会话中执行指定表的操作，PostgreSQL 在事务中复制表，MySQL 在数据复制完成后将中间表改为目标名称。
+- `src/ui/database_designer.rs` 和 `src/ui/database_designer_objects.rs` 为新建表和已有表编辑同一份草稿。`src/database/table_design.rs` 与 `src/database/table_design_objects.rs` 读取字段、约束、索引、触发器及表选项的快照，以同一份 SQL 计划驱动预览和保存。已有表写入前会重新核对快照。PostgreSQL 在事务中逐条执行。MySQL/MariaDB 合并可合并的 ALTER 子句，同名外键替换和触发器变更可能需要多条 DDL，已确认的部分成功会重新读取快照并保留剩余草稿。
+- `src/ui/database_new_table.rs` 管理连接下的新表设计页签。表名、模式与各项设计在保存前保存在内存中，由独立浏览会话执行建表及关联的对象定义。
 - `src/database/catalog_edit.rs`：字段编辑能力、主键定位、原行冲突检查、参数化批量写入和事务结果。
 - `src/ui/database_editing.rs`：表标签暂存、单元格编辑、新增/删除/恢复、提交/撤销及退出保护。
 - `src/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
@@ -30,7 +37,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 
 主要 Rust 库：jsonschema、serde_yaml_ng、toml、roxmltree、markup_fmt、malva、dprint-plugin-typescript、similar，以及 RustCrypto 的 sm2 / sm3 / sm4。嵌入 HTML 的脚本仅作为文本交给 Rust 解析器格式化，不会执行；原 HTML 格式化器无法解析的嵌入语法同样保留原文。
 
-数据库的连接配置按驱动使用带类型标签的数据，各驱动实现自己的会话、命令执行与取消操作。连接列表和任务回调复用通用生命周期，编辑器语言与连接字段由驱动决定；Redis 使用整数数据库编号，MongoDB 单独保存认证库，Elasticsearch 不保存数据库名。新驱动取消或网络故障后丢弃整个后台运行时/连接，服务端明确拒绝的命令允许修正后继续执行；不自动重放写入。
+数据库的连接配置按驱动使用带类型标签的数据，各驱动实现自己的会话、命令执行与取消操作。连接列表和任务回调复用通用生命周期，编辑器语言与连接字段由驱动决定。Redis 保存单机、集群或哨兵拓扑，旧配置按单机读取并保留原库号。集群客户端按槽路由，浏览按主节点维护扫描游标，Lua 编辑使用与目标键同槽的临时键。哨兵在建连时发现主节点。MongoDB 单独保存认证库，Elasticsearch 不保存数据库名。新驱动取消或网络故障后丢弃整个后台运行时/连接，服务端明确拒绝的命令允许修正后继续执行；不自动重放写入。
 
 MongoDB 使用一个后台执行线程的 Tokio 运行时，让驱动监控在命令线程空闲时继续处理心跳和连接池事件；不能随命令等待暂停运行时，否则流式监控会在空闲后超时。Redis 和 Elasticsearch 保持各自的当前线程运行时。
 

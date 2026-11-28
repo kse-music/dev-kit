@@ -1,5 +1,6 @@
 use super::super::super::super::tests::Harness;
 use super::super::super::DatabaseConnection;
+use super::super::super::tests::choose_connection_menu;
 use super::{Cell, EditMetadata, EditValue, TableDraft, ValueMode};
 use devkit::database::catalog::TableRef;
 use devkit::database::catalog::edit::EditColumn;
@@ -54,15 +55,24 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             cx.notify();
         });
         h.click(cx, ("module", 1usize));
-        h.click(cx, "database-connect");
+        choose_connection_menu(&h, cx, 0, "打开连接");
         h.update(cx, |view, window, cx| {
             let connection = &view.database.connections[0];
             assert!(
-                connection.connected,
+                connection.main.connected,
                 "{}: {}",
                 kind.name(),
-                connection.message
+                connection.main.message
             );
+            if kind == DriverKind::Redis {
+                let names: Vec<_> = connection
+                    .browse
+                    .nodes
+                    .iter()
+                    .map(|node| node.object.name())
+                    .collect();
+                assert_eq!(names, (0..16).map(|db| db.to_string()).collect::<Vec<_>>());
+            }
             view.open_database_table("nosql-crud".into(), object.clone(), window, cx)
         });
         h.settle(cx);
@@ -121,8 +131,8 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             assert!(view.active_database_table_mut().unwrap().pending());
             assert!(!view.guard_database_close(window, cx));
         });
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("继续编辑");
+        assert!(h.confirmation(cx).is_some());
+        h.answer_confirmation(cx, "继续编辑");
         h.settle(cx);
         h.click(cx, "database-table-submit");
         h.update(cx, |view, _, _| {
@@ -161,6 +171,11 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
         });
         h.settle(cx);
         h.click(cx, "database-row-delete");
+        h.click_with_button(
+            cx,
+            ("database-table-page", 0usize),
+            gpui_kit::MouseButton::Middle,
+        );
         h.update(cx, |view, _, _| {
             assert!(view.active_database_table_mut().unwrap().pending())
         });
@@ -386,20 +401,20 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
         assert!(!view.guard_database_close(window, cx));
         assert!(view.status.contains("正在提交"));
     });
-    assert!(!cx.has_pending_prompt());
+    assert!(!h.confirmation(cx).is_some());
     h.update(cx, |view, window, cx| {
         view.active_database_table_mut().unwrap().submitting = false;
         assert!(!view.guard_database_close(window, cx));
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("继续编辑");
+    assert!(h.confirmation(cx).is_some());
+    h.answer_confirmation(cx, "继续编辑");
     h.settle(cx);
     h.update(cx, |view, window, cx| {
         assert!(view.active_database_table_mut().unwrap().pending());
         assert!(!view.guard_database_close(window, cx));
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("丢弃并退出");
+    assert!(h.confirmation(cx).is_some());
+    h.answer_confirmation(cx, "丢弃并退出");
     cx.run_until_parked();
     assert!(cx.update_window(h.window.into(), |_, _, _| ()).is_err());
 }
@@ -457,7 +472,7 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
             cx.notify();
         });
         h.click(cx, ("module", 1usize));
-        h.click(cx, "database-connect");
+        choose_connection_menu(&h, cx, 0, "打开连接");
         h.update(cx, |view, window, cx| {
             view.open_database_table("editing".into(), table.clone(), window, cx)
         });
@@ -494,8 +509,8 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         h.click(cx, ("module", 1usize));
         h.update(cx, |view, window, cx| {
             assert!(view.active_database_table_mut().unwrap().pending());
-            view.disconnect_database(cx);
-            assert!(view.database.connections[0].connected);
+            view.disconnect_database("editing", cx);
+            assert!(view.database.connections[0].main.connected);
             view.refresh_database_table(1, window, cx);
             assert_eq!(
                 view.active_database_table_mut()
@@ -513,8 +528,8 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         h.update(cx, |view, window, cx| {
             assert!(!view.guard_database_close(window, cx))
         });
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("继续编辑");
+        assert!(h.confirmation(cx).is_some());
+        h.answer_confirmation(cx, "继续编辑");
         h.settle(cx);
         h.update(cx, |view, _, _| {
             assert!(view.active_database_table_mut().unwrap().pending())
