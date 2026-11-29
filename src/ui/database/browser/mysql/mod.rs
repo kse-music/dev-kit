@@ -30,9 +30,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if let Some((connection, page)) = self.mysql_active_page(token) {
+            let id = connection.profile.id.clone();
+            let object = page.object.clone();
+            self.set_table_find_visible(token, true, cx);
             self.load_database_table_with_find(
-                connection.profile.id.clone(),
-                page.object.clone(),
+                id,
+                object,
                 TableMode::Data,
                 0,
                 Some(TableFind::Mysql(find)),
@@ -155,7 +158,7 @@ impl Workbench {
         let token = table.token;
         let grid = table.grid.read(cx);
         let columns = &grid.delegate().data.columns;
-        let selected = grid.selected_cell().map(|(_, c)| c).unwrap_or(0);
+        let selected = ResultGrid::selected_cell(grid).map(|(_, c)| c).unwrap_or(0);
         let column = columns.get(selected).cloned().unwrap_or_default();
         let disabled = table.busy || table.data_pending();
         let mut summary = table
@@ -204,14 +207,13 @@ impl Workbench {
             .into_any_element()
     }
 
-    pub(in crate::ui::database) fn mysql_grid_menu(
+    pub(super) fn sql_cell_find_menu(
         view: &WeakEntity<Workbench>,
         token: u64,
-        row: usize,
-        column: usize,
+        (field, cell): (String, Cell),
         menu: PopupMenu,
         window: &mut Window,
-        cx: &mut Context<PopupMenu>,
+        cx: &mut App,
     ) -> PopupMenu {
         let Some(entity) = view.upgrade() else {
             return menu;
@@ -219,121 +221,15 @@ impl Workbench {
         let Some((connection, page)) = entity.read(cx).mysql_active_page(token) else {
             return menu;
         };
-        let grid = page.grid.read(cx);
-        let data = &grid.delegate().data;
-        let Some(cell) = data.rows.get(row).and_then(|r| r.get(column)).cloned() else {
-            return menu;
-        };
-        let field = data.columns[column].clone();
-        let target = TableTarget::new(connection, &page.object);
-        let editable = page.draft.as_ref().is_some_and(|d| d.editable(row, column))
-            && !page.busy
-            && !page.uncertain;
         let disabled =
             page.busy || page.data_pending() || connection.browse.changing_object(&page.object);
-        let writable = page
-            .draft
-            .as_ref()
-            .is_some_and(|d| d.metadata.read_only_reason.is_none())
-            && !page.busy
-            && !page.uncertain
-            && page.editor.is_none();
-        let delete = writable
-            && page
-                .draft
-                .as_ref()
-                .is_some_and(|d| !d.metadata.primary_key.is_empty());
-        let marked = page
-            .draft
-            .as_ref()
-            .is_some_and(|d| d.marks().get(row) == Some(&3));
         let find = page.mysql_find.clone();
-        let copy = cell.text();
-        let field_copy = field.clone();
+        let has_find = !find.filters.is_empty() || find.order.is_some();
         let filter_view = view.clone();
         let filter_field = field.clone();
         let base = find.clone();
         let sort_view = view.clone();
-        let refresh = view.clone();
-        let mut menu = menu;
-        for (label, value) in [
-            ("设置为空字符串", Cell::Text(String::new())),
-            ("设置为 NULL", Cell::Null),
-        ] {
-            menu = menu.item(
-                tree_menu_item(
-                    view,
-                    label,
-                    assets::IconName::SquarePen,
-                    move |this, _, cx| this.stage_mysql_cell(token, row, column, value.clone(), cx),
-                )
-                .disabled(!editable || !writable),
-            );
-        }
-        menu.item(
-            tree_menu_item(
-                view,
-                "编辑单元格…",
-                assets::IconName::SquarePen,
-                move |this, window, cx| {
-                    if this.mysql_active_page(token).is_some() {
-                        this.open_database_cell(
-                            &target.connection,
-                            &target.table,
-                            row,
-                            column,
-                            window,
-                            cx,
-                        );
-                    }
-                },
-            )
-            .disabled(!editable),
-        )
-        .item(
-            tree_menu_item(
-                view,
-                "新增记录",
-                assets::IconName::Plus,
-                move |this, window, cx| {
-                    if this.mysql_active_page(token).is_some() {
-                        this.add_database_row(window, cx);
-                    }
-                },
-            )
-            .disabled(!writable),
-        )
-        .item(
-            tree_menu_item(
-                view,
-                if marked {
-                    "撤销删除"
-                } else {
-                    "删除记录"
-                },
-                assets::IconName::Trash,
-                move |this, _, cx| {
-                    if this.mysql_active_page(token).is_some() {
-                        this.toggle_database_row_delete(row, cx);
-                    }
-                },
-            )
-            .disabled(!delete),
-        )
-        .item(tree_menu_item(
-            view,
-            "复制",
-            assets::IconName::Copy,
-            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
-        ))
-        .item(tree_menu_item(
-            view,
-            "复制字段名称",
-            assets::IconName::Copy,
-            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(field_copy.clone())),
-        ))
-        .separator()
-        .submenu("筛选", window, cx, move |mut menu, _, _| {
+        let filter = PopupMenu::build(window, cx, move |mut menu, _, _| {
             for op in Operator::ALL {
                 let mut next = base.clone();
                 next.filters.push((filter_field.clone(), op, cell.clone()));
@@ -381,8 +277,8 @@ impl Workbench {
                 )
                 .disabled(disabled || !removed),
             )
-        })
-        .submenu("排序", window, cx, move |mut menu, _, _| {
+        });
+        let order = PopupMenu::build(window, cx, move |mut menu, _, _| {
             for (desc, label) in [(false, "升序"), (true, "降序")] {
                 let mut next = find.clone();
                 next.order = Some((field.clone(), desc));
@@ -399,31 +295,20 @@ impl Workbench {
                 );
             }
             menu
-        })
-        .item(
-            tree_menu_item(
-                view,
-                "移除所有筛选和排序",
-                assets::IconName::Eraser,
-                move |this, window, cx| {
-                    this.apply_mysql_find(token, MysqlFind::default(), window, cx)
-                },
+        });
+        menu.item(PopupMenuItem::submenu("筛选", filter).disabled(disabled))
+            .item(PopupMenuItem::submenu("排序", order).disabled(disabled))
+            .item(
+                tree_menu_item(
+                    view,
+                    "移除所有筛选和排序",
+                    assets::IconName::Eraser,
+                    move |this, window, cx| {
+                        this.apply_mysql_find(token, MysqlFind::default(), window, cx)
+                    },
+                )
+                .disabled(disabled || !has_find),
             )
-            .disabled(disabled),
-        )
-        .item(
-            tree_menu_item(
-                &refresh,
-                "刷新",
-                assets::IconName::RefreshCw,
-                move |this, window, cx| {
-                    if this.mysql_active_page(token).is_some() {
-                        this.refresh_database_table(0, window, cx);
-                    }
-                },
-            )
-            .disabled(disabled),
-        )
     }
 }
 

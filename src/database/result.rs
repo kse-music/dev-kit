@@ -2,7 +2,7 @@ use std::time::Duration;
 
 pub const ROW_LIMIT: usize = 1000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cell {
     Null,
     Text(String),
@@ -36,6 +36,9 @@ impl ResultSet {
         self.row_count > self.rows.len() as u64
     }
     pub fn tsv(&self) -> String {
+        self.to_tsv(true, true)
+    }
+    pub fn to_tsv(&self, headings: bool, values: bool) -> String {
         let quote = |value: &str| {
             if value.contains(['\t', '\r', '\n', '"']) {
                 format!("\"{}\"", value.replace('"', "\"\""))
@@ -43,20 +46,25 @@ impl ResultSet {
                 value.to_string()
             }
         };
-        let mut lines = vec![
-            self.columns
-                .iter()
-                .map(|s| quote(s))
-                .collect::<Vec<_>>()
-                .join("\t"),
-        ];
-        for row in &self.rows {
+        let mut lines = Vec::new();
+        if headings {
             lines.push(
-                row.iter()
-                    .map(|cell| quote(&cell.text()))
+                self.columns
+                    .iter()
+                    .map(|s| quote(s))
                     .collect::<Vec<_>>()
                     .join("\t"),
             );
+        }
+        if values {
+            for row in &self.rows {
+                lines.push(
+                    row.iter()
+                        .map(|cell| quote(&cell.text()))
+                        .collect::<Vec<_>>()
+                        .join("\t"),
+                );
+            }
         }
         lines.join("\r\n")
     }

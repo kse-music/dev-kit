@@ -61,12 +61,15 @@ impl PostgresDriver {
         table: &TableRef,
         columns: &[String],
         changes: &[RowChange],
+        transaction_open: bool,
     ) -> CommitOutcome {
         let preparation = (|| {
             let metadata = self.edit_metadata(table)?;
             metadata.validate(columns, changes)?;
             let qualified = table.qualified_name(DriverKind::Postgres)?;
-            self.edit_control("BEGIN")?;
+            if !transaction_open {
+                self.edit_control("BEGIN")?;
+            }
             Ok::<_, anyhow::Error>((metadata, qualified))
         })();
         let (metadata, qualified) = match preparation {

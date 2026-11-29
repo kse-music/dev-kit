@@ -965,16 +965,6 @@ impl Workbench {
                         .on_click(
                             cx.listener(|this, _, w, cx| this.refresh_database_table(0, w, cx)),
                         ),
-                )
-                .child(
-                    Button::new("database-table-data")
-                        .small()
-                        .ghost()
-                        .label("表数据")
-                        .disabled(s.dirty())
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.set_database_table_mode(TableMode::Data, w, cx)
-                        })),
                 );
         }
         let tabs = div()

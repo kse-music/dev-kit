@@ -46,7 +46,7 @@ impl DriverKind {
         matches!(self, Self::Mysql | Self::Postgres)
     }
     pub fn has_cell_filters(self) -> bool {
-        matches!(self, Self::Mysql | Self::Sqlite)
+        matches!(self, Self::Mysql | Self::Postgres | Self::Sqlite)
     }
     pub fn language(self) -> &'static str {
         match self {
@@ -322,6 +322,13 @@ pub struct SavedDatabase {
     pub queries: std::collections::BTreeMap<String, Vec<SqlDraft>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub protected_passwords: std::collections::BTreeMap<String, ProtectedPassword>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub table_widths: std::collections::BTreeMap<String, Vec<TableColumnWidths>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TableColumnWidths {
+    pub table: super::catalog::TableRef,
+    pub widths: std::collections::BTreeMap<String, u16>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SqlDraft {

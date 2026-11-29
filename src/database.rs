@@ -20,7 +20,7 @@ mod sqlite;
 pub use config::{
     ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, ElasticsearchConfig,
     MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase, ServerConfig, SqlDraft,
-    SqliteConfig,
+    SqliteConfig, TableColumnWidths,
 };
 pub use password::ProtectedPassword;
 pub use result::{Cell, Execution, ROW_LIMIT, ResultSet};
@@ -34,6 +34,14 @@ type CancelAction = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 trait DatabaseDriver: Send {
     fn execute(&mut self, command: &str, cancel: &AtomicBool) -> Execution;
     fn browse(&mut self, request: &catalog::BrowseRequest) -> Result<catalog::BrowseReply>;
+    fn commit_open_table_transaction(
+        &mut self,
+        _table: &catalog::TableRef,
+        _columns: &[String],
+        _changes: &[catalog::edit::RowChange],
+    ) -> catalog::edit::CommitOutcome {
+        catalog::edit::rejected(anyhow::anyhow!("此驱动不支持表事务"))
+    }
 }
 
 fn connect_driver(

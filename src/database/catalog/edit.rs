@@ -1,7 +1,7 @@
 use crate::database::{Cell, ResultSet};
 use anyhow::{Result, ensure};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EditValue {
     Default,
     Value(Cell),

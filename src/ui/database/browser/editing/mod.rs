@@ -142,6 +142,80 @@ impl TableDraft {
                 .get(column)
                 .is_some_and(|column| !column.generated)
     }
+
+    pub(super) fn can_delete(&self, row: usize) -> bool {
+        self.metadata.read_only_reason.is_none()
+            && self
+                .rows
+                .get(row)
+                .is_some_and(|row| row.original.is_none() || !self.metadata.primary_key.is_empty())
+    }
+
+    pub(super) fn copy_values(&self, row: usize) -> Option<(&[EditValue], Option<&[Cell]>)> {
+        let row = self.rows.get(row)?;
+        Some((&row.values, row.original.as_deref()))
+    }
+
+    pub(super) fn paste_sql_rows(
+        &mut self,
+        start: Option<usize>,
+        columns: &[usize],
+        rows: Vec<Vec<EditValue>>,
+    ) -> anyhow::Result<usize> {
+        use anyhow::ensure;
+        ensure!(
+            self.kind.language() == "sql" && self.metadata.read_only_reason.is_none(),
+            "表只读"
+        );
+        let count = rows.len();
+        let mut staged = Vec::with_capacity(count);
+        for (offset, row) in rows.into_iter().enumerate() {
+            let target = if let Some(start) = start {
+                let index = start + offset;
+                let target = self
+                    .rows
+                    .get(index)
+                    .context("剪贴板记录超出当前页，请翻页或选择粘贴为新记录")?;
+                ensure!(
+                    self.can_delete(index) && !target.deleted,
+                    "第 {} 行不可修改",
+                    index + 1
+                );
+                Some(target)
+            } else {
+                None
+            };
+            let mut values = target.map_or_else(
+                || vec![EditValue::Default; self.metadata.columns.len()],
+                |row| row.values.clone(),
+            );
+            let mut applied = false;
+            for (&column, value) in columns.iter().zip(row) {
+                if !self.metadata.columns[column].generated
+                    && (target.is_none()
+                        || (!self.metadata.primary_key.contains(&column)
+                            && !self.metadata.immutable_columns.contains(&column)))
+                {
+                    values[column] = value;
+                    applied = true;
+                }
+            }
+            ensure!(applied, "剪贴板没有可粘贴的列");
+            staged.push(values);
+        }
+        if let Some(start) = start {
+            for (row, values) in self.rows[start..].iter_mut().zip(staged) {
+                row.values = values;
+            }
+        } else {
+            self.rows.extend(staged.into_iter().map(|values| DraftRow {
+                original: None,
+                values,
+                deleted: false,
+            }));
+        }
+        Ok(count)
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ValueMode {
@@ -230,7 +304,7 @@ impl Workbench {
         .detach();
         false
     }
-    pub(super) fn stage_mysql_cell(
+    pub(super) fn stage_sql_cell(
         &mut self,
         token: u64,
         row: usize,
@@ -249,11 +323,11 @@ impl Workbench {
         {
             return;
         }
-        let Some(draft) = table
-            .draft
-            .as_mut()
-            .filter(|d| d.kind.has_cell_filters() && d.editable(row, column))
-        else {
+        let Some(draft) = table.draft.as_mut().filter(|d| {
+            d.kind.language() == "sql"
+                && d.editable(row, column)
+                && (!d.metadata.columns[column].binary || matches!(value, Cell::Null))
+        }) else {
             return;
         };
         draft.rows[row].values[column] = EditValue::Value(value);
@@ -262,7 +336,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn active_database_table_mut(&mut self) -> Option<&mut TablePage> {
+    pub(super) fn active_database_table_mut(&mut self) -> Option<&mut TablePage> {
         let index = self.database.index()?;
         let connection = self.database.connections.get_mut(index)?;
         let active = connection.browse.active_table()?;
@@ -350,7 +424,7 @@ impl Workbench {
         table.error = None;
         cx.notify();
     }
-    fn apply_database_cell(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn apply_database_cell(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(table) = self.active_database_table_mut() else {
             return false;
         };
@@ -466,9 +540,11 @@ impl Workbench {
         cx.notify();
     }
     fn delete_database_row(&mut self, cx: &mut Context<Self>) {
-        let row = self
-            .active_database_table_mut()
-            .and_then(|table| table.grid.read(cx).selected_cell().map(|(row, _)| row));
+        let row = self.active_database_table_mut().and_then(|table| {
+            let grid = table.grid.read(cx);
+            grid.selected_row()
+                .or_else(|| grid.selected_cell().map(|(row, _)| row))
+        });
         if let Some(row) = row {
             self.toggle_database_row_delete(row, cx);
         }
@@ -521,6 +597,14 @@ impl Workbench {
         cx.notify();
     }
     fn submit_database_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(token) = self
+            .active_database_table_mut()
+            .filter(|table| table.transaction.is_some())
+            .map(|table| table.token)
+        {
+            self.finish_table_transaction(token, true, window, cx);
+            return;
+        }
         if !self.apply_database_cell(cx) {
             return;
         }
@@ -625,7 +709,7 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    pub(super) fn database_edit_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn database_edit_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connection = &self.database.connections[self.database.index().unwrap()];
         let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
         let draft = table.draft.as_ref();
@@ -638,19 +722,11 @@ impl Workbench {
         let disabled = table.busy
             || table.uncertain
             || draft.is_none_or(|draft| draft.metadata.read_only_reason.is_some());
-        let selection = table.grid.read(cx).selected_cell();
-        let edit_selection = selection.map(|(row, column)| {
-            (
-                row,
-                match kind {
-                    DriverKind::Mongodb => 0,
-                    DriverKind::Redis => 2,
-                    DriverKind::Elasticsearch => 1,
-                    _ => column,
-                },
-            )
-        });
-        let selected = selection.and_then(|(row, _)| draft?.rows.get(row));
+        let grid = table.grid.read(cx);
+        let selected = grid
+            .selected_row()
+            .or_else(|| grid.selected_cell().map(|(row, _)| row));
+        let selected = selected.and_then(|row| draft?.rows.get(row));
         let can_modify = selected.is_some_and(|row| {
             row.original.is_none()
                 || draft.is_some_and(|draft| !draft.metadata.primary_key.is_empty())
@@ -658,130 +734,126 @@ impl Workbench {
         let pending = draft
             .map(|draft| draft.rows.iter().filter(|row| row.modified()).count())
             .unwrap_or(0);
-        let mut toolbar = div()
+        div()
             .flex()
-            .flex_col()
-            .border_b_1()
-            .border_color(Palette::new(self.workspace.dark).border)
+            .items_center()
+            .flex_wrap()
+            .gap_1()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        Button::new("database-row-add")
-                            .small()
-                            .label(if kind.language() == "sql" {
-                                "新增行".into()
+                Button::new("database-row-add")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(assets::IconName::Plus).size(px(14.)))
+                    .label(if kind.language() == "sql" {
+                        "新增行".into()
+                    } else {
+                        format!("新增{item}")
+                    })
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, window, cx| this.add_database_row(window, cx))),
+            )
+            .child(
+                Button::new("database-row-delete")
+                    .small()
+                    .ghost()
+                    .label(if kind.language() == "sql" {
+                        if selected.is_some_and(|row| row.deleted) {
+                            "恢复行".into()
+                        } else {
+                            "删除行".into()
+                        }
+                    } else {
+                        format!(
+                            "{}{item}",
+                            if selected.is_some_and(|row| row.deleted) {
+                                "恢复"
                             } else {
-                                format!("新增{item}")
-                            })
-                            .disabled(disabled)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.add_database_row(window, cx)
-                                }),
-                            ),
-                    )
-                    .child(
-                        Button::new("database-cell-edit")
-                            .small()
-                            .label(if kind.language() == "sql" {
-                                "编辑单元格"
-                            } else {
-                                "编辑内容"
-                            })
-                            .disabled(
-                                disabled
-                                    || !can_modify
-                                    || table.editor.is_some()
-                                    || selected.is_some_and(|row| row.deleted)
-                                    || edit_selection.is_none_or(|(row, column)| {
-                                        draft.is_none_or(|draft| !draft.editable(row, column))
-                                    }),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(index) = this.database.index() {
-                                    let connection = &this.database.connections[index];
-                                    if let Some(table) = connection
-                                        .browse
-                                        .active_table()
-                                        .and_then(|index| connection.browse.tables.get(index))
-                                    {
-                                        if let Some((row, column)) =
-                                            table.grid.read(cx).selected_cell()
-                                        {
-                                            let column = match connection.profile.config.kind() {
-                                                DriverKind::Mongodb => 0,
-                                                DriverKind::Redis => 2,
-                                                DriverKind::Elasticsearch => 1,
-                                                _ => column,
-                                            };
-                                            this.open_database_cell(
-                                                &connection.profile.id.clone(),
-                                                &table.object.clone(),
-                                                row,
-                                                column,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("database-row-delete")
-                            .small()
-                            .label(if kind.language() == "sql" {
-                                if selected.is_some_and(|row| row.deleted) {
-                                    "恢复行".into()
-                                } else {
-                                    "删除行".into()
-                                }
-                            } else {
-                                format!(
-                                    "{}{item}",
-                                    if selected.is_some_and(|row| row.deleted) {
-                                        "恢复"
-                                    } else {
-                                        "删除"
-                                    }
-                                )
-                            })
-                            .disabled(disabled || !can_modify || table.editor.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.delete_database_row(cx))),
-                    )
-                    .child(
-                        Button::new("database-table-submit")
-                            .small()
-                            .primary()
-                            .label(if table.submitting {
-                                "正在提交…"
-                            } else {
-                                "提交"
-                            })
-                            .disabled(disabled || (pending == 0 && table.editor.is_none()))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_database_rows(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("database-table-revert")
-                            .small()
-                            .label("撤销暂存")
-                            .tooltip("仅清除本地改动，不回滚已提交的数据")
-                            .disabled(table.busy || !table.pending())
-                            .on_click(cx.listener(|this, _, _, cx| this.revert_database_rows(cx))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .child(format!("暂存 {pending} 行 · 提交后才写入")),
+                                "删除"
+                            }
+                        )
+                    })
+                    .disabled(disabled || !can_modify || table.editor.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.delete_database_row(cx))),
+            )
+            .child(
+                Button::new("database-table-submit")
+                    .small()
+                    .primary()
+                    .label(if table.submitting {
+                        "正在提交…"
+                    } else {
+                        "提交"
+                    })
+                    .disabled(disabled || (pending == 0 && table.editor.is_none()))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.submit_database_rows(window, cx)),
                     ),
-            );
+            )
+            .child(
+                Button::new("database-table-revert")
+                    .small()
+                    .ghost()
+                    .label("撤销暂存")
+                    .tooltip("仅清除本地改动，不回滚已提交的数据")
+                    .disabled(table.busy || !table.data_pending())
+                    .on_click(cx.listener(|this, _, _, cx| this.revert_database_rows(cx))),
+            )
+            .when(pending > 0, |actions| {
+                actions.child(
+                    div()
+                        .px_1()
+                        .text_size(px(11.))
+                        .child(format!("已暂存 {pending} 行")),
+                )
+            })
+    }
+
+    pub(super) fn database_cell_editor_button(
+        &self,
+        connection: &DatabaseConnection,
+        table: &TablePage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selection = ResultGrid::selected_cell(table.grid.read(cx)).map(|(row, column)| {
+            let column = match connection.profile.config.kind() {
+                DriverKind::Mongodb => 0,
+                DriverKind::Redis => 2,
+                DriverKind::Elasticsearch => 1,
+                _ => column,
+            };
+            (row, column)
+        });
+        let id = connection.profile.id.clone();
+        let object = table.object.clone();
+        Button::new("database-cell-edit")
+            .small()
+            .ghost()
+            .icon(Icon::new(assets::IconName::SquarePen).size(px(14.)))
+            .label("单元格编辑器")
+            .disabled(
+                table.busy
+                    || table.uncertain
+                    || table.editor.is_some()
+                    || selection.is_none_or(|(row, column)| {
+                        table
+                            .draft
+                            .as_ref()
+                            .is_none_or(|draft| !draft.editable(row, column))
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some((row, column)) = selection {
+                    this.open_database_cell(&id, &object, row, column, window, cx);
+                }
+            }))
+    }
+
+    pub(super) fn database_cell_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let connection = &self.database.connections[self.database.index().unwrap()];
+        let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
+        let draft = table.draft.as_ref();
+        let kind = connection.profile.config.kind();
+        let mut toolbar = div().flex().flex_col();
         if let Some(draft) = draft {
             let hint = match kind {
                 DriverKind::Mongodb => Some(
@@ -795,8 +867,8 @@ impl Workbench {
                 ),
                 _ => None,
             };
-            if let Some(hint) = hint {
-                toolbar = toolbar.child(div().px_3().pb_2().text_size(px(11.)).child(hint));
+            if let Some(hint) = hint.filter(|_| table.editor.is_some()) {
+                toolbar = toolbar.child(div().px_3().py_1().text_size(px(11.)).child(hint));
             }
             let hint = draft.metadata.read_only_reason.as_deref().or_else(|| {
                 draft
@@ -809,7 +881,7 @@ impl Workbench {
                 toolbar = toolbar.child(
                     div()
                         .px_3()
-                        .pb_2()
+                        .py_1()
                         .text_size(px(11.))
                         .child(hint.to_string()),
                 );

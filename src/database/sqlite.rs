@@ -290,6 +290,30 @@ impl Sqlite {
 }
 
 impl DatabaseDriver for Sqlite {
+    fn commit_open_table_transaction(
+        &mut self,
+        table: &TableRef,
+        columns: &[String],
+        changes: &[catalog::edit::RowChange],
+    ) -> CommitOutcome {
+        if let Err(error) = Self::write_rows(&self.db, table, columns, changes) {
+            return match self.db.execute_batch("ROLLBACK") {
+                Ok(()) => rejected(error),
+                Err(rollback) => CommitOutcome::Unknown {
+                    message: format!("提交失败且无法确认回滚：{error:#}；{rollback:#}"),
+                },
+            };
+        }
+        match self.db.execute_batch("COMMIT") {
+            Ok(()) => CommitOutcome::Committed {
+                rows: changes.len(),
+            },
+            Err(error) => CommitOutcome::Unknown {
+                message: format!("未收到提交确认：{error:#}"),
+            },
+        }
+    }
+
     fn execute(&mut self, sql: &str, cancel: &AtomicBool) -> Execution {
         self.cancelled.store(false, Ordering::Relaxed);
         let mut exec = Execution::default();

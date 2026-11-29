@@ -14,7 +14,18 @@ impl Sqlite {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let info = metadata(&tx, table, false)?;
+        Self::write_rows(&tx, table, columns, changes)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn write_rows(
+        tx: &Connection,
+        table: &TableRef,
+        columns: &[String],
+        changes: &[RowChange],
+    ) -> Result<()> {
+        let info = metadata(tx, table, false)?;
         info.validate(columns, changes)?;
         let name = table.qualified_name(DriverKind::Sqlite)?;
         for change in changes {
@@ -105,7 +116,6 @@ impl Sqlite {
                 }
             }
         }
-        tx.commit()?;
         Ok(())
     }
 }

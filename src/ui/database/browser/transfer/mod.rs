@@ -149,6 +149,85 @@ impl TableTarget {
 }
 
 impl Workbench {
+    pub(super) fn database_table_transfer_buttons(
+        &self,
+        connection: &DatabaseConnection,
+        table: &TablePage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let target = TableTarget::new(connection, &table.object);
+        let kind = connection.profile.config.kind();
+        let sql_transfer = matches!(kind, DriverKind::Mysql | DriverKind::Postgres);
+        let mongo = kind == DriverKind::Mongodb;
+        let busy = !connection.main.connected
+            || table.busy
+            || table.data_pending()
+            || connection.browse.changing_object(&table.object);
+        let import_enabled = !busy
+            && target.can_change(connection)
+            && ((sql_transfer && !table.mysql_view && !table.pg_relation)
+                || (mongo && connection.mongo_collection_can_change(&table.object)));
+        let export_enabled = !busy
+            && if sql_transfer || mongo {
+                target.can_change(connection)
+            } else {
+                !table.grid.read(cx).delegate().data.columns.is_empty()
+            };
+        let import = target.clone();
+        let grid = table.grid.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("database-table-import")
+                    .small()
+                    .ghost()
+                    .label("导入…")
+                    .icon(Icon::new(assets::IconName::Upload).size(px(14.)))
+                    .disabled(!import_enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if mongo {
+                            this.choose_mongo_format(import.clone(), true, window, cx);
+                        } else {
+                            this.choose_transfer_format(
+                                import.clone(),
+                                Direction::Import,
+                                window,
+                                cx,
+                            );
+                        }
+                    })),
+            )
+            .child(
+                Button::new("database-table-export")
+                    .small()
+                    .ghost()
+                    .label(if sql_transfer || mongo {
+                        "导出…"
+                    } else {
+                        "导出本页…"
+                    })
+                    .icon(Icon::new(assets::IconName::Download).size(px(14.)))
+                    .disabled(!export_enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if mongo {
+                            this.choose_mongo_format(target.clone(), false, window, cx);
+                        } else if sql_transfer {
+                            this.choose_transfer_format(
+                                target.clone(),
+                                Direction::Export,
+                                window,
+                                cx,
+                            );
+                        } else {
+                            let bytes = grid.read(cx).delegate().data.tsv().into_bytes();
+                            this.save_grid_bytes("table-page.tsv", bytes, window, cx);
+                        }
+                    })),
+            )
+    }
+
     pub(super) fn export_sql_view(
         &mut self,
         target: TableTarget,

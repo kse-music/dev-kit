@@ -10,6 +10,7 @@ use std::sync::{
 pub mod design;
 pub mod edit;
 mod table_change;
+pub mod transaction;
 pub mod transfer;
 pub mod view_editor;
 pub use super::mongodb::catalog as mongo;
@@ -22,7 +23,7 @@ pub use transfer as postgres_transfer;
 
 pub const TABLE_PAGE_SIZE: usize = 100;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TableRef {
     pub database: String,
     pub schema: Option<String>,
@@ -112,6 +113,12 @@ pub enum BrowseRequest {
     PgRelation {
         table: TableRef,
         page: u64,
+    },
+    PgFind {
+        table: TableRef,
+        page: u64,
+        find: mysql_catalog::Find,
+        view: bool,
     },
     PgViewDefinition {
         table: TableRef,
@@ -225,6 +232,7 @@ impl BrowseRequest {
             | Self::MongoFind { table, .. }
             | Self::RedisScan { table, .. }
             | Self::PgRelation { table, .. }
+            | Self::PgFind { table, .. }
             | Self::PgViewDefinition { table, .. }
             | Self::DropView { table, .. }
             | Self::CreateSqlView { table, .. }
@@ -470,9 +478,6 @@ pub(super) fn data_page(
     page: u64,
     editing: EditMetadata,
 ) -> Result<BrowseReply> {
-    let offset = page
-        .checked_mul(TABLE_PAGE_SIZE as u64)
-        .context("分页位置超出范围")?;
     let order = if editing.primary_key.is_empty() {
         String::new()
     } else {
@@ -486,11 +491,20 @@ pub(super) fn data_page(
                 .join(", ")
         )
     };
-    let sql = format!(
-        "SELECT * FROM {}{order} LIMIT {} OFFSET {offset}",
-        table.qualified_name(kind)?,
-        TABLE_PAGE_SIZE + 1
-    );
+    let sql = format!("SELECT * FROM {}{order}", table.qualified_name(kind)?);
+    select_page(driver, &sql, page, editing)
+}
+
+pub(super) fn select_page(
+    driver: &mut dyn DatabaseDriver,
+    sql: &str,
+    page: u64,
+    editing: EditMetadata,
+) -> Result<BrowseReply> {
+    let offset = page
+        .checked_mul(TABLE_PAGE_SIZE as u64)
+        .context("分页位置超出范围")?;
+    let sql = format!("{sql} LIMIT {} OFFSET {offset}", TABLE_PAGE_SIZE + 1);
     let mut execution = driver.execute(&sql, &AtomicBool::new(false));
     if let Some(error) = execution.error {
         anyhow::bail!("{error}");

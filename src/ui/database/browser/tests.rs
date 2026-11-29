@@ -1780,7 +1780,7 @@ fn real_tree_double_click_table_structure_paging_and_live_connection_drag(cx: &m
                 "101"
             )
         });
-        h.click(cx, "database-table-structure");
+        choose_tree_menu(&h, cx, table_id.clone(), "设计表");
         h.update(cx, |view, w, _| {
             let table = &view.database.connections[0].browse.tables[0];
             assert!(table.error.is_none(), "{:?}", table.error);
@@ -1788,7 +1788,7 @@ fn real_tree_double_click_table_structure_paging_and_live_connection_drag(cx: &m
         });
         h.click(cx, ("database-structure-part", 1usize));
         h.update(cx, |_, w, _| assert!(w.find("design-metadata").visible()));
-        h.click(cx, "database-table-data");
+        choose_tree_menu(&h, cx, table_id.clone(), "打开表");
         h.update(cx, |view, _, cx| {
             assert_eq!(
                 view.database.connections[0].browse.tables[0]

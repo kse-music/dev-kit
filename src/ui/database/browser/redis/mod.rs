@@ -251,7 +251,7 @@ impl Workbench {
             .then_some((connection, table))
     }
 
-    pub(in crate::ui::database) fn redis_grid_menu(
+    pub(super) fn redis_cell_actions(
         view: &WeakEntity<Workbench>,
         token: u64,
         row: usize,
@@ -270,20 +270,7 @@ impl Workbench {
         let id = connection.profile.id.clone();
         let object = table.object.clone();
         let locked = table.uncertain || table.editor.is_some();
-        let read_only = draft.metadata.read_only_reason.is_some();
-        let mut menu = menu.item(
-            tree_menu_item(
-                view,
-                "新增键",
-                assets::IconName::Plus,
-                move |this, window, cx| {
-                    if this.redis_active_table(token).is_some() {
-                        this.add_database_row(window, cx);
-                    }
-                },
-            )
-            .disabled(locked || read_only),
-        );
+        let mut menu = menu;
         for (column, label) in [(2, "编辑键值"), (3, "设置 TTL")] {
             let id = id.clone();
             let object = object.clone();
@@ -301,38 +288,7 @@ impl Workbench {
                 .disabled(locked || !draft.editable(row, column)),
             );
         }
-        let marks = draft.marks();
-        menu.item(
-            tree_menu_item(
-                view,
-                if marks.get(row) == Some(&3) {
-                    "撤销删除"
-                } else {
-                    "删除键"
-                },
-                assets::IconName::Trash,
-                move |this, _, cx| {
-                    if this.redis_active_table(token).is_some() {
-                        this.toggle_database_row_delete(row, cx);
-                    }
-                },
-            )
-            .disabled(locked || read_only || row >= marks.len()),
-        )
-        .separator()
-        .item(
-            tree_menu_item(
-                view,
-                "刷新键列表",
-                assets::IconName::RefreshCw,
-                move |this, window, cx| {
-                    if this.redis_active_table(token).is_some() {
-                        this.refresh_database_table(0, window, cx);
-                    }
-                },
-            )
-            .disabled(table.data_pending()),
-        )
+        menu
     }
 }
 

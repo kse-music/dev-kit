@@ -3,7 +3,7 @@ use anyhow::Context as _;
 use devkit::database::{
     Cell, ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, ElasticsearchConfig,
     Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology, ResultSet,
-    SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig,
+    SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig, TableColumnWidths,
 };
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::select::SearchableVec;
@@ -20,10 +20,59 @@ struct ResultGrid {
     data: ResultSet,
     row_marks: Vec<u8>,
     compact_json: bool,
-    mysql_menu: Option<(WeakEntity<Workbench>, u64)>,
-    redis_menu: Option<(WeakEntity<Workbench>, u64)>,
+    table_data: bool,
+    data_menu: Option<(WeakEntity<Workbench>, u64, DriverKind)>,
+    visible_columns: Option<Vec<usize>>,
+    widths: BTreeMap<String, u16>,
 }
 impl ResultGrid {
+    fn source_column(&self, column: usize) -> usize {
+        self.visible_columns
+            .as_ref()
+            .map_or(column, |visible| visible[column])
+    }
+
+    fn selected_cell(grid: &TableState<Self>) -> Option<(usize, usize)> {
+        let (row, column) = grid.selected_cell()?;
+        Some((row, grid.delegate().source_column(column)))
+    }
+
+    fn data_context_target(
+        &self,
+        target: impl ContextMenuExt + IntoElement + 'static,
+        row: usize,
+        column: Option<usize>,
+        cx: &Context<TableState<Self>>,
+    ) -> AnyElement {
+        let Some((view, token, _)) = &self.data_menu else {
+            return target.into_any_element();
+        };
+        let view = view.clone();
+        let token = *token;
+        let grid = cx.entity().downgrade();
+        target
+            .context_menu(move |menu, window, cx| {
+                let Some(grid) = grid.upgrade() else {
+                    return menu;
+                };
+                let data = &grid.read(cx).delegate().data;
+                let Some(values) = data.rows.get(row).cloned() else {
+                    return menu;
+                };
+                let columns = data.columns.clone();
+                Workbench::table_grid_menu(
+                    &view,
+                    token,
+                    (row, column),
+                    (&columns, &values),
+                    menu,
+                    window,
+                    cx,
+                )
+            })
+            .into_any_element()
+    }
+
     fn cell_preview(&self, row: usize, column: usize) -> String {
         let text = self.data.rows[row][column].text();
         if self.compact_json && text.contains(['\r', '\n']) {
@@ -38,19 +87,57 @@ impl ResultGrid {
 }
 impl TableDelegate for ResultGrid {
     fn columns_count(&self, _: &App) -> usize {
-        self.data.columns.len()
+        self.visible_columns
+            .as_ref()
+            .map_or(self.data.columns.len(), Vec::len)
     }
     fn rows_count(&self, _: &App) -> usize {
         self.data.rows.len()
     }
     fn column(&self, index: usize, _: &App) -> Column {
-        Column::new(index.to_string(), self.data.columns[index].clone())
-            .width(px(match self.data.columns[index].as_str() {
-                "document" => 600.,
-                "_source" => 480.,
-                _ => 180.,
-            }))
+        let index = self.source_column(index);
+        let name = &self.data.columns[index];
+        let width = match name.as_str() {
+            "document" => 600.,
+            "_source" => 480.,
+            "_id" if self.table_data => 200.,
+            _ if self.table_data => {
+                let label = name
+                    .chars()
+                    .map(|c| if c.is_ascii() { 7. } else { 12. })
+                    .sum::<f32>();
+                (label + 30.).clamp(118., 240.)
+            }
+            _ => 180.,
+        };
+        let width = if self.table_data {
+            self.widths
+                .get(name)
+                .copied()
+                .map_or(width, |width| f32::from(width.clamp(32, 2000)))
+        } else {
+            width
+        };
+        Column::new(index.to_string(), name.clone())
+            .width(px(width))
             .movable(false)
+    }
+    fn render_th(
+        &mut self,
+        column: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+            .w_full()
+            .when(self.table_data, |label| {
+                label
+                    .text_ellipsis()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Palette::new(cx.global::<Theme>().mode.is_dark()).text)
+            })
+            .child(self.data.columns[self.source_column(column)].clone())
     }
     fn render_td(
         &mut self,
@@ -59,6 +146,7 @@ impl TableDelegate for ResultGrid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let column = self.source_column(column);
         let cell = &self.data.rows[row][column];
         let palette = Palette::new(cx.global::<Theme>().mode.is_dark());
         let content = div()
@@ -77,32 +165,58 @@ impl TableDelegate for ResultGrid {
                 palette.text
             })
             .child(self.cell_preview(row, column));
-        if let Some((view, token)) = &self.mysql_menu {
-            let view = view.clone();
-            let token = *token;
-            content
-                .id(("mysql-grid-cell", row * self.data.columns.len() + column))
+        if let Some((_, _, kind)) = &self.data_menu
+            && self.table_data
+        {
+            let id = match kind {
+                DriverKind::Mysql | DriverKind::Sqlite => "mysql-grid-cell",
+                DriverKind::Redis => "redis-grid-cell",
+                _ => "database-grid-cell",
+            };
+            let target = div()
+                .id((id, row * self.data.columns.len() + column))
                 .test_support()
-                .context_menu(move |menu, window, cx| {
-                    Workbench::mysql_grid_menu(&view, token, row, column, menu, window, cx)
-                })
-                .into_any_element()
-        } else if let Some((view, token)) = &self.redis_menu {
-            let view = view.clone();
-            let token = *token;
-            content
-                .id(("redis-grid-cell", row * self.data.columns.len() + column))
-                .test_support()
-                .context_menu(move |menu, _, cx| {
-                    Workbench::redis_grid_menu(&view, token, row, menu, cx)
-                })
-                .into_any_element()
+                .absolute()
+                .inset_0()
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .child(content);
+            self.data_context_target(target, row, Some(column), cx)
         } else {
             content.into_any_element()
         }
     }
+
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        div()
+            .id(("row", row))
+            .when(self.table_data && row < self.data.rows.len(), |line| {
+                // The native table row header is 12 px wide. Give that area its
+                // own menu trigger while leaving its normal left-click selection intact.
+                let gutter = div()
+                    .id(("database-grid-row-menu", row))
+                    .test_support()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w_3();
+                line.relative()
+                    .child(self.data_context_target(gutter, row, None, cx))
+            })
+    }
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(self.data.rows[row][column].text().into())
+        Some(
+            self.data.rows[row][self.source_column(column)]
+                .text()
+                .into(),
+        )
     }
     fn render_empty(
         &mut self,
@@ -114,7 +228,11 @@ impl TableDelegate for ResultGrid {
             .flex()
             .items_center()
             .justify_center()
-            .child("查询成功，结果集为空")
+            .child(if self.table_data {
+                "当前页没有数据"
+            } else {
+                "查询成功，结果集为空"
+            })
     }
 }
 
@@ -126,6 +244,7 @@ struct DatabaseConnection {
     generation: u64,
     description: String,
     browse: browser::ConnectionBrowser,
+    table_widths: Vec<TableColumnWidths>,
     drafts: BTreeMap<usize, SqlDraft>,
     saved_queries: BTreeMap<usize, SqlDraft>,
     next_query: usize,
@@ -242,6 +361,7 @@ impl DatabaseConnection {
             generation: 0,
             description: String::new(),
             browse: Default::default(),
+            table_widths: Vec::new(),
             drafts: BTreeMap::new(),
             saved_queries: BTreeMap::new(),
             next_query: 0,
@@ -311,6 +431,10 @@ impl DatabaseState {
                 let protected_password = saved.protected_passwords.remove(&profile.id);
                 let mut connection = DatabaseConnection::new(profile, window, cx);
                 connection.protected_password = protected_password;
+                connection.table_widths = saved
+                    .table_widths
+                    .remove(&connection.profile.id)
+                    .unwrap_or_default();
                 connection.drafts = drafts
                     .into_iter()
                     .enumerate()
@@ -360,6 +484,17 @@ impl DatabaseState {
                 .collect(),
             active_connection: self.active.clone(),
             groups: self.groups.clone(),
+            table_widths: self
+                .connections
+                .iter()
+                .filter(|connection| !connection.table_widths.is_empty())
+                .map(|connection| {
+                    (
+                        connection.profile.id.clone(),
+                        connection.table_widths.clone(),
+                    )
+                })
+                .collect(),
             protected_passwords: self
                 .connections
                 .iter()

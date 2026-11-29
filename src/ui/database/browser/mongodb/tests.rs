@@ -433,7 +433,10 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     })
     .unwrap();
     h.settle(cx);
-    h.click(cx, "mongo-filter-value");
+    choose_tree_menu(&h, cx, ("database-grid-cell", 3usize), "筛选");
+    cx.update_window(h.window.into(), |_, win, cx| win.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
     h.update(cx, |view, _, cx| {
         let table = &view.database.connections[0].browse.tables[0];
         let result = &table.grid.read(cx).delegate().data;

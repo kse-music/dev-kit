@@ -32,12 +32,15 @@ impl MysqlDriver {
         table: &TableRef,
         columns: &[String],
         changes: &[RowChange],
+        transaction_open: bool,
     ) -> CommitOutcome {
         let preparation = (|| {
             let metadata = self.edit_metadata(table)?;
             metadata.validate(columns, changes)?;
             let qualified = table.qualified_name(DriverKind::Mysql)?;
-            self.0.query_drop("START TRANSACTION")?;
+            if !transaction_open {
+                self.0.query_drop("START TRANSACTION")?;
+            }
             Ok::<_, anyhow::Error>((metadata, qualified))
         })();
         let (mut metadata, qualified) = match preparation {

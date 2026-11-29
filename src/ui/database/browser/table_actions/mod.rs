@@ -60,6 +60,7 @@ impl TableTarget {
                 t.object == self.table
                     && (t.busy
                         || t.data_pending()
+                        || t.transaction.is_some()
                         || (!saving_design
                             && t.designer.as_ref().is_some_and(TableDesigner::dirty)))
             })

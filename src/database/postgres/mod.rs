@@ -93,6 +93,15 @@ impl DatabaseDriver for PostgresDriver {
     fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         self.browse_request(request)
     }
+    fn commit_open_table_transaction(
+        &mut self,
+        table: &crate::database::catalog::TableRef,
+        columns: &[String],
+        changes: &[crate::database::catalog::edit::RowChange],
+    ) -> crate::database::catalog::edit::CommitOutcome {
+        self.commit_edits(table, columns, changes, true)
+    }
+
     fn execute(&mut self, command: &str, _: &AtomicBool) -> Execution {
         let mut execution = Execution::default();
         let result = self.runtime.block_on(async {

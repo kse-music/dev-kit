@@ -837,7 +837,7 @@ impl Workbench {
         Ok(())
     }
 
-    fn choose_mongo_format(
+    pub(super) fn choose_mongo_format(
         &mut self,
         target: TableTarget,
         import: bool,
@@ -1169,7 +1169,7 @@ impl Workbench {
         let modified = !find.filter.trim().is_empty() || !find.sort.trim().is_empty();
         let disabled = !target.can_change(connection);
         let grid = table.grid.read(cx);
-        let selected_field = grid.selected_cell().and_then(|(row, column)| {
+        let selected_field = ResultGrid::selected_cell(grid).and_then(|(row, column)| {
             let field = grid.delegate().data.columns.get(column)?;
             (table.mongo_fields && !field.starts_with('$') && !field.contains('.')).then_some(())?;
             let document = table.draft.as_ref()?.mongo_document(row)?;
@@ -1268,6 +1268,97 @@ impl Workbench {
             .into_any_element()
     }
 
+    pub(super) fn mongo_cell_find_menu(
+        view: &WeakEntity<Workbench>,
+        target: TableTarget,
+        row: usize,
+        field: String,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PopupMenu {
+        let Some(entity) = view.upgrade() else {
+            return menu;
+        };
+        let this = entity.read(cx);
+        let Some(connection) = target.connection(this) else {
+            return menu;
+        };
+        let Some(table) = connection
+            .browse
+            .active_table()
+            .and_then(|index| connection.browse.tables.get(index))
+        else {
+            return menu;
+        };
+        let find = table.mongo_find.clone().unwrap_or_default();
+        let disabled = !target.can_change(connection);
+        let modified = !find.filter.trim().is_empty() || !find.sort.trim().is_empty();
+        let field_value = (table.mongo_fields && !field.starts_with('$') && !field.contains('.'))
+            .then(|| table.draft.as_ref()?.mongo_document(row))
+            .flatten()
+            .and_then(|document| serde_json::from_str::<Map<String, Value>>(document).ok())
+            .map(|document| field_filter(&field, document.get(&field)));
+        let mut menu = menu;
+        if let Some(field_value) = field_value {
+            let filter_view = view.clone();
+            let filter_target = target.clone();
+            let selection = serde_json::from_str::<Value>(find.filter.trim())
+                .ok()
+                .filter(|value| value.as_object().is_some_and(|object| !object.is_empty()))
+                .map_or_else(
+                    || field_value.clone(),
+                    |current| serde_json::json!({ "$and": [current, field_value] }),
+                );
+            let next = Find {
+                filter: selection.to_string(),
+                ..find.clone()
+            };
+            let filter = PopupMenu::build(window, cx, move |menu, _, _| {
+                menu.item(tree_menu_item(
+                    &filter_view,
+                    "等于当前值",
+                    assets::IconName::Search,
+                    move |this, window, cx| {
+                        this.apply_mongo_find(&filter_target, next.clone(), window, cx)
+                    },
+                ))
+            });
+            let sort_view = view.clone();
+            let sort_target = target.clone();
+            let sort = PopupMenu::build(window, cx, move |mut menu, _, _| {
+                for (label, direction) in [("升序", 1), ("降序", -1)] {
+                    let target = sort_target.clone();
+                    let next = Find {
+                        sort: serde_json::json!({ &field: direction }).to_string(),
+                        ..find.clone()
+                    };
+                    menu = menu.item(tree_menu_item(
+                        &sort_view,
+                        label,
+                        assets::IconName::Search,
+                        move |this, window, cx| {
+                            this.apply_mongo_find(&target, next.clone(), window, cx)
+                        },
+                    ));
+                }
+                menu
+            });
+            menu = menu
+                .item(PopupMenuItem::submenu("筛选", filter).disabled(disabled))
+                .item(PopupMenuItem::submenu("排序", sort).disabled(disabled));
+        }
+        menu.item(
+            tree_menu_item(
+                view,
+                "移除所有筛选和排序",
+                assets::IconName::Eraser,
+                move |this, window, cx| this.apply_mongo_find(&target, Find::default(), window, cx),
+            )
+            .disabled(disabled || !modified),
+        )
+    }
+
     fn apply_mongo_find(
         &mut self,
         target: &TableTarget,
@@ -1279,6 +1370,11 @@ impl Workbench {
             .connection(self)
             .is_some_and(|c| target.can_change(c))
         {
+            if let Some(table) = self.active_database_table_mut()
+                && table.object == target.table
+            {
+                table.show_find = true;
+            }
             self.load_database_table_with_find(
                 target.connection.clone(),
                 target.table.clone(),
