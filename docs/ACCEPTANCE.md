@@ -30,7 +30,7 @@
 
 将两个按钮放入独立控件组，以鼠标命中遮挡隔离后方拖动区域，并阻止鼠标事件传播到标题栏拖动处理器。空白标题栏仍保留原有拖动和窗口控制。新增 GPUI 回归在两种窗口尺寸、四个模块中检查主题切换与持久化，在首页和工具区检查按钮打开搜索且不改变当前模块或创建工具标签。
 
-`cargo check --all-targets --locked`、`cargo test --all-targets --locked` 及本次修改文件的 rustfmt 检查通过：**84 项通过、0 项失败、16 项真实数据库测试按默认配置忽略**。完整格式检查在修复时通过；交付前复查时，其他正在修改的 `src/ui/api.rs` 存在一处格式差异，未改动该无关文件，记录见 `.work/titlebar-click/final-fmt.log`。本次未连接真实数据库，未读取或修改用户日常工作空间。
+`cargo check --all-targets --locked`、`cargo test --all-targets --locked` 及本次修改文件的 rustfmt 检查通过：**84 项通过、0 项失败、16 项真实数据库测试按默认配置忽略**。完整格式检查在修复时通过；交付前复查时，当时正在修改的 API 界面模块（现位于 `src/ui/api/mod.rs`）存在一处格式差异，未改动该无关文件，记录见 `.work/titlebar-click/final-fmt.log`。本次未连接真实数据库，未读取或修改用户日常工作空间。
 
 修复后的 Release 独立窗口经 computer-use 原生鼠标实测：点击搜索按钮弹出工具搜索面板，Esc 可关闭；点击主题按钮从深色切至浅色，再次点击恢复深色；拖动标题栏空白区域后窗口位置发生变化。验收窗口正常关闭，用户原有窗口继续运行。
 
@@ -90,7 +90,7 @@ cargo test --all-targets --locked
 cargo build --release --locked
 ```
 
-样本位于 `tests/fixtures/`，断言位于 `tests/formatting_acceptance.rs`、`tests/native_regression.rs`、`src/documents.rs` 和 `src/ui/tests.rs` 等测试中。自动测试的单项对照测试循环验证多份样本，总计 207 个原版对照样本。PDF 复核产物保存在被 Git 忽略的 `.work/native-document-qa/`，包含 PDF、页面 PNG、文字提取和 `verification.json`。额外验证了 130 行代码、180 段引用跨页后的全部内容。验收文件不会混入用户草稿。
+样本位于 `tests/fixtures/`，断言位于 `tests/formatting_acceptance.rs`、`tests/native_regression.rs`、`src/documents.rs` 和 `src/ui/tools/tests.rs` 等测试中。自动测试的单项对照测试循环验证多份样本，总计 207 个原版对照样本。PDF 复核产物保存在被 Git 忽略的 `.work/native-document-qa/`，包含 PDF、页面 PNG、文字提取和 `verification.json`。额外验证了 130 行代码、180 段引用跨页后的全部内容。验收文件不会混入用户草稿。
 
 Windows 原生窗口已成功启动。旧验收实例曾报告持续反引号输入，用户确认未在操作；备份和检查实际工作空间后，Mermaid 草稿为正常的 124 字符，开头反引号数为 0，无需修复用户数据。旧实例的控件树与截图不同步，已关闭并重启最新 Release；新实例读取到正常源码和可用的导出按钮，未复现输入增长。
 

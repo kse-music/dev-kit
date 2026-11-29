@@ -17,7 +17,7 @@ mod nosql_crud_server;
 mod nosql_server;
 #[cfg(not(test))]
 #[allow(dead_code)]
-#[path = "../src/ui.rs"]
+#[path = "../src/ui/mod.rs"]
 mod ui;
 #[cfg(not(test))]
 use devkit::workspace::Store;

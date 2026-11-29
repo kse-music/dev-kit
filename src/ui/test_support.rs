@@ -1,0 +1,165 @@
+use super::{Draft, Store, Tool, Workbench, Workspace};
+use devkit::workspace::Module;
+use gpui_kit::{
+    AppContext, Bounds, Context, ElementId, Entity, MouseButton, Point, TestAppContext, Window,
+    WindowBounds, WindowHandle, WindowOptions,
+    base::Root,
+    px, size,
+    test::{ClickOptions, TestWindowExt},
+};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+// These tests use the real Workbench, button handlers and background workers.
+pub(super) struct Harness {
+    pub(super) window: WindowHandle<Root>,
+    view: Entity<Workbench>,
+    pub(super) directory: tempfile::TempDir,
+}
+
+impl Harness {
+    pub(super) fn new(cx: &mut TestAppContext, tool: Tool, input: &str) -> Self {
+        let mut draft = Draft::new(tool);
+        draft.input = input.into();
+        let workspace = Workspace {
+            active_tab: Some(draft.id.clone()),
+            tabs: vec![draft],
+            module: Module::Tools,
+            ..Workspace::default()
+        };
+        let result = Self::with_workspace(cx, workspace);
+        result.click(cx, ("module", Module::Tools as usize));
+        result
+    }
+
+    pub(super) fn with_workspace(cx: &mut TestAppContext, workspace: Workspace) -> Self {
+        // The production workers perform real filesystem/rendering I/O on OS threads.
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update(super::bind_keys);
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::at(directory.path().join("workspace.json"));
+        store.save(&workspace).unwrap();
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Point::default(),
+                        size: size(px(1440.), px(940.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Workbench::with_store(store, window, cx).unwrap()),
+            )
+            .unwrap()
+        });
+        let result = Self {
+            window: window.downcast::<Root>().unwrap(),
+            view,
+            directory,
+        };
+        result.settle(cx);
+        result
+    }
+
+    pub(super) fn update<R>(
+        &self,
+        cx: &mut TestAppContext,
+        update: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
+    ) -> R {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            self.view.update(cx, |view, cx| update(view, window, cx))
+        })
+        .unwrap()
+    }
+
+    pub(super) fn settle(&self, cx: &mut TestAppContext) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            cx.run_until_parked();
+            if !self.update(cx, |view, _, _| {
+                view.tabs.iter().any(|tab| tab.busy) || view.database.working() || view.api.busy
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Workbench worker did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    pub(super) fn click(&self, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+        self.click_with_button(cx, id, MouseButton::Left);
+    }
+
+    pub(super) fn click_with_button(
+        &self,
+        cx: &mut TestAppContext,
+        id: impl Into<ElementId>,
+        button: MouseButton,
+    ) {
+        let id = id.into();
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(id.clone()).visible());
+            window.click_with_options(id, ClickOptions::new().with_button(button), cx);
+        })
+        .unwrap();
+        self.settle(cx);
+    }
+
+    pub(super) fn confirmation(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.try_find("confirm-title")?;
+            let detail = window.try_find("confirm-detail");
+            Some((
+                title.label()?.to_owned(),
+                detail
+                    .as_ref()
+                    .and_then(|d| d.label())
+                    .unwrap_or("")
+                    .to_owned(),
+            ))
+        })
+        .unwrap()
+    }
+
+    pub(super) fn answer_confirmation(&self, cx: &mut TestAppContext, label: &str) {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let id = ["confirm-action", "confirm-cancel"]
+                .into_iter()
+                .find(|id| {
+                    window
+                        .try_find(*id)
+                        .is_some_and(|button| button.label() == Some(label))
+                })
+                .expect("confirmation button with requested label");
+            window.click(id, cx);
+        })
+        .unwrap();
+    }
+
+    pub(super) fn choose_path(&self, cx: &mut TestAppContext, path: &Path) {
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec![path.to_owned()])
+        });
+        self.settle(cx);
+    }
+
+    pub(super) fn save_to(&self, cx: &mut TestAppContext, path: &Path) {
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.to_owned()));
+        self.settle(cx);
+    }
+}

@@ -1,0 +1,787 @@
+use devkit::{
+    catalog::{Field, TOOLS, Tool},
+    documents,
+    engine::{Engine, Output, Request},
+    workspace::{Draft, Module, Store, Workspace},
+};
+use futures::channel::oneshot;
+use gpui_kit::base::ResizeHandleState;
+use gpui_kit::component::{
+    Disableable, Icon, IndexPath, Sizable, Theme, ThemeMode,
+    button::{Button, ButtonVariants},
+    input::{
+        Editor, EditorState, Input, InputEvent, InputState, RangeDecoration,
+        RangeDecorationCollection, RangeDecorationStyle,
+    },
+    resizable::{h_resizable, resizable_panel, v_resizable},
+    select::{Select, SelectEvent, SelectState},
+    text::TextView,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+mod api;
+mod database;
+mod dialogs;
+mod home;
+mod tools;
+use tools::Tab;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;
+
+actions!(
+    devkit,
+    [
+        OpenCommand,
+        RunTool,
+        CloseOverlay,
+        SwitchTheme,
+        RenameDatabaseGroup,
+        RenameDatabaseTable,
+        RefreshDatabaseGroup,
+        DeleteDatabaseGroup,
+        DeleteDatabaseTable,
+        SaveDatabaseQuery
+    ]
+);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    // Override the input's own submit/newline bindings at its context depth.
+    for context in ["DevKit", "DevKit > Input"] {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-k", OpenCommand, Some(context)),
+            KeyBinding::new("ctrl-enter", RunTool, Some(context)),
+            KeyBinding::new("escape", CloseOverlay, Some(context)),
+            KeyBinding::new("ctrl-shift-l", SwitchTheme, Some(context)),
+        ]);
+    }
+    let folder = Some("DatabaseFolder");
+    let tables = Some("DatabaseTableBrowser");
+    cx.bind_keys([
+        KeyBinding::new("f2", RenameDatabaseTable, tables),
+        KeyBinding::new("delete", DeleteDatabaseTable, tables),
+        KeyBinding::new("f2", RenameDatabaseGroup, folder),
+        KeyBinding::new("f5", RefreshDatabaseGroup, folder),
+        KeyBinding::new("delete", DeleteDatabaseGroup, folder),
+        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery")),
+        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery > Input")),
+    ]);
+}
+
+type ChoiceState = SelectState<Vec<SharedString>>;
+struct Job {
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    response: oneshot::Sender<anyhow::Result<Output>>,
+}
+struct DocumentJob {
+    job: Job,
+    destination: Option<PathBuf>,
+    directory: PathBuf,
+    dark: bool,
+}
+pub struct Workbench {
+    workspace: Workspace,
+    store: Store,
+    tabs: Vec<Tab>,
+    database: database::DatabaseState,
+    api: api::ApiState,
+    database_close_prompt: bool,
+    worker: mpsc::Sender<Job>,
+    document_worker: mpsc::Sender<DocumentJob>,
+    focus: FocusHandle,
+    search: Entity<InputState>,
+    home_search: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+    command_open: bool,
+    status: String,
+    status_error: bool,
+    autosave: Option<Task<()>>,
+    live: Option<Task<()>>,
+    preview_directory: tempfile::TempDir,
+    preview_expanded: bool,
+}
+#[derive(Clone, Copy)]
+struct Palette {
+    background: Hsla,
+    panel: Hsla,
+    soft: Hsla,
+    border: Hsla,
+    divider: Hsla,
+    text: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    tint: Hsla,
+}
+impl Palette {
+    fn new(dark: bool) -> Self {
+        let color = |light, dark_color| rgb(if dark { dark_color } else { light }).into();
+        Self {
+            background: color(0xf5f7fa, 0x14191f),
+            panel: color(0xffffff, 0x1b222b),
+            soft: color(0xedf1f6, 0x222c37),
+            border: color(0xdfe5ed, 0x303d4b),
+            divider: color(0x8c9bad, 0x63758a),
+            text: color(0x253447, 0xe0e8f3),
+            muted: color(0x697b90, 0x98a9bd),
+            accent: color(0x3e6bca, 0x86adf5),
+            tint: color(0xe7eefc, 0x2a3d59),
+        }
+    }
+}
+
+fn apply_theme(dark: bool, window: &mut Window, cx: &mut App) {
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, Some(window), cx);
+    Theme::update(cx, |theme| {
+        theme.focus_ring = false;
+        theme.colors.ring = theme.colors.input;
+    });
+}
+
+impl Workbench {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<Self> {
+        Self::with_store(Store::standard()?, window, cx)
+    }
+    pub(crate) fn with_store(
+        store: Store,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<Self> {
+        let (mut workspace, status, status_error) = match store.load() {
+            Ok(w) => (w, String::new(), false),
+            Err(e) => (
+                Workspace::default(),
+                format!("{e:#}；当前使用临时工作空间，原文件保留。"),
+                true,
+            ),
+        };
+        workspace.module = Module::Home;
+        apply_theme(workspace.dark, window, cx);
+        let (worker, receiver) = mpsc::channel::<Job>();
+        let (document_worker, document_receiver) = mpsc::channel::<DocumentJob>();
+        std::thread::Builder::new()
+            .name("devkit-documents".into())
+            .spawn(move || {
+                let mut renderer = documents::Renderer::new();
+                loop {
+                    match document_receiver.recv_timeout(Duration::from_secs(30)) {
+                        Ok(task) => {
+                            let result = renderer.render(
+                                &task.job.request,
+                                task.destination.as_deref(),
+                                &task.directory,
+                                task.dark,
+                                task.job.cancel,
+                            );
+                            let _ = task.job.response.send(result);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => renderer.clear(),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })?;
+        std::thread::Builder::new()
+            .name("devkit-tools".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let mut engine = Engine::new();
+                while let Ok(job) = receiver.recv() {
+                    let result = engine.execute(&job.request, job.cancel);
+                    let _ = job.response.send(result);
+                }
+            })?;
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索工具…"));
+        let home_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索工具，例如 JSON、Base64、文本比较")
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        let query = this.search.read(cx).value().to_lowercase();
+                        if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
+                            this.open_tool(tool, window, cx);
+                        }
+                    }
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &home_search,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        let query = this.home_search.read(cx).value().trim().to_lowercase();
+                        if !query.is_empty() {
+                            if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
+                                this.open_tool(tool, window, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
+                },
+            ),
+        ];
+        let drafts = workspace.tabs.clone();
+        let database = database::DatabaseState::new(workspace.database.clone(), window, cx);
+        let api = api::ApiState::new(workspace.api.clone(), window, cx);
+        let mut this = Self {
+            workspace,
+            store,
+            tabs: vec![],
+            database,
+            api,
+            database_close_prompt: false,
+            worker,
+            document_worker,
+            focus: cx.focus_handle(),
+            search,
+            home_search,
+            _subscriptions: subscriptions,
+            command_open: false,
+            status,
+            status_error,
+            autosave: None,
+            live: None,
+            preview_directory: tempfile::Builder::new()
+                .prefix("devkit-previews-")
+                .tempdir()?,
+            preview_expanded: false,
+        };
+        for draft in drafts {
+            let tab = this.make_tab(draft, window, cx);
+            this.tabs.push(tab);
+        }
+        let close_view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            close_view
+                .update(cx, |view, cx| {
+                    view.guard_api_close(window, cx) && view.guard_database_close(window, cx)
+                })
+                .unwrap_or(true)
+        });
+        cx.defer_in(window, |this, window, cx| {
+            this.focus_current(window, cx);
+            this.restore_output(window, cx);
+        });
+        Ok(this)
+    }
+    fn schedule_save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(Duration::from_millis(250));
+        self.autosave = Some(cx.spawn_in(window, async move |view, cx| {
+            timer.await;
+            let _ = view.update_in(cx, |this, _, cx| this.persist(cx));
+        }));
+    }
+    fn persist(&mut self, cx: &mut Context<Self>) {
+        if self.status_error && self.status.contains("原文件保留") {
+            return;
+        }
+        if let Err(error) = self.save_workspace(self.database.snapshot()) {
+            self.status = format!("保存草稿失败：{error:#}");
+            self.status_error = true;
+            cx.notify();
+        }
+    }
+    fn save_workspace(&mut self, database: devkit::database::SavedDatabase) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !(self.status_error && self.status.contains("原文件保留")),
+            "工作空间无法保存，原文件保留"
+        );
+        self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
+        self.workspace.api = self.api.snapshot();
+        self.workspace.database = database;
+        self.store.save(&self.workspace)
+    }
+    fn open_command(&mut self, _: &OpenCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.workspace.module, Module::Home | Module::Tools) {
+            return;
+        }
+        self.command_open = true;
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.search.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+    fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
+        self.api_close_overlay(cx);
+        if self.database.cancel_group_edit(window, cx) {
+            cx.notify();
+            return;
+        }
+        if self.workspace.module == Module::Database && self.cancel_database_cell() {
+            self.database.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.preview_expanded {
+            self.preview_expanded = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+        self.command_open = false;
+        self.database.close_form();
+        self.focus_current(window, cx);
+        cx.notify();
+    }
+    fn focus_current(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.module == Module::Http {
+            self.api.focus(window, cx);
+            return;
+        }
+        if self.workspace.module == Module::Database {
+            self.database.focus(window, cx);
+            return;
+        }
+        if self.workspace.module == Module::Tools {
+            if let Some(index) = self.index() {
+                self.tabs[index]
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+                return;
+            }
+        }
+        self.focus.focus(window, cx);
+    }
+    fn select_module(&mut self, module: Module, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.module = module;
+        self.command_open = false;
+        self.home_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.focus_current(window, cx);
+        if module == Module::Tools {
+            self.restore_output(window, cx);
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+    fn run_current(&mut self, _: &RunTool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.module == Module::Http {
+            self.run_api(window, cx);
+            return;
+        }
+        if self.workspace.module == Module::Database {
+            self.run_database(window, cx);
+            return;
+        }
+        if self.workspace.module != Module::Tools || self.command_open {
+            return;
+        }
+        if let Some(index) = self.index() {
+            if self.tabs[index].draft.tool == Tool::Json
+                && self.tabs[index].draft.option("mode") == "schema"
+            {
+                self.run_action("validate", window, cx);
+                return;
+            }
+            self.run_action(self.tabs[index].draft.tool.actions()[0].0, window, cx)
+        }
+    }
+    fn theme(&mut self, _: &SwitchTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.dark = !self.workspace.dark;
+        apply_theme(self.workspace.dark, window, cx);
+        self.persist(cx);
+        for tab in &mut self.tabs {
+            if tab.draft.tool == Tool::Mermaid {
+                tab.preview_ready = false;
+                tab.image = None;
+                tab.output.update(cx, |s, cx| s.set_value("", window, cx));
+                tab.cancel.store(true, Ordering::Relaxed);
+                tab.generation += 1;
+                tab.busy = false;
+            }
+        }
+        if self.index().is_some_and(|i| {
+            self.tabs[i].draft.tool == Tool::Mermaid && !self.tabs[i].draft.input.trim().is_empty()
+        }) {
+            self.run_action("preview", window, cx);
+        }
+        cx.notify();
+    }
+}
+impl Drop for Workbench {
+    fn drop(&mut self) {
+        for tab in &self.tabs {
+            tab.cancel.store(true, Ordering::Relaxed)
+        }
+        self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
+        self.workspace.database = self.database.snapshot();
+        self.workspace.api = self.api.snapshot();
+        if !(self.status_error && self.status.contains("原文件保留")) {
+            if let Err(error) = self.store.save(&self.workspace) {
+                log::error!("保存工作空间失败：{error:#}");
+            }
+        }
+    }
+}
+
+impl Workbench {
+    fn badge(label: impl Into<SharedString>, palette: Palette) -> AnyElement {
+        div()
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .bg(palette.soft)
+            .text_color(palette.muted)
+            .text_size(px(10.))
+            .child(label.into())
+            .into_any_element()
+    }
+    fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::new(self.workspace.dark);
+        let content = div()
+            .h(px(48.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .bg(p.panel)
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .size(px(25.))
+                    .rounded_md()
+                    .bg(p.accent)
+                    .text_color(p.panel)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("⌘"),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(15.))
+                    .child("DevKit"),
+            )
+            .child(div().text_color(p.muted).child("/"))
+            .child(
+                div()
+                    .text_color(p.muted)
+                    .text_size(px(12.))
+                    .child(self.workspace.module.name()),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("titlebar-actions")
+                    .test_support()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_3()
+                    // Keep app actions out of native caption hit-testing and titlebar dragging.
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("theme")
+                            .icon(Icon::new(if self.workspace.dark {
+                                assets::IconName::Sun
+                            } else {
+                                assets::IconName::Moon
+                            }))
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.theme(&SwitchTheme, window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element();
+        gpui_kit::component::TitleBar::new()
+            .h(px(48.))
+            .bg(p.panel)
+            .child(div().flex_1().min_w_0().child(content))
+            .into_any_element()
+    }
+    fn rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::new(self.workspace.dark);
+        let entries = [
+            (Module::Home, "首页", assets::IconName::House),
+            (Module::Tools, "工具", assets::IconName::Blocks),
+            (Module::Database, "数据库", assets::IconName::Database),
+            (Module::Http, "API", assets::IconName::Send),
+        ];
+        div()
+            .w(px(60.))
+            .flex_none()
+            .h_full()
+            .bg(p.soft)
+            .border_r_1()
+            .border_color(p.border)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .py_3()
+            .px_1()
+            .children(entries.into_iter().map(|(module, label, icon)| {
+                let active = self.workspace.module == module;
+                div()
+                    .id(("module", module as usize))
+                    .test_support()
+                    .h(px(54.))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if active { p.tint } else { p.soft })
+                    .text_color(if active { p.accent } else { p.muted })
+                    .child(Icon::new(icon).size(px(19.)))
+                    .child(div().text_size(px(10.)).child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_module(module, window, cx);
+                    }))
+                    .into_any_element()
+            }))
+            .into_any_element()
+    }
+    fn explorer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.workspace.module == Module::Http {
+            return self.api_explorer(cx);
+        }
+        if self.workspace.module == Module::Database {
+            return self.database_explorer(cx);
+        }
+        self.tool_explorer(cx)
+    }
+    fn center(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.workspace.module == Module::Http {
+            return self.api_center(cx);
+        }
+        if self.workspace.module == Module::Database {
+            return self.database_center(cx);
+        }
+        self.tool_center(cx)
+    }
+    fn overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::new(self.workspace.dark);
+        let query = self.search.read(cx).value().to_lowercase();
+        let mut list = div()
+            .id("command-results")
+            .max_h(px(460.))
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (index, &tool) in TOOLS
+            .iter()
+            .enumerate()
+            .filter(|(_, tool)| tool.matches(&query))
+        {
+            list = list.child(
+                Button::new(("command-tool", index))
+                    .label(format!("{}　·　{}", tool.name(), tool.group()))
+                    .icon(Icon::new(tool_icon(tool)))
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_tool(tool, window, cx)),
+                    ),
+            );
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(65.))
+            .child(
+                div()
+                    .w(px(600.))
+                    .max_w_full()
+                    .rounded_lg()
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .p_3()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(p.border)
+                            .child(div().flex_1().child(Input::new(&self.search)))
+                            .child(Button::new("close-command").label("Esc").small().on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.close_overlay(&CloseOverlay, window, cx)
+                                }),
+                            )),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .text_color(p.muted)
+                            .text_size(px(10.))
+                            .border_t_1()
+                            .border_color(p.border)
+                            .child("工具草稿自动保存在本机"),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+fn tool_icon(tool: Tool) -> assets::IconName {
+    match tool {
+        Tool::Json => assets::IconName::Braces,
+        Tool::Config => assets::IconName::Repeat,
+        Tool::Html => assets::IconName::Code,
+        Tool::Diff => assets::IconName::GitCompare,
+        Tool::Markdown => assets::IconName::FileText,
+        Tool::Mermaid => assets::IconName::Workflow,
+        Tool::Base64 => assets::IconName::Binary,
+        Tool::Sm2 | Tool::Sm3 | Tool::Sm4 => assets::IconName::KeyRound,
+        Tool::Jwt => assets::IconName::KeyRound,
+    }
+}
+impl Render for Workbench {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::new(self.workspace.dark);
+        if self.preview_expanded {
+            if let Some(index) = self.index() {
+                return div()
+                    .id("fullscreen-preview")
+                    .key_context("DevKit")
+                    .track_focus(&self.focus)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(p.panel)
+                    .text_color(p.text)
+                    .on_action(cx.listener(Self::close_overlay))
+                    .on_action(cx.listener(Self::theme))
+                    .child(self.toolbar(index, cx))
+                    .child(div().flex_1().min_h_0().child(self.editors(index, cx)))
+                    .into_any_element();
+            }
+        }
+        let workspace = if self.workspace.module == Module::Home {
+            self.home(cx)
+        } else {
+            h_resizable(("workspace-layout", self.workspace.module as usize))
+                .child(
+                    resizable_panel()
+                        .size(px(if self.workspace.module == Module::Http {
+                            252.
+                        } else {
+                            220.
+                        }))
+                        .when(self.workspace.module == Module::Http, |panel| {
+                            panel.size_range(px(228.)..px(380.)).fixed()
+                        })
+                        .child(self.explorer(cx)),
+                )
+                .child(resizable_panel().child(self.center(cx)))
+                .into_any_element()
+        };
+        div()
+            .id("devkit-workbench")
+            .key_context("DevKit")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .font_family("Microsoft YaHei UI")
+            .text_size(px(13.))
+            .text_color(p.text)
+            .bg(p.background)
+            .on_action(cx.listener(Self::open_command))
+            .on_action(cx.listener(Self::run_current))
+            .on_action(cx.listener(Self::close_overlay))
+            .on_action(cx.listener(Self::theme))
+            .child(self.titlebar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.rail(cx))
+                    .child(div().flex_1().min_w_0().child(workspace)),
+            )
+            .child(
+                div()
+                    .h(px(26.))
+                    .flex_none()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .bg(p.soft)
+                    .border_t_1()
+                    .border_color(p.border)
+                    .text_size(px(10.))
+                    .text_color(if self.status_error {
+                        rgb(0xe58b98).into()
+                    } else {
+                        p.muted
+                    })
+                    .child(if self.status.is_empty() {
+                        if self.workspace.module == Module::Home {
+                            "● 首页".into()
+                        } else {
+                            format!("● {}工作区", self.workspace.module.name())
+                        }
+                    } else {
+                        self.status.clone()
+                    })
+                    .child(div().flex_1())
+                    .child(match self.workspace.module {
+                        Module::Home | Module::Tools => "本地优先",
+                        Module::Database => {
+                            "MySQL / MariaDB · PostgreSQL · SQLite · MongoDB · Redis · Elasticsearch"
+                        }
+                        Module::Http => "HTTP / HTTPS · 本地 API 工作区",
+                    }),
+            )
+            .when(self.api_modal_open(), |el| el.child(self.api_overlay(cx)))
+            .when(self.database.form_open() || self.command_open, |el| {
+                el.child(if self.database.form_open() {
+                    self.database_overlay(cx)
+                } else {
+                    self.overlay(cx)
+                })
+            })
+            .into_any_element()
+    }
+}
