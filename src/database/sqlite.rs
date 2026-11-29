@@ -22,6 +22,7 @@ use std::time::Duration;
 mod copy;
 mod dump;
 mod editing;
+mod transfer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectKind {
@@ -260,10 +261,13 @@ impl Sqlite {
             table.qualified_name(DriverKind::Sqlite)?
         );
         if !conditions.is_empty() {
-            sql.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
+            sql.push_str(&format!(
+                " WHERE {}",
+                conditions.join(if find.match_any { " OR " } else { " AND " })
+            ));
         }
         let mut order = Vec::new();
-        if let Some((name, desc)) = &find.order {
+        for (name, desc) in &find.order {
             order.push(format!(
                 "{} {}",
                 field(name)?,
@@ -272,7 +276,7 @@ impl Sqlite {
         }
         for &i in &info.primary_key {
             let name = &info.columns[i].name;
-            if find.order.as_ref().is_none_or(|(chosen, _)| chosen != name) {
+            if !find.order.iter().any(|(chosen, _)| chosen == name) {
                 order.push(quote(name));
             }
         }
@@ -439,6 +443,9 @@ impl DatabaseDriver for Sqlite {
             }
             BrowseRequest::SqliteFind { table, page, find } => {
                 return self.data(table, *page, find);
+            }
+            BrowseRequest::SqliteTransfer { table, transfer } => {
+                self.transfer_data(table, transfer)?
             }
             BrowseRequest::Structure { table } => {
                 let columns = rows(&mut self.db.prepare("SELECT name AS 字段,type AS 类型,\"notnull\" AS 非空,dflt_value AS 默认值,pk AS 主键顺序,hidden AS 隐藏或生成 FROM pragma_table_xinfo(?1,'main') ORDER BY cid")?,[&table.name],false)?;

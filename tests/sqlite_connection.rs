@@ -126,7 +126,8 @@ fn sqlite_catalog_filters_transactions_and_safe_table_changes() {
     );
     let filter = Find {
         filters: vec![("name".into(), Operator::Contains, Cell::Text("%;_".into()))],
-        order: Some(("id".into(), true)),
+        order: vec![("id".into(), true)],
+        match_any: false,
     };
     let Reply::Data {
         result, editing, ..

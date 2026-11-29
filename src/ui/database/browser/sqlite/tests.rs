@@ -9,6 +9,174 @@ use crate::ui::{
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
 
 #[gpui_kit::test]
+fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+    use crate::ui::database::test_support::{
+        choose_transfer_format, finish_transfer, review_transfer_import, save_transfer_export,
+    };
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("view-workflows.sqlite");
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TABLE sample (id INTEGER PRIMARY KEY, label TEXT, note TEXT);
+        INSERT INTO sample VALUES (1,'alpha',NULL),(2,'beta',''),(3,'gamma','third');",
+        )
+        .unwrap();
+    h.update(cx, |wb, w, cx| {
+        wb.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "view-workflows".into(),
+                name: "表数据流程验收".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Sqlite(SqliteConfig {
+                    path,
+                    read_only: false,
+                }),
+            },
+            w,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let database = h.update(cx, |wb, _, _| {
+        Node::find(
+            &wb.database.connections[0].browse.nodes,
+            &Object::Database("main".into()),
+        )
+        .unwrap()
+        .element_id()
+    });
+    choose_tree_menu(&h, cx, database, "打开数据库");
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
+    let ids = |cx: &mut TestAppContext| {
+        h.update(cx, |wb, _, cx| {
+            wb.active_database_table_mut()
+                .unwrap()
+                .grid
+                .read(cx)
+                .delegate()
+                .data
+                .rows
+                .iter()
+                .map(|row| row[0].text())
+                .collect::<Vec<_>>()
+        })
+    };
+    let type_text = |cx: &mut TestAppContext, value: &str| {
+        cx.update_window(h.window.into(), |_, w, cx| {
+            w.press("ctrl-a", cx);
+            w.input(value, cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    h.click(cx, "database-table-find");
+    h.click(cx, "mysql-add-filter");
+    h.click(cx, ("mysql-filter-value", 0usize));
+    type_text(cx, "1");
+    h.click(cx, "mysql-add-filter");
+    h.click(cx, ("mysql-filter-value", 1usize));
+    type_text(cx, "2");
+    h.click(cx, "table-filter-join");
+    h.click(cx, "table-sort-add");
+    h.click(cx, ("table-sort-direction", 0usize));
+    h.click(cx, "table-sort-add");
+    assert_eq!(ids(cx), ["1", "2", "3"]);
+    h.click(cx, "table-filter-apply");
+    assert_eq!(ids(cx), ["2", "1"]);
+    h.click(cx, "table-filter-text-mode");
+    h.click(cx, "table-sql-filter-text");
+    type_text(cx, "label = 'beta'; DELETE FROM sample");
+    h.click(cx, "table-filter-apply");
+    assert_eq!(ids(cx), ["2", "1"]);
+    h.update(cx, |wb, _, _| {
+        assert!(
+            wb.active_database_table_mut()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("不支持")
+        );
+    });
+    h.click(cx, "table-sql-filter-text");
+    type_text(cx, "label = 'beta' AND id > 1");
+    h.click(cx, "table-filter-apply");
+    assert_eq!(ids(cx), ["2"]);
+
+    h.click(cx, "database-table-export");
+    h.click(cx, "transfer-scope-page");
+    choose_transfer_format(&h, cx, "pg-transfer-csv");
+    let page = h.directory.path().join("filtered.csv");
+    h.save_to(cx, &page);
+    assert!(!page.exists());
+    h.click(cx, "transfer-next");
+    h.click(cx, "transfer-headings");
+    finish_transfer(&h, cx);
+    assert_eq!(std::fs::read_to_string(page).unwrap(), "2,beta,\r\n");
+
+    h.click(cx, "database-table-export");
+    choose_transfer_format(&h, cx, "pg-transfer-tsv");
+    let full = h.directory.path().join("all.tsv");
+    save_transfer_export(&h, cx, &full);
+    assert!(
+        std::fs::read_to_string(full)
+            .unwrap()
+            .contains("1\talpha\t\\N\r\n")
+    );
+
+    let input = h.directory.path().join("incoming.csv");
+    std::fs::write(&input, "label,id,note\r\nnew row,4,\\N\r\n").unwrap();
+    h.click(cx, "database-table-import");
+    choose_transfer_format(&h, cx, "pg-transfer-csv");
+    review_transfer_import(&h, cx, &input);
+    let count = || {
+        fixture
+            .query_row("SELECT COUNT(*) FROM sample", [], |row| {
+                row.get::<_, i32>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count(), 3);
+    h.click(cx, "transfer-close");
+    assert_eq!(count(), 3);
+    h.click(cx, "database-table-import");
+    choose_transfer_format(&h, cx, "pg-transfer-csv");
+    review_transfer_import(&h, cx, &input);
+    finish_transfer(&h, cx);
+    assert_eq!(count(), 4);
+    assert_eq!(
+        fixture
+            .query_row("SELECT label, note FROM sample WHERE id=4", [], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .unwrap(),
+        ("new row".into(), None)
+    );
+
+    std::fs::write(
+        &input,
+        "id,label\r\n5,should roll back\r\n4,duplicate key\r\n",
+    )
+    .unwrap();
+    h.click(cx, "database-table-import");
+    choose_transfer_format(&h, cx, "pg-transfer-csv");
+    review_transfer_import(&h, cx, &input);
+    finish_transfer(&h, cx);
+    assert_eq!(count(), 4);
+    h.update(cx, |wb, _, _| {
+        assert!(
+            wb.status_error && wb.status.contains("回滚"),
+            "{}",
+            wb.status
+        )
+    });
+}
+
+#[gpui_kit::test]
 fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext) {
     use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
     use gpui_kit::{ClipboardItem, point, px};

@@ -1,6 +1,28 @@
 use crate::ui::test_support::Harness;
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
 
+pub(super) fn choose_transfer_format(h: &Harness, cx: &mut TestAppContext, format: &str) {
+    h.click(cx, format.to_owned());
+    h.click(cx, "transfer-next");
+    h.click(cx, "transfer-browse");
+}
+
+pub(super) fn review_transfer_import(h: &Harness, cx: &mut TestAppContext, path: &std::path::Path) {
+    h.choose_path(cx, path);
+    h.click(cx, "transfer-next");
+}
+
+pub(super) fn finish_transfer(h: &Harness, cx: &mut TestAppContext) {
+    h.click(cx, "transfer-start");
+    h.click(cx, "transfer-close");
+}
+
+pub(super) fn save_transfer_export(h: &Harness, cx: &mut TestAppContext, path: &std::path::Path) {
+    h.save_to(cx, path);
+    h.click(cx, "transfer-next");
+    finish_transfer(h, cx);
+}
+
 #[allow(dead_code)]
 #[path = "../../../tests/support/nosql_crud_server.rs"]
 pub(super) mod nosql_crud_server;

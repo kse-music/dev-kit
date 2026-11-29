@@ -96,6 +96,10 @@ pub enum BrowseRequest {
         page: u64,
         find: mysql_catalog::Find,
     },
+    SqliteTransfer {
+        table: TableRef,
+        transfer: transfer::Transfer,
+    },
     Mysql(mysql_catalog::Request),
     Databases,
     Schemas {
@@ -215,7 +219,9 @@ impl BrowseRequest {
             | Self::SqliteObjects(_)
             | Self::SqliteDefinition { .. }
             | Self::SqliteDump { .. } => None,
-            Self::SqliteFind { table, .. } => Some(&table.database),
+            Self::SqliteFind { table, .. } | Self::SqliteTransfer { table, .. } => {
+                Some(&table.database)
+            }
             Self::PgChange { database, .. } => database.as_deref(),
             Self::Schemas { database }
             | Self::Tables { database, .. }
@@ -343,6 +349,7 @@ pub enum BrowseReply {
     MysqlImported(u64),
     MysqlExported,
     SqliteExported,
+    SqliteImported(u64),
     MongoTransferred(u64),
     Design(Box<design::DesignCatalog>),
 }
@@ -447,6 +454,7 @@ impl Browser {
                                 | BrowseRequest::PgChange { .. }
                                 | BrowseRequest::PgTransfer { .. }
                                 | BrowseRequest::MysqlTransfer { .. }
+                                | BrowseRequest::SqliteTransfer { .. }
                         )
                     {
                         connection = None;

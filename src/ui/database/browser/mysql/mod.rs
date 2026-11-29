@@ -9,7 +9,10 @@ mod tests;
 use devkit::database::catalog::mysql_catalog::{Operator, system_database};
 
 impl Workbench {
-    fn mysql_active_page(&self, token: u64) -> Option<(&DatabaseConnection, &TablePage)> {
+    pub(super) fn mysql_active_page(
+        &self,
+        token: u64,
+    ) -> Option<(&DatabaseConnection, &TablePage)> {
         let connection = self.database.connections.get(self.database.index()?)?;
         let page = connection
             .browse
@@ -22,7 +25,7 @@ impl Workbench {
             .then_some((connection, page))
     }
 
-    fn apply_mysql_find(
+    pub(super) fn apply_mysql_find(
         &mut self,
         token: u64,
         find: MysqlFind,
@@ -154,59 +157,6 @@ impl Workbench {
         });
     }
 
-    pub(super) fn mysql_find_bar(&self, table: &TablePage, cx: &mut Context<Self>) -> AnyElement {
-        let token = table.token;
-        let grid = table.grid.read(cx);
-        let columns = &grid.delegate().data.columns;
-        let selected = ResultGrid::selected_cell(grid).map(|(_, c)| c).unwrap_or(0);
-        let column = columns.get(selected).cloned().unwrap_or_default();
-        let disabled = table.busy || table.data_pending();
-        let mut summary = table
-            .mysql_find
-            .filters
-            .iter()
-            .map(|(field, op, value)| format!("{field} {} {}", op.label(), value.text()))
-            .collect::<Vec<_>>();
-        if let Some((column, desc)) = &table.mysql_find.order {
-            summary.push(format!("{column} {}", if *desc { "降序" } else { "升序" }));
-        }
-        div()
-            .flex()
-            .gap_2()
-            .items_center()
-            .px_3()
-            .py_1()
-            .child(
-                Button::new("mysql-add-filter")
-                    .label("添加筛选条件…")
-                    .small()
-                    .disabled(disabled || columns.is_empty())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.mysql_filter_dialog(token, column.clone(), String::new(), window, cx)
-                    })),
-            )
-            .when(!summary.is_empty(), |bar| {
-                bar.child(
-                    Button::new("mysql-reset-find")
-                        .label("清除筛选和排序")
-                        .small()
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.apply_mysql_find(token, MysqlFind::default(), window, cx)
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .text_size(px(12.))
-                        .child(summary.join(" · ")),
-                )
-            })
-            .into_any_element()
-    }
-
     pub(super) fn sql_cell_find_menu(
         view: &WeakEntity<Workbench>,
         token: u64,
@@ -224,7 +174,7 @@ impl Workbench {
         let disabled =
             page.busy || page.data_pending() || connection.browse.changing_object(&page.object);
         let find = page.mysql_find.clone();
-        let has_find = !find.filters.is_empty() || find.order.is_some();
+        let has_find = !find.filters.is_empty() || !find.order.is_empty();
         let filter_view = view.clone();
         let filter_field = field.clone();
         let base = find.clone();
@@ -281,7 +231,7 @@ impl Workbench {
         let order = PopupMenu::build(window, cx, move |mut menu, _, _| {
             for (desc, label) in [(false, "升序"), (true, "降序")] {
                 let mut next = find.clone();
-                next.order = Some((field.clone(), desc));
+                next.order = vec![(field.clone(), desc)];
                 menu = menu.item(
                     tree_menu_item(
                         &sort_view,

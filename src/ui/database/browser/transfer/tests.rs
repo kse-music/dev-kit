@@ -3,6 +3,9 @@ use super::{
     Module, Node, Object, ServerConfig, Session, TableRef, Tool, Transfer,
 };
 use crate::ui::database::test_support::{choose_connection_menu, choose_tree_menu};
+use crate::ui::database::test_support::{
+    choose_transfer_format, finish_transfer, review_transfer_import, save_transfer_export,
+};
 use crate::ui::test_support::Harness;
 use futures::executor::block_on;
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
@@ -108,8 +111,8 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
     });
     let exported = h.directory.path().join("exported.xlsx");
     choose_tree_menu(&h, cx, source.clone(), "导出数据…");
-    h.click(cx, "pg-transfer-xlsx");
-    h.save_to(cx, &exported);
+    choose_transfer_format(&h, cx, "pg-transfer-xlsx");
+    save_transfer_export(&h, cx, &exported);
     let mut workbook: Xlsx<_> = calamine::open_workbook(&exported).unwrap();
     let range = workbook.worksheet_range("数据").unwrap();
     assert_eq!(range.width(), 6);
@@ -130,9 +133,9 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
 
     let import = |cx: &mut TestAppContext, path: &std::path::Path| {
         choose_tree_menu(&h, cx, destination_row, "导入数据…");
-        h.click(cx, "pg-transfer-xlsx");
-        h.choose_path(cx, path);
-        h.answer_confirmation(cx, "开始导入");
+        choose_transfer_format(&h, cx, "pg-transfer-xlsx");
+        review_transfer_import(&h, cx, path);
+        finish_transfer(&h, cx);
         h.settle(cx);
     };
     import(cx, &exported);
@@ -213,8 +216,8 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
     let before = fs::read(&exported).unwrap();
     sql(r#"UPDATE "Excel 验收".source SET label=repeat('x', 32768) WHERE id=2"#);
     choose_tree_menu(&h, cx, source, "导出数据…");
-    h.click(cx, "pg-transfer-xlsx");
-    h.save_to(cx, &exported);
+    choose_transfer_format(&h, cx, "pg-transfer-xlsx");
+    save_transfer_export(&h, cx, &exported);
     h.update(cx, |view, _, _| {
         assert!(
             view.status_error && view.status.contains("长度限制"),
@@ -314,8 +317,8 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
     let path = h.directory.path().join("export.csv");
     let source_id = find(cx, &source);
     choose_tree_menu(&h, cx, source_id.clone(), "导出数据…");
-    h.click(cx, "pg-transfer-csv");
-    h.save_to(cx, &path);
+    choose_transfer_format(&h, cx, "pg-transfer-csv");
+    save_transfer_export(&h, cx, &path);
     let exported = fs::read_to_string(&path).unwrap();
     assert!(exported.starts_with("id,\"中文,列\",note,bytes\n"));
     assert!(exported.contains(r#""中文,""双引号""""#));
@@ -340,8 +343,8 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
     };
     let import = |cx: &mut TestAppContext, target, format, path: &std::path::Path| {
         choose_tree_menu(&h, cx, target, "导入数据…");
-        h.click(cx, format);
-        h.choose_path(cx, path);
+        choose_transfer_format(&h, cx, format);
+        review_transfer_import(&h, cx, path);
     };
     let csv_row = list_row(cx, "csv_target");
     import(cx, csv_row, "pg-transfer-csv", &path);
@@ -349,24 +352,24 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
         sql(r#"SELECT count(*) FROM "文件测试".csv_target"#)[0].rows[0][0].text(),
         "0"
     );
-    h.answer_confirmation(cx, "取消");
+    h.click(cx, "transfer-close");
     h.settle(cx);
     assert_eq!(
         sql(r#"SELECT count(*) FROM "文件测试".csv_target"#)[0].rows[0][0].text(),
         "0"
     );
     import(cx, csv_row, "pg-transfer-csv", &path);
-    h.answer_confirmation(cx, "开始导入");
+    finish_transfer(&h, cx);
     h.settle(cx);
     h.update(cx, |view, _, _| assert_eq!(view.status, "已导入 153 行"));
 
     let tsv = h.directory.path().join("export.tsv");
     choose_tree_menu(&h, cx, source_id, "导出数据…");
-    h.click(cx, "pg-transfer-tsv");
-    h.save_to(cx, &tsv);
+    choose_transfer_format(&h, cx, "pg-transfer-tsv");
+    save_transfer_export(&h, cx, &tsv);
     let tsv_row = list_row(cx, "tsv_target");
     import(cx, tsv_row, "pg-transfer-tsv", &tsv);
-    h.answer_confirmation(cx, "开始导入");
+    finish_transfer(&h, cx);
     h.settle(cx);
     for target in ["csv_target", "tsv_target"] {
         let result = sql(&format!(
@@ -383,7 +386,7 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
     let reordered = h.directory.path().join("reordered.csv");
     fs::write(&reordered, "\u{feff}\"中文,列\",id\r\n带默认值,200\r\n").unwrap();
     import(cx, csv_row, "pg-transfer-csv", &reordered);
-    h.answer_confirmation(cx, "开始导入");
+    finish_transfer(&h, cx);
     h.settle(cx);
     let result =
         sql(r#"SELECT "中文,列", note, derived FROM "文件测试".csv_target WHERE id = 200"#);
@@ -396,7 +399,7 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
     let duplicate = h.directory.path().join("duplicate.csv");
     fs::write(&duplicate, "id\n201\n200\n").unwrap();
     import(cx, csv_row, "pg-transfer-csv", &duplicate);
-    h.answer_confirmation(cx, "开始导入");
+    finish_transfer(&h, cx);
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(

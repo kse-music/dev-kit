@@ -5,6 +5,7 @@ use super::{
 use crate::ui::database::test_support::{
     choose_connection_menu, choose_tree_menu, enter_catalog_definition, save_new_catalog_object,
 };
+use crate::ui::database::test_support::{choose_transfer_format, save_transfer_export};
 use crate::ui::test_support::Harness;
 use futures::executor::block_on;
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
@@ -112,13 +113,13 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
         let view_folder = find(cx, &folder(section.clone()));
         h.click(cx, view_folder);
         choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "导出数据…");
-        h.click(cx, "pg-transfer-csv");
+        choose_transfer_format(&h, cx, "pg-transfer-csv");
         let csv = h.directory.path().join(if section == Section::Views {
             "pg-view.csv"
         } else {
             "pg-matview.csv"
         });
-        h.save_to(cx, &csv);
+        save_transfer_export(&h, cx, &csv);
         assert_eq!(
             std::fs::read_to_string(csv)
                 .unwrap()

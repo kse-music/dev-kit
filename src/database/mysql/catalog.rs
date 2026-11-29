@@ -101,7 +101,8 @@ impl Operator {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Find {
     pub filters: Vec<(String, Operator, Cell)>,
-    pub order: Option<(String, bool)>, // true selects descending order
+    pub order: Vec<(String, bool)>, // true selects descending order
+    pub match_any: bool,
 }
 
 pub fn system_database(name: &str) -> bool {
@@ -318,7 +319,7 @@ impl MysqlDriver {
                     conditions.push(expression);
                 }
                 let mut order = Vec::new();
-                if let Some((field, desc)) = &find.order {
+                for (field, desc) in &find.order {
                     order.push(format!(
                         "{} {}",
                         column(field)?,
@@ -327,13 +328,16 @@ impl MysqlDriver {
                 }
                 for &index in &editing.primary_key {
                     let field = &editing.columns[index].name;
-                    if find.order.as_ref().is_none_or(|(name, _)| name != field) {
+                    if !find.order.iter().any(|(name, _)| name == field) {
                         order.push(quote_identifier(kind, field));
                     }
                 }
                 let mut sql = format!("SELECT * FROM {}", table.qualified_name(kind)?);
                 if !conditions.is_empty() {
-                    sql.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
+                    sql.push_str(&format!(
+                        " WHERE {}",
+                        conditions.join(if find.match_any { " OR " } else { " AND " })
+                    ));
                 }
                 if !order.is_empty() {
                     sql.push_str(&format!(" ORDER BY {}", order.join(", ")));

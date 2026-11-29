@@ -58,7 +58,7 @@ impl MysqlDriver {
                 tx.rollback()?;
                 Ok(BrowseReply::ViewPreview(data))
             }
-            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDump { .. } => anyhow::bail!("此操作仅支持 SQLite"),
+            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDump { .. } | BrowseRequest::SqliteTransfer { .. } => anyhow::bail!("此操作仅支持 SQLite"),
             BrowseRequest::Mysql(request) => self.mysql_catalog(request),
             BrowseRequest::MysqlTransfer { table, transfer } => self.transfer_table(table, transfer),
             BrowseRequest::PgDump { .. } | BrowseRequest::PgTransfer { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),

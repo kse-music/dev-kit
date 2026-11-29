@@ -186,7 +186,7 @@ impl PostgresDriver {
         match request {
             BrowseRequest::CreateSqlView { table, view, replace } => self.edit_view(table, view, None, *replace),
             BrowseRequest::PreviewSqlView { table, view, explain } => self.edit_view(table, view, Some(*explain), false),
-            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDump { .. } => anyhow::bail!("此操作仅支持 SQLite"),
+            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDump { .. } | BrowseRequest::SqliteTransfer { .. } => anyhow::bail!("此操作仅支持 SQLite"),
             BrowseRequest::Mysql(_) => anyhow::bail!("此操作仅支持 MySQL"),
             BrowseRequest::PgDump {table,path,data}=>{self.dump_table(table,path,*data)?;Ok(BrowseReply::PgExported)}
             BrowseRequest::PgTransfer { table, transfer } => self.transfer_table(table, transfer),
@@ -388,7 +388,7 @@ fn find_statement(table: &TableRef, metadata: &EditMetadata, find: &Find) -> Res
         Ok(format!("{column} {comparison} (pg_catalog.jsonb_populate_record(NULL::{source}, pg_catalog.jsonb_build_object({key},{encoded}))).{column}"))
     }).collect::<Result<Vec<_>>>()?;
     let mut order = Vec::new();
-    if let Some((name, desc)) = &find.order {
+    for (name, desc) in &find.order {
         order.push(format!(
             "{} {}",
             field(name)?,
@@ -397,15 +397,14 @@ fn find_statement(table: &TableRef, metadata: &EditMetadata, find: &Find) -> Res
     }
     order.extend(metadata.primary_key.iter().filter_map(|&index| {
         let name = &metadata.columns[index].name;
-        (!find
-            .order
-            .as_ref()
-            .is_some_and(|(column, _)| column == name))
-        .then(|| quote_identifier(kind, name))
+        (!find.order.iter().any(|(column, _)| column == name)).then(|| quote_identifier(kind, name))
     }));
     let mut sql = format!("SELECT * FROM {source}");
     if !predicates.is_empty() {
-        sql.push_str(&format!(" WHERE {}", predicates.join(" AND ")));
+        sql.push_str(&format!(
+            " WHERE {}",
+            predicates.join(if find.match_any { " OR " } else { " AND " })
+        ));
     }
     if !order.is_empty() {
         sql.push_str(&format!(" ORDER BY {}", order.join(", ")));

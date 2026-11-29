@@ -6,6 +6,9 @@ use crate::ui::database::test_support::{
     choose_connection_menu, choose_tree_menu, enter_catalog_definition, save_named_query,
     save_new_catalog_object,
 };
+use crate::ui::database::test_support::{
+    choose_transfer_format, finish_transfer, review_transfer_import, save_transfer_export,
+};
 use crate::ui::test_support::Harness;
 use futures::executor::block_on;
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
@@ -106,9 +109,9 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     let node = locate(cx, &views);
     h.click(cx, node);
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "导出数据…");
-    h.click(cx, "pg-transfer-csv");
+    choose_transfer_format(&h, cx, "pg-transfer-csv");
     let csv = h.directory.path().join("view.csv");
-    h.save_to(cx, &csv);
+    save_transfer_export(&h, cx, &csv);
     let contents = std::fs::read_to_string(csv).unwrap();
     assert_eq!(contents.lines().collect::<Vec<_>>(), ["id", "3"]);
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "删除视图");
@@ -380,8 +383,8 @@ fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut Tes
     let target = row(cx, "import_target");
     let choose_import = |cx: &mut TestAppContext, target, format, path: &std::path::Path| {
         choose_tree_menu(&h, cx, target, "导入数据…");
-        h.click(cx, format);
-        h.choose_path(cx, path);
+        choose_transfer_format(&h, cx, format);
+        review_transfer_import(&h, cx, path);
     };
 
     for (format, extension) in [
@@ -391,22 +394,20 @@ fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut Tes
     ] {
         let path = h.directory.path().join(format!("data.{extension}"));
         choose_tree_menu(&h, cx, source.clone(), "导出数据…");
-        h.click(cx, format);
-        h.save_to(cx, &path);
+        choose_transfer_format(&h, cx, format);
+        save_transfer_export(&h, cx, &path);
         h.update(cx, |view, _, _| assert_eq!(view.status, "表数据已导出"));
         assert!(path.is_file());
 
         choose_import(cx, target, format, &path);
-        let (_, detail) = h.confirmation(cx).unwrap();
-        assert!(detail.contains("import_target"));
         assert_eq!(scalar("SELECT COUNT(*) FROM import_target"), "0");
         if extension == "csv" {
-            h.answer_confirmation(cx, "取消");
+            h.click(cx, "transfer-close");
             h.settle(cx);
             assert_eq!(scalar("SELECT COUNT(*) FROM import_target"), "0");
             choose_import(cx, target, format, &path);
         }
-        h.answer_confirmation(cx, "开始导入");
+        finish_transfer(&h, cx);
         h.settle(cx);
         h.update(cx, |view, _, _| assert_eq!(view.status, "已导入 125 行"));
         assert_eq!(scalar("SELECT COUNT(*) FROM import_target"), "125");
@@ -421,7 +422,7 @@ fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut Tes
     let duplicate = h.directory.path().join("duplicate.csv");
     fs::write(&duplicate, "label,id\r\n先写入,1\r\n重复键,2\r\n").unwrap();
     choose_import(cx, target, "pg-transfer-csv", &duplicate);
-    h.answer_confirmation(cx, "开始导入");
+    finish_transfer(&h, cx);
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(
@@ -436,7 +437,7 @@ fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut Tes
     let single = h.directory.path().join("ids.csv");
     fs::write(&single, "id\n1\n").unwrap();
     choose_import(cx, invalid_engine, "pg-transfer-csv", &single);
-    h.answer_confirmation(cx, "开始导入");
+    finish_transfer(&h, cx);
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(
@@ -578,16 +579,16 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     });
     h.click(cx, "mysql-reset-find");
     h.click(cx, "mysql-add-filter");
-    h.click(cx, "mysql-filter-column");
+    h.click(cx, ("mysql-filter-column", 0usize));
     cx.update_window(h.window.into(), |_, window, cx| {
         window.press("down", cx);
         window.press("enter", cx);
     })
     .unwrap();
-    h.click(cx, "mysql-filter-value");
+    h.click(cx, ("mysql-filter-value", 0usize));
     cx.update_window(h.window.into(), |_, window, cx| window.input("second", cx))
         .unwrap();
-    h.click(cx, "ok");
+    h.click(cx, "table-filter-apply");
     let count = |cx: &mut TestAppContext| {
         h.update(cx, |v, _, cx| {
             let c = &v.database.connections[0];

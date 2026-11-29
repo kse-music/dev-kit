@@ -12,6 +12,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 mod console;
 mod designer;
 mod editing;
+mod find_panel;
 mod grid_actions;
 mod maintenance;
 mod mongodb;
@@ -637,6 +638,8 @@ enum TableMode {
 struct TablePage {
     object: TableRef,
     mysql_find: MysqlFind,
+    sql_find_panel: find_panel::SqlFindPanel,
+    mongo_find_inputs: Option<find_panel::FindEditors>,
     mysql_view: bool,
     mongo_find: Option<devkit::database::catalog::mongo::Find>,
     redis_filter: Option<RedisFilterControls>,
@@ -1448,6 +1451,9 @@ impl Workbench {
         connection.browse.tables.push(TablePage {
             object: object.clone(),
             mysql_find: MysqlFind::default(),
+            sql_find_panel: Default::default(),
+            mongo_find_inputs: (kind == DriverKind::Mongodb)
+                .then(|| find_panel::FindEditors::new("json", window, cx)),
             mysql_view,
             mongo_find: None,
             redis_filter: redis.then(|| RedisFilterControls::new(window, cx)),
@@ -1609,7 +1615,7 @@ impl Workbench {
                 .await
                 .context("表浏览线程意外退出")
                 .and_then(|reply| reply);
-            let _ = view.update_in(cx, |this, _, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 let Some(connection) = this.database.connections.iter_mut().find(|connection| {
                     connection.profile.id == id && connection.generation == generation
                 }) else {
@@ -1645,8 +1651,16 @@ impl Workbench {
                             editing.read_only_reason = Some("MySQL 视图为只读".into());
                         }
                         match applied {
-                            Some(TableFind::Mysql(find)) => table.mysql_find = find,
-                            Some(TableFind::Mongo(find)) => table.mongo_find = Some(find),
+                            Some(TableFind::Mysql(find)) => {
+                                table.sql_find_panel.sync(&find, window, cx);
+                                table.mysql_find = find;
+                            }
+                            Some(TableFind::Mongo(find)) => {
+                                if let Some(inputs) = &table.mongo_find_inputs {
+                                    inputs.sync(&find, window, cx);
+                                }
+                                table.mongo_find = Some(find);
+                            }
                             Some(TableFind::Redis(filter)) => {
                                 if let Some(controls) = &mut table.redis_filter {
                                     controls.applied = filter;
@@ -3159,7 +3173,7 @@ impl Workbench {
                 }
             }
             if table.show_find && kind.has_cell_filters() {
-                body = body.child(self.mysql_find_bar(table, cx));
+                body = body.child(self.sql_find_panel(table, cx));
             }
             if table.show_find
                 && let Some(filter) = &table.redis_filter

@@ -53,7 +53,14 @@ impl TableTarget {
     }
     fn available(&self, connection: &DatabaseConnection, saving_design: bool) -> bool {
         !matches!(&connection.profile.config, ConnectionConfig::Sqlite(s) if s.read_only)
-            && connection.browse.changing_table.is_none()
+            && self.read_available(connection, saving_design)
+    }
+    pub(super) fn read_available(
+        &self,
+        connection: &DatabaseConnection,
+        saving_design: bool,
+    ) -> bool {
+        connection.browse.changing_table.is_none()
             && !connection.browse.loading
             && !connection.browse.nodes.iter().any(Node::loading)
             && !connection.browse.tables.iter().any(|t| {
@@ -217,6 +224,7 @@ impl TableTarget {
                 menu = menu
                     .separator()
                     .item(self.sqlite_definition_item(&view, SqliteObjectKind::Table));
+                menu = self.transfer_menu(&view, connection, menu);
                 menu = connection.sqlite_section_actions(&view, menu, &Section::Tables);
             }
             if kind.has_table_designer() {

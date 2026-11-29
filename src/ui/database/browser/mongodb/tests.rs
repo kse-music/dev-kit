@@ -3,6 +3,9 @@ use crate::ui::database::browser::test_support::choose_query_database;
 use crate::ui::database::test_support::{
     choose_connection_menu, choose_tree_menu, nosql_crud_server, save_named_query,
 };
+use crate::ui::database::test_support::{
+    choose_transfer_format, finish_transfer, review_transfer_import, save_transfer_export,
+};
 use crate::ui::database::{ConnectionProfile, DatabaseConnection};
 use crate::ui::test_support::Harness;
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
@@ -411,10 +414,9 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     .unwrap();
     let row = ("database-object-list-row", 1usize);
     choose_tree_menu(&h, cx, row, "导入数据…");
-    h.click(cx, "mongo-transfer-json");
-    h.choose_path(cx, &input);
-    assert_eq!(h.confirmation(cx).unwrap().0, "导入 JSON");
-    h.answer_confirmation(cx, "导入 JSON");
+    choose_transfer_format(&h, cx, "mongo-transfer-json");
+    review_transfer_import(&h, cx, &input);
+    finish_transfer(&h, cx);
     h.settle(cx);
     choose_tree_menu(&h, cx, row, "打开集合");
     h.update(cx, |view, _, cx| {
@@ -451,9 +453,8 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         assert!(result.rows[0][0].text().contains("$numberInt"));
     });
     h.click(cx, "mongo-field-grid");
-    h.click(cx, "mongo-find");
     enter(&h, cx, "mongo-find-filter", r#"{"name":"second"}"#);
-    h.click(cx, "ok");
+    h.click(cx, "mongo-find");
     h.update(cx, |view, _, _| {
         let table = &view.database.connections[0].browse.tables[0];
         let result = &table.data.as_ref().unwrap().0;
@@ -495,9 +496,9 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     });
     h.click(cx, "database-objects-page");
     choose_tree_menu(&h, cx, row, "导出数据…");
-    h.click(cx, "mongo-transfer-json");
+    choose_transfer_format(&h, cx, "mongo-transfer-json");
     let output = fixture.path().join("output.json");
-    h.save_to(cx, &output);
+    save_transfer_export(&h, cx, &output);
     let exported: serde_json::Value =
         serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
     assert_eq!(exported.as_array().unwrap().len(), 2);
@@ -530,9 +531,9 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         h.click(cx, disclosure);
     }
     choose_tree_menu(&h, cx, source, "导出数据…");
-    h.click(cx, "mongo-transfer-csv");
+    choose_transfer_format(&h, cx, "mongo-transfer-csv");
     let output = fixture.path().join("output.csv");
-    h.save_to(cx, &output);
+    save_transfer_export(&h, cx, &output);
     assert_eq!(
         std::fs::read_to_string(&output).unwrap(),
         "_id,name\n1,first\n2,second\n"
@@ -540,11 +541,8 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     let first = ("database-object-list-row", 0usize);
     let choose_csv = |cx: &mut TestAppContext| {
         choose_tree_menu(&h, cx, first, "导入数据…");
-        h.click(cx, "mongo-transfer-csv");
-        h.choose_path(cx, &output);
-        let (title, detail) = h.confirmation(cx).unwrap();
-        assert_eq!(title, "导入 CSV");
-        assert!(detail.contains("workbench_menu / first"));
+        choose_transfer_format(&h, cx, "mongo-transfer-csv");
+        review_transfer_import(&h, cx, &output);
     };
     let insert_count = || {
         server
@@ -558,11 +556,11 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     };
     let before = insert_count();
     choose_csv(cx);
-    h.answer_confirmation(cx, "取消");
+    h.click(cx, "transfer-close");
     h.settle(cx);
     assert_eq!(insert_count(), before);
     choose_csv(cx);
-    h.answer_confirmation(cx, "导入 CSV");
+    finish_transfer(&h, cx);
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(!view.status_error, "{}", view.status);

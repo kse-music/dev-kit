@@ -698,11 +698,71 @@ impl Workbench {
         .detach();
     }
 
+    pub(super) fn run_mongo_transfer(
+        &mut self,
+        target: TableTarget,
+        import: bool,
+        path: PathBuf,
+        format: Format,
+        wizard: WeakEntity<transfer::TransferWizard>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let table = target.table.clone();
+        let (operation, label) = match (import, format) {
+            (true, Format::Json) => (
+                Operation::Import {
+                    table,
+                    path,
+                    format,
+                },
+                "导入 JSON",
+            ),
+            (true, Format::Csv) => (
+                Operation::Import {
+                    table,
+                    path,
+                    format,
+                },
+                "导入 CSV",
+            ),
+            (false, Format::Json) => (
+                Operation::Export {
+                    table,
+                    path,
+                    format,
+                },
+                "导出 JSON",
+            ),
+            (false, Format::Csv) => (
+                Operation::Export {
+                    table,
+                    path,
+                    format,
+                },
+                "导出 CSV",
+            ),
+        };
+        self.run_mongo_operation_with_status(target, operation, label, Some(wizard), window, cx)
+    }
+
     fn run_mongo_operation(
         &mut self,
         target: TableTarget,
         operation: Operation,
         label: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.run_mongo_operation_with_status(target, operation, label, None, window, cx)
+    }
+
+    fn run_mongo_operation_with_status(
+        &mut self,
+        target: TableTarget,
+        operation: Operation,
+        label: &'static str,
+        wizard: Option<WeakEntity<transfer::TransferWizard>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -784,11 +844,13 @@ impl Workbench {
                         if let Some(table) = browse.tables.iter_mut().find(|table| table.object == target.table) {
                             table.error = Some(this.status.clone());
                         }
+                        transfer::wizard_finished(wizard.as_ref(), true, &this.status, cx);
                         cx.notify();
                         return;
                     }
                 }
                 this.status_error = false;
+                transfer::wizard_finished(wizard.as_ref(), false, &this.status, cx);
                 match operation {
                     Operation::DropDatabase(database) => {
                         for i in (0..browse.tables.len()).rev() {
@@ -835,141 +897,6 @@ impl Workbench {
         }).detach();
         cx.notify();
         Ok(())
-    }
-
-    pub(super) fn choose_mongo_format(
-        &mut self,
-        target: TableTarget,
-        import: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !target.connection(self).is_some_and(|c| {
-            target.can_change(c) && (!import || c.mongo_collection_can_change(&target.table))
-        }) {
-            return;
-        }
-        let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .centered()
-                .title(if import {
-                    "导入集合数据"
-                } else {
-                    "导出集合数据"
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(target.table.label())
-                        .child(if import {
-                            "JSON 可使用数组或逐行文档。CSV 首行须为字段名。"
-                        } else {
-                            "导出整个集合的数据。"
-                        }),
-                )
-                .footer(
-                    div().flex().justify_end().gap_2().children(
-                        [
-                            (Format::Json, "mongo-transfer-json", "JSON"),
-                            (Format::Csv, "mongo-transfer-csv", "CSV"),
-                        ]
-                        .map(|(format, id, label)| {
-                            let view = view.clone();
-                            let target = target.clone();
-                            Button::new(id).label(label).on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = view.update(cx, |this, cx| {
-                                    this.prompt_mongo_file(
-                                        target.clone(),
-                                        import,
-                                        format,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            })
-                        }),
-                    ),
-                )
-        });
-    }
-
-    fn prompt_mongo_file(
-        &mut self,
-        target: TableTarget,
-        import: bool,
-        format: Format,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let label = match (import, format) {
-            (true, Format::Json) => "导入 JSON",
-            (false, Format::Json) => "导出 JSON",
-            (true, Format::Csv) => "导入 CSV",
-            (false, Format::Csv) => "导出 CSV",
-        };
-        let safe_name: String = target
-            .table
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || matches!(c, '-' | '_') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let prompt = if import {
-            dialogs::open_file(
-                match format {
-                    Format::Json => "选择 MongoDB JSON 文件",
-                    Format::Csv => "选择 MongoDB CSV 文件",
-                },
-                cx,
-            )
-        } else {
-            dialogs::save_file(&format!("{safe_name}.{}", format.extension()), cx)
-        };
-        cx.spawn_in(window, async move |view, cx| {
-            let path = prompt.await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                let result = match path {
-                    Ok(None) => return,
-                    Ok(Some(path)) if import => {
-                        let detail = format!(
-                            "{}\n追加文件中的文档。遇到重复键或服务端错误时，已写入的文档会保留。",
-                            target.table.label()
-                        );
-                        let operation = Operation::Import {
-                            table: target.table.clone(),
-                            path,
-                            format,
-                        };
-                        this.confirm_mongo_operation(target, operation, label, detail, window, cx);
-                        return;
-                    }
-                    Ok(Some(path)) => {
-                        let operation = Operation::Export {
-                            table: target.table.clone(),
-                            path,
-                            format,
-                        };
-                        this.run_mongo_operation(target, operation, label, window, cx)
-                    }
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = result {
-                    this.status = format!("{label} · {error:#}");
-                    this.status_error = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     pub(super) fn mongo_index_toolbar(
@@ -1163,108 +1090,88 @@ impl Workbench {
         table: &TablePage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(inputs) = &table.mongo_find_inputs else {
+            return div().into_any_element();
+        };
+        let palette = Palette::new(self.workspace.dark);
         let target = TableTarget::new(connection, &table.object);
         let reset = target.clone();
-        let find = table.mongo_find.clone().unwrap_or_default();
-        let modified = !find.filter.trim().is_empty() || !find.sort.trim().is_empty();
+        let token = table.token;
         let disabled = !target.can_change(connection);
-        let grid = table.grid.read(cx);
-        let selected_field = ResultGrid::selected_cell(grid).and_then(|(row, column)| {
-            let field = grid.delegate().data.columns.get(column)?;
-            (table.mongo_fields && !field.starts_with('$') && !field.contains('.')).then_some(())?;
-            let document = table.draft.as_ref()?.mongo_document(row)?;
-            let document: Map<String, Value> = serde_json::from_str(document).ok()?;
-            Some((
-                field.clone(),
-                field_filter(field, document.get(field)).to_string(),
-            ))
-        });
-        let quick_target = target.clone();
-        let quick_find = find.clone();
-        let field_disabled = disabled || selected_field.is_none();
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .px_3()
-            .py_1()
+        find_panel::find_surface(&palette)
             .child(
-                Button::new("mongo-find")
-                    .label("筛选和排序…")
-                    .small()
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let target = target.clone();
-                        object_form(
-                            "应用筛选和排序",
-                            target.table.label(),
-                            vec![
-                                (
-                                    "mongo-find-filter",
-                                    "筛选条件（Extended JSON）",
-                                    find.filter.clone(),
-                                ),
-                                (
-                                    "mongo-find-sort",
-                                    "排序（JSON，例如 {\"field\": -1}）",
-                                    find.sort.clone(),
-                                ),
-                            ],
-                            false,
-                            move |this, values, _, window, cx| {
-                                let [filter, sort] = values.try_into().unwrap();
-                                let find = Find { filter, sort };
-                                find.documents()?;
-                                this.apply_mongo_find(&target, find, window, cx);
-                                Ok(())
-                            },
-                            window,
-                            cx,
-                        );
-                    })),
+                find_panel::find_section("筛选条件", &palette).child(
+                    div()
+                        .id("mongo-find-filter")
+                        .test_support()
+                        .h(px(64.))
+                        .border_1()
+                        .border_color(palette.border)
+                        .rounded_md()
+                        .child(Editor::new(&inputs.filter).size_full().readonly(disabled)),
+                ),
             )
-            .when(modified, |bar| {
-                bar.child(
-                    Button::new("mongo-find-reset")
-                        .label("清除筛选和排序")
-                        .small()
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.apply_mongo_find(&reset, Find::default(), window, cx);
-                        })),
-                )
-            })
-            .when(table.mongo_fields, |bar| {
-                bar.children(
-                    [
-                        (0, "mongo-filter-value", "筛选所选值"),
-                        (1, "mongo-sort-asc", "所选字段升序"),
-                        (-1, "mongo-sort-desc", "所选字段降序"),
-                    ]
-                    .into_iter()
-                    .map(|(direction, id, label)| {
-                        let target = quick_target.clone();
-                        let selected = selected_field.clone();
-                        let original = quick_find.clone();
-                        Button::new(id)
-                            .label(label)
+            .child(
+                find_panel::find_section("排序规则", &palette).child(
+                    div()
+                        .id("mongo-find-sort")
+                        .test_support()
+                        .h(px(42.))
+                        .border_1()
+                        .border_color(palette.border)
+                        .rounded_md()
+                        .child(Editor::new(&inputs.sort).size_full().readonly(disabled)),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("mongo-find")
                             .small()
-                            .disabled(field_disabled)
+                            .primary()
+                            .label("应用筛选和排序")
+                            .disabled(disabled)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some((field, filter)) = &selected {
-                                    let mut find = original.clone();
-                                    if direction == 0 {
-                                        find.filter = filter.clone();
-                                    } else {
-                                        find.sort = json!({ (field): direction }).to_string();
+                                let Some(find) =
+                                    this.active_data_page(token).and_then(|(_, table)| {
+                                        table
+                                            .mongo_find_inputs
+                                            .as_ref()
+                                            .map(|inputs| inputs.read(cx))
+                                    })
+                                else {
+                                    return;
+                                };
+                                if let Err(error) = find.documents() {
+                                    if let Some(table) = this.active_database_table_mut() {
+                                        table.error = Some(format!("{error:#}"));
+                                        cx.notify();
                                     }
+                                } else {
                                     this.apply_mongo_find(&target, find, window, cx);
                                 }
-                            }))
-                    }),
-                )
-            })
+                            })),
+                    )
+                    .child(
+                        Button::new("mongo-find-reset")
+                            .small()
+                            .ghost()
+                            .label("清除")
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_mongo_find(&reset, Find::default(), window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(palette.muted)
+                            .child("Extended JSON"),
+                    ),
+            )
             .into_any_element()
     }
 

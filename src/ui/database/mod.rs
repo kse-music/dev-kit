@@ -26,6 +26,26 @@ struct ResultGrid {
     widths: BTreeMap<String, u16>,
 }
 impl ResultGrid {
+    fn visible_data(&self, cx: &App) -> ResultSet {
+        let indices = (0..self.columns_count(cx))
+            .map(|index| self.source_column(index))
+            .collect::<Vec<_>>();
+        ResultSet {
+            columns: indices
+                .iter()
+                .map(|&index| self.data.columns[index].clone())
+                .collect(),
+            rows: self
+                .data
+                .rows
+                .iter()
+                .map(|row| indices.iter().map(|&index| row[index].clone()).collect())
+                .collect(),
+            row_count: self.data.rows.len() as u64,
+            ..Default::default()
+        }
+    }
+
     fn source_column(&self, column: usize) -> usize {
         self.visible_columns
             .as_ref()

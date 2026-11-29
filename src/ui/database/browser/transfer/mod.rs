@@ -2,11 +2,14 @@ use super::*;
 use crate::ui::dialogs;
 use devkit::database::catalog::transfer::{Format, Transfer};
 use gpui_kit::component::WindowExt;
+mod wizard;
+use wizard::TransferFormat;
+pub(super) use wizard::{TransferWizard, wizard_finished};
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {
     Import,
     Export,
@@ -81,7 +84,6 @@ impl TableTarget {
         connection: &DatabaseConnection,
         menu: PopupMenu,
     ) -> PopupMenu {
-        let disabled = !self.can_change(connection);
         let mut menu = menu.separator();
         for (direction, label, icon) in [
             (Direction::Import, "导入数据…", assets::IconName::Upload),
@@ -92,7 +94,11 @@ impl TableTarget {
                 tree_menu_item(view, label, icon, move |this, window, cx| {
                     this.choose_transfer_format(target.clone(), direction, window, cx);
                 })
-                .disabled(disabled),
+                .disabled(if direction == Direction::Import {
+                    !self.can_change(connection)
+                } else {
+                    !self.read_available(connection, false)
+                }),
             );
         }
         menu
@@ -133,15 +139,31 @@ impl TableTarget {
                         )
                         .is_some()
                     }),
+                DriverKind::Sqlite => Node::find(
+                    nodes,
+                    &Object::CatalogItem {
+                        database: self.table.database.clone(),
+                        name: self.table.name.clone(),
+                        section: Section::Views,
+                        procedure: false,
+                    },
+                )
+                .is_some(),
                 _ => false,
             };
         anyhow::ensure!(
-            matches!(kind, DriverKind::Mysql | DriverKind::Postgres)
-                && (Node::find(nodes, &table).is_some() || export_view),
+            matches!(
+                kind,
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+            ) && (Node::find(nodes, &table).is_some() || export_view),
             "请刷新并重新选择目标对象"
         );
         anyhow::ensure!(
-            self.can_change(connection),
+            if direction == Direction::Import {
+                self.can_change(connection)
+            } else {
+                self.read_available(connection, false)
+            },
             "请等待当前操作结束，并先提交或撤销表的暂存改动"
         );
         Ok(connection)
@@ -157,7 +179,10 @@ impl Workbench {
     ) -> impl IntoElement {
         let target = TableTarget::new(connection, &table.object);
         let kind = connection.profile.config.kind();
-        let sql_transfer = matches!(kind, DriverKind::Mysql | DriverKind::Postgres);
+        let sql_transfer = matches!(
+            kind,
+            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+        );
         let mongo = kind == DriverKind::Mongodb;
         let busy = !connection.main.connected
             || table.busy
@@ -165,14 +190,18 @@ impl Workbench {
             || connection.browse.changing_object(&table.object);
         let import_enabled = !busy
             && target.can_change(connection)
-            && ((sql_transfer && !table.mysql_view && !table.pg_relation)
+            && ((sql_transfer
+                && !table.mysql_view
+                && !table.pg_relation
+                && (kind != DriverKind::Sqlite
+                    || table
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.metadata.read_only_reason.is_none())))
                 || (mongo && connection.mongo_collection_can_change(&table.object)));
         let export_enabled = !busy
-            && if sql_transfer || mongo {
-                target.can_change(connection)
-            } else {
-                !table.grid.read(cx).delegate().data.columns.is_empty()
-            };
+            && (sql_transfer || mongo || !table.grid.read(cx).delegate().data.columns.is_empty())
+            && target.read_available(connection, false);
         let import = target.clone();
         let grid = table.grid.clone();
         div()
@@ -211,19 +240,15 @@ impl Workbench {
                     .icon(Icon::new(assets::IconName::Download).size(px(14.)))
                     .disabled(!export_enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if mongo {
-                            this.choose_mongo_format(target.clone(), false, window, cx);
-                        } else if sql_transfer {
-                            this.choose_transfer_format(
-                                target.clone(),
-                                Direction::Export,
-                                window,
-                                cx,
-                            );
-                        } else {
-                            let bytes = grid.read(cx).delegate().data.tsv().into_bytes();
-                            this.save_grid_bytes("table-page.tsv", bytes, window, cx);
-                        }
+                        let data = grid.read(cx).delegate().visible_data(cx);
+                        this.open_transfer_wizard(
+                            target.clone(),
+                            Direction::Export,
+                            kind,
+                            (!data.columns.is_empty()).then_some(data),
+                            window,
+                            cx,
+                        );
                     })),
             )
     }
@@ -298,6 +323,7 @@ impl Workbench {
                             })
                         },
                         Direction::Export,
+                        None,
                         window,
                         cx,
                     ),
@@ -318,195 +344,82 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let connection = match target.transfer_connection(self, direction) {
-            Ok(connection) => connection,
-            Err(error) => {
-                self.transfer_error(direction, &error, cx);
-                return;
-            }
-        };
-        let destination = format!("{} · {}", connection.profile.name, target.table.label());
-        let mysql = connection.profile.config.kind() == DriverKind::Mysql;
-        let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .centered()
-                .title(direction.title())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(destination.clone())
-                        .child(match direction {
-                            Direction::Import if mysql => r"首行须为列名。CSV、TSV 中的 \N 表示 NULL，Excel 读取第一张工作表。",
-                            Direction::Import => "首行须为列名。Excel 读取第一张工作表。",
-                            Direction::Export => "导出所有可见行，首行写入列名。",
-                        }),
-                )
-                .footer(
-                    div().flex().flex_wrap().justify_end().gap_2().children(
-                        [
-                            (Format::Csv, "pg-transfer-csv", "CSV（逗号分隔）"),
-                            (Format::Tsv, "pg-transfer-tsv", "TSV（制表符分隔）"),
-                            (Format::Xlsx, "pg-transfer-xlsx", "Excel（.xlsx）"),
-                        ]
-                        .map(|(format, id, label)| {
-                            let view = view.clone();
-                            let target = target.clone();
-                            Button::new(id).label(label).on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = view.update(cx, |this, cx| {
-                                    this.prompt_transfer_file(
-                                        target.clone(),
-                                        direction,
-                                        format,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            })
-                        }),
-                    ),
-                )
-        });
+        match target.transfer_connection(self, direction) {
+            Ok(connection) => self.open_transfer_wizard(
+                target,
+                direction,
+                connection.profile.config.kind(),
+                None,
+                window,
+                cx,
+            ),
+            Err(error) => self.transfer_error(direction, &error, cx),
+        }
     }
 
-    fn prompt_transfer_file(
+    pub(super) fn choose_mongo_format(
         &mut self,
         target: TableTarget,
-        direction: Direction,
-        format: Format,
+        import: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prompt = match direction {
-            Direction::Import => dialogs::open_file(
-                match format {
-                    Format::Csv => "选择 CSV 文件",
-                    Format::Tsv => "选择 TSV 文件",
-                    Format::Xlsx => "选择 Excel 工作簿",
+        if target.connection(self).is_some_and(|connection| {
+            target.can_change(connection)
+                && (!import || connection.mongo_collection_can_change(&target.table))
+        }) {
+            self.open_transfer_wizard(
+                target,
+                if import {
+                    Direction::Import
+                } else {
+                    Direction::Export
                 },
+                DriverKind::Mongodb,
+                None,
+                window,
                 cx,
-            ),
-            Direction::Export => {
-                let name: String = target
-                    .table
-                    .name
-                    .chars()
-                    .map(|c| {
-                        if c.is_alphanumeric() || matches!(c, '-' | '_') {
-                            c
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect();
-                dialogs::save_file(&format!("table-{name}.{}", format.extension()), cx)
-            }
-        };
-        cx.spawn_in(window, async move |view, cx| {
-            let result = prompt.await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                let result = match result {
-                    Ok(None) => return,
-                    Ok(Some(path)) => match direction {
-                        Direction::Import => {
-                            this.confirm_sql_import(target, path, format, window, cx)
-                        }
-                        Direction::Export => this.run_sql_transfer(
-                            target,
-                            Transfer::Export { path, format },
-                            direction,
-                            window,
-                            cx,
-                        ),
-                    },
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = result {
-                    this.transfer_error(direction, &error, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn confirm_sql_import(
-        &mut self,
-        target: TableTarget,
-        path: PathBuf,
-        format: Format,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
-        let connection = target.transfer_connection(self, Direction::Import)?;
-        if self.database.table_change_prompt {
-            return Ok(());
+            );
         }
-        let filename = path
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
-        let detail = format!(
-            "{} · {}\n{}\n按列名追加数据，已有记录会保留。校验失败时整批回滚。",
-            connection.profile.name,
-            target.table.label(),
-            filename
-        );
-        let direction = Direction::Import;
-        let answer = dialogs::confirm(
-            direction.title(),
-            detail,
-            Some("取消"),
-            "开始导入",
-            window,
-            cx,
-        );
-        self.database.table_change_prompt = true;
-        cx.spawn_in(window, async move |view, cx| {
-            let confirmed = answer.await.unwrap_or(false);
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.database.table_change_prompt = false;
-                if confirmed
-                    && let Err(error) = this.run_sql_transfer(
-                        target,
-                        Transfer::Import { path, format },
-                        direction,
-                        window,
-                        cx,
-                    )
-                {
-                    this.transfer_error(direction, &error, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        Ok(())
     }
 
-    fn run_sql_transfer(
+    fn start_wizard_transfer(
         &mut self,
         target: TableTarget,
-        transfer: Transfer,
         direction: Direction,
+        format: TransferFormat,
+        path: PathBuf,
+        wizard: WeakEntity<TransferWizard>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let connection = target.transfer_connection(self, direction)?;
-        let request = if connection.profile.config.kind() == DriverKind::Mysql {
-            BrowseRequest::MysqlTransfer {
-                table: target.table.clone(),
-                transfer,
-            }
-        } else {
-            BrowseRequest::PgTransfer {
-                table: target.table.clone(),
-                transfer,
+        let format = match format {
+            TransferFormat::Sql(format) => format,
+            TransferFormat::Mongo(format) => {
+                return self.run_mongo_transfer(
+                    target,
+                    direction == Direction::Import,
+                    path,
+                    format,
+                    wizard,
+                    window,
+                    cx,
+                );
             }
         };
-        self.run_transfer_request(target, request, direction, window, cx)
+        let connection = target.transfer_connection(self, direction)?;
+        let transfer = match direction {
+            Direction::Import => Transfer::Import { path, format },
+            Direction::Export => Transfer::Export { path, format },
+        };
+        let table = target.table.clone();
+        let request = match connection.profile.config.kind() {
+            DriverKind::Mysql => BrowseRequest::MysqlTransfer { table, transfer },
+            DriverKind::Postgres => BrowseRequest::PgTransfer { table, transfer },
+            DriverKind::Sqlite => BrowseRequest::SqliteTransfer { table, transfer },
+            _ => anyhow::bail!("此连接不支持整表传输"),
+        };
+        self.run_transfer_request(target, request, direction, Some(wizard), window, cx)
     }
 
     fn run_transfer_request(
@@ -514,6 +427,7 @@ impl Workbench {
         target: TableTarget,
         request: BrowseRequest,
         direction: Direction,
+        wizard: Option<WeakEntity<TransferWizard>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -580,7 +494,11 @@ impl Workbench {
                     table.busy = false;
                 }
                 match reply {
-                    Ok(BrowseReply::MysqlImported(count) | BrowseReply::PgImported(count)) => {
+                    Ok(
+                        BrowseReply::MysqlImported(count)
+                        | BrowseReply::PgImported(count)
+                        | BrowseReply::SqliteImported(count),
+                    ) => {
                         this.status = format!("已导入 {count} 行");
                         this.status_error = false;
                         this.load_database_table(
@@ -607,6 +525,7 @@ impl Workbench {
                         cx,
                     ),
                 }
+                wizard_finished(wizard.as_ref(), this.status_error, &this.status, cx);
                 cx.notify();
             });
         })

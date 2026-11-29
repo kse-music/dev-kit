@@ -876,10 +876,14 @@ fn mysql_navicat_catalog_filters_copies_transfers_and_dumps() {
     assert!(
         matches!(request(Request::Definition{object:table("rr"),kind:DefinitionKind::Procedure}),BrowseReply::Definition(s) if s.contains("PROCEDURE"))
     );
-    let find = |filters, order, page| match request(Request::Find {
+    let find = |filters, order: Option<(String, bool)>, page| match request(Request::Find {
         table: table("sample"),
         page,
-        find: Find { filters, order },
+        find: Find {
+            filters,
+            order: order.into_iter().collect(),
+            match_any: false,
+        },
     }) {
         BrowseReply::Data { result, .. } => result,
         _ => panic!("expected data"),

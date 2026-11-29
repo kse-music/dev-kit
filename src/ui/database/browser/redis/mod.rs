@@ -197,42 +197,49 @@ impl Workbench {
     ) -> AnyElement {
         let token = table.token;
         let disabled = table.busy || table.data_pending();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
+        let palette = Palette::new(self.workspace.dark);
+        find_panel::find_surface(&palette)
             .child(
-                div()
-                    .w(px(128.))
-                    .child(Select::new(&controls.kind).small().disabled(disabled)),
-            )
-            .child(
-                div()
-                    .w(px(260.))
-                    .child(Input::new(&controls.pattern).small().disabled(disabled)),
-            )
-            .child(
-                Button::new("redis-apply-filter")
-                    .small()
-                    .label("筛选键")
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let Some((connection, table)) = this.redis_active_table(token) else {
-                            return;
-                        };
-                        let filter = table.redis_filter.as_ref().unwrap().read(cx);
-                        this.load_database_table_with_find(
-                            connection.profile.id.clone(),
-                            table.object.clone(),
-                            TableMode::Data,
-                            0,
-                            Some(TableFind::Redis(filter)),
-                            window,
-                            cx,
-                        );
-                    })),
+                find_panel::find_section("键筛选", &palette).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(128.))
+                                .child(Select::new(&controls.kind).small().disabled(disabled)),
+                        )
+                        .child(
+                            div()
+                                .w(px(260.))
+                                .child(Input::new(&controls.pattern).small().disabled(disabled)),
+                        )
+                        .child(
+                            Button::new("redis-apply-filter")
+                                .small()
+                                .primary()
+                                .label("应用筛选")
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let Some((connection, table)) = this.redis_active_table(token)
+                                    else {
+                                        return;
+                                    };
+                                    let filter = table.redis_filter.as_ref().unwrap().read(cx);
+                                    this.load_database_table_with_find(
+                                        connection.profile.id.clone(),
+                                        table.object.clone(),
+                                        TableMode::Data,
+                                        0,
+                                        Some(TableFind::Redis(filter)),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                ),
             )
             .into_any_element()
     }
