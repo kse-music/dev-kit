@@ -8,6 +8,99 @@ use crate::database::{Cell, DriverKind, QUERY_TIMEOUT, ResultSet};
 use anyhow::{Context, Result, ensure};
 
 impl PostgresDriver {
+    fn edit_view(
+        &mut self,
+        table: &crate::database::catalog::TableRef,
+        view: &crate::database::catalog::view_editor::SqlView,
+        explain: Option<bool>,
+        replace: bool,
+    ) -> Result<BrowseReply> {
+        let schema = table.schema.as_deref().context("缺少 PostgreSQL 模式")?;
+        let search_path = format!(
+            "SET LOCAL search_path TO {}, pg_catalog",
+            quote_identifier(DriverKind::Postgres, schema)
+        );
+        let sql = if let Some(explain) = explain {
+            view.preview_sql(DriverKind::Postgres, explain)?
+        } else {
+            view.create_sql(DriverKind::Postgres, table, replace)?
+        };
+        let response = self
+            .runtime
+            .block_on(async {
+                tokio::time::timeout(QUERY_TIMEOUT, async {
+                    let tx = self
+                        .client
+                        .build_transaction()
+                        .read_only(explain.is_some())
+                        .start()
+                        .await?;
+                    tx.batch_execute(&search_path).await?;
+                    let statement = tx.prepare(&sql).await?;
+                    if explain.is_none() {
+                        tx.execute(&statement, &[]).await?;
+                        tx.commit().await?;
+                        return Ok(BrowseReply::TableChanged);
+                    }
+                    // Parse/prepare first so preview cannot contain a second command.
+                    let mut result = ResultSet {
+                        columns: statement
+                            .columns()
+                            .iter()
+                            .map(|col| col.name().to_owned())
+                            .collect(),
+                        ..Default::default()
+                    };
+                    for item in tx.simple_query(&sql).await? {
+                        if let tokio_postgres::SimpleQueryMessage::Row(row) = item {
+                            result.push(
+                                (0..row.len())
+                                    .map(|i| {
+                                        row.get(i).map_or(Cell::Null, |value| {
+                                            Cell::Text(value.to_owned())
+                                        })
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                    tx.rollback().await?;
+                    Ok::<_, tokio_postgres::Error>(BrowseReply::ViewPreview(result))
+                })
+                .await
+            })
+            .context("视图操作超时，请刷新目录核对")?;
+        response.map_err(|error| {
+            if let Some(server) = error.as_db_error() {
+                let message = format!("{}（SQLSTATE {}）", server.message(), server.code().code());
+                anyhow::Error::new(error).context(message)
+            } else {
+                anyhow::Error::new(error)
+            }
+        })
+    }
+
+    fn catalog_ddl(&mut self, sql: &str) -> Result<()> {
+        self.runtime
+            .block_on(async {
+                tokio::time::timeout(QUERY_TIMEOUT, self.client.batch_execute(sql)).await
+            })
+            .context("PostgreSQL 操作超时，执行结果未确认，请刷新目录核对")?
+            .map_err(|error| {
+                if let Some(db_error) = error.as_db_error() {
+                    let message = format!(
+                        "{}（SQLSTATE {}）",
+                        db_error.message(),
+                        db_error.code().code()
+                    );
+                    anyhow::Error::new(error).context(message)
+                } else {
+                    anyhow::Error::new(error)
+                }
+            })?;
+        Ok(())
+    }
+
     pub(super) fn metadata(
         &mut self,
         sql: &str,
@@ -74,8 +167,11 @@ impl PostgresDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
-            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } => anyhow::bail!("此操作仅支持 SQLite"),
+            BrowseRequest::CreateSqlView { table, view, replace } => self.edit_view(table, view, None, *replace),
+            BrowseRequest::PreviewSqlView { table, view, explain } => self.edit_view(table, view, Some(*explain), false),
+            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDump { .. } => anyhow::bail!("此操作仅支持 SQLite"),
             BrowseRequest::Mysql(_) => anyhow::bail!("此操作仅支持 MySQL"),
+            BrowseRequest::PgDump {table,path,data}=>{self.dump_table(table,path,*data)?;Ok(BrowseReply::PgExported)}
             BrowseRequest::PgTransfer { table, transfer } => self.transfer_table(table, transfer),
             BrowseRequest::MysqlTransfer { .. } => anyhow::bail!("此操作仅支持 MySQL"),
             BrowseRequest::Design { table } => Ok(BrowseReply::Design(Box::new(self.table_design(table)?))),
@@ -93,22 +189,33 @@ impl PostgresDriver {
             BrowseRequest::Schemas { .. } => Ok(BrowseReply::Names(self.names("SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname", &[])?)),
             BrowseRequest::PgObjects { database, schema, kind } => {
                 if *kind == PgObjectKind::Function {
-                    return Ok(BrowseReply::Names(self.names(
+                    let routines = self.metadata(
                         "SELECT pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
-                            pg_catalog.oidvectortypes(p.proargtypes))
+                            pg_catalog.oidvectortypes(p.proargtypes)), '函数'::text,
+                            p.procost::text, p.prorows::text, pg_catalog.pg_get_function_arguments(p.oid),
+                            pg_catalog.pg_get_function_result(p.oid), l.lanname::text
                          FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                         JOIN pg_catalog.pg_language l ON l.oid = p.prolang
                          WHERE n.nspname = $1 AND p.prokind IN ('f','w') AND has_function_privilege(p.oid, 'EXECUTE') ORDER BY 1",
                         &[schema],
-                    )?));
+                    )?;
+                    return Ok(BrowseReply::Tables(routines.rows.into_iter().map(|row| {
+                        CatalogEntry::new(database, Some(schema), row[0].text(),
+                            row[1..].iter().map(Cell::text).collect())
+                    }).collect()));
                 }
                 let kind = if *kind == PgObjectKind::View { "v" } else { "m" };
-                let names = self.names(
-                    "SELECT c.relname::text FROM pg_catalog.pg_class c
+                let rows = self.metadata(
+                    "SELECT c.relname::text, pg_catalog.pg_get_userbyid(c.relowner),
+                        COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '')
+                     FROM pg_catalog.pg_class c
                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                      WHERE n.nspname = $1 AND c.relkind::text = $2 AND has_table_privilege(c.oid, 'SELECT') ORDER BY 1",
                     &[schema, &kind],
                 )?;
-                Ok(BrowseReply::Tables(names.into_iter().map(|name| CatalogEntry::new(database, Some(schema), name, vec![])).collect()))
+                Ok(BrowseReply::Tables(rows.rows.into_iter().map(|row| CatalogEntry::new(
+                    database, Some(schema), row[0].text(), vec![row[1].text(), row[2].text()]
+                )).collect()))
             }
             BrowseRequest::PgRelation { table, page } => {
                 let editing = EditMetadata {
@@ -126,6 +233,51 @@ impl PostgresDriver {
                 )?;
                 Ok(BrowseReply::Definition(definitions.pop().context("找不到函数或没有查看权限")?))
             }
+            BrowseRequest::PgViewDefinition { table, materialized } => {
+                let schema = table.schema.as_deref().context("缺少模式名称")?;
+                let kind = if *materialized { "m" } else { "v" };
+                let sql = self.names(
+                    "SELECT pg_catalog.pg_get_viewdef(c.oid, false)
+                     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                     WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind::text=$3",
+                    &[&schema, &table.name, &kind],
+                )?.pop().context("视图不存在或无法读取定义")?;
+                let name = table.qualified_name(DriverKind::Postgres)?;
+                let prefix = if *materialized { "CREATE MATERIALIZED VIEW" } else { "CREATE OR REPLACE VIEW" };
+                Ok(BrowseReply::Definition(format!("{prefix} {name} AS\n{}", sql.trim())))
+            }
+            BrowseRequest::PgRoutineCall { signature, .. } => {
+                let sql = self.names(
+                    "SELECT 'SELECT ' || CASE WHEN p.prokind = 'w' THEN '' ELSE '* FROM ' END ||
+                         pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
+                             COALESCE((SELECT pg_catalog.string_agg('NULL::' || pg_catalog.format_type(t, NULL), ', ' ORDER BY position)
+                                       FROM pg_catalog.unnest(p.proargtypes::oid[]) WITH ORDINALITY types(t, position)), ''))
+                         || CASE WHEN p.prokind = 'w' THEN ' OVER ();' ELSE ';' END
+                     FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                     WHERE p.oid=pg_catalog.to_regprocedure($1) AND p.prokind IN ('f','w')
+                       AND has_function_privilege(p.oid, 'EXECUTE')",
+                    &[signature],
+                )?.pop().context("找不到函数或没有执行权限")?;
+                Ok(BrowseReply::Definition(format!("-- 请填入参数值后运行。\n{sql}")))
+            }
+            BrowseRequest::DropView { table, materialized } => {
+                let kind = if *materialized { "MATERIALIZED VIEW" } else { "VIEW" };
+                let name = table.qualified_name(DriverKind::Postgres)?;
+                self.catalog_ddl(&format!("DROP {kind} {name}"))?;
+                Ok(BrowseReply::TableChanged)
+            }
+            BrowseRequest::PgDropFunction { signature, .. } => {
+                let name = self.names(
+                    "SELECT pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
+                             pg_catalog.pg_get_function_identity_arguments(p.oid))
+                     FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                     WHERE p.oid=pg_catalog.to_regprocedure($1) AND p.prokind IN ('f','w')
+                       AND left(n.nspname, 3)<>'pg_' AND n.nspname<>'information_schema'",
+                    &[signature],
+                )?.pop().context("找不到可删除的函数")?;
+                self.catalog_ddl(&format!("DROP FUNCTION {name}"))?;
+                Ok(BrowseReply::TableChanged)
+            }
             BrowseRequest::PgChange { database, change } => {
                 let target = if database.is_some() { "SCHEMA" } else { "DATABASE" };
                 let identifier = |name: &str| -> Result<String> {
@@ -141,17 +293,7 @@ impl PostgresDriver {
                     PgCatalogChange::Rename { name, new_name } => format!("ALTER {target} {} RENAME TO {}", identifier(name)?, new_identifier(new_name)?),
                     PgCatalogChange::Drop { name } => format!("DROP {target} {}", identifier(name)?),
                 };
-                self.runtime.block_on(async {
-                    tokio::time::timeout(QUERY_TIMEOUT, self.client.batch_execute(&sql)).await
-                }).context("PostgreSQL 操作超时，执行结果未确认，请刷新目录核对")?
-                    .map_err(|error| {
-                        if let Some(db_error) = error.as_db_error() {
-                            let message = format!("{}（SQLSTATE {}）", db_error.message(), db_error.code().code());
-                            anyhow::Error::new(error).context(message)
-                        } else {
-                            anyhow::Error::new(error)
-                        }
-                    })?;
+                self.catalog_ddl(&sql)?;
                 Ok(BrowseReply::TableChanged)
             }
             BrowseRequest::SqlObjects { kind, .. } => {

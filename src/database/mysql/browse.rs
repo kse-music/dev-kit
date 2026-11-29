@@ -32,10 +32,36 @@ impl MysqlDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
-            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } => anyhow::bail!("此操作仅支持 SQLite"),
+            BrowseRequest::CreateSqlView { table, view, replace } => {
+                anyhow::ensure!(!super::catalog::system_database(&table.database), "系统数据库受保护");
+                self.0.exec_drop(view.create_sql(DriverKind::Mysql, table, *replace)?, ())?;
+                Ok(BrowseReply::TableChanged)
+            }
+            BrowseRequest::PreviewSqlView { view, explain, .. } => {
+                let sql = view.preview_sql(DriverKind::Mysql, *explain)?;
+                let mut tx = self.0.start_transaction(
+                    ::mysql::TxOpts::default().set_access_mode(Some(::mysql::AccessMode::ReadOnly))
+                )?;
+                let data = {
+                    let result = tx.exec_iter(sql, ())?;
+                    let columns = result.columns().as_ref().to_vec();
+                    let mut data = ResultSet {
+                        columns: columns.iter().map(|c| c.name_str().into_owned()).collect(),
+                        ..Default::default()
+                    };
+                    for row in result {
+                        data.push(row?.unwrap().into_iter().zip(&columns)
+                            .map(|(value, col)| super::mysql_cell(value, col)).collect());
+                    }
+                    data
+                };
+                tx.rollback()?;
+                Ok(BrowseReply::ViewPreview(data))
+            }
+            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDump { .. } => anyhow::bail!("此操作仅支持 SQLite"),
             BrowseRequest::Mysql(request) => self.mysql_catalog(request),
             BrowseRequest::MysqlTransfer { table, transfer } => self.transfer_table(table, transfer),
-            BrowseRequest::PgTransfer { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
+            BrowseRequest::PgDump { .. } | BrowseRequest::PgTransfer { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
             BrowseRequest::Design { table } => {
                 Ok(BrowseReply::Design(Box::new(self.table_design(table)?)))
             }
@@ -47,7 +73,8 @@ impl MysqlDriver {
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
             BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
             BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
-            BrowseRequest::PgObjects { .. } | BrowseRequest::PgRelation { .. } | BrowseRequest::PgFunction { .. } | BrowseRequest::PgChange { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
+            BrowseRequest::PgObjects { .. } | BrowseRequest::PgRelation { .. } | BrowseRequest::PgFunction { .. } | BrowseRequest::PgChange { .. } | BrowseRequest::PgViewDefinition { .. } | BrowseRequest::PgRoutineCall { .. } | BrowseRequest::PgDropFunction { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
+            BrowseRequest::DropView { .. } => anyhow::bail!("请使用 MySQL 视图菜单"),
             BrowseRequest::Schemas { .. } => anyhow::bail!("MySQL 数据库下直接展示表"),
             BrowseRequest::SqlObjects { database, kind } => {
                 let sql = match kind {

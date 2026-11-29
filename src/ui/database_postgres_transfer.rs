@@ -23,6 +23,59 @@ impl Direction {
 }
 
 impl TableTarget {
+    pub(super) fn sql_view_export_item(
+        &self,
+        view: &WeakEntity<Workbench>,
+        menu: PopupMenu,
+        connection: &DatabaseConnection,
+    ) -> PopupMenu {
+        let target = self.clone();
+        menu.item(
+            tree_menu_item(
+                view,
+                "导出数据…",
+                assets::IconName::Download,
+                move |wb, w, cx| {
+                    wb.choose_transfer_format(target.clone(), Direction::Export, w, cx)
+                },
+            )
+            .disabled(!self.can_change(connection)),
+        )
+    }
+
+    pub(super) fn dump_menu(
+        &self,
+        view: &WeakEntity<Workbench>,
+        menu: PopupMenu,
+        enabled: bool,
+        tables_only: bool,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let view = view.clone();
+        let target = self.clone();
+        menu.submenu("转储 SQL 文件", window, cx, move |mut menu, _, _| {
+            let labels = if tables_only {
+                ["表结构和数据…", "仅表结构…"]
+            } else {
+                ["结构和数据…", "仅结构…"]
+            };
+            for (label, data) in labels.into_iter().zip([true, false]) {
+                let target = target.clone();
+                menu = menu.item(
+                    tree_menu_item(
+                        &view,
+                        label,
+                        assets::IconName::Download,
+                        move |wb, w, cx| wb.export_sql(target.clone(), data, w, cx),
+                    )
+                    .disabled(!enabled),
+                );
+            }
+            menu
+        })
+    }
+
     pub(super) fn transfer_menu(
         &self,
         view: &WeakEntity<Workbench>,
@@ -49,16 +102,44 @@ impl TableTarget {
     fn transfer_connection<'a>(
         &self,
         view: &'a Workbench,
+        direction: Direction,
     ) -> anyhow::Result<&'a DatabaseConnection> {
         let connection = self
             .connection(view)
             .context("连接已关闭或重新打开，请重新选择表")?;
+        let table = Object::Table(self.table.clone());
+        let nodes = &connection.browse.nodes;
+        let kind = connection.profile.config.kind();
+        let export_view = matches!(direction, Direction::Export)
+            && match kind {
+                DriverKind::Mysql => Node::find(
+                    nodes,
+                    &Object::CatalogItem {
+                        database: self.table.database.clone(),
+                        section: Section::Views,
+                        procedure: false,
+                        name: self.table.name.clone(),
+                    },
+                )
+                .is_some(),
+                DriverKind::Postgres => [Section::Views, Section::MaterializedViews]
+                    .into_iter()
+                    .any(|section| {
+                        Node::find(
+                            nodes,
+                            &Object::PgRelation {
+                                table: self.table.clone(),
+                                section,
+                            },
+                        )
+                        .is_some()
+                    }),
+                _ => false,
+            };
         anyhow::ensure!(
-            matches!(
-                connection.profile.config.kind(),
-                DriverKind::Mysql | DriverKind::Postgres
-            ) && Node::find(&connection.browse.nodes, &Object::Table(self.table.clone())).is_some(),
-            "请刷新并重新选择数据表"
+            matches!(kind, DriverKind::Mysql | DriverKind::Postgres)
+                && (Node::find(nodes, &table).is_some() || export_view),
+            "请刷新并重新选择目标对象"
         );
         anyhow::ensure!(
             self.can_change(connection),
@@ -69,16 +150,31 @@ impl TableTarget {
 }
 
 impl Workbench {
-    pub(super) fn export_mysql_sql(
+    pub(super) fn export_sql_view(
+        &mut self,
+        target: TableTarget,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_transfer_format(target, Direction::Export, w, cx);
+    }
+    fn export_sql(
         &mut self,
         target: TableTarget,
         data: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name: String = target
-            .table
-            .name
+        let Some(connection) = target.connection(self) else {
+            return;
+        };
+        let kind = connection.profile.config.kind();
+        let source_name = if target.table.name.is_empty() {
+            &target.table.database
+        } else {
+            &target.table.name
+        };
+        let name: String = source_name
             .chars()
             .map(|c| {
                 if c.is_alphanumeric() || matches!(c, '-' | '_') {
@@ -95,11 +191,34 @@ impl Workbench {
                 let result = match path {
                     Ok(Some(path)) => this.run_transfer_request(
                         target.clone(),
-                        BrowseRequest::Mysql(MysqlRequest::Dump {
-                            table: target.table,
-                            path,
-                            data,
-                        }),
+                        if kind == DriverKind::Postgres {
+                            BrowseRequest::PgDump {
+                                table: target.table,
+                                path,
+                                data,
+                            }
+                        } else if kind == DriverKind::Sqlite {
+                            BrowseRequest::SqliteDump {
+                                table: (!target.table.name.is_empty())
+                                    .then(|| target.table.name.clone()),
+                                path,
+                                data,
+                            }
+                        } else {
+                            BrowseRequest::Mysql(if target.table.name.is_empty() {
+                                MysqlRequest::DumpDatabaseTables {
+                                    database: target.table.database,
+                                    path,
+                                    data,
+                                }
+                            } else {
+                                MysqlRequest::Dump {
+                                    table: target.table,
+                                    path,
+                                    data,
+                                }
+                            })
+                        },
                         Direction::Export,
                         window,
                         cx,
@@ -121,7 +240,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let connection = match target.transfer_connection(self) {
+        let connection = match target.transfer_connection(self, direction) {
             Ok(connection) => connection,
             Err(error) => {
                 self.transfer_error(direction, &error, cx);
@@ -243,7 +362,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let connection = target.transfer_connection(self)?;
+        let connection = target.transfer_connection(self, Direction::Import)?;
         if self.database.table_change_prompt {
             return Ok(());
         }
@@ -297,7 +416,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let connection = target.transfer_connection(self)?;
+        let connection = target.transfer_connection(self, direction)?;
         let request = if connection.profile.config.kind() == DriverKind::Mysql {
             BrowseRequest::MysqlTransfer {
                 table: target.table.clone(),
@@ -320,7 +439,25 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let connection = target.transfer_connection(self)?;
+        let connection = if matches!(
+            &request,
+            BrowseRequest::Mysql(
+                MysqlRequest::DumpDatabaseTables { .. } | MysqlRequest::Dump { .. }
+            ) | BrowseRequest::SqliteDump { .. }
+                | BrowseRequest::PgDump { .. }
+        ) {
+            target
+                .connection(self)
+                .filter(|c| {
+                    c.catalog_scope_ready(Some(&target.table.database))
+                        && (target.table.name.is_empty()
+                            || Node::find(&c.browse.nodes, &Object::Table(target.table.clone()))
+                                .is_some())
+                })
+                .context("请重新打开目标库后再转储")?
+        } else {
+            target.transfer_connection(self, direction)?
+        };
         let response = connection
             .browse
             .session
@@ -377,7 +514,11 @@ impl Workbench {
                             cx,
                         );
                     }
-                    Ok(BrowseReply::MysqlExported | BrowseReply::PgExported) => {
+                    Ok(
+                        BrowseReply::MysqlExported
+                        | BrowseReply::PgExported
+                        | BrowseReply::SqliteExported,
+                    ) => {
                         this.status = "表数据已导出".into();
                         this.status_error = false;
                     }

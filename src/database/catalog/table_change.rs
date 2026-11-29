@@ -64,12 +64,21 @@ impl TableChange {
             }
             Self::Rename(name) | Self::Copy(name) => name,
             Self::CopyStructure(name) => {
-                ensure!(kind == DriverKind::Mysql, "仅 MySQL 支持此操作");
+                ensure!(
+                    matches!(
+                        kind,
+                        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+                    ),
+                    "该驱动不支持复制表结构"
+                );
                 name
             }
             Self::DeleteRows => {
                 ensure!(
-                    matches!(kind, DriverKind::Mysql | DriverKind::Sqlite),
+                    matches!(
+                        kind,
+                        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+                    ),
                     "该驱动不支持清空表"
                 );
                 return Ok(());
@@ -126,6 +135,9 @@ impl TableChange {
                     ..table.clone()
                 }
                 .qualified_name(kind)?;
+                if kind != DriverKind::Mysql {
+                    anyhow::bail!("此驱动的表复制需要使用独立事务")
+                }
                 format!("CREATE TABLE {target} LIKE {source}")
             }
             Self::Truncate => format!("TRUNCATE TABLE {source}"),

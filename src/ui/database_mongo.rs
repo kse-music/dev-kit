@@ -88,15 +88,17 @@ impl DatabaseConnection {
         [
             (Section::Collections, collections),
             (Section::Views, views),
+            (Section::Functions, Vec::new()),
             (Section::Queries, self.query_nodes(database)),
         ]
         .into_iter()
         .map(|(section, children)| {
+            let loaded = section != Section::Functions;
             let mut folder = Node::new(Object::Folder {
                 database: database.into(),
                 section,
             });
-            folder.loaded = true;
+            folder.loaded = loaded;
             folder.children = children;
             folder
         })
@@ -115,6 +117,45 @@ impl DatabaseConnection {
         self.mongo_type(table) == Some("view")
     }
 
+    fn mongo_catalog_actions(
+        &self,
+        view: &WeakEntity<Workbench>,
+        menu: PopupMenu,
+        object: &Object,
+    ) -> PopupMenu {
+        let (database, class) = match object {
+            Object::Table(table) => (&table.database, CatalogClass::View),
+            Object::CatalogItem { database, .. } => (database, CatalogClass::Function),
+            _ => return menu,
+        };
+        let id = self.profile.id.clone();
+        let item = object.clone();
+        let writable = self.can_create_catalog_object();
+        let design = tree_menu_item(
+            view,
+            &format!("设计{}", class.label()),
+            assets::IconName::SquarePen,
+            move |wb, w, cx| {
+                wb.design_mongo_catalog(&id, item.clone(), w, cx);
+            },
+        )
+        .disabled(!writable);
+        let id = self.profile.id.clone();
+        let item = object.clone();
+        let drop = tree_menu_item(
+            view,
+            &format!("删除{}", class.label()),
+            assets::IconName::Trash,
+            move |wb, w, cx| {
+                wb.confirm_drop_catalog_object(&id, item.clone(), w, cx);
+            },
+        )
+        .disabled(!writable);
+        menu.item(design)
+            .item(self.catalog_create_item(view, database, None, class))
+            .item(drop)
+    }
+
     pub(super) fn mongo_collection_can_change(&self, table: &TableRef) -> bool {
         !table.name.starts_with("system.")
             && matches!(self.mongo_type(table), Some("collection" | ""))
@@ -125,47 +166,35 @@ impl DatabaseConnection {
         view: &WeakEntity<Workbench>,
         menu: PopupMenu,
     ) -> PopupMenu {
-        let id = self.profile.id.clone();
         let target = TableTarget::new(self, &mongo_target("", ""));
-        let system_target = target.clone();
         let show_system = !self.browse.mongo_show_system;
         self.mongo_create_database_item(view, menu.separator())
-            .item(self.mongo_query_item(view, self.profile.config.database()))
-            .item(tree_menu_item(
-                view,
-                if show_system {
-                    "显示系统数据库"
-                } else {
-                    "隐藏系统数据库"
-                },
-                if show_system {
-                    assets::IconName::Eye
-                } else {
-                    assets::IconName::EyeOff
-                },
-                move |this, _, cx| {
-                    if system_target.connection(this).is_some()
-                        && let Some(index) =
-                            this.database.connection_index(&system_target.connection)
-                    {
-                        this.database.connections[index].browse.mongo_show_system = show_system;
-                        cx.notify();
-                    }
-                },
-            ))
+            .item(self.new_query_item(view, &self.profile.config.database()))
             .item(
                 tree_menu_item(
                     view,
-                    "刷新",
-                    assets::IconName::RefreshCw,
-                    move |this, window, cx| {
-                        if target.connection(this).is_some_and(|c| !c.browse.working()) {
-                            this.load_database_catalog(id.clone(), None, window, cx);
+                    if show_system {
+                        "显示系统数据库"
+                    } else {
+                        "隐藏系统数据库"
+                    },
+                    if show_system {
+                        assets::IconName::Eye
+                    } else {
+                        assets::IconName::EyeOff
+                    },
+                    move |this, _, cx| {
+                        if target.connection(this).is_some()
+                            && let Some(index) = this.database.connection_index(&target.connection)
+                        {
+                            this.database.connections[index].browse.mongo_show_system = show_system;
+                            cx.notify();
                         }
                     },
                 )
-                .disabled(self.browse.working()),
+                .disabled(!self.main.connected),
             )
+            .item(self.catalog_refresh_item(view, None))
     }
 
     pub(super) fn mongo_database_menu(
@@ -229,7 +258,7 @@ impl DatabaseConnection {
                     this.prompt_mongo_create(target.clone(), true, window, cx);
                 },
             )
-            .disabled(self.browse.working()),
+            .disabled(!self.main.connected || self.browse.working()),
         )
     }
 
@@ -264,7 +293,7 @@ impl DatabaseConnection {
                 this.prompt_mongo_create(target.clone(), false, window, cx);
             },
         )
-        .disabled(self.browse.working())
+        .disabled(!self.catalog_scope_ready(Some(database)))
     }
 
     fn mongo_refresh_item(&self, view: &WeakEntity<Workbench>, database: &str) -> PopupMenuItem {
@@ -284,7 +313,7 @@ impl DatabaseConnection {
                 }
             },
         )
-        .disabled(self.browse.working())
+        .disabled(!self.catalog_scope_ready(Some(database)))
     }
 }
 
@@ -295,13 +324,19 @@ impl TableTarget {
         connection: &DatabaseConnection,
         menu: PopupMenu,
     ) -> PopupMenu {
-        let mut menu = menu
-            .separator()
-            .item(connection.mongo_create_collection_item(view, &self.table.database));
-        if connection.mongo_collection_can_change(&self.table) {
-            let target = self.clone();
-            menu = menu
-                .item(tree_menu_item(
+        if connection.mongo_is_view(&self.table) {
+            let object = Object::Table(self.table.clone());
+            return connection
+                .mongo_catalog_actions(view, menu.separator(), &object)
+                .item(self.mongo_file_item(view, connection, false))
+                .item(connection.mongo_refresh_item(view, &self.table.database));
+        }
+        let mutable = connection.mongo_collection_can_change(&self.table);
+        let target = self.clone();
+        menu.separator()
+            .item(connection.mongo_create_collection_item(view, &self.table.database))
+            .item(
+                tree_menu_item(
                     view,
                     "管理索引",
                     assets::IconName::TableProperties,
@@ -328,10 +363,11 @@ impl TableTarget {
                             }
                         }
                     },
-                ))
-                .item(self.mongo_file_item(view, connection, true));
-        }
-        menu.item(self.mongo_file_item(view, connection, false))
+                )
+                .disabled(!mutable),
+            )
+            .item(self.mongo_file_item(view, connection, true))
+            .item(self.mongo_file_item(view, connection, false))
             .item(connection.mongo_refresh_item(view, &self.table.database))
     }
 
@@ -358,7 +394,10 @@ impl TableTarget {
                 this.choose_mongo_format(target.clone(), import, window, cx);
             },
         )
-        .disabled(!self.can_change(connection))
+        .disabled(
+            !self.can_change(connection)
+                || (import && !connection.mongo_collection_can_change(&self.table)),
+        )
     }
 }
 
@@ -371,6 +410,115 @@ fn mongo_target(database: &str, name: &str) -> TableRef {
 }
 
 impl Workbench {
+    pub(super) fn mongo_function_menu(
+        &self,
+        row: impl ContextMenuExt + IntoElement + 'static,
+        connection: &DatabaseConnection,
+        object: &Object,
+        surface: TableSurface,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = connection.profile.id.clone();
+        let selection_id = id.clone();
+        let object = object.clone();
+        let selection = object.clone();
+        let view = cx.entity().downgrade();
+        row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |wb, _, w, cx| {
+                surface.focus(&wb.database).focus(w, cx);
+                if matches!(surface, TableSurface::Tree) {
+                    wb.toggle_database_object(
+                        selection_id.clone(),
+                        selection.clone(),
+                        false,
+                        w,
+                        cx,
+                    );
+                } else if let Some(index) = wb.database.connection_index(&selection_id) {
+                    wb.database.connections[index].browse.list_selection = Some(selection.clone());
+                    cx.notify();
+                }
+            }),
+        )
+        .context_menu(move |menu, _, cx| {
+            let Some(wb) = view.upgrade() else {
+                return menu;
+            };
+            let wb = wb.read(cx);
+            let Some(index) = wb.database.connection_index(&id) else {
+                return menu;
+            };
+            wb.database.connections[index].mongo_catalog_actions(&view, menu, &object)
+        })
+        .into_any_element()
+    }
+
+    pub(super) fn design_mongo_catalog(
+        &mut self,
+        id: &str,
+        object: Object,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = id.to_owned();
+        match object {
+            Object::Table(table) => {
+                let connection = id.clone();
+                self.load_catalog_definition(
+                    &id,
+                    BrowseRequest::Mongo(Operation::ViewDefinition(table.clone())),
+                    w,
+                    cx,
+                    |reply| match reply {
+                        BrowseReply::MongoViewDefinition { source, pipeline } => {
+                            Ok((source, pipeline))
+                        }
+                        _ => anyhow::bail!("数据库返回了不匹配的视图定义"),
+                    },
+                    move |wb, (source, pipeline), w, cx| {
+                        wb.open_catalog_editor(
+                            &connection,
+                            table,
+                            CatalogClass::View,
+                            Some(pipeline),
+                            Some(source),
+                            w,
+                            cx,
+                        );
+                    },
+                );
+            }
+            Object::CatalogItem {
+                database,
+                section: Section::Functions,
+                name,
+                ..
+            } => {
+                let table = mongo_target(&database, &name);
+                let connection = id.clone();
+                self.load_object_sql(
+                    &id,
+                    BrowseRequest::Mongo(Operation::FunctionDefinition(table.clone())),
+                    w,
+                    cx,
+                    move |wb, code, w, cx| {
+                        wb.open_catalog_editor(
+                            &connection,
+                            table,
+                            CatalogClass::Function,
+                            Some(code),
+                            None,
+                            w,
+                            cx,
+                        );
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn mongo_folder_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,
@@ -382,12 +530,27 @@ impl Workbench {
             Object::Database(database)
             | Object::Folder {
                 database,
-                section: Section::Collections,
+                section: Section::Collections | Section::Views | Section::Functions,
             } => database.clone(),
             _ => return row.into_any_element(),
         };
         let target = TableTarget::new(connection, &mongo_target(&database, ""));
+        let views = matches!(
+            object,
+            Object::Folder {
+                section: Section::Views,
+                ..
+            }
+        );
         let view = cx.entity().downgrade();
+        let functions = matches!(
+            object,
+            Object::Folder {
+                section: Section::Functions,
+                ..
+            }
+        );
+        let folder = object.clone();
         row.context_menu(move |menu, _, cx| {
             let Some(workbench) = view.upgrade() else {
                 return menu;
@@ -395,8 +558,29 @@ impl Workbench {
             let Some(connection) = target.connection(workbench.read(cx)) else {
                 return menu;
             };
-            menu.item(connection.mongo_create_collection_item(&view, &database))
-                .item(connection.mongo_refresh_item(&view, &database))
+            let create = if views {
+                connection.catalog_create_item(&view, &database, None, CatalogClass::View)
+            } else if functions {
+                connection.catalog_create_item(&view, &database, None, CatalogClass::Function)
+            } else {
+                connection.mongo_create_collection_item(&view, &database)
+            };
+            let refresh = if functions {
+                let id = target.connection.clone();
+                let folder = folder.clone();
+                tree_menu_item(
+                    &view,
+                    "刷新",
+                    assets::IconName::RefreshCw,
+                    move |wb, w, cx| {
+                        wb.load_database_catalog(id.clone(), Some(folder.clone()), w, cx);
+                    },
+                )
+                .disabled(!connection.main.connected)
+            } else {
+                connection.mongo_refresh_item(&view, &database)
+            };
+            menu.item(create).item(refresh)
         })
         .into_any_element()
     }
@@ -533,8 +717,13 @@ impl Workbench {
                         .browse
                         .tables
                         .iter()
-                        .any(|table| table.object.database == *database && table.pending()),
-                "请等待此连接中的操作完成，并先提交或撤销数据库中的暂存改动"
+                        .any(|table| table.object.database == *database && table.pending())
+                    && !connection
+                        .browse
+                        .catalog_editors
+                        .values()
+                        .any(|editor| editor.table.database == *database),
+                "请等待操作完成、处理暂存改动并关闭数据库中的对象编辑器"
             ),
             Operation::CreateIndex { table, .. }
             | Operation::DropIndex { table, .. }
@@ -604,7 +793,16 @@ impl Workbench {
                                 browse.remove_table_tab(i);
                             }
                         }
-                        connection.query_tabs.retain(|query, _| connection.drafts[*query].database != database);
+                        connection.query_tabs.retain(|query, _| connection.drafts[query].database != database);
+                        connection.drafts.retain(|query, draft| {
+                            if draft.database != database { return true; }
+                            if let Some(saved) = connection.saved_queries.get(query) {
+                                *draft = saved.clone();
+                                true
+                            } else {
+                                false
+                            }
+                        });
                         if let DatabasePage::Query(Some(query)) = browse.page
                             && !connection.query_tabs.contains_key(&query)
                         {
@@ -620,7 +818,14 @@ impl Workbench {
                     Operation::Import { table, .. } => {
                         this.load_database_table(target.connection, table, TableMode::Data, 0, window, cx);
                     }
-                    Operation::Export { .. } => {}
+                    Operation::Export { .. }
+                    | Operation::ViewDefinition(_)
+                    | Operation::SaveView { .. }
+                    | Operation::PreviewView { .. }
+                    | Operation::ListFunctions(_)
+                    | Operation::FunctionDefinition(_)
+                    | Operation::SaveFunction { .. }
+                    | Operation::DropFunction(_) => {}
                 }
                 cx.notify();
             });
@@ -636,10 +841,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !target
-            .connection(self)
-            .is_some_and(|c| target.can_change(c))
-        {
+        if !target.connection(self).is_some_and(|c| {
+            target.can_change(c) && (!import || c.mongo_collection_can_change(&target.table))
+        }) {
             return;
         }
         let view = cx.entity().downgrade();

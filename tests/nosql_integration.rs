@@ -567,6 +567,8 @@ fn environment(prefix: &str, field: &str) -> String {
 #[test]
 #[ignore = "requires a disposable MongoDB database via DEVKIT_TEST_MONGODB_*"]
 fn real_mongodb_crud() {
+    use devkit::database::catalog::mongo::Operation;
+
     let config = ConnectionConfig::Mongodb(MongoConfig {
         host: environment("MONGODB", "HOST"),
         port: environment("MONGODB", "PORT").parse().unwrap(),
@@ -575,7 +577,9 @@ fn real_mongodb_crud() {
         auth_database: environment("MONGODB", "AUTH_DATABASE"),
         tls: environment("MONGODB", "TLS").parse().unwrap(),
     });
-    let session = connect(config, &environment("MONGODB", "PASSWORD"));
+    let password = environment("MONGODB", "PASSWORD");
+    let database = config.database();
+    let session = connect(config.clone(), &password);
     let collection = format!("devkit_acceptance_{}", uuid::Uuid::new_v4().simple());
     query(
         &session,
@@ -586,6 +590,74 @@ fn real_mongodb_crud() {
         &serde_json::json!({"find":collection,"filter":{"name":"中文"}}).to_string(),
     );
     assert_eq!(result.results[0].row_count, 1);
+    let browser = Browser::new(config, password).unwrap();
+    let view = TableRef {
+        database: database.clone(),
+        schema: None,
+        name: format!("{collection}_view"),
+    };
+    let operation = |op| browse(&browser, BrowseRequest::Mongo(op));
+    assert!(matches!(
+        operation(Operation::SaveView {
+            table: view.clone(),
+            source: collection.clone(),
+            pipeline: r#"[{"$project":{"_id":0,"name":1}}]"#.into(),
+            replace: false,
+        }),
+        BrowseReply::TableChanged
+    ));
+    let BrowseReply::MongoViewDefinition { source, pipeline } =
+        operation(Operation::ViewDefinition(view.clone()))
+    else {
+        panic!("expected view definition")
+    };
+    assert_eq!(source, collection);
+    assert!(pipeline.contains("$project"));
+    let BrowseReply::ViewPreview(result) = operation(Operation::PreviewView {
+        table: view.clone(),
+        source,
+        pipeline,
+        explain: false,
+    }) else {
+        panic!("expected view preview")
+    };
+    assert_eq!(result.row_count, 1);
+    assert!(matches!(
+        browse(
+            &browser,
+            BrowseRequest::DropView {
+                table: view,
+                materialized: false
+            }
+        ),
+        BrowseReply::TableChanged
+    ));
+
+    let function = TableRef {
+        database: database.clone(),
+        schema: None,
+        name: format!("{collection}_function"),
+    };
+    let code = "function () { return 17; }";
+    operation(Operation::SaveFunction {
+        table: function.clone(),
+        code: code.into(),
+        replace: false,
+    });
+    let BrowseReply::Names(names) = operation(Operation::ListFunctions(database)) else {
+        panic!("expected function catalog");
+    };
+    assert!(names.contains(&function.name));
+    let BrowseReply::Definition(definition) =
+        operation(Operation::FunctionDefinition(function.clone()))
+    else {
+        panic!("expected function definition")
+    };
+    assert_eq!(definition, code);
+    assert!(matches!(
+        operation(Operation::DropFunction(function)),
+        BrowseReply::TableChanged
+    ));
     query(
         &session,
         &serde_json::json!({"drop":collection}).to_string(),

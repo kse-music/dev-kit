@@ -171,20 +171,31 @@ impl Workbench {
             connection.browse.changing_table.is_some()
                 || connection
                     .browse
+                    .catalog_editors
+                    .values()
+                    .any(|editor| editor.busy)
+                || connection
+                    .browse
                     .tables
                     .iter()
                     .any(|table| table.submitting)
         }) {
-            self.status = "表操作正在提交，请等待结果后退出".into();
+            self.status = "数据库对象操作正在提交，请等待结果后退出".into();
             cx.notify();
             return false;
         }
-        if !self
+        let table_edits = self
             .database
             .connections
             .iter()
-            .any(|connection| connection.browse.pending(cx))
-        {
+            .any(|connection| connection.browse.pending(cx));
+        let query_edits = self.database.connections.iter().any(|connection| {
+            connection
+                .query_tabs
+                .keys()
+                .any(|&query| connection.query_is_dirty(query, cx))
+        });
+        if !table_edits && !query_edits {
             return true;
         }
         if self.database_close_prompt {
@@ -192,8 +203,16 @@ impl Workbench {
         }
         self.database_close_prompt = true;
         let answer = dialogs::confirm(
-            "仍有未保存的表设计或数据改动",
-            "退出会丢弃本地暂存，不会自动提交。若之前提示提交结果未知，请先核对数据库。",
+            match (table_edits, query_edits) {
+                (true, true) => "仍有未保存的查询、对象设计或数据改动",
+                (true, false) => "仍有未保存的对象设计或数据改动",
+                _ => "仍有未保存的查询",
+            },
+            if table_edits {
+                "退出会丢弃未保存的修改。若之前提示提交结果未知，请先核对数据库。"
+            } else {
+                "可继续编辑并手动保存，或丢弃未保存的修改后退出。"
+            },
             Some("继续编辑"),
             "丢弃并退出",
             window,

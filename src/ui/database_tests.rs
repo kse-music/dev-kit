@@ -26,6 +26,24 @@ pub(super) fn choose_tree_menu(
     h.settle(cx);
 }
 
+pub(super) fn check_disabled_item(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    trigger: impl Into<gpui_kit::ElementId>,
+    label: &str,
+) {
+    choose_tree_menu(h, cx, trigger, label);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert!(
+            window.within("popup-menu").find_by_label(label).visible(),
+            "disabled command dismissed the menu: {label}"
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
 pub(super) fn choose_connection_menu(
     h: &Harness,
     cx: &mut TestAppContext,
@@ -33,6 +51,86 @@ pub(super) fn choose_connection_menu(
     label: &str,
 ) {
     choose_tree_menu(h, cx, ("database-connection", index), label);
+}
+
+pub(super) fn save_named_query(h: &Harness, cx: &mut TestAppContext, name: &str) {
+    h.click(cx, "query-save");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert!(window.find("query-name").visible());
+        window.input(name, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
+pub(super) fn enter_catalog_definition(h: &Harness, cx: &mut TestAppContext, definition: &str) {
+    cx.update_window(h.window.into(), |_, w, cx| {
+        assert!(w.find("catalog-definition-editor").visible());
+        assert!(w.try_find("catalog-save-name").is_none());
+        w.click("catalog-definition-editor", cx);
+        w.press("ctrl-a", cx);
+        w.input(definition, cx);
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
+pub(super) fn save_new_catalog_object(h: &Harness, cx: &mut TestAppContext, name: &str) {
+    h.click(cx, "catalog-editor-save");
+    cx.update_window(h.window.into(), |_, w, cx| {
+        assert!(w.find("catalog-save-name").visible());
+        w.input(name, cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
+pub(super) fn run_fixture_file(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    node: impl Into<gpui_kit::ElementId>,
+    menu: &str,
+    input: &str,
+    expected: &str,
+) {
+    let path = h.directory.path().join("command-fixture.txt");
+    std::fs::write(&path, input).unwrap();
+    choose_tree_menu(h, cx, node, menu);
+    let window = cx.update(|cx| {
+        *cx.windows()
+            .iter()
+            .find(|w| w.window_id() != h.window.window_id())
+            .unwrap()
+    });
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click(cx, "script-browse");
+    h.choose_path(cx, &path);
+    click(cx, "script-start");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        cx.run_until_parked();
+        let message = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.find("script-log").label().unwrap().to_owned()
+            })
+            .unwrap();
+        if message.contains(expected) {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "{message}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    click(cx, "script-close");
 }
 
 #[test]
@@ -195,6 +293,8 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                     },
                     if kind == DriverKind::Sqlite {
                         "database-form-sqlite-browse"
+                    } else if matches!(kind, DriverKind::Mongodb | DriverKind::Redis) {
+                        "database-form-auth-mode"
                     } else {
                         "database-form-user"
                     },
@@ -209,18 +309,19 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 }
                 assert_eq!(
                     !window.find_all("database-form-database").is_empty(),
-                    !matches!(
-                        kind,
-                        DriverKind::Elasticsearch | DriverKind::Redis | DriverKind::Sqlite
-                    )
+                    kind == DriverKind::Postgres
                 );
                 assert_eq!(
                     !window.find_all("database-form-redis-mode").is_empty(),
                     kind == DriverKind::Redis
                 );
+                assert!(window.find_all("database-form-auth-database").is_empty());
                 assert_eq!(
-                    !window.find_all("database-form-auth-database").is_empty(),
-                    kind == DriverKind::Mongodb
+                    !window.find_all("database-form-password").is_empty(),
+                    matches!(
+                        kind,
+                        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Elasticsearch
+                    )
                 );
             })
             .unwrap();
@@ -384,6 +485,14 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
         h.settle(cx);
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
+            if index == 2 || index == 3 {
+                let (auth, mode) = if index == 2 {
+                    (&form.mongo_auth, "密码")
+                } else {
+                    (&form.redis_auth, "用户名和密码")
+                };
+                auth.update(cx, |s, cx| s.set_selected_value(&mode.into(), window, cx));
+            }
             form.password.update(cx, |state, cx| {
                 state.set_value("SYNTHETIC_NOSQL_SECRET", window, cx)
             });
@@ -396,6 +505,18 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
             assert!(!saved.contains("auth_database") || index == 2);
             if index == 4 {
                 assert!(!saved.contains("\"database\""));
+            }
+            if index == 2 || index == 3 {
+                let auth = if index == 2 {
+                    &form.mongo_auth
+                } else {
+                    &form.redis_auth
+                };
+                auth.update(cx, |state, cx| {
+                    state.set_selected_value(&"无认证".into(), window, cx)
+                });
+                let (anonymous, secret) = form.values(cx).unwrap();
+                assert!(secret.is_empty() && anonymous.config.endpoint().2.is_empty());
             }
             let loaded: super::ConnectionProfile = serde_json::from_str(&saved).unwrap();
             assert_eq!(loaded.config.kind(), DriverKind::ALL[index]);
@@ -462,10 +583,13 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
                 (&form.host, value("HOST")),
                 (&form.port, value("PORT")),
                 (&form.user, value("USER")),
-                (&form.database, value("DATABASE")),
                 (&form.password, password.clone()),
             ] {
                 state.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+            if postgres {
+                form.database
+                    .update(cx, |s, cx| s.set_value(value("DATABASE"), window, cx));
             }
         });
         h.click(cx, "database-test");
@@ -569,6 +693,7 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
                 Cell::Text("99".into())
             );
         });
+        save_named_query(&h, cx, "已恢复的查询");
         choose_connection_menu(&h, cx, 0, "关闭连接");
         h.update(cx, |view, _, _| {
             assert!(!view.database.connections[0].main.connected)
@@ -590,7 +715,7 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
             #[cfg(windows)]
             assert!(connection.saved_password().unwrap() == password);
             assert!(connection.main.execution.results.is_empty());
-            assert_eq!(connection.drafts[0].command, "SELECT 99 AS recovered");
+            assert_eq!(connection.drafts[&0].command, "SELECT 99 AS recovered");
             assert!(connection.query_tabs.is_empty());
         });
         #[cfg(windows)]

@@ -6,10 +6,13 @@ use devkit::database::{
     SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig,
 };
 use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::select::SearchableVec;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 
 #[path = "database_browser.rs"]
 mod browser;
+#[path = "database_query_view.rs"]
+mod query_view;
 #[cfg(test)]
 #[path = "database_tests.rs"]
 mod tests;
@@ -125,7 +128,9 @@ struct DatabaseConnection {
     generation: u64,
     description: String,
     browse: browser::ConnectionBrowser,
-    drafts: Vec<SqlDraft>,
+    drafts: BTreeMap<usize, SqlDraft>,
+    saved_queries: BTreeMap<usize, SqlDraft>,
+    next_query: usize,
     query_tabs: BTreeMap<usize, CommandPane>,
 }
 struct CommandPane {
@@ -135,8 +140,14 @@ struct CommandPane {
     connected: bool,
     busy: bool,
     cancel_pending: bool,
+    switching_database: bool,
+    database_picker: Option<Entity<SelectState<SearchableVec<SharedString>>>>,
+    refresh_catalog_after_run: Option<browser::Object>,
     execution: Execution,
     selected_result: Option<usize>,
+    show_output: bool,
+    show_snippets: bool,
+    side_by_side: bool,
     message: String,
     error: bool,
     _subscriptions: Vec<Subscription>,
@@ -153,6 +164,7 @@ impl CommandPane {
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
+                .line_number(true)
                 .default_value(command)
         });
         let subscription = cx.subscribe_in(
@@ -165,16 +177,31 @@ impl CommandPane {
                     let connection = &mut this.database.connections[index];
                     let text = editor.read(cx).value().to_string();
                     match query {
-                        Some(i) => connection.drafts[i].command = text,
-                        None => connection.profile.command = text,
+                        Some(i) => {
+                            if let Some(draft) = connection.drafts.get_mut(&i) {
+                                draft.command = text;
+                            }
+                            cx.notify();
+                        }
+                        None => {
+                            connection.profile.command = text;
+                            this.schedule_save(window, cx);
+                        }
                     }
-                    this.schedule_save(window, cx);
                 }
             },
         );
         let grid =
             cx.new(|cx| TableState::new(ResultGrid::default(), window, cx).cell_selectable(true));
         let selection = cx.subscribe(&grid, |_, _, _: &TableEvent, cx| cx.notify());
+        let mut position = editor.read(cx).cursor_position();
+        let cursor = cx.observe(&editor, move |_, editor, cx| {
+            let next = editor.read(cx).cursor_position();
+            if position != next {
+                position = next;
+                cx.notify();
+            }
+        });
         Self {
             editor,
             grid,
@@ -182,15 +209,21 @@ impl CommandPane {
             connected: false,
             busy: false,
             cancel_pending: false,
+            switching_database: false,
+            database_picker: None,
+            refresh_catalog_after_run: None,
             execution: Execution::default(),
             selected_result: None,
+            show_output: false,
+            show_snippets: true,
+            side_by_side: false,
             message: "尚未连接".into(),
             error: false,
-            _subscriptions: vec![subscription, selection],
+            _subscriptions: vec![subscription, selection, cursor],
         }
     }
     fn working(&self) -> bool {
-        self.busy || self.cancel_pending
+        self.busy || self.cancel_pending || self.switching_database
     }
 }
 impl DatabaseConnection {
@@ -211,7 +244,9 @@ impl DatabaseConnection {
             generation: 0,
             description: String::new(),
             browse: Default::default(),
-            drafts: vec![],
+            drafts: BTreeMap::new(),
+            saved_queries: BTreeMap::new(),
+            next_query: 0,
             query_tabs: BTreeMap::new(),
         }
     }
@@ -278,7 +313,16 @@ impl DatabaseState {
                 let protected_password = saved.protected_passwords.remove(&profile.id);
                 let mut connection = DatabaseConnection::new(profile, window, cx);
                 connection.protected_password = protected_password;
-                connection.drafts = drafts;
+                connection.drafts = drafts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, draft)| (draft.id.unwrap_or(position), draft))
+                    .collect();
+                connection.saved_queries = connection.drafts.clone();
+                connection.next_query = connection
+                    .drafts
+                    .last_key_value()
+                    .map_or(0, |(&id, _)| id + 1);
                 connection
             })
             .collect();
@@ -331,8 +375,19 @@ impl DatabaseState {
             queries: self
                 .connections
                 .iter()
-                .filter(|c| !c.drafts.is_empty())
-                .map(|c| (c.profile.id.clone(), c.drafts.clone()))
+                .filter(|c| !c.saved_queries.is_empty())
+                .map(|c| {
+                    (
+                        c.profile.id.clone(),
+                        c.saved_queries
+                            .iter()
+                            .map(|(&id, draft)| SqlDraft {
+                                id: Some(id),
+                                ..draft.clone()
+                            })
+                            .collect(),
+                    )
+                })
                 .collect(),
         }
     }
@@ -405,7 +460,10 @@ struct ConnectionForm {
     sqlite_read_only: bool,
     password_unreadable: bool,
     database: Entity<InputState>,
+    original_database: Option<(DriverKind, String)>,
     auth_database: Entity<InputState>,
+    mongo_auth: Entity<ChoiceState>,
+    redis_auth: Entity<ChoiceState>,
     redis_mode: Entity<ChoiceState>,
     redis_nodes: Entity<InputState>,
     sentinel_service: Entity<InputState>,
@@ -420,6 +478,30 @@ struct ConnectionForm {
     _subscriptions: Vec<Subscription>,
 }
 impl ConnectionForm {
+    fn credential_fields(&self, kind: DriverKind, cx: &App) -> (bool, bool) {
+        match kind {
+            DriverKind::Mongodb => {
+                let password = self
+                    .mongo_auth
+                    .read(cx)
+                    .selected_value()
+                    .is_some_and(|v| v == "密码");
+                (password, password)
+            }
+            DriverKind::Redis => match self
+                .redis_auth
+                .read(cx)
+                .selected_value()
+                .map(|v| v.as_ref())
+            {
+                Some("用户名和密码") => (true, true),
+                Some("密码") => (false, true),
+                _ => (false, false),
+            },
+            DriverKind::Sqlite => (false, false),
+            _ => (true, true),
+        }
+    }
     fn redis_mode<'a>(&'a self, cx: &'a App) -> &'a str {
         self.redis_mode
             .read(cx)
@@ -436,6 +518,12 @@ impl ConnectionForm {
     }
     fn values(&self, cx: &App) -> anyhow::Result<(ConnectionProfile, String)> {
         let kind = self.driver(cx);
+        let (with_user, with_password) = self.credential_fields(kind, cx);
+        let password = if with_password {
+            self.password.read(cx).value().to_string()
+        } else {
+            String::new()
+        };
         let host = self.host.read(cx).value().trim().to_string();
         let server = ServerConfig {
             host: host.clone(),
@@ -448,8 +536,20 @@ impl ConnectionForm {
                     .parse::<u16>()
                     .context("端口必须在 1–65535 之间")?
             },
-            user: self.user.read(cx).value().trim().into(),
-            database: self.database.read(cx).value().trim().into(),
+            user: if with_user {
+                self.user.read(cx).value().trim().into()
+            } else {
+                String::new()
+            },
+            database: if matches!(kind, DriverKind::Mysql | DriverKind::Mongodb) {
+                self.original_database
+                    .as_ref()
+                    .filter(|(k, _)| *k == kind)
+                    .map(|(_, db)| db.clone())
+                    .unwrap_or_else(|| kind.default_database().into())
+            } else {
+                self.database.read(cx).value().trim().into()
+            },
             tls: self.tls,
         };
         let config = match kind {
@@ -512,10 +612,16 @@ impl ConnectionForm {
             }),
         };
         config.validate()?;
+        if kind == DriverKind::Redis && with_password && !with_user {
+            anyhow::ensure!(!password.is_empty(), "请填写 Redis 验证密码");
+        }
+        if with_user && matches!(kind, DriverKind::Mongodb | DriverKind::Redis) {
+            anyhow::ensure!(!config.endpoint().2.is_empty(), "请填写验证用户名");
+        }
         anyhow::ensure!(
             !matches!(kind, DriverKind::Mongodb | DriverKind::Elasticsearch)
                 || !config.endpoint().2.is_empty()
-                || self.password.read(cx).value().is_empty(),
+                || password.is_empty(),
             "使用密码认证时请填写用户名"
         );
         let name = self.name.read(cx).value().trim().to_string();
@@ -542,11 +648,7 @@ impl ConnectionForm {
                 command: String::new(),
                 group: self.group.clone(),
             },
-            if kind == DriverKind::Sqlite {
-                String::new()
-            } else {
-                self.password.read(cx).value().to_string()
-            },
+            password,
         ))
     }
 }
@@ -655,6 +757,35 @@ impl Workbench {
             cx,
         );
         let sqlite_read_only = sqlite.is_none_or(|s| s.read_only);
+        let original_database =
+            connection.map(|c| (c.profile.config.kind(), c.profile.config.database()));
+        let mongo_auth = cx.new(|cx| {
+            SelectState::new(
+                vec!["无认证".into(), "密码".into()],
+                Some(IndexPath::new(usize::from(
+                    kind == DriverKind::Mongodb && !server.user.is_empty(),
+                ))),
+                window,
+                cx,
+            )
+        });
+        let redis_auth_index = if kind != DriverKind::Redis {
+            0
+        } else if !server.user.is_empty() {
+            2
+        } else if !password_value.is_empty() || password_error.is_some() {
+            1
+        } else {
+            0
+        };
+        let redis_auth = cx.new(|cx| {
+            SelectState::new(
+                vec!["无认证".into(), "密码".into(), "用户名和密码".into()],
+                Some(IndexPath::new(redis_auth_index)),
+                window,
+                cx,
+            )
+        });
         let name = input(name_value, "例如：本地开发库", window, cx);
         let host = input(server.host, "主机或 IP 地址", window, cx);
         let port = input(server.port.to_string(), "端口", window, cx);
@@ -702,7 +833,7 @@ impl Workbench {
                 cx,
             )
         });
-        let subscriptions = [&kind, &redis_mode].map(|select| {
+        let subscriptions = [&kind, &redis_mode, &mongo_auth, &redis_auth].map(|select| {
             cx.subscribe_in(
                 select,
                 window,
@@ -755,6 +886,9 @@ impl Workbench {
             sqlite_read_only,
             password_unreadable: password_error.is_some(),
             database,
+            original_database,
+            mongo_auth,
+            redis_auth,
             auth_database,
             redis_mode,
             redis_nodes,
@@ -864,6 +998,13 @@ impl Workbench {
         if let Some(index) = index {
             let existing = &self.database.connections[index];
             anyhow::ensure!(existing.can_manage(cx), "请在连接操作结束后保存。");
+            anyhow::ensure!(
+                !existing
+                    .query_tabs
+                    .keys()
+                    .any(|&query| existing.query_is_dirty(query, cx)),
+                "请先保存或关闭该连接中有未保存修改的查询。"
+            );
             profile.group = existing.profile.group.clone();
             if profile.config.kind() == existing.profile.config.kind() {
                 profile.command = existing.profile.command.clone();
@@ -888,7 +1029,8 @@ impl Workbench {
             reopen = connection.main.connected;
             if profile.config.kind() != connection.profile.config.kind() {
                 let mut replacement = DatabaseConnection::new(profile, window, cx);
-                replacement.drafts = std::mem::take(&mut connection.drafts);
+                replacement.saved_queries = std::mem::take(&mut connection.saved_queries);
+                replacement.next_query = connection.next_query;
                 *connection = replacement;
             } else {
                 connection.profile = profile;
@@ -899,6 +1041,7 @@ impl Workbench {
             connection.main.connected = false;
             connection.generation += 1;
             connection.query_tabs.clear();
+            connection.drafts = connection.saved_queries.clone();
             connection.browse = browser::ConnectionBrowser::default();
             connection.description.clear();
             connection.main.error = false;
@@ -971,6 +1114,15 @@ impl Workbench {
         cx.notify();
     }
     fn connect_database(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect_database_then(id, None, window, cx);
+    }
+    fn connect_database_then(
+        &mut self,
+        id: &str,
+        query_database: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
@@ -1032,6 +1184,11 @@ impl Workbench {
                 }
                 if connection.main.connected {
                     this.start_database_browser(&id, window, cx);
+                    if let Some(database) = query_database
+                        && this.database.active.as_deref() == Some(&id)
+                    {
+                        this.new_sql_query(&id, &database, window, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1052,7 +1209,7 @@ impl Workbench {
         };
         if connection.profile.config.kind() == DriverKind::Mongodb {
             let database = query
-                .map(|i| connection.drafts[i].database.clone())
+                .map(|i| connection.drafts[&i].database.clone())
                 .unwrap_or_else(|| connection.profile.config.database());
             if connection.browse.changing_database(&database) {
                 return;
@@ -1082,6 +1239,7 @@ impl Workbench {
         } else {
             selected
         };
+        pane.show_output = true;
         let response = match session.execute(sql) {
             Ok(response) => response,
             Err(error) => {
@@ -1097,12 +1255,12 @@ impl Workbench {
         pane.execution = Execution::default();
         pane.selected_result = None;
         match query {
-            Some(i) => connection.drafts[i].command = command,
+            Some(i) => connection.drafts.get_mut(&i).unwrap().command = command,
             None => connection.profile.command = command,
         }
         cx.spawn_in(window, async move |view, cx| {
             let result = response.await;
-            let _ = view.update_in(cx, |this, _, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 let Some(connection) = this.database.connections.iter_mut().find(|connection| {
                     connection.profile.id == id && connection.generation == generation
                 }) else {
@@ -1151,14 +1309,22 @@ impl Workbench {
                     grid.delegate_mut().data = result;
                     grid.refresh(cx);
                 });
+                let refresh = (!pane.execution.cancelled && pane.execution.error.is_none())
+                    .then(|| pane.refresh_catalog_after_run.clone())
+                    .flatten();
                 if query.is_none() && !pane.connected {
                     connection.browse.page = browser::DatabasePage::Objects;
+                }
+                if let Some(folder) = refresh {
+                    this.load_database_catalog(id.clone(), Some(folder), window, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
-        self.persist(cx);
+        if query.is_none() {
+            self.persist(cx);
+        }
         cx.notify();
     }
     fn cancel_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1215,6 +1381,35 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+    fn confirm_disconnect_database(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.database.connection_index(id) else {
+            return;
+        };
+        let connection = &self.database.connections[index];
+        if !connection
+            .query_tabs
+            .keys()
+            .any(|&query| connection.query_is_dirty(query, cx))
+        {
+            self.disconnect_database(id, cx);
+            return;
+        }
+        let answer = dialogs::confirm(
+            "关闭连接",
+            "此连接有未保存的查询修改。关闭后会丢弃这些修改。",
+            Some("继续编辑"),
+            "丢弃并关闭",
+            w,
+            cx,
+        );
+        let id = id.to_owned();
+        cx.spawn_in(w, async move |view, cx| {
+            if answer.await == Ok(true) {
+                let _ = view.update(cx, |this, cx| this.disconnect_database(&id, cx));
+            }
+        })
+        .detach();
+    }
     fn disconnect_database(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -1230,6 +1425,7 @@ impl Workbench {
         connection.main.message = "已断开连接".into();
         connection.main.error = false;
         connection.query_tabs.clear();
+        connection.drafts = connection.saved_queries.clone();
         connection.browse = browser::ConnectionBrowser::default();
         cx.notify();
     }
@@ -1264,337 +1460,9 @@ impl Workbench {
             Some(browser::DatabasePage::Query(query)) => self.database_query_center(query, cx),
             Some(browser::DatabasePage::Table(_)) => self.database_table_center(cx),
             Some(browser::DatabasePage::NewTable(key)) => self.new_table_center(key, cx),
+            Some(browser::DatabasePage::CatalogEditor(key)) => self.catalog_editor_center(key, cx),
             _ => self.database_objects_center(cx),
         }
-    }
-    fn database_query_center(&self, query: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
-        let body = div()
-            .id(("module-workspace", Module::Database as usize))
-            .test_support()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(palette.panel);
-        let Some(index) = self.database.index() else {
-            return body.into_any_element();
-        };
-        let connection = &self.database.connections[index];
-        let Some(pane) = connection.pane(query) else {
-            return body.into_any_element();
-        };
-        let config = &connection.profile.config;
-        let (host, port, _, _) = config.endpoint();
-        let database = query
-            .map(|i| connection.drafts[i].database.clone())
-            .unwrap_or_else(|| config.database());
-        let endpoint = if let ConnectionConfig::Sqlite(s) = config {
-            s.path.display().to_string()
-        } else {
-            format!(
-                "{}:{}{}",
-                host,
-                port,
-                if database.is_empty() {
-                    String::new()
-                } else {
-                    format!(" / {database}")
-                }
-            )
-        };
-        let mut results = div().size_full().min_h_0().flex().flex_col();
-        let tabs =
-            div()
-                .id("database-result-tabs")
-                .flex()
-                .flex_none()
-                .overflow_x_scroll()
-                .gap_1()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(palette.border)
-                .children(pane.execution.results.iter().enumerate().map(
-                    |(result_index, result)| {
-                        Button::new(("database-result", result_index))
-                            .small()
-                            .ghost()
-                            .when(pane.selected_result == Some(result_index), |button| {
-                                button.primary()
-                            })
-                            .label(format!(
-                                "结果 {} · {}",
-                                result_index + 1,
-                                if result.columns.is_empty() {
-                                    format!("影响 {} 行", result.affected_rows.unwrap_or(0))
-                                } else {
-                                    format!("{} 行", result.row_count)
-                                }
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(index) = this.database.index() {
-                                    let Some(pane) =
-                                        this.database.connections[index].pane_mut(query)
-                                    else {
-                                        return;
-                                    };
-                                    pane.selected_result = Some(result_index);
-                                    let data = pane.execution.results[result_index].clone();
-                                    pane.grid.update(cx, |grid, cx| {
-                                        grid.delegate_mut().data = data;
-                                        grid.refresh(cx);
-                                    });
-                                    cx.notify();
-                                }
-                            }))
-                            .into_any_element()
-                    },
-                ));
-        results = results.child(tabs);
-        if let Some(result) = pane
-            .selected_result
-            .map(|index| &pane.execution.results[index])
-        {
-            let status = if result.columns.is_empty() {
-                format!(
-                    "影响 {} 行{}",
-                    result.affected_rows.unwrap_or(0),
-                    result
-                        .last_insert_id
-                        .map(|id| format!(" · 插入 ID {id}"))
-                        .unwrap_or_default()
-                )
-            } else if result.truncated() {
-                format!(
-                    "已读取 {} 行 · 仅展示和复制前 {} 行，请缩小查询范围或设置 limit",
-                    result.row_count,
-                    result.rows.len()
-                )
-            } else {
-                format!("{} 行 · {} 列", result.row_count, result.columns.len())
-            };
-            results = results.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child(status),
-                    )
-                    .child(
-                        Button::new("database-copy-cell")
-                            .label("复制单元格")
-                            .small()
-                            .disabled(pane.grid.read(cx).selected_cell().is_none())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(index) = this.database.index() {
-                                    let Some(pane) = this.database.connections[index].pane(query)
-                                    else {
-                                        return;
-                                    };
-                                    let grid = pane.grid.read(cx);
-                                    if let Some((row, column)) = grid.selected_cell() {
-                                        if let Some(cell) = grid
-                                            .delegate()
-                                            .data
-                                            .rows
-                                            .get(row)
-                                            .and_then(|row| row.get(column))
-                                        {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                cell.text(),
-                                            ));
-                                        }
-                                    }
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("database-copy-result")
-                            .label("复制结果")
-                            .small()
-                            .disabled(result.columns.is_empty())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(index) = this.database.index() {
-                                    let Some(pane) = this.database.connections[index].pane(query)
-                                    else {
-                                        return;
-                                    };
-                                    if let Some(result) = pane
-                                        .selected_result
-                                        .map(|index| &pane.execution.results[index])
-                                    {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            result.tsv(),
-                                        ));
-                                    }
-                                }
-                            })),
-                    ),
-            );
-            if result.columns.is_empty() {
-                results = results.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(palette.muted)
-                        .child("语句执行成功"),
-                );
-            } else {
-                results = results.child(
-                    div().flex_1().min_h_0().child(
-                        DataTable::new(&pane.grid)
-                            .stripe(true)
-                            .small()
-                            .accessibility_label("SQL 查询结果"),
-                    ),
-                );
-            }
-        } else {
-            results = results.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(palette.muted)
-                    .child(if pane.busy {
-                        "等待查询返回…"
-                    } else {
-                        "暂无结果集"
-                    }),
-            );
-        }
-        body.child(self.database_pages(cx))
-            .child(
-                div()
-                    .flex_none()
-                    .px_4()
-                    .py_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(17.))
-                                    .child(connection.profile.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(palette.muted)
-                                    .child(endpoint),
-                            ),
-                    )
-                    .child(Self::badge(
-                        if pane.connected {
-                            "已连接"
-                        } else {
-                            "未连接"
-                        },
-                        palette,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .when_some(query.filter(|_| !pane.connected && !pane.busy), |bar, i| {
-                        bar.child(
-                            Button::new("sql-reconnect")
-                                .small()
-                                .label("连接查询")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(index) = this.database.index() {
-                                        this.connect_sql_query(index, i, window, cx);
-                                    }
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("database-execute")
-                            .label(if config.kind().language() == "sql" {
-                                "执行 SQL　Ctrl Enter"
-                            } else {
-                                "执行命令　Ctrl Enter"
-                            })
-                            .primary()
-                            .small()
-                            .disabled(pane.working() || !pane.connected)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.run_database(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("database-cancel")
-                            .label("取消查询")
-                            .small()
-                            .disabled(!pane.busy || !pane.connected || pane.cancel_pending)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.cancel_database(window, cx)),
-                            ),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(palette.muted)
-                            .child(config.kind().command_hint()),
-                    ),
-            )
-            .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable(("database-editor-results", index))
-                        .child(
-                            resizable_panel().size(px(300.)).child(
-                                div()
-                                    .size_full()
-                                    .child(Editor::new(&pane.editor).bordered(false)),
-                            ),
-                        )
-                        .child(resizable_panel().child(results)),
-                ),
-            )
-            .child(
-                div()
-                    .id("database-status")
-                    .min_h(px(32.))
-                    .max_h(px(120.))
-                    .overflow_y_scroll()
-                    .flex_none()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .text_size(px(12.))
-                    .text_color(if pane.error {
-                        rgb(0xe58b98).into()
-                    } else {
-                        palette.muted
-                    })
-                    .child(pane.message.clone()),
-            )
-            .into_any_element()
     }
     pub(super) fn database_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
@@ -1832,44 +1700,70 @@ impl Workbench {
                                             ),
                                     )
                                 })
+                                .when(kind == DriverKind::Postgres, |body| {
+                                    body.child(field(
+                                        "初始数据库",
+                                        "database-form-database",
+                                        &form.database,
+                                    ))
+                                })
                                 .when(
-                                    !matches!(kind, DriverKind::Redis | DriverKind::Elasticsearch),
+                                    matches!(kind, DriverKind::Mongodb | DriverKind::Redis),
+                                    |body| {
+                                        let auth = if kind == DriverKind::Mongodb {
+                                            &form.mongo_auth
+                                        } else {
+                                            &form.redis_auth
+                                        };
+                                        body.child(
+                                            div()
+                                                .id("database-form-auth-mode")
+                                                .test_support()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(palette.muted)
+                                                        .child("验证"),
+                                                )
+                                                .child(Select::new(auth).disabled(form.testing)),
+                                        )
+                                    },
+                                )
+                                .when(
+                                    kind == DriverKind::Mongodb
+                                        && form.credential_fields(kind, cx).0,
+                                    |body| {
+                                        body.child(field(
+                                            "认证数据库",
+                                            "database-form-auth-database",
+                                            &form.auth_database,
+                                        ))
+                                    },
+                                )
+                                .when(
+                                    form.credential_fields(kind, cx).1,
                                     |body| {
                                         body.child(
                                             div()
                                                 .flex()
                                                 .gap_4()
-                                                .child(field(
-                                                    "数据库",
-                                                    "database-form-database",
-                                                    &form.database,
-                                                ))
-                                                .when(kind == DriverKind::Mongodb, |row| {
+                                                .when(form.credential_fields(kind, cx).0, |row| {
                                                     row.child(field(
-                                                        "认证数据库",
-                                                        "database-form-auth-database",
-                                                        &form.auth_database,
+                                                        "用户名",
+                                                        "database-form-user",
+                                                        &form.user,
                                                     ))
-                                                }),
+                                                })
+                                                .child(field(
+                                                    "密码",
+                                                    "database-form-password",
+                                                    &form.password,
+                                                )),
                                         )
                                     },
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .child("身份认证"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_4()
-                                        .child(field("用户名", "database-form-user", &form.user))
-                                        .child(field(
-                                            "密码",
-                                            "database-form-password",
-                                            &form.password,
-                                        )),
                                 )
                             }),
                     )

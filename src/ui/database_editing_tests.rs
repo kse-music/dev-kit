@@ -71,7 +71,11 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
                     .iter()
                     .map(|node| node.object.name())
                     .collect();
-                assert_eq!(names, (0..16).map(|db| db.to_string()).collect::<Vec<_>>());
+                assert_eq!(names[0], "查询");
+                assert_eq!(
+                    names[1..],
+                    (0..16).map(|db| db.to_string()).collect::<Vec<_>>()
+                );
             }
             view.open_database_table("nosql-crud".into(), object.clone(), window, cx)
         });

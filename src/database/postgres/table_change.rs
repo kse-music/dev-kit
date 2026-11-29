@@ -16,8 +16,9 @@ impl PostgresDriver {
         self.runtime.block_on(async {
             tokio::time::timeout(QUERY_TIMEOUT, async {
                 let tx = self.client.transaction().await?;
-                if let TableChange::Copy(name) = change {
-                    copy_postgres_table(&tx, table, name).await?;
+                if let TableChange::Copy(name) | TableChange::CopyStructure(name) = change {
+                    copy_postgres_table(&tx, table, name, matches!(change, TableChange::Copy(_)))
+                        .await?;
                 } else {
                     tx.batch_execute(&change.statement(table, DriverKind::Postgres)?)
                         .await?;
@@ -35,6 +36,7 @@ async fn copy_postgres_table(
     tx: &tokio_postgres::Transaction<'_>,
     table: &TableRef,
     name: &str,
+    data: bool,
 ) -> Result<()> {
     let kind = DriverKind::Postgres;
     let source = table.qualified_name(kind)?;
@@ -73,6 +75,9 @@ async fn copy_postgres_table(
         columns.push(quoted);
     }
 
+    if !data {
+        return Ok(());
+    }
     let insertion = if columns.is_empty() {
         format!("INSERT INTO {target} SELECT FROM {source}")
     } else {

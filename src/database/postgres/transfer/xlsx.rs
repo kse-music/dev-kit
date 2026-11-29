@@ -24,7 +24,7 @@ pub(super) async fn import(
     let (start, header) = read_header(&mut cells, &mut next)?;
     let name = table.qualified_name(DriverKind::Postgres)?;
     let tx = table_transaction(client, &name, "ROW EXCLUSIVE").await?;
-    let available = columns(&tx, table).await?;
+    let available = columns(&tx, table, false).await?;
     let columns = import_columns(&header, &available)?;
     let sink = copy_input(&tx, &name, &columns, Format::Csv).await?;
     futures::pin_mut!(sink);
@@ -115,7 +115,7 @@ pub(super) async fn export(
 ) -> Result<()> {
     let mut file = export_file(path)?;
     let name = table.qualified_name(DriverKind::Postgres)?;
-    let tx = table_transaction(client, &name, "ACCESS SHARE").await?;
+    let tx = export_transaction(client, &name).await?;
     let columns = export_columns(&tx, table).await?;
     let projection = columns
         .iter()

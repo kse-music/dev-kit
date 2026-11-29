@@ -2,7 +2,7 @@ use super::super::tests::nosql_crud_server::RedisFixture;
 use super::{ConnectionProfile, DatabaseConnection, Module, RowChange, Tool};
 use crate::ui::database::tests::{choose_connection_menu, choose_tree_menu};
 use crate::ui::tests::Harness;
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, test::TestWindowExt};
 
 #[gpui_kit::test]
 fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mut TestAppContext) {
@@ -24,14 +24,23 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
     });
     h.click(cx, ("module", Module::Database as usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
-    let (db0, db15) = h.update(cx, |view, _, _| {
+    let (db0, db15) = h.update(cx, |view, window, _| {
+        assert!(window.find("database-objects-page").visible());
+        assert!(window.try_find("database-query-page").is_none());
+        assert!(view.database.connections[0].query_tabs.is_empty());
         let nodes = &view.database.connections[0].browse.nodes;
-        (nodes[0].element_id(), nodes[15].element_id())
+        let locate = |name: &str| {
+            super::Node::find(nodes, &super::Object::Database(name.into()))
+                .unwrap()
+                .element_id()
+        };
+        (locate("0"), locate("15"))
     });
     choose_tree_menu(&h, cx, db15, "新建查询");
     h.update(cx, |view, window, cx| {
         let connection = &view.database.connections[0];
-        assert_eq!(connection.drafts[0].database, "15");
+        assert!(window.try_find("database-query-page").is_none());
+        assert_eq!(connection.drafts[&0].database, "15");
         let pane = &connection.query_tabs[&0];
         assert!(pane.connected, "{}", pane.message);
         pane.editor
@@ -49,6 +58,54 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
         );
     });
 
+    crate::ui::database::browser::tests::choose_query_database(&h, cx, "0");
+    h.answer_confirmation(cx, "切换数据库");
+    h.settle(cx);
+    h.click(cx, "database-execute");
+    h.update(cx, |view, _, _| {
+        let pane = &view.database.connections[0].query_tabs[&0];
+        assert!(!pane.error, "{}", pane.message);
+        assert_eq!(pane.execution.results[0].rows[0][0].text(), "1");
+    });
+    choose_tree_menu(&h, cx, db0.clone(), "打开数据库");
+    let query_folder = h.update(cx, |wb, _, _| {
+        use super::{Node, Object, Section};
+        Node::find(
+            &wb.database.connections[0].browse.nodes,
+            &Object::Folder {
+                database: "0".into(),
+                section: Section::Queries,
+            },
+        )
+        .unwrap()
+        .element_id()
+    });
+    let external = h.directory.path().join("redis-query.txt");
+    std::fs::write(&external, "DBSIZE").unwrap();
+    choose_tree_menu(&h, cx, query_folder, "打开外部查询…");
+    h.choose_path(cx, &external);
+    h.update(cx, |wb, _, cx| {
+        let c = &wb.database.connections[0];
+        assert_eq!(c.drafts[&1].database, "0");
+        assert_eq!(c.query_tabs[&1].editor.read(cx).value().as_ref(), "DBSIZE");
+        assert!(c.query_tabs[&1].execution.results.is_empty());
+        assert!(wb.database.snapshot().queries.is_empty());
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, _| {
+        assert_eq!(
+            wb.database.connections[0].query_tabs[&1].execution.results[0].rows[0][0].text(),
+            "1"
+        );
+    });
+    crate::ui::database::tests::run_fixture_file(
+        &h,
+        cx,
+        db0.clone(),
+        "运行命令文件…",
+        "DBSIZE\nDBSIZE",
+        "已返回 2 个结果",
+    );
     choose_tree_menu(&h, cx, db0, "打开键列表");
     let apply = |pattern: &str, cx: &mut TestAppContext| {
         h.update(cx, |view, window, cx| {

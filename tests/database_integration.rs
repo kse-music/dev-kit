@@ -871,7 +871,7 @@ fn mysql_navicat_catalog_filters_copies_transfers_and_dumps() {
         matches!(request(Request::Definition{object:table("vv"),kind:DefinitionKind::View}),BrowseReply::Definition(s) if s.contains("VIEW"))
     );
     assert!(
-        matches!(request(Request::Routines(name.clone())),BrowseReply::MysqlRoutines(r) if r.contains(&("rr".into(),true)))
+        matches!(request(Request::Routines(name.clone())),BrowseReply::MysqlRoutines(r) if r.iter().any(|item| item.0 == "rr" && item.1))
     );
     assert!(
         matches!(request(Request::Definition{object:table("rr"),kind:DefinitionKind::Procedure}),BrowseReply::Definition(s) if s.contains("PROCEDURE"))

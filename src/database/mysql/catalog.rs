@@ -9,9 +9,23 @@ use anyhow::{Context, Result, ensure};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    Views(String),
     Routines(String),
+    DropObject {
+        object: TableRef,
+        kind: DefinitionKind,
+    },
+    RoutineCall {
+        object: TableRef,
+        kind: DefinitionKind,
+    },
     Dump {
         table: TableRef,
+        path: std::path::PathBuf,
+        data: bool,
+    },
+    DumpDatabaseTables {
+        database: String,
         path: std::path::PathBuf,
         data: bool,
     },
@@ -43,7 +57,7 @@ pub enum DefinitionKind {
 }
 
 impl DefinitionKind {
-    fn keyword(self) -> &'static str {
+    pub fn keyword(self) -> &'static str {
         match self {
             Self::Table => "TABLE",
             Self::View => "VIEW",
@@ -100,10 +114,92 @@ impl MysqlDriver {
     pub(super) fn mysql_catalog(&mut self, request: &Request) -> Result<BrowseReply> {
         let kind = DriverKind::Mysql;
         match request {
-            Request::Dump { table, path, data } => self.dump_mysql_table(table, path, *data),
+            Request::Views(database) => {
+                let rows = self.0.exec(
+                    "SELECT TABLE_NAME, IS_UPDATABLE FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
+                    (database,),
+                )?;
+                Ok(BrowseReply::MysqlViews(rows))
+            }
+            Request::Dump { table, path, data } => {
+                self.dump_mysql_tables(&table.database, Some(&table.name), path, *data)
+            }
+            Request::DumpDatabaseTables {
+                database,
+                path,
+                data,
+            } => self.dump_mysql_tables(database, None, path, *data),
             Request::Routines(database) => {
-                let rows = self.0.exec("SELECT ROUTINE_NAME, ROUTINE_TYPE = 'PROCEDURE' FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_NAME, ROUTINE_TYPE", (database,))?;
+                let rows = self.0.exec(
+                    "SELECT ROUTINE_NAME, ROUTINE_TYPE = 'PROCEDURE', CAST(LAST_ALTERED AS CHAR), IS_DETERMINISTIC, ROUTINE_COMMENT
+                     FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_NAME, ROUTINE_TYPE",
+                    (database,),
+                )?;
                 Ok(BrowseReply::MysqlRoutines(rows))
+            }
+            Request::DropObject {
+                object,
+                kind: object_kind,
+            } => {
+                ensure!(
+                    *object_kind != DefinitionKind::Table && !system_database(&object.database),
+                    "该对象受保护"
+                );
+                self.0.query_drop(format!(
+                    "DROP {} {}",
+                    object_kind.keyword(),
+                    object.qualified_name(kind)?
+                ))?;
+                Ok(BrowseReply::TableChanged)
+            }
+            Request::RoutineCall {
+                object,
+                kind: object_kind,
+            } => {
+                ensure!(
+                    matches!(
+                        object_kind,
+                        DefinitionKind::Function | DefinitionKind::Procedure
+                    ),
+                    "请选择函数或存储过程"
+                );
+                let name = object.qualified_name(kind)?;
+                let parameters: Vec<(u32, String)> = self.0.exec(
+                    "SELECT ORDINAL_POSITION, PARAMETER_MODE FROM information_schema.PARAMETERS
+                     WHERE SPECIFIC_SCHEMA = ? AND SPECIFIC_NAME = ? AND ROUTINE_TYPE = ? AND ORDINAL_POSITION > 0
+                     ORDER BY ORDINAL_POSITION",
+                    (&object.database, &object.name, object_kind.keyword()),
+                )?;
+                let mut inputs = Vec::new();
+                let mut arguments = Vec::new();
+                let mut outputs = Vec::new();
+                for (position, mode) in parameters {
+                    if mode == "IN" {
+                        arguments.push(format!("NULL /* 参数 {position} */"));
+                    } else {
+                        let variable = format!("@arg_{position}");
+                        if mode == "INOUT" {
+                            inputs.push(format!("SET {variable} = NULL;"));
+                        }
+                        arguments.push(variable.clone());
+                        outputs.push(format!("{variable} AS arg_{position}"));
+                    }
+                }
+                let mut sql = Vec::new();
+                if !arguments.is_empty() {
+                    sql.push("-- 请按例程要求填写输入参数，再运行。".to_owned());
+                }
+                sql.extend(inputs);
+                let action = if *object_kind == DefinitionKind::Procedure {
+                    "CALL"
+                } else {
+                    "SELECT"
+                };
+                sql.push(format!("{action} {name}({});", arguments.join(", ")));
+                if !outputs.is_empty() {
+                    sql.push(format!("SELECT {};", outputs.join(", ")));
+                }
+                Ok(BrowseReply::Definition(sql.join("\n")))
             }
             Request::DatabaseOptions(name) => {
                 let (charset, collation): (String, String) = self.0.exec_first(

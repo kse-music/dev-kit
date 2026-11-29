@@ -55,7 +55,8 @@ actions!(
         RenameDatabaseTable,
         RefreshDatabaseGroup,
         DeleteDatabaseGroup,
-        DeleteDatabaseTable
+        DeleteDatabaseTable,
+        SaveDatabaseQuery
     ]
 );
 
@@ -77,6 +78,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameDatabaseGroup, folder),
         KeyBinding::new("f5", RefreshDatabaseGroup, folder),
         KeyBinding::new("delete", DeleteDatabaseGroup, folder),
+        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery")),
+        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery > Input")),
     ]);
 }
 

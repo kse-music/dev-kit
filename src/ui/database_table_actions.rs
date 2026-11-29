@@ -9,7 +9,7 @@ pub(super) enum TableSurface {
 }
 
 impl TableSurface {
-    fn focus(self, database: &DatabaseState) -> &FocusHandle {
+    pub(super) fn focus(self, database: &DatabaseState) -> &FocusHandle {
         match self {
             Self::Tree => &database.tree_focus,
             Self::List => &database.objects_focus,
@@ -100,9 +100,13 @@ impl TableTarget {
             };
             let kind = connection.profile.config.kind();
             let sql = kind.language() == "sql";
+            let ready = connection.catalog_scope_ready(Some(&self.table.database))
+                && connection.can_manage(cx);
+            let writable = self.can_change(connection);
             let mongo = kind == DriverKind::Mongodb;
-            let collection = mongo && connection.mongo_collection_can_change(&self.table);
+            let mongo_view = mongo && connection.mongo_is_view(&self.table);
             let open = match kind {
+                DriverKind::Mongodb if mongo_view => "打开视图",
                 DriverKind::Mongodb => "打开集合",
                 DriverKind::Redis => "打开键列表",
                 DriverKind::Elasticsearch => "打开索引",
@@ -140,8 +144,9 @@ impl TableTarget {
                     },
                 ));
             }
-            if sql || collection {
-                let disabled = !self.can_change(connection);
+            if sql || (mongo && !mongo_view) {
+                let disabled = !self.can_change(connection)
+                    || (mongo && !connection.mongo_collection_can_change(&self.table));
                 let target = self.clone();
                 menu = menu.separator().item(
                     tree_menu_item(
@@ -167,7 +172,7 @@ impl TableTarget {
                     (TableChange::Truncate, assets::IconName::Eraser),
                     (TableChange::Drop, assets::IconName::Trash),
                 ];
-                if kind == DriverKind::Mysql {
+                if matches!(kind, DriverKind::Mysql | DriverKind::Postgres) {
                     changes[0] = (TableChange::DeleteRows, assets::IconName::Eraser);
                 }
                 if kind == DriverKind::Sqlite {
@@ -177,16 +182,7 @@ impl TableTarget {
                     ];
                 }
                 if mongo {
-                    changes.insert(
-                        1,
-                        (
-                            TableChange::CopyCollectionStructure(format!(
-                                "{}_copy",
-                                self.table.name
-                            )),
-                            assets::IconName::Copy,
-                        ),
-                    );
+                    changes.retain(|(change, _)| !matches!(change, TableChange::Copy(_)));
                 }
                 for (change, icon) in changes {
                     let target = self.clone();
@@ -257,58 +253,66 @@ impl TableTarget {
                         .disabled(connection.browse.working()),
                     );
             }
-            if kind == DriverKind::Mysql {
-                let target = self.clone();
+            if sql || mongo {
                 let copy_view = view.clone();
                 let copy_target = self.clone();
-                let disabled = !self.can_change(connection);
-                menu = menu.submenu("复制表", window, cx, move |mut menu, _, _| {
-                    for (only_structure, label) in [(false, "结构和数据"), (true, "仅结构")]
-                    {
-                        let target = copy_target.clone();
-                        menu = menu.item(
-                            tree_menu_item(
-                                &copy_view,
-                                label,
-                                assets::IconName::Copy,
-                                move |this, window, cx| {
-                                    let name = format!("{}_copy", target.table.name);
-                                    let change = if only_structure {
-                                        TableChange::CopyStructure(name)
-                                    } else {
-                                        TableChange::Copy(name)
-                                    };
-                                    this.prompt_table_change(target.clone(), change, window, cx);
-                                },
-                            )
-                            .disabled(disabled),
-                        );
-                    }
-                    menu
-                });
-                let dump_view = view.clone();
-                menu = menu
-                    .item(self.mysql_definition_item(&view, DefinitionKind::Table))
-                    .submenu("转储 SQL 文件", window, cx, move |mut menu, _, _| {
-                        for (data, label) in [(true, "结构和数据…"), (false, "仅结构…")]
+                let disabled =
+                    !writable || (mongo && !connection.mongo_collection_can_change(&self.table));
+                menu = menu.submenu(
+                    if mongo { "复制集合" } else { "复制表" },
+                    window,
+                    cx,
+                    move |mut menu, _, _| {
+                        for (only_structure, label) in [(false, "结构和数据"), (true, "仅结构")]
                         {
-                            let target = target.clone();
+                            let target = copy_target.clone();
                             menu = menu.item(
                                 tree_menu_item(
-                                    &dump_view,
+                                    &copy_view,
                                     label,
-                                    assets::IconName::Download,
+                                    assets::IconName::Copy,
                                     move |this, window, cx| {
-                                        this.export_mysql_sql(target.clone(), data, window, cx)
+                                        let name = format!("{}_copy", target.table.name);
+                                        let change = if only_structure && mongo {
+                                            TableChange::CopyCollectionStructure(name)
+                                        } else if only_structure {
+                                            TableChange::CopyStructure(name)
+                                        } else {
+                                            TableChange::Copy(name)
+                                        };
+                                        this.prompt_table_change(
+                                            target.clone(),
+                                            change,
+                                            window,
+                                            cx,
+                                        );
                                     },
                                 )
                                 .disabled(disabled),
                             );
                         }
                         menu
-                    });
+                    },
+                );
+                if kind == DriverKind::Mysql {
+                    menu = menu.item(self.mysql_definition_item(&view, DefinitionKind::Table));
+                }
             }
-            menu
+            if sql {
+                menu = self.dump_menu(&view, menu, ready, false, window, cx);
+            }
+            let name = self.table.name.clone();
+            let menu = menu.item(tree_menu_item(
+                &view,
+                "复制名称",
+                assets::IconName::Copy,
+                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())),
+            ));
+            if sql || mongo {
+                self.maintenance_menu(&view, kind, menu, ready, writable, window, cx)
+            } else {
+                menu
+            }
         })
         .into_any_element()
     }
@@ -329,7 +333,9 @@ fn action_label(kind: DriverKind, change: &TableChange) -> &'static str {
         TableChange::Design(_) => "保存设计",
         TableChange::Create(_) => "新建表",
         TableChange::DeleteRows => "清空表",
-        TableChange::Truncate if kind == DriverKind::Mysql => "截断表",
+        TableChange::Truncate if matches!(kind, DriverKind::Mysql | DriverKind::Postgres) => {
+            "截断表"
+        }
         TableChange::Truncate => "清空表",
         TableChange::CopyStructure(_) => "复制表（仅结构）",
         TableChange::Drop => "删除表",

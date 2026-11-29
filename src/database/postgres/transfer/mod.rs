@@ -1,4 +1,5 @@
 use super::PostgresDriver;
+mod dump;
 mod xlsx;
 use crate::database::catalog::transfer::{Format, Transfer, export_file};
 use crate::database::catalog::{BrowseReply, TableRef, quote_identifier};
@@ -93,17 +94,22 @@ impl TransferColumn {
     }
 }
 
-async fn columns(tx: &Transaction<'_>, table: &TableRef) -> Result<Vec<TransferColumn>> {
+async fn columns(
+    tx: &Transaction<'_>,
+    table: &TableRef,
+    allow_views: bool,
+) -> Result<Vec<TransferColumn>> {
     let schema = table.schema.as_ref().context("请选择 PostgreSQL 模式")?;
     let rows = server(tx.query(
         "SELECT a.attname::text, a.attgenerated <> '', a.atttypid
          FROM pg_catalog.pg_attribute a
          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p')
+         WHERE n.nspname = $1 AND c.relname = $2
+         AND (c.relkind IN ('r', 'p') OR ($3 AND c.relkind IN ('v', 'm')))
          AND a.attnum > 0 AND NOT a.attisdropped
          ORDER BY a.attnum",
-        &[schema, &table.name],
+        &[schema, &table.name, &allow_views],
     ))
     .await?;
     ensure!(!rows.is_empty(), "目标须为包含字段的 PostgreSQL 表");
@@ -126,6 +132,19 @@ async fn table_transaction<'a>(
     server(tx.batch_execute(&format!(
         "LOCK TABLE ONLY {name} IN {lock} MODE; SET LOCAL DateStyle = ISO; SET LOCAL IntervalStyle = postgres"
     ))).await?;
+    Ok(tx)
+}
+
+async fn export_transaction<'a>(
+    client: &'a mut tokio_postgres::Client,
+    name: &str,
+) -> Result<Transaction<'a>> {
+    let tx = server(client.build_transaction().read_only(true).start()).await?;
+    // SELECT obtains ACCESS SHARE for both tables and views, including materialized views.
+    server(tx.batch_execute(&format!(
+        "SELECT 1 FROM {name} LIMIT 0; SET LOCAL DateStyle = ISO; SET LOCAL IntervalStyle = postgres"
+    )))
+    .await?;
     Ok(tx)
 }
 
@@ -179,7 +198,7 @@ fn import_columns<'a>(
 }
 
 async fn export_columns(tx: &Transaction<'_>, table: &TableRef) -> Result<Vec<TransferColumn>> {
-    let mut columns = columns(tx, table).await?;
+    let mut columns = columns(tx, table, true).await?;
     columns.retain(|column| !column.generated);
     ensure!(!columns.is_empty(), "表中没有可导出的非生成列");
     Ok(columns)
@@ -256,7 +275,7 @@ async fn import(
     let header = read_header(&mut file, format)?;
     let name = table.qualified_name(DriverKind::Postgres)?;
     let tx = table_transaction(client, &name, "ROW EXCLUSIVE").await?;
-    let available = columns(&tx, table).await?;
+    let available = columns(&tx, table, false).await?;
     let columns = import_columns(&header, &available)?;
     let sink = copy_input(&tx, &name, &columns, format).await?;
     futures::pin_mut!(sink);
@@ -297,7 +316,7 @@ async fn export(
 ) -> Result<()> {
     let mut file = export_file(path)?;
     let name = table.qualified_name(DriverKind::Postgres)?;
-    let tx = table_transaction(client, &name, "ACCESS SHARE").await?;
+    let tx = export_transaction(client, &name).await?;
     let columns = export_columns(&tx, table)
         .await?
         .iter()

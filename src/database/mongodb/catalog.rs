@@ -81,6 +81,27 @@ pub enum Operation {
     Create(TableRef),
     CreateDatabase(TableRef),
     DropDatabase(String),
+    ViewDefinition(TableRef),
+    SaveView {
+        table: TableRef,
+        source: String,
+        pipeline: String,
+        replace: bool,
+    },
+    PreviewView {
+        table: TableRef,
+        source: String,
+        pipeline: String,
+        explain: bool,
+    },
+    ListFunctions(String),
+    FunctionDefinition(TableRef),
+    SaveFunction {
+        table: TableRef,
+        code: String,
+        replace: bool,
+    },
+    DropFunction(TableRef),
     CreateIndex {
         table: TableRef,
         name: String,
@@ -106,13 +127,38 @@ pub enum Operation {
 impl Operation {
     pub(in crate::database) fn database(&self) -> &str {
         match self {
-            Self::DropDatabase(database) => database,
+            Self::DropDatabase(database) | Self::ListFunctions(database) => database,
             Self::Create(table)
             | Self::CreateDatabase(table)
+            | Self::ViewDefinition(table)
+            | Self::SaveView { table, .. }
+            | Self::PreviewView { table, .. }
+            | Self::FunctionDefinition(table)
+            | Self::SaveFunction { table, .. }
+            | Self::DropFunction(table)
             | Self::CreateIndex { table, .. }
             | Self::DropIndex { table, .. }
             | Self::Import { table, .. }
             | Self::Export { table, .. } => &table.database,
         }
     }
+}
+
+pub fn view_pipeline(text: &str) -> Result<Vec<Document>> {
+    fn writes(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => map
+                .iter()
+                .any(|(key, val)| matches!(key.as_str(), "$out" | "$merge") || writes(val)),
+            serde_json::Value::Array(values) => values.iter().any(writes),
+            _ => false,
+        }
+    }
+    let stages =
+        serde_json::from_str::<Vec<serde_json::Value>>(text).context("聚合管道须为 JSON 数组")?;
+    ensure!(
+        !stages.iter().any(writes),
+        "视图管道不能包含 $out 或 $merge"
+    );
+    stages.into_iter().map(from_json).collect()
 }

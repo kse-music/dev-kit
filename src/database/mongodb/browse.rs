@@ -59,6 +59,11 @@ impl MongoDriver {
                 BrowseRequest::MongoFind { table, page, find } => find_page(&self.client, table, *page, find).await,
                 BrowseRequest::ChangeTable { table, change } => change_collection(&self.client, table, change).await,
                 BrowseRequest::Mongo(operation) => operate(&self.client, operation).await,
+                BrowseRequest::DropView { table, materialized: false } => {
+                    view_options(&self.client, table).await?;
+                    catalog_write(&self.client, &table.database, doc! { "drop": &table.name }).await?;
+                    Ok(BrowseReply::TableChanged)
+                }
                 BrowseRequest::Structure { table } => {
                     let sample = command(&self.client, &table.database, doc! { "find": &table.name, "limit": 1 }, 1).await?;
                     let indexes = match command(&self.client, &table.database, doc! { "listIndexes": &table.name }, usize::MAX).await {
@@ -95,6 +100,33 @@ async fn collection_entries(client: &Client, database: &str) -> Result<BrowseRep
         })
         .collect();
     entries.sort_by(|a, b| a.table.name.cmp(&b.table.name));
+    if entries.iter().any(|entry| entry.details[0] == "view") {
+        let metadata = command(
+            client,
+            database,
+            doc! { "listCollections": 1, "filter": { "type": "view" }, "maxTimeMS": 1500 },
+            usize::MAX,
+        );
+        match tokio::time::timeout(Duration::from_secs(2), metadata).await {
+            Ok(Ok(views)) => {
+                let sources: std::collections::HashMap<_, _> = views
+                    .iter()
+                    .filter_map(|view| {
+                        Some((view["name"].as_str()?, view["options"]["viewOn"].as_str()?))
+                    })
+                    .collect();
+                for entry in &mut entries {
+                    if entry.details[0] == "view"
+                        && let Some(source) = sources.get(entry.table.name.as_str())
+                    {
+                        entry.details.push((*source).to_owned());
+                    }
+                }
+            }
+            Ok(Err(error)) => log::debug!("MongoDB 视图源集合不可用：{error:#}"),
+            Err(_) => log::debug!("读取 MongoDB 视图源集合超时"),
+        }
+    }
     let candidates: Vec<_> = entries
         .iter()
         .enumerate()
@@ -374,6 +406,123 @@ async fn copy_collection(
 
 async fn operate(client: &Client, operation: &Operation) -> Result<BrowseReply> {
     match operation {
+        Operation::ViewDefinition(table) => {
+            let options = view_options(client, table).await?;
+            let source = options["viewOn"]
+                .as_str()
+                .context("缺少视图源集合")?
+                .to_owned();
+            let pipeline = serde_json::to_string_pretty(&options["pipeline"])?;
+            return Ok(BrowseReply::MongoViewDefinition { source, pipeline });
+        }
+        Operation::SaveView {
+            table,
+            source,
+            pipeline,
+            replace,
+        } => {
+            catalog::collection_name(&table.name)?;
+            catalog::collection_name(source)?;
+            let pipeline = catalog::view_pipeline(pipeline)?;
+            if *replace {
+                view_options(client, table).await?;
+            }
+            let mut command = doc! { (if *replace { "collMod" } else { "create" }): &table.name };
+            command.insert("viewOn", source.clone());
+            command.insert("pipeline", pipeline);
+            catalog_write(client, &table.database, command).await?;
+        }
+        Operation::PreviewView {
+            table,
+            source,
+            pipeline,
+            explain,
+        } => {
+            catalog::collection_name(source)?;
+            let mut pipeline = catalog::view_pipeline(pipeline)?;
+            pipeline.push(doc! { "$limit": 100 });
+            let aggregation = doc! { "aggregate": source, "pipeline": pipeline, "cursor": {} };
+            if *explain {
+                let reply = client
+                    .database(&table.database)
+                    .run_command(doc! { "explain": aggregation })
+                    .await?;
+                return Ok(BrowseReply::ViewPreview(json_rows(&[Bson::Document(
+                    reply,
+                )
+                .into_relaxed_extjson()])));
+            }
+            let rows = command(client, &table.database, aggregation, 100).await?;
+            return Ok(BrowseReply::ViewPreview(json_rows(&rows)));
+        }
+        Operation::ListFunctions(database) => {
+            let rows = command(
+                client,
+                database,
+                doc! {
+                    "find": "system.js", "filter": { "value": { "$type": "javascript" } },
+                    "projection": { "_id": 1 }, "sort": { "_id": 1 }
+                },
+                usize::MAX,
+            )
+            .await?;
+            let names = rows
+                .iter()
+                .filter_map(|row| row["_id"].as_str().map(str::to_owned))
+                .collect();
+            return Ok(BrowseReply::Names(names));
+        }
+        Operation::FunctionDefinition(table) => {
+            let scripts = client
+                .database(&table.database)
+                .collection::<Document>("system.js");
+            let row = scripts
+                .find_one(doc! { "_id": &table.name })
+                .await?
+                .context("函数不存在")?;
+            let code = match row.get("value") {
+                Some(Bson::JavaScriptCode(code)) => code.clone(),
+                _ => anyhow::bail!("此对象不是可编辑的 JavaScript 函数"),
+            };
+            return Ok(BrowseReply::Definition(code));
+        }
+        Operation::SaveFunction {
+            table,
+            code,
+            replace,
+        } => {
+            ensure!(
+                !table.name.trim().is_empty() && !table.name.contains('\0'),
+                "请输入有效函数名"
+            );
+            ensure!(!code.trim().is_empty(), "请输入函数定义");
+            let scripts = client
+                .database(&table.database)
+                .collection::<Document>("system.js");
+            let value = Bson::JavaScriptCode(code.clone());
+            if *replace {
+                let changed = scripts
+                    .update_one(
+                        doc! { "_id": &table.name, "value": { "$type": "javascript" } },
+                        doc! { "$set": { "value": value } },
+                    )
+                    .await?;
+                ensure!(changed.matched_count == 1, "函数已被移除，请刷新目录");
+            } else {
+                scripts
+                    .insert_one(doc! { "_id": &table.name, "value": value })
+                    .await?;
+            }
+        }
+        Operation::DropFunction(table) => {
+            let scripts = client
+                .database(&table.database)
+                .collection::<Document>("system.js");
+            let deleted = scripts
+                .delete_one(doc! { "_id": &table.name, "value": { "$type": "javascript" } })
+                .await?;
+            ensure!(deleted.deleted_count == 1, "函数已被移除，请刷新目录");
+        }
         Operation::Create(table) | Operation::CreateDatabase(table) => {
             catalog::database_name(&table.database)?;
             catalog::collection_name(&table.name)?;
@@ -435,4 +584,21 @@ async fn operate(client: &Client, operation: &Operation) -> Result<BrowseReply> 
         }
     }
     Ok(BrowseReply::TableChanged)
+}
+
+async fn view_options(client: &Client, table: &TableRef) -> Result<Value> {
+    let entries = command(
+        client,
+        &table.database,
+        doc! {
+            "listCollections": 1, "filter": { "name": &table.name, "type": "view" }
+        },
+        1,
+    )
+    .await?;
+    let entry = entries
+        .into_iter()
+        .find(|entry| entry["type"] == "view" && entry["name"] == table.name)
+        .context("目标视图不存在或无权读取")?;
+    Ok(entry["options"].clone())
 }

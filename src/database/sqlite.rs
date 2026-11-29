@@ -19,6 +19,8 @@ use std::sync::{
 };
 use std::time::Duration;
 
+mod copy;
+mod dump;
 mod editing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,6 +324,55 @@ impl DatabaseDriver for Sqlite {
             ensure!(name == "main", "请选择 main 数据库");
         }
         Ok(match request {
+            BrowseRequest::CreateSqlView {
+                table,
+                view,
+                replace,
+            } => {
+                ensure!(!self.read_only, "连接以只读方式打开");
+                let sql = view.create_sql(DriverKind::Sqlite, table, *replace)?;
+                let tx = self
+                    .db
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let triggers = if *replace {
+                    let mut query = tx.prepare(
+                        "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?1",
+                    )?;
+                    let triggers = query
+                        .query_map([&table.name], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    drop(query);
+                    tx.execute(&format!("DROP VIEW main.{}", quote(&table.name)), [])?;
+                    triggers
+                } else {
+                    Vec::new()
+                };
+                {
+                    let mut batch = rusqlite::Batch::new(&tx, &sql);
+                    let mut statement = batch.next()?.context("缺少视图定义")?;
+                    ensure!(batch.next()?.is_none(), "视图定义只允许一条语句");
+                    statement.execute([])?;
+                }
+                for trigger in triggers {
+                    tx.execute_batch(&trigger)?;
+                }
+                tx.commit()?;
+                BrowseReply::TableChanged
+            }
+            BrowseRequest::PreviewSqlView { view, explain, .. } => {
+                let sql = view.preview_sql(DriverKind::Sqlite, *explain)?;
+                let mut batch = rusqlite::Batch::new(&self.db, &sql);
+                let mut statement = batch.next()?.context("缺少视图定义")?;
+                ensure!(
+                    statement.readonly() && batch.next()?.is_none(),
+                    "预览只允许一条只读语句"
+                );
+                BrowseReply::ViewPreview(rows(&mut statement, [], true)?)
+            }
+            BrowseRequest::SqliteDump { table, path, data } => {
+                self.dump(table.as_deref(), path, *data)?;
+                BrowseReply::SqliteExported
+            }
             BrowseRequest::Databases => BrowseReply::Names(vec!["main".into()]),
             BrowseRequest::Tables { schema: None, .. } => {
                 let sql = "SELECT t.name, CASE WHEN EXISTS(SELECT 1 FROM main.sqlite_schema i WHERE i.type='index' AND i.tbl_name=t.name) THEN '是' ELSE '否' END,
@@ -349,6 +400,16 @@ impl DatabaseDriver for Sqlite {
                     )
                     .context("无法读取对象定义")?,
             ),
+            BrowseRequest::DropView {
+                table,
+                materialized: false,
+            } => {
+                ensure!(!self.read_only, "连接以只读方式打开");
+                ensure!(!table.name.starts_with("sqlite_"), "系统对象受保护");
+                self.db
+                    .execute(&format!("DROP VIEW main.{}", quote(&table.name)), [])?;
+                BrowseReply::TableChanged
+            }
             BrowseRequest::Data { table, page } => {
                 return self.data(table, *page, &Find::default());
             }
@@ -369,15 +430,19 @@ impl DatabaseDriver for Sqlite {
                     metadata(&tx, table, false)?.read_only_reason.is_none(),
                     "只能修改普通表"
                 );
-                ensure!(
-                    matches!(
-                        change,
-                        TableChange::Rename(_) | TableChange::DeleteRows | TableChange::Drop
-                    ),
-                    "不支持此 SQLite 表操作"
-                );
                 change.validate(DriverKind::Sqlite, table)?;
-                tx.execute(&change.statement(table, DriverKind::Sqlite)?, [])?;
+                match change {
+                    TableChange::Copy(name) | TableChange::CopyStructure(name) => copy::copy_table(
+                        &tx,
+                        &table.name,
+                        name,
+                        matches!(change, TableChange::Copy(_)),
+                    )?,
+                    TableChange::Rename(_) | TableChange::DeleteRows | TableChange::Drop => {
+                        tx.execute(&change.statement(table, DriverKind::Sqlite)?, [])?;
+                    }
+                    _ => bail!("不支持此 SQLite 表操作"),
+                }
                 tx.commit()?;
                 BrowseReply::TableChanged
             }

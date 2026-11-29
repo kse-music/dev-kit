@@ -53,13 +53,12 @@ impl DatabaseConnection {
             if section == Section::Queries {
                 node.loaded = true;
                 node.children = self
-                    .drafts
+                    .saved_queries
                     .iter()
-                    .enumerate()
                     .filter(|(_, draft)| {
                         draft.database == database && draft.schema.as_deref() == Some(schema)
                     })
-                    .map(|(index, _)| Node::query(database, index))
+                    .map(|(&index, draft)| Node::query(index, draft))
                     .collect();
             }
             nodes.push(node);
@@ -145,36 +144,77 @@ impl Workbench {
                 }
                 Object::PgRelation { table, .. } => {
                     let target = TableTarget::new(connection, table);
-                    return menu.item(tree_menu_item(
+                    let open_target = target.clone();
+                    menu = menu.item(tree_menu_item(
                         &view,
                         "打开视图",
                         assets::IconName::FolderOpen,
                         move |this, window, cx| {
-                            if target.connection(this).is_some() {
-                                this.database.select_connection(&target.connection);
+                            if open_target.connection(this).is_some() {
+                                this.database.select_connection(&open_target.connection);
                                 this.open_database_table(
-                                    target.connection.clone(),
-                                    target.table.clone(),
+                                    open_target.connection.clone(),
+                                    open_target.table.clone(),
                                     window,
                                     cx,
                                 );
                             }
                         },
                     ));
+                    for (label, icon, design) in [
+                        ("设计视图", assets::IconName::SquarePen, true),
+                        ("查看视图定义", assets::IconName::FileCode, false),
+                    ] {
+                        let (id, item) = (id.clone(), object.clone());
+                        menu = menu.item(tree_menu_item(&view, label, icon, move |wb, w, cx| {
+                            wb.catalog_definition(&id, item.clone(), design, w, cx)
+                        }));
+                    }
+                    let (id, item) = (id.clone(), object.clone());
+                    menu = menu.item(tree_menu_item(
+                        &view,
+                        "删除视图",
+                        assets::IconName::Trash,
+                        move |wb, w, cx| wb.confirm_drop_catalog_object(&id, item.clone(), w, cx),
+                    ));
+                    return target.sql_view_export_item(&view, menu, connection);
                 }
                 Object::PgFunction {
                     database,
                     signature,
                     ..
                 } => {
-                    let (id, database, signature) =
+                    let (inspect, database, signature) =
                         (id.clone(), database.clone(), signature.clone());
-                    return menu.item(tree_menu_item(
+                    menu = menu.item(tree_menu_item(
                         &view,
                         "查看函数定义",
                         assets::IconName::FileCode,
                         move |this, window, cx| {
-                            this.show_pg_function(&id, &database, &signature, window, cx);
+                            this.show_pg_function(&inspect, &database, &signature, window, cx);
+                        },
+                    ));
+                    let (edit, item) = (id.clone(), object.clone());
+                    menu = menu.item(tree_menu_item(
+                        &view,
+                        "设计函数",
+                        assets::IconName::SquarePen,
+                        move |wb, w, cx| wb.catalog_definition(&edit, item.clone(), true, w, cx),
+                    ));
+                    let (run, item) = (id.clone(), object.clone());
+                    menu = menu.item(tree_menu_item(
+                        &view,
+                        "运行函数",
+                        assets::IconName::Play,
+                        move |wb, w, cx| wb.run_pg_routine(&run, item.clone(), w, cx),
+                    ));
+                    let (remove, item) = (id.clone(), object.clone());
+                    return menu.item(tree_menu_item(
+                        &view,
+                        "删除函数",
+                        assets::IconName::Trash,
+                        move |wb, w, cx| {
+                            wb.confirm_drop_catalog_object(&remove, item.clone(), w, cx)
                         },
                     ));
                 }
@@ -221,6 +261,20 @@ impl Workbench {
                         generation,
                         object.clone(),
                     ));
+                }
+                Object::PgFolder {
+                    database,
+                    schema,
+                    section,
+                } => {
+                    if let Some(class) = CatalogClass::from_section(section) {
+                        menu = menu.item(connection.catalog_create_item(
+                            &view,
+                            database,
+                            Some(schema),
+                            class,
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -269,6 +323,55 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let title = title.to_owned();
+        self.load_object_sql(id, request, window, cx, move |_, sql, window, cx| {
+            let editor = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("sql")
+                    .default_value(sql)
+            });
+            window.open_dialog(cx, move |dialog, _, _| {
+                dialog.centered().title(title.clone()).child(
+                    div()
+                        .id("pg-function-definition")
+                        .test_support()
+                        .h(px(360.))
+                        .child(Editor::new(&editor).readonly(true).size_full()),
+                )
+            });
+        });
+    }
+
+    pub(super) fn load_object_sql(
+        &mut self,
+        id: &str,
+        request: BrowseRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        complete: impl FnOnce(&mut Workbench, String, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.load_catalog_definition(
+            id,
+            request,
+            window,
+            cx,
+            |reply| match reply {
+                BrowseReply::Definition(sql) => Ok(sql),
+                _ => anyhow::bail!("浏览会话返回了不匹配的对象定义"),
+            },
+            complete,
+        );
+    }
+
+    pub(super) fn load_catalog_definition<T: 'static>(
+        &mut self,
+        id: &str,
+        request: BrowseRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        decode: impl FnOnce(BrowseReply) -> anyhow::Result<T> + 'static,
+        complete: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
@@ -291,13 +394,13 @@ impl Workbench {
         };
         let id = id.to_owned();
         let generation = connection.generation;
-        let title = title.to_owned();
         connection.browse.pg_function_loading = true;
         cx.spawn_in(window, async move |view, cx| {
             let result = response
                 .await
                 .context("读取对象定义时浏览会话退出")
-                .and_then(|r| r);
+                .and_then(|r| r)
+                .and_then(decode);
             let _ = view.update_in(cx, |this, window, cx| {
                 let Some(index) = this.database.connection_index(&id) else {
                     return;
@@ -311,32 +414,16 @@ impl Workbench {
                     cx.notify();
                     return;
                 }
-                let sql = match result {
-                    Ok(BrowseReply::Definition(sql)) => sql,
-                    reply => {
-                        this.status = reply.err().map_or_else(
-                            || "浏览会话返回了不匹配的对象定义".into(),
-                            |error| format!("{error:#}"),
-                        );
+                let definition = match result {
+                    Ok(definition) => definition,
+                    Err(error) => {
+                        this.status = format!("{error:#}");
                         this.status_error = true;
                         cx.notify();
                         return;
                     }
                 };
-                let editor = cx.new(|cx| {
-                    EditorState::new(window, cx)
-                        .language("sql")
-                        .default_value(sql)
-                });
-                window.open_dialog(cx, move |dialog, _, _| {
-                    dialog.centered().title(title.clone()).child(
-                        div()
-                            .id("pg-function-definition")
-                            .test_support()
-                            .h(px(360.))
-                            .child(Editor::new(&editor).readonly(true).size_full()),
-                    )
-                });
+                complete(this, definition, window, cx);
             });
         })
         .detach();
@@ -353,25 +440,13 @@ impl DatabaseConnection {
         view: &WeakEntity<Workbench>,
         menu: PopupMenu,
         database: &str,
-        loading: bool,
         cx: &App,
     ) -> PopupMenu {
         let menu = menu.separator().item(self.new_query_item(view, database));
         let menu = self.pg_catalog_menu(view, menu, None, Some(database), cx);
         let menu = self.pg_catalog_menu(view, menu, Some(database), None, cx);
-        let id = self.profile.id.clone();
-        let object = Object::Database(database.into());
-        menu.item(
-            tree_menu_item(
-                view,
-                "刷新",
-                assets::IconName::RefreshCw,
-                move |this, window, cx| {
-                    this.load_database_catalog(id.clone(), Some(object.clone()), window, cx);
-                },
-            )
-            .disabled(loading),
-        )
+        menu.item(self.sql_script_item(view, Some(database)))
+            .item(self.catalog_refresh_item(view, Some(database)))
     }
     pub(super) fn pg_catalog_menu(
         &self,
@@ -401,7 +476,10 @@ impl DatabaseConnection {
                     this.pg_catalog_name(create_target.clone(), None, create, window, cx);
                 },
             )
-            .disabled(!self.can_manage(cx)),
+            .disabled(
+                !target.can_change(self, None, cx)
+                    || database.is_some_and(|db| !self.catalog_scope_ready(Some(db))),
+            ),
         );
         if let Some(name) = name {
             let disabled = !target.can_change(self, Some(name), cx);
@@ -490,8 +568,11 @@ impl PgCatalogTarget {
                         .designs
                         .values()
                         .any(|design| matches(&design.database, design.schema(cx).as_deref()))
+                    && !connection.browse.catalog_editors.values().any(|editor| {
+                        matches(&editor.table.database, editor.table.schema.as_deref())
+                    })
                     && !connection.query_tabs.keys().any(|index| {
-                        let draft = &connection.drafts[*index];
+                        let draft = &connection.drafts[index];
                         matches(&draft.database, draft.schema.as_deref())
                     })
             })
@@ -679,7 +760,11 @@ impl Workbench {
                         this.status = format!("{label}成功");
                         this.status_error = false;
                         if let PgCatalogChange::Rename { name, new_name } = &change {
-                            for draft in &mut connection.drafts {
+                            for draft in connection
+                                .drafts
+                                .values_mut()
+                                .chain(connection.saved_queries.values_mut())
+                            {
                                 match &target.database {
                                     Some(database)
                                         if &draft.database == database

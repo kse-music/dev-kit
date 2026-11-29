@@ -11,7 +11,7 @@ pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
 }
 
 impl ConnectionBrowser {
-    fn listed_nodes(&self, drafts: &[SqlDraft]) -> &[Node] {
+    fn listed_nodes(&self, queries: &BTreeMap<usize, SqlDraft>) -> &[Node] {
         let Some(selected) = &self.selected else {
             return &[];
         };
@@ -41,7 +41,7 @@ impl ConnectionBrowser {
             Object::Query {
                 database, index, ..
             } => {
-                if let Some(schema) = drafts.get(*index).and_then(|draft| draft.schema.clone()) {
+                if let Some(schema) = queries.get(index).and_then(|draft| draft.schema.clone()) {
                     Object::PgFolder {
                         database: database.clone(),
                         schema,
@@ -133,6 +133,7 @@ impl Workbench {
             | Object::CatalogItem { section, .. } => Some(section),
             Object::PgFunction { .. } => Some(&Section::Functions),
             Object::Query { .. } => Some(&Section::Queries),
+            Object::Table(table) if c.mongo_is_view(table) => Some(&Section::Views),
             _ => None,
         });
         let names_only = matches!(
@@ -162,7 +163,27 @@ impl Workbench {
             }
         });
         let columns = if kind == Some(DriverKind::Mysql) && section == Some(&Section::Functions) {
-            &["名称", "类型"][..]
+            &["名称", "修改日期", "类型", "具有确定性", "注释"][..]
+        } else if kind == Some(DriverKind::Mysql) && section == Some(&Section::Views) {
+            &["名称", "可更新"][..]
+        } else if kind == Some(DriverKind::Postgres)
+            && matches!(section, Some(Section::Views | Section::MaterializedViews))
+        {
+            &["名称", "所有者", "注释"][..]
+        } else if kind == Some(DriverKind::Postgres) && section == Some(&Section::Functions) {
+            &[
+                "名称",
+                "类型",
+                "估算成本",
+                "估计行数",
+                "参数",
+                "返回类型",
+                "语言",
+            ][..]
+        } else if kind == Some(DriverKind::Mongodb) && section == Some(&Section::Views) {
+            &["名称", "集合/视图"][..]
+        } else if section == Some(&Section::Queries) {
+            &["名称", "修改日期", "文件大小"][..]
         } else if names_only {
             &["名称"][..]
         } else if schemas {
@@ -187,7 +208,7 @@ impl Workbench {
                     .text_size(px(12.))
                     .child(Label::new(label))
             }));
-        let count = online.map_or(0, |c| c.browse.listed_nodes(&c.drafts).len());
+        let count = online.map_or(0, |c| c.browse.listed_nodes(&c.saved_queries).len());
         let section = section.cloned();
         let list = uniform_list(
             "database-object-list",
@@ -197,7 +218,7 @@ impl Workbench {
                     return Vec::new();
                 };
                 let connection = &this.database.connections[index];
-                let nodes = connection.browse.listed_nodes(&connection.drafts);
+                let nodes = connection.browse.listed_nodes(&connection.saved_queries);
                 let palette = Palette::new(this.workspace.dark);
                 range
                     .filter_map(|i| {
@@ -251,17 +272,14 @@ impl Workbench {
                                         })),
                                 )
                                 .children(columns[1..].iter().enumerate().map(|(i, label)| {
-                                    let value = if let Object::CatalogItem {
-                                        section: Section::Functions,
-                                        procedure,
-                                        ..
-                                    } = &node.object
-                                    {
-                                        if *procedure { "存储过程" } else { "函数" }
-                                    } else if schema {
+                                    let value = if schema {
                                         "模式"
                                     } else {
-                                        node.details.get(i).map_or("", String::as_str)
+                                        let offset = usize::from(
+                                            connection.profile.config.kind() == DriverKind::Mongodb
+                                                && section.as_ref() == Some(&Section::Views),
+                                        );
+                                        node.details.get(i + offset).map_or("", String::as_str)
                                     };
                                     div()
                                         .w(px(column_width(label)))
@@ -293,6 +311,13 @@ impl Workbench {
                                 })
                                 .map(|row| match &node.object {
                                     _ if editing => row.into_any_element(),
+                                    Object::Query { .. } => this.query_object_menu(
+                                        row,
+                                        connection,
+                                        &node.object,
+                                        false,
+                                        cx,
+                                    ),
                                     Object::Table(table) => TableTarget::new(connection, table)
                                         .with_menu(row, TableSurface::List, cx),
                                     Object::CatalogItem { .. }
@@ -300,6 +325,20 @@ impl Workbench {
                                             == DriverKind::Sqlite =>
                                     {
                                         this.sqlite_object_menu(row, connection, node, false, cx)
+                                    }
+                                    Object::CatalogItem {
+                                        section: Section::Functions,
+                                        ..
+                                    } if connection.profile.config.kind()
+                                        == DriverKind::Mongodb =>
+                                    {
+                                        this.mongo_function_menu(
+                                            row,
+                                            connection,
+                                            &node.object,
+                                            TableSurface::List,
+                                            cx,
+                                        )
                                     }
                                     Object::Schema { .. }
                                     | Object::CatalogItem { .. }
@@ -324,7 +363,38 @@ impl Workbench {
             .child(list);
         let selected_node = online
             .and_then(|c| Some((c, Node::find(&c.browse.nodes, c.browse.selected.as_ref()?)?)));
+        let query_toolbar = selected_node.and_then(|(connection, node)| {
+            let parent = match &node.object {
+                Object::Query { index, .. } => query_parent(connection.saved_queries.get(index)?),
+                object @ (Object::Folder {
+                    section: Section::Queries,
+                    ..
+                }
+                | Object::PgFolder {
+                    section: Section::Queries,
+                    ..
+                }) => object.clone(),
+                _ => return None,
+            };
+            Some(self.query_list_toolbar(connection, parent, cx))
+        });
+        let catalog_toolbar = selected_node
+            .and_then(|(connection, node)| self.catalog_list_toolbar(connection, &node.object, cx));
         let list_body = match selected_node {
+            Some((c, node))
+                if matches!(
+                    node.object,
+                    Object::Folder {
+                        section: Section::Queries,
+                        ..
+                    } | Object::PgFolder {
+                        section: Section::Queries,
+                        ..
+                    }
+                ) =>
+            {
+                self.query_object_menu(list_body, c, &node.object, false, cx)
+            }
             Some((c, node))
                 if c.profile.config.kind() == DriverKind::Sqlite
                     && matches!(node.object, Object::Database(_) | Object::Folder { .. }) =>
@@ -364,12 +434,20 @@ impl Workbench {
             .track_focus(&self.database.objects_focus)
             .key_context("DatabaseTableBrowser")
             .on_action(cx.listener(|this, _: &RenameDatabaseTable, window, cx| {
-                this.rename_selected_table(TableSurface::List, window, cx);
+                if !this.query_shortcut(TableSurface::List, false, window, cx) {
+                    this.rename_selected_table(TableSurface::List, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &DeleteDatabaseTable, window, cx| {
-                this.delete_selected_table(TableSurface::List, window, cx);
+                if !this.query_shortcut(TableSurface::List, true, window, cx)
+                    && !this.mysql_delete_shortcut(TableSurface::List, window, cx)
+                {
+                    this.delete_selected_table(TableSurface::List, window, cx);
+                }
             }))
             .child(self.database_pages(cx))
+            .children(query_toolbar)
+            .children(catalog_toolbar)
             .when_some(folder_status, |body, (message, color)| {
                 body.child(
                     div()
@@ -416,7 +494,7 @@ impl Workbench {
             )
             .into_any_element()
     }
-    fn open_list_selection(
+    pub(super) fn open_list_selection(
         &mut self,
         mode: TableMode,
         window: &mut Window,

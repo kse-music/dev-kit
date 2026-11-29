@@ -213,6 +213,10 @@ impl Workbench {
             self.close_database_table(i, cx);
             return;
         }
+        if let DatabasePage::CatalogEditor(key) = page {
+            self.close_catalog_editor(key, window, cx);
+            return;
+        }
         let DatabasePage::NewTable(key) = page else {
             return;
         };

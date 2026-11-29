@@ -426,16 +426,6 @@ impl Workbench {
 }
 
 impl DatabaseConnection {
-    pub(super) fn mysql_server_queries(&self) -> Node {
-        let mut node = Node::new(Object::Folder {
-            database: String::new(),
-            section: Section::Queries,
-        });
-        node.children = self.query_nodes("");
-        node.loaded = true;
-        node
-    }
-
     fn mysql_drop_available(&self, name: &str, cx: &App) -> bool {
         self.can_manage(cx)
             && !system_database(name)
@@ -453,7 +443,7 @@ impl DatabaseConnection {
             && !self
                 .query_tabs
                 .keys()
-                .any(|i| self.drafts[*i].database.eq_ignore_ascii_case(name))
+                .any(|i| self.drafts[i].database.eq_ignore_ascii_case(name))
     }
 
     pub(super) fn mysql_menu(
@@ -485,7 +475,7 @@ impl DatabaseConnection {
                     this.mysql_database_form(create.clone(), None, window, cx);
                 },
             )
-            .disabled(!self.can_manage(cx)),
+            .disabled(!self.main.connected || !self.can_manage(cx)),
         );
         if database.is_some() {
             let edit = target.clone();
@@ -552,35 +542,10 @@ impl DatabaseConnection {
                     .disabled(!self.mysql_drop_available(&db, cx)),
                 );
         }
-        let script = target.clone();
         menu.separator()
-            .item(self.new_query_item(view, &db))
-            .item(tree_menu_item(
-                view,
-                "打开 SQL 文件…",
-                assets::IconName::FileCode,
-                move |this, window, cx| {
-                    this.open_sql_script(script.clone(), window, cx);
-                },
-            ))
-            .item(
-                tree_menu_item(
-                    view,
-                    "刷新",
-                    assets::IconName::RefreshCw,
-                    move |this, window, cx| {
-                        if target.connection(this).is_some() {
-                            this.load_database_catalog(
-                                target.connection.clone(),
-                                scope.clone().map(Object::Database),
-                                window,
-                                cx,
-                            );
-                        }
-                    },
-                )
-                .disabled(self.browse.working()),
-            )
+            .item(self.new_query_item(view, database.unwrap_or_default()))
+            .item(self.sql_script_item(view, database))
+            .item(self.catalog_refresh_item(view, database))
     }
 
     pub(super) fn mysql_item_menu(
@@ -626,7 +591,7 @@ impl DatabaseConnection {
                 },
             ));
         }
-        menu.item(target.mysql_definition_item(view, kind))
+        target.mysql_object_actions(self, view, menu, kind)
     }
 }
 
@@ -676,22 +641,9 @@ impl Workbench {
         let Object::Folder { database, section } = &node.object else {
             return row.into_any_element();
         };
-        let items: &[(&str, &str)] = match section {
-            Section::Views => &[("新建视图…", "CREATE VIEW `new_view` AS\nSELECT 1 AS value;")],
-            Section::Functions => &[
-                (
-                    "新建函数…",
-                    "CREATE FUNCTION `new_function`() RETURNS INT\nDETERMINISTIC RETURN 1;",
-                ),
-                (
-                    "新建存储过程…",
-                    "CREATE PROCEDURE `new_procedure`()\nSELECT 1;",
-                ),
-            ],
-            _ => return row.into_any_element(),
-        };
         let view = cx.entity().downgrade();
         let db = database.clone();
+        let section = section.clone();
         let id = connection.profile.id.clone();
         let selection_id = id.clone();
         let object = node.object.clone();
@@ -710,29 +662,15 @@ impl Workbench {
                 }
             }),
         )
-        .context_menu(move |mut menu, _, _| {
-            for &(label, sql) in items {
-                let id = id.clone();
-                let db = db.clone();
-                menu = menu.item(tree_menu_item(
-                    &view,
-                    label,
-                    assets::IconName::FilePlus,
-                    move |this, window, cx| {
-                        this.new_database_query_with_text(&id, &db, None, sql.into(), window, cx)
-                    },
-                ));
-            }
-            let object = object.clone();
-            let id = id.clone();
-            menu.item(tree_menu_item(
-                &view,
-                "刷新",
-                assets::IconName::RefreshCw,
-                move |this, window, cx| {
-                    this.load_database_catalog(id.clone(), Some(object.clone()), window, cx)
-                },
-            ))
+        .context_menu(move |menu, _, cx| {
+            let Some(entity) = view.upgrade() else {
+                return menu;
+            };
+            let wb = entity.read(cx);
+            let Some(i) = wb.database.connection_index(&id) else {
+                return menu;
+            };
+            mysql_folder_actions(&view, menu, &wb.database.connections[i], &db, &section)
         })
         .into_any_element()
     }
@@ -771,49 +709,6 @@ impl Workbench {
                 cx,
             );
         }
-    }
-
-    pub(super) fn open_sql_script(
-        &mut self,
-        target: TableTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let prompt = dialogs::open_file("选择 UTF-8 SQL 文件", cx);
-        cx.spawn_in(window, async move |view, cx| {
-            let result = match prompt.await {
-                Ok(Some(path)) => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            std::fs::read_to_string(path).context("无法读取 UTF-8 SQL 文件")
-                        })
-                        .await
-                }
-                Ok(None) => return,
-                Err(error) => Err(error),
-            };
-            let _ = view.update_in(cx, |this, window, cx| {
-                if target.connection(this).is_none() {
-                    return;
-                }
-                match result {
-                    Ok(sql) => this.new_database_query_with_text(
-                        &target.connection,
-                        &target.table.database,
-                        None,
-                        sql.trim_start_matches('\u{feff}').to_owned(),
-                        window,
-                        cx,
-                    ),
-                    Err(error) => {
-                        this.status = format!("{error:#}");
-                        this.status_error = true;
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
     }
 
     fn mysql_database_form(

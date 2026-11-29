@@ -11,6 +11,281 @@ fn enter(h: &Harness, cx: &mut TestAppContext, field: &'static str, value: &str)
 }
 
 #[gpui_kit::test]
+fn connection_query_folder_stays_first_and_saves_to_the_selected_database(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, super::super::super::Tool::Base64, "");
+    let fixture = nosql_crud_server::MongoFixture::new();
+    let id = "mongo-query-folders";
+    h.update(cx, |wb, w, cx| {
+        wb.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: id.into(),
+                name: "查询目录验收".into(),
+                config: fixture.config(),
+                command: String::new(),
+                group: None,
+            },
+            w,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let (folder, database) = h.update(cx, |wb, _, _| {
+        let nodes = &wb.database.connections[0].browse.nodes;
+        assert_eq!(nodes[0].object, Object::connection_queries());
+        assert!(nodes[0].children.is_empty());
+        let db = Node::find(nodes, &Object::Database("test".into())).unwrap();
+        (nodes[0].element_id(), db.element_id())
+    });
+    choose_tree_menu(&h, cx, database, "打开数据库");
+    h.click(cx, folder.clone());
+    h.click(cx, "object-new-query");
+    h.update(cx, |wb, w, cx| {
+        let connection = &wb.database.connections[0];
+        assert!(connection.drafts[&0].database.is_empty());
+        let tab = &connection.query_tabs[&0];
+        assert!(tab.session.is_none() && !tab.connected);
+        assert!(w.find("query-database-picker").visible());
+        tab.editor
+            .update(cx, |s, cx| s.set_value(r#"{"ping":1}"#, w, cx));
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, _| {
+        assert!(wb.database.snapshot().queries.is_empty());
+        assert!(
+            wb.database.connections[0].query_tabs[&0]
+                .execution
+                .results
+                .is_empty()
+        );
+    });
+    save_named_query(&h, cx, "连接查询");
+    h.click(cx, ("sql-query-close", 0usize));
+    choose_connection_menu(&h, cx, 0, "刷新");
+    h.click(cx, folder.clone());
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计查询");
+    h.update(cx, |wb, _, cx| {
+        let connection = &wb.database.connections[0];
+        assert_eq!(connection.browse.nodes[0].element_id(), folder);
+        assert_eq!(
+            connection.query_tabs[&0].editor.read(cx).value().as_ref(),
+            r#"{"ping":1}"#
+        );
+    });
+    choose_query_database(&h, cx, "test");
+    h.update(cx, |wb, _, _| {
+        let connection = &wb.database.connections[0];
+        assert!(
+            connection.query_tabs[&0].connected,
+            "{}",
+            connection.query_tabs[&0].message
+        );
+        assert_eq!(connection.drafts[&0].database, "test");
+        assert!(connection.saved_queries[&0].database.is_empty());
+        assert_eq!(connection.browse.nodes[0].children.len(), 1);
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, _| {
+        assert!(
+            !wb.database.connections[0].query_tabs[&0]
+                .execution
+                .results
+                .is_empty()
+        );
+    });
+    h.click(cx, "query-save");
+    h.update(cx, |wb, _, _| {
+        let connection = &wb.database.connections[0];
+        let nodes = &connection.browse.nodes;
+        assert_eq!(nodes[0].object, Object::connection_queries());
+        assert!(nodes[0].children.is_empty());
+        let db_queries = Node::find(
+            nodes,
+            &Object::Folder {
+                database: "test".into(),
+                section: Section::Queries,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            db_queries.children[0].object,
+            super::super::query_object(0, &connection.saved_queries[&0])
+        );
+        assert_eq!(wb.database.snapshot().queries[id][0].database, "test");
+    });
+}
+
+#[gpui_kit::test]
+fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext) {
+    use crate::ui::database::tests::{enter_catalog_definition, save_new_catalog_object};
+    let h = Harness::new(cx, super::super::super::Tool::Base64, "");
+    let fixture = nosql_crud_server::MongoFixture::new();
+    h.update(cx, |wb, w, cx| {
+        wb.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "mongo-catalog".into(),
+                name: "MongoDB 对象测试".into(),
+                config: fixture.config(),
+                command: String::new(),
+                group: None,
+            },
+            w,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let find = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |wb, _, _| {
+            Node::find(&wb.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let folder = |section| Object::Folder {
+        database: "test".into(),
+        section,
+    };
+    let database = find(cx, &Object::Database("test".into()));
+    choose_tree_menu(&h, cx, database, "打开数据库");
+    let views = find(cx, &folder(Section::Views));
+    let source = h.update(cx, |wb, _, _| {
+        Node::find(
+            &wb.database.connections[0].browse.nodes,
+            &folder(Section::Collections),
+        )
+        .unwrap()
+        .children[0]
+            .object
+            .name()
+            .to_owned()
+    });
+    choose_tree_menu(&h, cx, views.clone(), "新建视图…");
+    h.update(cx, |wb, w, cx| {
+        let c = &wb.database.connections[0];
+        let DatabasePage::CatalogEditor(key) = c.browse.page else {
+            panic!("expected view editor")
+        };
+        c.browse.catalog_editors[&key]
+            .source
+            .as_ref()
+            .unwrap()
+            .update(cx, |state, cx| {
+                let source = gpui_kit::SharedString::from(source.clone());
+                state.set_selected_value(&source, w, cx);
+                assert_eq!(state.selected_value(), Some(&source));
+                cx.emit(super::super::SelectEvent::Confirm(Some(source)));
+            });
+    });
+    enter_catalog_definition(&h, cx, "[]");
+    h.click(cx, "catalog-editor-preview");
+    h.update(cx, |_, w, _| {
+        assert!(w.find("catalog-preview-result").visible())
+    });
+    save_new_catalog_object(&h, cx, "fixture_view");
+    let views = find(cx, &folder(Section::Views));
+    h.click(cx, views);
+    let view = Object::Table(TableRef {
+        database: "test".into(),
+        schema: None,
+        name: "fixture_view".into(),
+    });
+    h.update(cx, |wb, _, _| {
+        let node = Node::find(&wb.database.connections[0].browse.nodes, &view).unwrap();
+        assert_eq!(node.details, ["view".to_owned(), source.clone()]);
+    });
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计视图");
+    enter_catalog_definition(&h, cx, r#"[{"$limit":1}]"#);
+    h.click(cx, "catalog-editor-save");
+    h.update(cx, |_, w, _| {
+        assert!(w.try_find("catalog-save-name").is_none())
+    });
+    let views = find(cx, &folder(Section::Views));
+    h.click(cx, views);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "删除视图");
+    h.answer_confirmation(cx, "删除视图");
+    h.settle(cx);
+    h.update(cx, |wb, _, _| {
+        assert!(Node::find(&wb.database.connections[0].browse.nodes, &view).is_none())
+    });
+
+    let functions = find(cx, &folder(Section::Functions));
+    choose_tree_menu(&h, cx, functions.clone(), "新建函数…");
+    enter_catalog_definition(&h, cx, "function () { return 1; }");
+    save_new_catalog_object(&h, cx, "fixture_function");
+    h.click(cx, functions);
+    let function = Object::CatalogItem {
+        database: "test".into(),
+        section: Section::Functions,
+        procedure: false,
+        name: "fixture_function".into(),
+    };
+    find(cx, &function);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计函数");
+    h.update(cx, |_, w, _| {
+        assert!(w.find("catalog-definition-editor").visible())
+    });
+    let functions = find(cx, &folder(Section::Functions));
+    h.click(cx, functions);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "删除函数");
+    h.answer_confirmation(cx, "删除函数");
+    h.settle(cx);
+    h.update(cx, |wb, _, _| {
+        assert!(Node::find(&wb.database.connections[0].browse.nodes, &function).is_none());
+        assert!(wb.database.snapshot().queries.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn protected_mongo_collection_keeps_disabled_actions_in_tree_and_list(cx: &mut TestAppContext) {
+    use crate::ui::database::tests::check_disabled_item;
+    let h = Harness::new(cx, super::super::super::Tool::Base64, "");
+    let server = nosql_crud_server::MongoFixture::new();
+    let entry = h.update(cx, |v, w, cx| {
+        let profile = ConnectionProfile {
+            id: "protected".into(),
+            name: "Mongo fixture".into(),
+            config: server.config(),
+            command: String::new(),
+            group: None,
+        };
+        let mut c = DatabaseConnection::new(profile, w, cx);
+        c.main.connected = true;
+        c.browse.expanded = true;
+        let mut root = Node::new(Object::Database("test".into()));
+        root.loaded = true;
+        root.expanded = true;
+        let node = Node::new(Object::Table(TableRef {
+            database: "test".into(),
+            schema: None,
+            name: "system.fixture".into(),
+        }));
+        let entry = node.element_id();
+        root.children = c.mongo_sections("test", vec![node]);
+        root.children[0].expanded = true;
+        c.browse.selected = Some(root.children[0].object.clone());
+        c.browse.nodes.push(root);
+        v.database.active = Some(c.profile.id.clone());
+        v.database.connections.push(c);
+        entry
+    });
+    h.click(cx, ("module", 1usize));
+    for label in [
+        "重命名集合",
+        "清空集合",
+        "删除集合",
+        "管理索引",
+        "导入数据…",
+    ] {
+        check_disabled_item(&h, cx, entry.clone(), label);
+        check_disabled_item(&h, cx, ("database-object-list-row", 0usize), label);
+    }
+    h.update(cx, |v, _, _| {
+        assert!(v.database.connections[0].browse.tables.is_empty())
+    });
+}
+
+#[gpui_kit::test]
 fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     cx: &mut TestAppContext,
 ) {
@@ -67,7 +342,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     choose_tree_menu(&h, cx, database_id.clone(), "新建查询");
     h.update(cx, |view, window, cx| {
         let connection = &mut view.database.connections[0];
-        assert_eq!(connection.drafts[0].database, "workbench_menu");
+        assert_eq!(connection.drafts[&0].database, "workbench_menu");
         assert!(matches!(
             connection.browse.page,
             DatabasePage::Query(Some(0))
@@ -84,7 +359,24 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         assert!(pane.execution.results[0].tsv().contains("workbench_menu"));
     });
 
+    choose_query_database(&h, cx, "test");
+    h.click(cx, "database-execute");
+    h.update(cx, |view, _, _| {
+        let pane = &view.database.connections[0].query_tabs[&0];
+        assert!(!pane.error, "{}", pane.message);
+        assert!(pane.execution.results[0].tsv().contains("test"));
+    });
+    choose_query_database(&h, cx, "workbench_menu");
+    crate::ui::database::tests::save_named_query(&h, cx, "MongoDB 验收查询");
     choose_tree_menu(&h, cx, database_id.clone(), "打开数据库");
+    crate::ui::database::tests::run_fixture_file(
+        &h,
+        cx,
+        database_id.clone(),
+        "运行脚本文件…",
+        r#"{"ping":1}"#,
+        "运行完成",
+    );
     let folder_id = h.update(cx, |view, _, _| {
         let root = view.database.connections[0]
             .browse

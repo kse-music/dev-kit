@@ -27,7 +27,17 @@ fn columns(tx: &mut Transaction<'_>, table: &TableRef, import: bool) -> Result<V
            AND t.TABLE_TYPE = 'BASE TABLE'",
         (&table.database, &table.name),
     )?;
-    ensure!(transactional.is_some(), "目标须为数据表");
+    if transactional.is_none() {
+        let view: Option<u8> = if import {
+            None
+        } else {
+            tx.exec_first(
+                "SELECT 1 FROM information_schema.VIEWS WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
+                (&table.database, &table.name),
+            )?
+        };
+        ensure!(view.is_some(), "目标须为数据表或可导出的视图");
+    }
     ensure!(
         !import || transactional.as_deref() == Some("YES"),
         "导入需要支持事务的表引擎"
@@ -143,55 +153,96 @@ impl<'a> Insert<'a> {
     }
 }
 
+fn write_table(
+    out: &mut impl Write,
+    tx: &mut Transaction<'_>,
+    table: &TableRef,
+    include_data: bool,
+) -> Result<()> {
+    let source = table.qualified_name(DriverKind::Mysql)?;
+    let target = quote_identifier(DriverKind::Mysql, &table.name);
+    tx.query_drop(format!("SELECT * FROM {source} LIMIT 0"))?;
+    let (_, ddl): (String, String) = tx
+        .query_first(format!("SHOW CREATE TABLE {source}"))?
+        .context("未返回建表定义")?;
+    writeln!(out, "{ddl};")?;
+    if include_data {
+        writeln!(out, "SET @devkit_dump_sql_mode = @@SESSION.sql_mode;")?;
+        writeln!(
+            out,
+            "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_AUTO_VALUE_ON_ZERO');"
+        )?;
+        let names = columns(tx, table, false)?
+            .into_iter()
+            .map(|c| quote_identifier(DriverKind::Mysql, &c.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows = tx.query_iter(format!("SELECT {names} FROM {source}"))?;
+        let meta = rows.columns().as_ref().to_vec();
+        for row in rows {
+            let values = row?
+                .unwrap()
+                .into_iter()
+                .zip(&meta)
+                .map(|(value, column)| match mysql_cell(value, column) {
+                    Cell::Null => "NULL".to_owned(),
+                    Cell::Binary(bytes) => format!("X'{}'", hex::encode(bytes)),
+                    Cell::Text(s) if s.chars().any(|c| c == '\\' || c.is_control()) => {
+                        format!("CONVERT(X'{}' USING utf8mb4)", hex::encode(s.as_bytes()))
+                    }
+                    Cell::Text(s) => format!("'{}'", s.replace('\'', "''")),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "INSERT INTO {target} ({names}) VALUES ({values});")?;
+        }
+        writeln!(out, "SET SESSION sql_mode = @devkit_dump_sql_mode;")?;
+    }
+    Ok(())
+}
+
 impl MysqlDriver {
-    pub(super) fn dump_mysql_table(
+    pub(super) fn dump_mysql_tables(
         &mut self,
-        table: &TableRef,
+        database: &str,
+        table_name: Option<&str>,
         path: &Path,
         include_data: bool,
     ) -> Result<BrowseReply> {
-        let mut tx = self.0.start_transaction(TxOpts::default())?;
-        let source = table.qualified_name(DriverKind::Mysql)?;
-        let target = quote_identifier(DriverKind::Mysql, &table.name);
-        tx.query_drop(format!("SELECT * FROM {source} LIMIT 0"))?;
-        let (_, ddl): (String, String) = tx
-            .query_first(format!("SHOW CREATE TABLE {source}"))?
-            .context("未返回建表定义")?;
+        let mut tx = self
+            .0
+            .start_transaction(TxOpts::default().set_with_consistent_snapshot(true))?;
+        let tables = match table_name {
+            Some(name) => vec![name.to_owned()],
+            None => {
+                let exists:Option<String>=tx.exec_first("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME=BINARY ?",(database,))?;
+                ensure!(exists.is_some(), "数据库不存在或不可访问");
+                tx.exec("SELECT TABLE_NAME FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME",(database,))?
+            }
+        };
         let mut file = export_file(path)?;
         {
             let mut out = std::io::BufWriter::new(file.as_file_mut());
-            writeln!(out, "{ddl};")?;
-            if include_data {
-                writeln!(out, "SET @devkit_dump_sql_mode = @@SESSION.sql_mode;")?;
+            if table_name.is_none() {
                 writeln!(
                     out,
-                    "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_AUTO_VALUE_ON_ZERO');"
+                    "-- Base tables from the selected database. Restore into an empty target database."
                 )?;
-                let names = columns(&mut tx, table, false)?
-                    .into_iter()
-                    .map(|c| quote_identifier(DriverKind::Mysql, &c.name))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let rows = tx.query_iter(format!("SELECT {names} FROM {source}"))?;
-                let meta = rows.columns().as_ref().to_vec();
-                for row in rows {
-                    let values = row?
-                        .unwrap()
-                        .into_iter()
-                        .zip(&meta)
-                        .map(|(value, column)| match mysql_cell(value, column) {
-                            Cell::Null => "NULL".to_owned(),
-                            Cell::Binary(bytes) => format!("X'{}'", hex::encode(bytes)),
-                            Cell::Text(s) if s.chars().any(|c| c == '\\' || c.is_control()) => {
-                                format!("CONVERT(X'{}' USING utf8mb4)", hex::encode(s.as_bytes()))
-                            }
-                            Cell::Text(s) => format!("'{}'", s.replace('\'', "''")),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    writeln!(out, "INSERT INTO {target} ({names}) VALUES ({values});")?;
-                }
-                writeln!(out, "SET SESSION sql_mode = @devkit_dump_sql_mode;")?;
+                writeln!(
+                    out,
+                    "SET @devkit_fk_checks=@@SESSION.foreign_key_checks, SESSION foreign_key_checks=0;"
+                )?;
+            }
+            for name in tables {
+                let table = TableRef {
+                    database: database.into(),
+                    schema: None,
+                    name,
+                };
+                write_table(&mut out, &mut tx, &table, include_data)?;
+            }
+            if table_name.is_none() {
+                writeln!(out, "SET SESSION foreign_key_checks=@devkit_fk_checks;")?;
             }
             out.flush()?;
         }

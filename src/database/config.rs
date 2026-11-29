@@ -323,8 +323,14 @@ pub struct SavedDatabase {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub protected_passwords: std::collections::BTreeMap<String, ProtectedPassword>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SqlDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<chrono::DateTime<chrono::Utc>>,
     pub database: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,

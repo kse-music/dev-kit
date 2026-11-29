@@ -2,10 +2,278 @@ use super::{
     Cell, ConnectionConfig, ConnectionProfile, DatabaseConnection, Module, Node, Object, Section,
     ServerConfig, Session, TableRef, Tool,
 };
-use crate::ui::database::tests::{choose_connection_menu, choose_tree_menu};
+use crate::ui::database::tests::{
+    choose_connection_menu, choose_tree_menu, enter_catalog_definition, save_named_query,
+    save_new_catalog_object,
+};
 use crate::ui::tests::Harness;
 use futures::executor::block_on;
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable local MySQL or MariaDB server"]
+fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
+    let value = |name| std::env::var(format!("DEVKIT_TEST_MYSQL_{name}")).unwrap();
+    let database = format!("menu_objects_{}", uuid::Uuid::new_v4().simple());
+    let password = value("PASSWORD");
+    let config = ConnectionConfig::Mysql(ServerConfig {
+        host: value("HOST"),
+        port: value("PORT").parse().unwrap(),
+        user: value("USER"),
+        database: value("DATABASE"),
+        tls: false,
+    });
+    let (setup, ready) = Session::connect(config.clone(), password.clone()).unwrap();
+    block_on(ready).unwrap().unwrap();
+    let run = |sql: &str| {
+        let result = block_on(setup.execute(sql.into()).unwrap()).unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        result.results
+    };
+    run(&format!("CREATE DATABASE `{database}`; USE `{database}`"));
+    run("CREATE TABLE values_source (id INT PRIMARY KEY); INSERT INTO values_source VALUES (2), (3);
+         CREATE VIEW source_view AS SELECT id FROM values_source;
+         CREATE FUNCTION bump(n INT) RETURNS INT DETERMINISTIC COMMENT 'fixture' RETURN n + 1;
+         CREATE PROCEDURE sample(OUT result INT) SET result = 12;");
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let id = "mysql-objects";
+    h.update(cx, |wb, w, cx| {
+        let mut connection = DatabaseConnection::new(
+            ConnectionProfile {
+                id: id.into(),
+                name: "临时对象库".into(),
+                config,
+                group: None,
+                command: String::new(),
+            },
+            w,
+            cx,
+        );
+        connection.password.clone_from(&password);
+        wb.database.connections.push(connection);
+        cx.notify();
+    });
+    h.click(cx, ("module", Module::Database as usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let locate = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |wb, _, _| {
+            Node::find(&wb.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let folder = |section| Object::Folder {
+        database: database.clone(),
+        section,
+    };
+    let item = |section, name: &str, procedure| Object::CatalogItem {
+        database: database.clone(),
+        section,
+        name: name.into(),
+        procedure,
+    };
+    let node = locate(cx, &Object::Database(database.clone()));
+    choose_tree_menu(&h, cx, node, "打开数据库");
+
+    let views = folder(Section::Views);
+    let node = locate(cx, &views);
+    h.click(cx, node);
+    let source = item(Section::Views, "source_view", false);
+    h.update(cx, |wb, _, _| {
+        let entry = Node::find(&wb.database.connections[0].browse.nodes, &source).unwrap();
+        assert_eq!(entry.details, ["是"]);
+    });
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计视图");
+    h.update(cx, |wb, w, cx| {
+        let c = &wb.database.connections[0];
+        let editor = &c.query_tabs[&0].editor;
+        assert!(editor.read(cx).value().starts_with("ALTER "));
+        editor.update(cx, |input, cx| {
+            input.set_value(
+                "ALTER VIEW source_view AS SELECT id FROM values_source WHERE id > 2;",
+                w,
+                cx,
+            )
+        });
+    });
+    h.click(cx, "database-execute");
+    assert_eq!(
+        run("SELECT count(*) FROM source_view")[0].rows[0][0].text(),
+        "1"
+    );
+    save_named_query(&h, cx, "查询 1");
+    let node = locate(cx, &views);
+    h.click(cx, node);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "导出数据…");
+    h.click(cx, "pg-transfer-csv");
+    let csv = h.directory.path().join("view.csv");
+    h.save_to(cx, &csv);
+    let contents = std::fs::read_to_string(csv).unwrap();
+    assert_eq!(contents.lines().collect::<Vec<_>>(), ["id", "3"]);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "删除视图");
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    assert_eq!(run("SELECT id FROM source_view")[0].rows[0][0].text(), "3");
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "删除视图");
+    h.answer_confirmation(cx, "删除视图");
+    h.settle(cx);
+    h.update(cx, |wb, _, _| {
+        assert!(Node::find(&wb.database.connections[0].browse.nodes, &source).is_none());
+    });
+    let node = locate(cx, &views);
+    choose_tree_menu(&h, cx, node, "新建视图…");
+    enter_catalog_definition(&h, cx, "SELECT id FROM values_source WHERE id = 2");
+    h.click(cx, "catalog-editor-preview");
+    h.update(cx, |_, w, _| {
+        assert!(w.find("catalog-preview-result").visible())
+    });
+    h.click(cx, "catalog-advanced-tab");
+    h.click(cx, "view-algorithm-merge");
+    h.click(cx, "view-security-invoker");
+    save_new_catalog_object(&h, cx, "manual view");
+    assert_eq!(
+        run("SELECT id FROM `manual view`")[0].rows[0][0].text(),
+        "2"
+    );
+
+    assert!(
+        run("SHOW CREATE VIEW `manual view`")[0].rows[0][1]
+            .text()
+            .contains("SQL SECURITY INVOKER")
+    );
+    let functions = folder(Section::Functions);
+    let node = locate(cx, &functions);
+    h.click(cx, node.clone());
+    let function = item(Section::Functions, "bump", false);
+    let procedure = item(Section::Functions, "sample", true);
+    h.update(cx, |wb, _, _| {
+        let nodes = &wb.database.connections[0].browse.nodes;
+        let function = Node::find(nodes, &function).unwrap();
+        assert_eq!(&function.details[1..], ["函数", "是", "fixture"]);
+        assert_eq!(
+            Node::find(nodes, &procedure).unwrap().details[1],
+            "存储过程"
+        );
+    });
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "运行函数");
+    h.update(cx, |wb, w, cx| {
+        let editor = &wb.database.connections[0].query_tabs[&1].editor;
+        let call = editor.read(cx).value().to_string();
+        assert!(call.contains("NULL /* 参数 1 */"));
+        editor.update(cx, |e, cx| {
+            e.set_value(&call.replace("NULL /* 参数 1 */", "4"), w, cx)
+        });
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, _| {
+        let execution = &wb.database.connections[0].query_tabs[&1].execution;
+        assert_eq!(execution.results[0].rows[0][0].text(), "5");
+    });
+    save_named_query(&h, cx, "查询 2");
+    h.click(cx, node.clone());
+    choose_tree_menu(&h, cx, ("database-object-list-row", 1usize), "运行存储过程");
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, _| {
+        let execution = &wb.database.connections[0].query_tabs[&2].execution;
+        assert!(execution.error.is_none(), "{:?}", execution.error);
+        assert_eq!(execution.results.last().unwrap().rows[0][0].text(), "12");
+    });
+    save_named_query(&h, cx, "查询 3");
+    h.click(cx, node);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "删除函数");
+    h.answer_confirmation(cx, "删除函数");
+    h.settle(cx);
+    h.update(cx, |wb, _, _| {
+        let nodes = &wb.database.connections[0].browse.nodes;
+        assert!(Node::find(nodes, &function).is_none());
+        assert!(Node::find(nodes, &procedure).is_some());
+    });
+
+    let queries = folder(Section::Queries);
+    let node = locate(cx, &queries);
+    h.click(cx, node.clone());
+    h.update(cx, |wb, w, _| {
+        let c = &wb.database.connections[0];
+        assert_eq!(c.browse.selected.as_ref(), Some(&queries));
+        assert_eq!(
+            Node::find(&c.browse.nodes, &queries)
+                .unwrap()
+                .children
+                .len(),
+            3
+        );
+        assert!(w.find(("database-object-list-row", 1usize)).visible());
+    });
+    choose_tree_menu(&h, cx, ("database-object-list-row", 1usize), "重命名");
+    cx.update_window(h.window.into(), |_, w, cx| {
+        w.input("保留的草稿", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |wb, _, _| {
+        assert_eq!(
+            wb.database.connections[0].drafts[&1].name.as_deref(),
+            Some("保留的草稿")
+        );
+    });
+    let delete = Object::Query {
+        database: database.clone(),
+        index: 0,
+        name: "查询 1".into(),
+    };
+    let draft_node = locate(cx, &delete);
+    choose_tree_menu(&h, cx, draft_node, "删除查询");
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    assert_eq!(
+        h.update(cx, |wb, _, _| wb.database.connections[0].drafts.len()),
+        3
+    );
+    h.click(cx, node.clone());
+    h.click(cx, ("database-object-list-row", 0usize));
+    h.click(cx, "object-delete-query");
+    h.answer_confirmation(cx, "删除查询");
+    h.settle(cx);
+    h.update(cx, |wb, _, _| {
+        let c = &wb.database.connections[0];
+        assert!(!c.drafts.contains_key(&0) && !c.query_tabs.contains_key(&0));
+        assert!(Node::find(&c.browse.nodes, &delete).is_none());
+        assert!(c.query_tabs[&1].connected && c.query_tabs[&2].connected);
+        assert!(c.drafts[&1].command.contains("(4)"));
+        assert!(c.drafts[&2].command.contains("CALL"));
+    });
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "复制查询");
+    save_named_query(&h, cx, "查询 4");
+    h.update(cx, |wb, w, cx| {
+        let saved = wb.database.snapshot();
+        assert_eq!(
+            saved.queries[id]
+                .iter()
+                .map(|draft| draft.id)
+                .collect::<Vec<_>>(),
+            [Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(saved.queries[id][2].command, saved.queries[id][0].command);
+        wb.database = super::DatabaseState::new(saved, w, cx);
+        wb.database.connections[0].password = password;
+        cx.notify();
+    });
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let node = locate(cx, &Object::Database(database.clone()));
+    choose_tree_menu(&h, cx, node, "打开数据库");
+    let node = locate(cx, &queries);
+    h.click(cx, node);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 1usize), "设计查询");
+    h.update(cx, |wb, _, cx| {
+        let c = &wb.database.connections[0];
+        assert!(!c.drafts.contains_key(&0));
+        assert_eq!(c.drafts[&1].name.as_deref(), Some("保留的草稿"));
+        assert!(c.query_tabs[&2].editor.read(cx).value().contains("CALL"));
+    });
+    run(&format!("DROP DATABASE `{database}`"));
+}
 
 #[gpui_kit::test]
 #[ignore = "requires a disposable local MySQL or MariaDB server"]
@@ -355,6 +623,44 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     .unwrap();
     assert!(copy.error.is_none(), "{:?}", copy.error);
     assert_eq!(copy.results[0].rows[0][0].text(), "0");
+    choose_tree_menu(&h, cx, db_node.clone(), "转储 SQL 文件");
+    cx.update_window(h.window.into(), |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    let dump = h.directory.path().join("tables.sql");
+    h.save_to(cx, &dump);
+    let content = std::fs::read_to_string(&dump).unwrap();
+    assert!(content.contains("CREATE TABLE `menu_fixture_copy`"));
+    assert!(content.contains("INSERT INTO `menu_fixture`"));
+    let restore = format!("menu_{}", uuid::Uuid::new_v4().simple());
+    sql(format!("CREATE DATABASE `{restore}`; USE `{restore}`"));
+    sql(content);
+    assert_eq!(
+        block_on(
+            setup
+                .execute("SELECT count(*) FROM menu_fixture".into())
+                .unwrap()
+        )
+        .unwrap()
+        .results[0]
+            .rows[0][0]
+            .text(),
+        "2"
+    );
+    sql(format!("USE `{db}`; DROP DATABASE `{restore}`"));
+    let tables = find(cx, &folder(Section::Tables));
+    h.click(cx, tables);
+    choose_tree_menu(&h, cx, ("database-object-list-row", list_row), "维护");
+    // First action analyzes only the fixture table. Its result is returned by the server.
+    cx.update_window(h.window.into(), |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    assert!(h.confirmation(cx).unwrap().1.contains("ANALYZE TABLE"));
+    h.answer_confirmation(cx, "执行");
+    h.settle(cx);
+    assert!(h.confirmation(cx).unwrap().1.contains("OK"));
+    h.answer_confirmation(cx, "关闭");
+    h.settle(cx);
     choose_connection_menu(&h, cx, 0, "新建数据库…");
     let scratch = format!("menu_{}", uuid::Uuid::new_v4().simple());
     h.click(cx, "mysql-db-name");
@@ -399,7 +705,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
         let pane = &c.query_tabs[&0];
         assert_eq!(pane.execution.results.len(), 1);
         assert_eq!(pane.execution.results[0].rows[0][0].text(), "2");
-        assert_eq!(c.drafts[0].command, script);
+        assert_eq!(c.drafts[&0].command, script);
     });
     sql(format!("DROP DATABASE `{db}`"));
 }

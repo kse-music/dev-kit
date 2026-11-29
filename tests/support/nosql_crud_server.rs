@@ -67,13 +67,26 @@ fn mongo_catalog_command(
             doc! {"ok":1.0,"databases":names.into_iter().map(|name| doc! {"name":name}).collect::<Vec<_>>()}
         }
         "listcollections" => {
-            let filter = command
-                .get_document("filter")
-                .ok()
-                .and_then(|filter| filter.get_str("name").ok());
-            let collections = catalog.get(database).into_iter().flat_map(|collections| collections.iter())
-                .filter(|(name, _)| filter.is_none_or(|filter| *name == filter))
-                .map(|(name, collection)| doc! {"name":name,"type":"collection","options":&collection.options}).collect();
+            let filter = command.get_document("filter").ok();
+            let collections = catalog
+                .get(database)
+                .into_iter()
+                .flat_map(|collections| collections.iter())
+                .filter_map(|(name, collection)| {
+                    let kind = if collection.options.contains_key("viewOn") {
+                        "view"
+                    } else {
+                        "collection"
+                    };
+                    (filter
+                        .and_then(|f| f.get_str("name").ok())
+                        .is_none_or(|f| name == f)
+                        && filter
+                            .and_then(|f| f.get_str("type").ok())
+                            .is_none_or(|f| kind == f))
+                    .then(|| doc! {"name":name,"type":kind,"options":&collection.options})
+                })
+                .collect();
             mongo_cursor(database, "$cmd.listCollections", collections)
         }
         "create" => {
@@ -82,15 +95,35 @@ fn mongo_catalog_command(
             if collections.contains_key(collection) {
                 return Some(mongo_error(48, "collection already exists"));
             }
-            let options = command
+            let mut options = command
                 .get_document("validator")
                 .ok()
                 .map(|validator| doc! {"validator":validator})
                 .unwrap_or_default();
+            if let Ok(source) = command.get_str("viewOn") {
+                options.insert("viewOn", source);
+                options.insert("pipeline", command.get_array("pipeline").unwrap().clone());
+            }
             collections.insert(
                 collection.into(),
                 MongoCollection::new(Default::default(), options),
             );
+            doc! {"ok":1.0}
+        }
+        "collmod" => {
+            let collection = command.get_str("collMod").unwrap();
+            let Some(collection) = catalog
+                .get_mut(database)
+                .and_then(|db| db.get_mut(collection))
+            else {
+                return Some(mongo_error(26, "view does not exist"));
+            };
+            collection
+                .options
+                .insert("viewOn", command.get_str("viewOn").unwrap());
+            collection
+                .options
+                .insert("pipeline", command.get_array("pipeline").unwrap().clone());
             doc! {"ok":1.0}
         }
         "dropdatabase" => {
@@ -129,6 +162,13 @@ fn mongo_catalog_command(
         }
         _ => {
             let collection = command.iter().next().unwrap().1.as_str().unwrap_or("");
+            if collection == "system.js" && name == "insert" {
+                catalog
+                    .entry(database.into())
+                    .or_default()
+                    .entry(collection.into())
+                    .or_insert_with(|| MongoCollection::new(Default::default(), Document::new()));
+            }
             let Some(state) = catalog
                 .get_mut(database)
                 .and_then(|collections| collections.get_mut(collection))
@@ -143,12 +183,13 @@ fn mongo_catalog_command(
             match name {
                 "aggregate" => {
                     let pipeline = command.get_array("pipeline").unwrap();
-                    assert!(
-                        pipeline[0]
-                            .as_document()
-                            .unwrap()
-                            .contains_key("$collStats")
-                    );
+                    if !pipeline[0]
+                        .as_document()
+                        .unwrap()
+                        .contains_key("$collStats")
+                    {
+                        return Some(mongo_cursor(database, collection, documents.clone()));
+                    }
                     assert!(pipeline[1].as_document().unwrap().contains_key("$project"));
                     if collection == "denied_stats" {
                         mongo_error(13, "synthetic collection statistics denied")
@@ -195,6 +236,9 @@ fn mongo_catalog_command(
                             filter.iter().all(|(key, expected)| {
                                 let actual = document.get(key);
                                 if let Some(operators) = expected.as_document() {
+                                    if operators.get_str("$type").ok() == Some("javascript") {
+                                        return matches!(actual, Some(Bson::JavaScriptCode(_)));
+                                    }
                                     let exists = operators.get_bool("$exists").ok();
                                     if exists.is_some() || operators.contains_key("$eq") {
                                         return exists
@@ -227,6 +271,12 @@ fn mongo_catalog_command(
                     let delete = command.get_array("deletes").unwrap()[0]
                         .as_document()
                         .unwrap();
+                    if collection == "system.js" {
+                        let id = delete.get_document("q").unwrap().get("_id");
+                        let count = documents.len();
+                        documents.retain(|doc| doc.get("_id") != id);
+                        return Some(doc! {"ok":1.0,"n":(count - documents.len()) as i32});
+                    }
                     assert!(delete.get_document("q").unwrap().is_empty());
                     assert_eq!(delete.get_i32("limit").unwrap(), 0);
                     let count = documents.len() as i64;

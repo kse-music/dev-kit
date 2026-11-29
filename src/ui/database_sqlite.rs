@@ -66,26 +66,11 @@ impl DatabaseConnection {
         &self,
         view: &WeakEntity<Workbench>,
         menu: PopupMenu,
-        db: &str,
+        database: Option<&str>,
     ) -> PopupMenu {
-        let target = TableTarget::new(self, &object(""));
-        let id = self.profile.id.clone();
-        let database = Object::Database(db.into());
-        menu.item(self.new_query_item(view, db))
-            .item(tree_menu_item(
-                view,
-                "打开 SQL 文件…",
-                assets::IconName::FolderOpen,
-                move |this, w, cx| this.open_sql_script(target.clone(), w, cx),
-            ))
-            .item(tree_menu_item(
-                view,
-                "刷新",
-                assets::IconName::RefreshCw,
-                move |this, w, cx| {
-                    this.load_database_catalog(id.clone(), Some(database.clone()), w, cx)
-                },
-            ))
+        menu.item(self.new_query_item(view, "main"))
+            .item(self.sql_script_item(view, database))
+            .item(self.catalog_refresh_item(view, database))
     }
 
     pub(super) fn sqlite_section_actions(
@@ -95,16 +80,12 @@ impl DatabaseConnection {
         section: &Section,
     ) -> PopupMenu {
         if *section == Section::Queries {
-            return self.sqlite_database_menu(view, menu, "main");
+            return self.sqlite_database_menu(view, menu, Some("main"));
         }
         let (label, sql) = match section {
             Section::Tables => (
                 "新建表…",
                 "CREATE TABLE new_table (\n    id INTEGER PRIMARY KEY,\n    name TEXT\n);",
-            ),
-            Section::Views => (
-                "新建视图…",
-                "CREATE VIEW new_view AS\nSELECT * FROM table_name;",
             ),
             Section::Indexes => (
                 "新建索引…",
@@ -229,6 +210,18 @@ impl Workbench {
                                 }
                             },
                         ));
+                        let t = target.clone();
+                        let object = selection.clone();
+                        menu = menu.item(tree_menu_item(
+                            &view, "设计视图", assets::IconName::SquarePen,
+                            move |wb, w, cx| wb.catalog_definition(&t.connection, object.clone(), true, w, cx),
+                        ).disabled(matches!(&connection.profile.config, ConnectionConfig::Sqlite(file) if file.read_only)));
+                        let t = target.clone();
+                        let object = selection.clone();
+                        menu = menu.item(tree_menu_item(
+                            &view, "删除视图", assets::IconName::Trash,
+                            move |wb, w, cx| wb.confirm_drop_catalog_object(&t.connection, object.clone(), w, cx),
+                        ).disabled(!target.can_change(connection)));
                     }
                     if let Some(kind) = section.sqlite_kind() {
                         menu = menu.item(target.sqlite_definition_item(&view, kind));
@@ -236,6 +229,14 @@ impl Workbench {
                     menu
                 }
                 Object::Folder { section, .. } => {
+                    if *section == Section::Views {
+                        let id = target.connection.clone();
+                        let folder = selection.clone();
+                        return menu.item(connection.catalog_create_item(&view, "main", None, CatalogClass::View))
+                            .item(tree_menu_item(&view, "刷新", assets::IconName::RefreshCw, move |wb, w, cx| {
+                                wb.load_database_catalog(id.clone(), Some(folder.clone()), w, cx);
+                            }));
+                    }
                     connection.sqlite_section_actions(&view, menu, section)
                 }
                 Object::Database(_) => {

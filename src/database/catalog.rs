@@ -11,6 +11,7 @@ pub mod design;
 pub mod edit;
 mod table_change;
 pub mod transfer;
+pub mod view_editor;
 pub use super::mongodb::catalog as mongo;
 pub use super::mysql::catalog as mysql_catalog;
 pub use super::sqlite::ObjectKind as SqliteObjectKind;
@@ -80,6 +81,11 @@ pub enum PgCatalogChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowseRequest {
     SqliteObjects(SqliteObjectKind),
+    SqliteDump {
+        table: Option<String>,
+        path: std::path::PathBuf,
+        data: bool,
+    },
     SqliteDefinition {
         kind: SqliteObjectKind,
         name: String,
@@ -107,7 +113,33 @@ pub enum BrowseRequest {
         table: TableRef,
         page: u64,
     },
+    PgViewDefinition {
+        table: TableRef,
+        materialized: bool,
+    },
+    DropView {
+        table: TableRef,
+        materialized: bool,
+    },
+    CreateSqlView {
+        table: TableRef,
+        view: view_editor::SqlView,
+        replace: bool,
+    },
+    PreviewSqlView {
+        table: TableRef,
+        view: view_editor::SqlView,
+        explain: bool,
+    },
     PgFunction {
+        database: String,
+        signature: String,
+    },
+    PgRoutineCall {
+        database: String,
+        signature: String,
+    },
+    PgDropFunction {
         database: String,
         signature: String,
     },
@@ -115,6 +147,11 @@ pub enum BrowseRequest {
         // None runs database DDL on the configured database. Some runs schema DDL in that database.
         database: Option<String>,
         change: PgCatalogChange,
+    },
+    PgDump {
+        table: TableRef,
+        path: std::path::PathBuf,
+        data: bool,
     },
     PgTransfer {
         table: TableRef,
@@ -169,13 +206,16 @@ impl BrowseRequest {
             Self::Databases
             | Self::Mysql(_)
             | Self::SqliteObjects(_)
-            | Self::SqliteDefinition { .. } => None,
+            | Self::SqliteDefinition { .. }
+            | Self::SqliteDump { .. } => None,
             Self::SqliteFind { table, .. } => Some(&table.database),
             Self::PgChange { database, .. } => database.as_deref(),
             Self::Schemas { database }
             | Self::Tables { database, .. }
             | Self::PgObjects { database, .. }
             | Self::PgFunction { database, .. }
+            | Self::PgRoutineCall { database, .. }
+            | Self::PgDropFunction { database, .. }
             | Self::SqlObjects { database, .. } => Some(database),
             Self::Data { table, .. }
             | Self::Structure { table }
@@ -185,6 +225,11 @@ impl BrowseRequest {
             | Self::MongoFind { table, .. }
             | Self::RedisScan { table, .. }
             | Self::PgRelation { table, .. }
+            | Self::PgViewDefinition { table, .. }
+            | Self::DropView { table, .. }
+            | Self::CreateSqlView { table, .. }
+            | Self::PreviewSqlView { table, .. }
+            | Self::PgDump { table, .. }
             | Self::PgTransfer { table, .. }
             | Self::MysqlTransfer { table, .. }
             | Self::ChangeTable { table, .. } => Some(&table.database),
@@ -263,7 +308,13 @@ impl DriverKind {
 }
 #[derive(Clone, Debug)]
 pub enum BrowseReply {
-    MysqlRoutines(Vec<(String, bool)>),
+    ViewPreview(ResultSet),
+    MongoViewDefinition {
+        source: String,
+        pipeline: String,
+    },
+    MysqlViews(Vec<(String, String)>),
+    MysqlRoutines(Vec<(String, bool, String, String, String)>),
     Names(Vec<String>),
     Tables(Vec<CatalogEntry>),
     Data {
@@ -283,6 +334,7 @@ pub enum BrowseReply {
     PgExported,
     MysqlImported(u64),
     MysqlExported,
+    SqliteExported,
     MongoTransferred(u64),
     Design(Box<design::DesignCatalog>),
 }
@@ -313,7 +365,13 @@ impl Browser {
                     if job.response.is_canceled() {
                         continue;
                     }
-                    let target = if config.kind() == DriverKind::Postgres {
+                    let target = if config.kind() == DriverKind::Postgres
+                        || (config.kind() == DriverKind::Mysql
+                            && matches!(
+                                &job.request,
+                                BrowseRequest::CreateSqlView { .. }
+                                    | BrowseRequest::PreviewSqlView { .. }
+                            )) {
                         job.request
                             .database()
                             .unwrap_or(&config.database())
@@ -335,7 +393,9 @@ impl Browser {
                             .is_none_or(|(database, _)| database != &target)
                         {
                             let mut selected = config.clone();
-                            if let ConnectionConfig::Postgres(server) = &mut selected {
+                            if let ConnectionConfig::Postgres(server)
+                            | ConnectionConfig::Mysql(server) = &mut selected
+                            {
                                 server.database = target.clone();
                             }
                             let (driver, _, _) = connect_driver(&selected, &password)?;
@@ -357,6 +417,7 @@ impl Browser {
                                     && matches!(
                                         job.request,
                                         BrowseRequest::ChangeTable { .. }
+                                            | BrowseRequest::CreateSqlView { .. }
                                             | BrowseRequest::PgChange { .. }
                                             | BrowseRequest::Mysql(
                                                 mysql_catalog::Request::SaveDatabase { .. }

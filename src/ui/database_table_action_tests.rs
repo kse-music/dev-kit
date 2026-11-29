@@ -1,6 +1,6 @@
 use super::super::{Node, Object, Section, TableMode, TableRef};
 use super::*;
-use devkit::database::Session;
+use devkit::database::{Cell, Session};
 use futures::executor::block_on;
 #[path = "database_design_object_tests.rs"]
 mod design_objects;
@@ -433,13 +433,76 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
                 .element_id()
             })
         };
+        if postgres {
+            let index_name = format!("menu_{}", uuid::Uuid::new_v4().simple());
+            sql(format!(
+                "CREATE INDEX {index_name} ON {original} ((n+1)) WHERE n IS NOT NULL"
+            ));
+            let target_session =
+                Session::connect(config(server.clone()), value("PASSWORD")).unwrap();
+            block_on(target_session.1).unwrap().unwrap();
+            let restored_sql = |s: String| {
+                let reply = block_on(target_session.0.execute(s).unwrap()).unwrap();
+                assert!(reply.error.is_none(), "{:?}", reply.error);
+                reply
+            };
+            for data in [false, true] {
+                let source = row(cx, &name);
+                choose_tree_menu(&h, cx, source, "转储 SQL 文件");
+                if !data {
+                    press(&h, cx, "down")
+                }
+                press(&h, cx, "enter");
+                let path = h.directory.path().join("postgres.sql");
+                h.save_to(cx, &path);
+                restored_sql(std::fs::read_to_string(path).unwrap());
+                assert_eq!(
+                    restored_sql(format!("SELECT count(*) FROM {original}")).results[0].rows[0][0]
+                        .text(),
+                    if data { "2" } else { "0" }
+                );
+                assert_eq!(restored_sql(format!("SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename='{}'",name.replace('\'',"''"))).results[0].rows[0][0].text(),"2");
+                let row = restored_sql(format!(
+                    "INSERT INTO {original}(n) VALUES(20) RETURNING id,doubled"
+                ));
+                assert_eq!(
+                    row.results[0].rows[0][0].text(),
+                    if data { "3" } else { "1" }
+                );
+                assert_eq!(row.results[0].rows[0][1].text(), "40");
+                restored_sql(format!("DROP TABLE {original}"));
+            }
+            sql(format!("DROP INDEX {index_name}"));
+            let source_row = row(cx, &name);
+            choose_tree_menu(&h, cx, source_row, "维护");
+            press(&h, cx, "enter");
+            h.answer_confirmation(cx, "执行");
+            h.settle(cx);
+            assert!(h.confirmation(cx).unwrap().0.contains("执行结果"));
+            h.answer_confirmation(cx, "关闭");
+            h.settle(cx);
+            let empty = format!("{name}_empty");
+            choose_tree_menu(&h, cx, source_row, "复制表");
+            press(&h, cx, "down");
+            press(&h, cx, "enter");
+            submit_name(&h, cx, &empty);
+            let destination = qualified(&empty);
+            assert_eq!(
+                sql(format!("SELECT count(*) FROM {destination}")).results[0].rows[0][0].text(),
+                "0"
+            );
+            sql(format!("INSERT INTO {destination}(n) VALUES(3)"));
+            assert_eq!(
+                sql(format!("SELECT id,doubled FROM {destination}")).results[0].rows[0],
+                vec![Cell::Text("1".into()), Cell::Text("6".into())]
+            );
+            sql(format!("DROP TABLE {destination}"));
+        }
         let source_row = row(cx, &name);
         choose_tree_menu(&h, cx, source_row, "复制表");
-        if !postgres {
-            cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
-                .unwrap();
-            h.settle(cx);
-        }
+        cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        h.settle(cx);
         submit_name(&h, cx, &copy);
         h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
         let dest = qualified(&copy);
@@ -456,11 +519,9 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         // Reusing the destination must fail without replacing either table.
         let source_tree = tree(cx, &name);
         choose_tree_menu(&h, cx, source_tree, "复制表");
-        if !postgres {
-            cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
-                .unwrap();
-            h.settle(cx);
-        }
+        cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        h.settle(cx);
         submit_name(&h, cx, &copy);
         h.update(cx, |v, _, _| assert!(v.status_error));
         assert_eq!(

@@ -1,10 +1,228 @@
 use super::{ConnectionConfig, DriverKind, Node, Object, Section, TableRef, Tool};
 use crate::ui::{IndexPath, SelectEvent};
 use crate::ui::{
-    database::tests::{choose_connection_menu, choose_tree_menu},
+    database::tests::{
+        check_disabled_item, choose_connection_menu, choose_tree_menu, save_named_query,
+    },
     tests::Harness,
 };
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+
+#[gpui_kit::test]
+fn sqlite_new_view_previews_then_names_on_manual_save(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+    use crate::ui::database::tests::enter_catalog_definition;
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let file = h.directory.path().join("view-editor.sqlite");
+    let fixture = rusqlite::Connection::open(&file).unwrap();
+    fixture
+        .execute_batch("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (7)")
+        .unwrap();
+    h.update(cx, |wb, w, cx| {
+        wb.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "view-editor".into(),
+                name: "视图验收".into(),
+                config: ConnectionConfig::Sqlite(SqliteConfig {
+                    path: file,
+                    read_only: false,
+                }),
+                command: String::new(),
+                group: None,
+            },
+            w,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let find = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |wb, _, _| {
+            Node::find(&wb.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let database_id = find(cx, &Object::Database("main".into()));
+    choose_tree_menu(&h, cx, database_id, "打开数据库");
+    let folder = Object::Folder {
+        database: "main".into(),
+        section: Section::Views,
+    };
+    let folder_id = find(cx, &folder);
+    choose_tree_menu(&h, cx, folder_id, "新建视图…");
+    enter_catalog_definition(&h, cx, "SELECT id FROM items");
+    h.click(cx, "catalog-script-tab");
+    h.update(cx, |_, w, _| {
+        assert!(w.find("catalog-script-editor").visible())
+    });
+    h.click(cx, "catalog-editor-preview");
+    h.update(cx, |_, w, _| {
+        assert!(w.find("catalog-preview-result").visible())
+    });
+    h.click(cx, "catalog-definition-tab");
+    let name = |cx: &mut TestAppContext| {
+        cx.update_window(h.window.into(), |_, w, cx| {
+            w.click("catalog-definition-editor", cx);
+            w.press("ctrl-s", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |_, w, _| assert!(w.find("catalog-save-name").visible()));
+    };
+    name(cx);
+    cx.update_window(h.window.into(), |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    h.settle(cx);
+    assert_eq!(
+        fixture
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='view'",
+                [],
+                |row| row.get::<_, i32>(0)
+            )
+            .unwrap(),
+        0
+    );
+    name(cx);
+    cx.update_window(h.window.into(), |_, w, cx| {
+        w.input("manual view", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    assert_eq!(
+        fixture
+            .query_row("SELECT id FROM [manual view]", [], |row| row
+                .get::<_, i32>(0))
+            .unwrap(),
+        7
+    );
+    let item = Object::CatalogItem {
+        database: "main".into(),
+        section: Section::Views,
+        procedure: false,
+        name: "manual view".into(),
+    };
+    find(cx, &item);
+    h.update(cx, |wb, _, _| {
+        assert!(wb.database.snapshot().queries.is_empty())
+    });
+}
+
+#[gpui_kit::test]
+fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+    use devkit::workspace::Store;
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let file = h.directory.path().join("manual-save.sqlite");
+    rusqlite::Connection::open(&file).unwrap();
+    h.update(cx, |wb, w, cx| {
+        wb.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "manual".into(),
+                name: "手动保存验收".into(),
+                config: ConnectionConfig::Sqlite(SqliteConfig {
+                    path: file,
+                    read_only: true,
+                }),
+                command: String::new(),
+                group: None,
+            },
+            w,
+            cx,
+        ));
+    });
+    let store = Store::at(h.directory.path().join("workspace.json"));
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let open = |cx: &mut TestAppContext| choose_connection_menu(&h, cx, 0, "新建查询");
+    let input = |cx: &mut TestAppContext, sql: &str| {
+        cx.update_window(h.window.into(), |_, w, cx| {
+            w.click("query-editor", cx);
+            w.press("ctrl-a", cx);
+            w.input(sql, cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    open(cx);
+    input(cx, "SELECT 1;");
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, cx| wb.persist(cx));
+    assert!(store.load().unwrap().database.queries.is_empty());
+    h.click(cx, ("sql-query-close", 0usize));
+    h.click(cx, "query-close-cancel");
+    h.update(cx, |wb, _, _| {
+        assert!(wb.database.connections[0].query_tabs.contains_key(&0))
+    });
+    h.click(cx, ("sql-query-close", 0usize));
+    h.click(cx, "query-close-discard");
+    h.update(cx, |wb, _, _| {
+        assert!(!wb.database.connections[0].drafts.contains_key(&0))
+    });
+
+    open(cx);
+    input(cx, "SELECT 2;");
+    save_named_query(&h, cx, "手动保存的查询");
+    let read_saved = || {
+        store.load().unwrap().database.queries["manual"][0]
+            .command
+            .clone()
+    };
+    assert_eq!(read_saved(), "SELECT 2;");
+    input(cx, "SELECT 3;");
+    h.update(cx, |wb, _, cx| wb.persist(cx));
+    assert_eq!(read_saved(), "SELECT 2;");
+    h.click(cx, ("sql-query-close", 1usize));
+    h.click(cx, "query-close-discard");
+    h.update(cx, |wb, w, cx| wb.open_sql_query(0, 1, w, cx));
+    h.settle(cx);
+    h.update(cx, |wb, _, cx| {
+        assert_eq!(
+            wb.database.connections[0].query_tabs[&1]
+                .editor
+                .read(cx)
+                .value()
+                .as_ref(),
+            "SELECT 2;"
+        );
+    });
+    input(cx, "SELECT 4;");
+    h.click(cx, ("sql-query-close", 1usize));
+    h.click(cx, "query-close-save");
+    assert_eq!(read_saved(), "SELECT 4;");
+    h.update(cx, |wb, _, _| {
+        assert!(wb.database.connections[0].query_tabs.is_empty())
+    });
+
+    open(cx);
+    input(cx, "SELECT 5;");
+    cx.update_window(h.window.into(), |_, w, cx| w.press("ctrl-s", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, w, _| assert!(w.find("query-name").visible()));
+    cx.update_window(h.window.into(), |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    h.settle(cx);
+    assert_eq!(store.load().unwrap().database.queries["manual"].len(), 1);
+    h.click(cx, ("sql-query-close", 2usize));
+    h.click(cx, "query-close-save");
+    cx.update_window(h.window.into(), |_, w, cx| {
+        assert!(w.find("query-name").visible());
+        w.input("关闭时保存", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    let records = store.load().unwrap().database.queries;
+    assert_eq!(records["manual"][1].command, "SELECT 5;");
+    h.update(cx, |wb, _, _| {
+        assert!(wb.database.connections[0].query_tabs.is_empty())
+    });
+}
 
 #[gpui_kit::test]
 fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppContext) {
@@ -55,7 +273,9 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
         })
     };
     let main = find(cx, &Object::Database("main".into()));
-    choose_tree_menu(&h, cx, main, "打开数据库");
+    check_disabled_item(&h, cx, main.clone(), "运行 SQL 文件…");
+    check_disabled_item(&h, cx, main.clone(), "刷新");
+    choose_tree_menu(&h, cx, main.clone(), "打开数据库");
     let folder = |section| Object::Folder {
         database: "main".into(),
         section,
@@ -68,6 +288,9 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
         Section::Queries,
     ] {
         find(cx, &folder(section));
+    }
+    for label in ["重命名表", "清空表", "删除表"] {
+        check_disabled_item(&h, cx, ("database-object-list-row", 0usize), label);
     }
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
     h.update(cx, |v, _, _| {
@@ -133,9 +356,35 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
             "二"
         )
     });
-    let queries = find(cx, &folder(Section::Queries));
+    let (queries, query_arrow) = h.update(cx, |v, _, _| {
+        let node = Node::find(
+            &v.database.connections[0].browse.nodes,
+            &folder(Section::Queries),
+        )
+        .unwrap();
+        (
+            node.element_id(),
+            gpui_kit::SharedString::from(format!("database-disclosure-{}", node.id)),
+        )
+    });
+    cx.update_window(h.window.into(), |_, w, cx| {
+        w.double_click(queries.clone(), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, w, _| {
+        assert!(w.find(queries.clone()).visible());
+        assert!(w.try_find(query_arrow.clone()).is_none());
+        assert!(
+            !gpui_kit::base::test_support::texts(w)
+                .iter()
+                .any(|text| text.visible() && text.text() == "暂无对象")
+        );
+    });
     choose_tree_menu(&h, cx, queries, "新建查询");
     h.update(cx, |v, w, cx| {
+        assert!(w.try_find(query_arrow.clone()).is_none());
+        assert!(v.database.snapshot().queries.is_empty());
         let c = &v.database.connections[0];
         assert!(c.query_tabs[&0].connected);
         c.query_tabs[&0].editor.update(cx, |s, cx| {
@@ -147,8 +396,143 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
     h.update(cx, |v, _, _| {
         let c = &v.database.connections[0];
         assert_eq!(c.query_tabs[&0].execution.results[0].rows[0][0].text(), "2");
-        assert_eq!(c.drafts[0].database, "main");
+        assert_eq!(c.drafts[&0].database, "main");
+        assert!(
+            v.database.snapshot().queries.is_empty(),
+            "执行查询不能保存草稿"
+        );
         assert!(matches!(c.browse.tables[0].object,TableRef {ref name,..} if name=="items"));
+    });
+    save_named_query(&h, cx, "统计条数");
+    h.update(cx, |v, w, _| {
+        assert!(w.find(query_arrow).visible());
+        assert_eq!(
+            v.database.connections[0].saved_queries[&0].name.as_deref(),
+            Some("统计条数")
+        );
+    });
+    choose_tree_menu(&h, cx, main.clone(), "命令列界面…");
+    let console = cx.update(|cx| {
+        *cx.windows()
+            .iter()
+            .find(|win| win.window_id() != h.window.window_id())
+            .unwrap()
+    });
+    let read_console = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(console, |_, w, cx| {
+            w.render_frame(cx);
+            w.find("console-output").label().unwrap().to_owned()
+        })
+        .unwrap()
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while read_console(cx).contains("正在连接") {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    cx.update_window(console, |_, w, cx| {
+        w.input("SELECT count(*) AS fixture_count FROM items", cx);
+        w.press("enter", cx)
+    })
+    .unwrap();
+    while !read_console(cx).contains("fixture_count\r\n2") {
+        assert!(std::time::Instant::now() < end, "{}", read_console(cx));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    cx.update_window(console, |_, w, _| w.remove_window())
+        .unwrap();
+    choose_tree_menu(&h, cx, main.clone(), "转储 SQL 文件");
+    cx.update_window(h.window.into(), |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    let dump = h.directory.path().join("main.sql");
+    h.save_to(cx, &dump);
+    let restored = rusqlite::Connection::open_in_memory().unwrap();
+    restored
+        .execute_batch(&std::fs::read_to_string(dump).unwrap())
+        .unwrap();
+    assert_eq!(
+        restored
+            .query_row("SELECT name FROM recent", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "二"
+    );
+    assert_eq!(
+        restored
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name IN ('inserted','labels')",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    let script = h.directory.path().join("menu.sql");
+    std::fs::write(&script, "\u{feff}SELECT 'a;b'; SELECT 42;").unwrap();
+    choose_tree_menu(&h, cx, main, "运行 SQL 文件…");
+    assert!(!cx.did_prompt_for_paths());
+    let runner = cx.update(|cx| {
+        *cx.windows()
+            .iter()
+            .find(|win| win.window_id() != h.window.window_id())
+            .expect("独立脚本窗口")
+    });
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(runner, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click(cx, "script-browse");
+    h.choose_path(cx, &script);
+    h.update(cx, |v, _, _| {
+        assert_eq!(v.database.connections[0].drafts.len(), 1)
+    });
+    let wait_log = |cx: &mut TestAppContext, expected: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            let log = cx
+                .update_window(runner, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.find("script-log").label().unwrap().to_owned()
+                })
+                .unwrap();
+            if log.contains(expected) {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "{log}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let run = |cx: &mut TestAppContext, expected: &str| {
+        click(cx, "script-start");
+        wait_log(cx, expected);
+    };
+    run(cx, "已返回 2 个结果");
+    std::fs::write(&script, "DELETE FROM items;").unwrap();
+    run(cx, "运行失败");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    std::fs::write(&script, "WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM t WHERE n<100000000) SELECT sum(n) FROM t;").unwrap();
+    click(cx, "script-start");
+    wait_log(cx, "正在运行");
+    click(cx, "script-stop");
+    wait_log(cx, "已停止");
+    click(cx, "script-close");
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    choose_connection_menu(&h, cx, 0, "关闭连接");
+    choose_connection_menu(&h, cx, 0, "新建查询");
+    h.update(cx, |v, _, _| {
+        let c = &v.database.connections[0];
+        assert!(c.main.connected && c.query_tabs[&1].connected);
+        assert!(c.drafts[&1].command.is_empty());
     });
     choose_connection_menu(&h, cx, 0, "编辑连接");
     let created = h.directory.path().join("新建.sqlite3");
@@ -159,4 +543,95 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
         assert!(matches!(f.values(cx).unwrap().0.config,ConnectionConfig::Sqlite(s) if s.path==created && !s.read_only));
         assert_eq!(rusqlite::Connection::open_with_flags(&created,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap().query_row("SELECT count(*) FROM sqlite_schema",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     });
+}
+
+#[gpui_kit::test]
+fn sqlite_copy_submenu_preserves_generated_columns_and_partial_indexes(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("copies.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(r#"CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, len INTEGER AS (length(name)) STORED) STRICT;
+        CREATE UNIQUE INDEX "i(x" ON items(lower(name)) WHERE name IS NOT NULL;
+        INSERT INTO items(name) VALUES ('sample');
+        INSERT INTO items(id,name) VALUES(10,'deleted');
+        DELETE FROM items WHERE id=10;"#).unwrap();
+    h.update(cx, |v, w, cx| {
+        v.database.connections.push(super::DatabaseConnection::new(
+            super::ConnectionProfile {
+                name: "复制测试".into(),
+                id: "sqlite-copy".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Sqlite(super::SqliteConfig {
+                    path,
+                    read_only: false,
+                }),
+            },
+            w,
+            cx,
+        ))
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let main = h.update(cx, |v, _, _| {
+        Node::find(
+            &v.database.connections[0].browse.nodes,
+            &Object::Database("main".into()),
+        )
+        .unwrap()
+        .element_id()
+    });
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    for data in [false, true] {
+        choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "复制表");
+        cx.update_window(h.window.into(), |_, w, cx| {
+            if !data {
+                w.press("down", cx)
+            }
+            w.press("enter", cx)
+        })
+        .unwrap();
+        h.settle(cx);
+        h.click(cx, "ok");
+        h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
+        let count = db
+            .query_row("SELECT count(*) FROM items_copy", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(count, i64::from(data));
+        let id: i64 = db
+            .query_row(
+                "INSERT INTO items_copy(name) VALUES('new') RETURNING id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(id, if data { 11 } else { 1 });
+        assert!(
+            db.execute("INSERT INTO items_copy(name) VALUES('NEW')", [])
+                .is_err()
+        );
+        assert_eq!(
+            db.query_row("SELECT len FROM items_copy WHERE name='new'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+        if data {
+            choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "复制表");
+            cx.update_window(h.window.into(), |_, w, cx| w.press("enter", cx))
+                .unwrap();
+            h.settle(cx);
+            h.click(cx, "ok");
+            h.update(cx, |v, _, _| assert!(v.status_error));
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM items_copy", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+        }
+        db.execute("DROP TABLE items_copy", []).unwrap();
+    }
 }

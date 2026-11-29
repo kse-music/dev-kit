@@ -88,7 +88,7 @@ fn connection_menu(
         item(
             "关闭连接",
             assets::IconName::Unplug,
-            |this, id, _, cx| this.disconnect_database(id, cx),
+            Workbench::confirm_disconnect_database,
         )
     } else {
         item(
@@ -105,44 +105,66 @@ fn connection_menu(
             assets::IconName::SquarePen,
             |this, id, window, cx| this.open_database_form(Some(id), None, window, cx),
         ))
+        .item(tree_menu_item(
+            view,
+            "新建连接…",
+            assets::IconName::Plug,
+            {
+                let group = connection.profile.group.clone();
+                let kind = connection.profile.config.kind();
+                move |this, window, cx| {
+                    this.open_database_form(None, group.clone(), window, cx);
+                    if let Some(form) = &this.database.form {
+                        form.kind.update(cx, |state, cx| {
+                            state.set_selected_value(&kind.name().into(), window, cx);
+                            cx.emit(SelectEvent::Confirm(state.selected_value().cloned()));
+                        });
+                    }
+                }
+            },
+        ))
         .item(item(
             "删除连接",
             assets::IconName::Trash,
             Workbench::remove_database,
+        ))
+        .item(item(
+            "复制连接…",
+            assets::IconName::Copy,
+            |this, id, window, cx| {
+                let Some(index) = this.database.connection_index(id) else {
+                    return;
+                };
+                let c = &this.database.connections[index];
+                let group = c.profile.group.clone();
+                let name = format!("{} - 副本", c.profile.name);
+                this.open_database_form(Some(id), group, window, cx);
+                if let Some(form) = this
+                    .database
+                    .form
+                    .as_mut()
+                    .filter(|f| f.editing.as_deref() == Some(id))
+                {
+                    form.editing = None;
+                    form.name
+                        .update(cx, |state, cx| state.set_value(name, window, cx));
+                }
+            },
         ));
     match connection.profile.config.kind() {
-        DriverKind::Mysql if connection.main.connected => {
-            connection.mysql_menu(view, menu, None, cx)
-        }
-        DriverKind::Mongodb if connection.main.connected => {
-            connection.mongo_connection_menu(view, menu)
-        }
-        DriverKind::Sqlite if connection.main.connected => {
-            connection.sqlite_database_menu(view, menu.separator(), "main")
-        }
-        DriverKind::Redis | DriverKind::Postgres if connection.main.connected => {
-            let id = connection.profile.id.clone();
-            let menu = menu
-                .separator()
-                .item(connection.new_query_item(view, &connection.profile.config.database()))
-                .item(
-                    tree_menu_item(
-                        view,
-                        "刷新",
-                        assets::IconName::RefreshCw,
-                        move |this, window, cx| {
-                            this.load_database_catalog(id.clone(), None, window, cx);
-                        },
-                    )
-                    .disabled(connection.browse.working()),
-                );
-            if connection.profile.config.kind() == DriverKind::Postgres {
-                connection.pg_catalog_menu(view, menu, None, None, cx)
-            } else {
-                menu
-            }
-        }
-        _ => menu,
+        DriverKind::Mysql => connection.mysql_menu(view, menu, None, cx),
+        DriverKind::Mongodb => connection.mongo_connection_menu(view, menu),
+        DriverKind::Postgres => connection
+            .pg_catalog_menu(view, menu, None, None, cx)
+            .separator()
+            .item(connection.new_query_item(view, &connection.profile.config.database()))
+            .item(connection.sql_script_item(view, None))
+            .item(connection.catalog_refresh_item(view, None)),
+        DriverKind::Sqlite => connection.sqlite_database_menu(view, menu.separator(), None),
+        DriverKind::Redis | DriverKind::Elasticsearch => menu
+            .separator()
+            .item(connection.new_query_item(view, &connection.profile.config.database()))
+            .item(connection.catalog_refresh_item(view, None)),
     }
 }
 
@@ -157,10 +179,26 @@ pub(super) mod tests;
 #[path = "database_objects.rs"]
 mod objects;
 use objects::object_icon;
+#[path = "database_object_tools.rs"]
+mod object_tools;
+use object_tools::CatalogClass;
+#[path = "database_view_editor.rs"]
+mod view_editor;
+use view_editor::CatalogEditor;
+#[path = "database_console.rs"]
+mod console;
+#[path = "database_maintenance.rs"]
+mod maintenance;
 #[path = "database_queries.rs"]
 mod queries;
+pub(super) use queries::query_waits_for_database;
+#[path = "database_query_actions.rs"]
+mod query_actions;
+use query_actions::{query_name, query_object, query_parent};
 #[path = "database_redis.rs"]
 mod redis;
+#[path = "database_script_window.rs"]
+mod script_window;
 use redis::{RedisFilter, RedisFilterControls};
 #[path = "database_postgres.rs"]
 mod postgres;
@@ -174,9 +212,12 @@ mod object_form;
 use object_form::object_form;
 #[path = "database_mysql.rs"]
 mod mysql;
+#[path = "database_mysql_objects.rs"]
+mod mysql_objects;
 use devkit::database::catalog::mysql_catalog::{
     DefinitionKind, Find as MysqlFind, Request as MysqlRequest,
 };
+use mysql_objects::mysql_folder_actions;
 #[path = "database_mongo.rs"]
 mod mongo;
 #[path = "database_new_table.rs"]
@@ -192,7 +233,7 @@ mod designer;
 use designer::TableDesigner;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Section {
+pub(super) enum Section {
     Tables,
     Views,
     Functions,
@@ -232,7 +273,7 @@ impl Section {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Object {
+pub(super) enum Object {
     Database(String),
     Schema {
         database: String,
@@ -270,6 +311,13 @@ enum Object {
     Table(TableRef),
 }
 impl Object {
+    fn connection_queries() -> Self {
+        Self::Folder {
+            database: String::new(),
+            section: Section::Queries,
+        }
+    }
+
     fn name(&self) -> &str {
         match self {
             Self::Database(name) | Self::Schema { name, .. } => name,
@@ -327,10 +375,22 @@ impl Object {
             }
             Self::Folder {
                 database,
+                section: Section::Views,
+            } if kind == DriverKind::Mysql => {
+                Some(BrowseRequest::Mysql(MysqlRequest::Views(database.clone())))
+            }
+            Self::Folder {
+                database,
                 section: Section::Functions,
             } if kind == DriverKind::Mysql => Some(BrowseRequest::Mysql(MysqlRequest::Routines(
                 database.clone(),
             ))),
+            Self::Folder {
+                database,
+                section: Section::Functions,
+            } if kind == DriverKind::Mongodb => Some(BrowseRequest::Mongo(
+                devkit::database::catalog::mongo::Operation::ListFunctions(database.clone()),
+            )),
             Self::Folder { section, .. } if kind == DriverKind::Sqlite => {
                 section.sqlite_kind().map(BrowseRequest::SqliteObjects)
             }
@@ -357,12 +417,17 @@ struct Node {
     details: Vec<String>,
 }
 impl Node {
-    fn query(database: &str, index: usize) -> Self {
-        Self::new(Object::Query {
-            database: database.into(),
-            index,
-            name: format!("查询 {}", index + 1),
-        })
+    fn query(index: usize, draft: &SqlDraft) -> Self {
+        let mut node = Self::new(query_object(index, draft));
+        node.details = vec![
+            draft.modified_at.map_or_else(String::new, |date| {
+                date.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string()
+            }),
+            format!("{} B", draft.command.len()),
+        ];
+        node
     }
     fn new(object: Object) -> Self {
         Self {
@@ -417,24 +482,123 @@ impl Node {
 impl DatabaseConnection {
     fn new_query_item(&self, view: &WeakEntity<Workbench>, database: &str) -> PopupMenuItem {
         let id = self.profile.id.clone();
+        let disabled = self.main.working() || self.browse.changing_database(database);
+        let generation = self.generation;
         let database = database.to_owned();
         tree_menu_item(
             view,
             "新建查询",
             assets::IconName::FilePlus,
             move |this, window, cx| {
-                this.new_sql_query(&id, &database, window, cx);
+                let Some(index) = this.database.connection_index(&id) else {
+                    return;
+                };
+                let c = &this.database.connections[index];
+                if c.generation != generation || c.main.working() {
+                    return;
+                }
+                if c.main.connected {
+                    this.new_sql_query(&id, &database, window, cx);
+                } else {
+                    this.connect_database_then(&id, Some(database.clone()), window, cx);
+                }
             },
         )
+        .disabled(disabled)
+    }
+
+    fn catalog_scope_ready(&self, database: Option<&str>) -> bool {
+        self.main.connected
+            && !self.browse.working()
+            && database.is_none_or(|name| {
+                Node::find(&self.browse.nodes, &Object::Database(name.to_owned()))
+                    .is_some_and(|node| node.loaded)
+            })
+    }
+
+    fn catalog_refresh_item(
+        &self,
+        view: &WeakEntity<Workbench>,
+        database: Option<&str>,
+    ) -> PopupMenuItem {
+        let id = self.profile.id.clone();
+        let generation = self.generation;
+        let enabled = self.catalog_scope_ready(database);
+        let database = database.map(str::to_owned);
+        tree_menu_item(
+            view,
+            "刷新",
+            assets::IconName::RefreshCw,
+            move |this, window, cx| {
+                if let Some(index) = this.database.connection_index(&id) {
+                    let c = &this.database.connections[index];
+                    if c.generation == generation && c.catalog_scope_ready(database.as_deref()) {
+                        this.load_database_catalog(
+                            id.clone(),
+                            database.clone().map(Object::Database),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            },
+        )
+        .disabled(!enabled)
+    }
+
+    fn sql_script_item(
+        &self,
+        view: &WeakEntity<Workbench>,
+        database: Option<&str>,
+    ) -> PopupMenuItem {
+        let enabled = self.catalog_scope_ready(database);
+        let scope = database.map(str::to_owned);
+        let target = TableTarget::new(
+            self,
+            &TableRef {
+                database: scope.clone().unwrap_or_else(|| {
+                    if self.profile.config.kind() == DriverKind::Mysql {
+                        String::new()
+                    } else {
+                        self.profile.config.database()
+                    }
+                }),
+                schema: None,
+                name: String::new(),
+            },
+        );
+        tree_menu_item(
+            view,
+            &format!(
+                "{}…",
+                script_window::script_title(self.profile.config.kind())
+            ),
+            assets::IconName::FileCode,
+            move |this, window, cx| {
+                if target
+                    .connection(this)
+                    .is_some_and(|c| c.catalog_scope_ready(scope.as_deref()))
+                {
+                    this.open_sql_script(target.clone(), window, cx);
+                }
+            },
+        )
+        .disabled(!enabled)
     }
 
     fn query_nodes(&self, database: &str) -> Vec<Node> {
-        self.drafts
+        self.saved_queries
             .iter()
-            .enumerate()
             .filter(|(_, query)| query.database == database && query.schema.is_none())
-            .map(|(i, _)| Node::query(database, i))
+            .map(|(&i, draft)| Node::query(i, draft))
             .collect()
+    }
+
+    fn connection_queries(&self) -> Node {
+        let mut node = Node::new(Object::connection_queries());
+        node.children = self.query_nodes("");
+        node.loaded = true;
+        node
     }
 
     fn sql_sections(&mut self, database: &str, tables: Vec<Node>) -> Vec<Node> {
@@ -483,11 +647,15 @@ impl DatabaseConnection {
     fn migrate_sql_draft(&mut self, database: &str) {
         let configured = self.profile.config.database();
         if !self.profile.command.is_empty() && (configured.is_empty() || configured == database) {
-            self.drafts.push(SqlDraft {
+            let command = std::mem::take(&mut self.profile.command);
+            let draft = SqlDraft {
                 database: database.into(),
                 schema: None,
-                command: std::mem::take(&mut self.profile.command),
-            });
+                command,
+                ..SqlDraft::default()
+            };
+            let id = self.insert_query(draft.clone());
+            self.saved_queries.insert(id, draft);
         }
     }
 }
@@ -590,6 +758,7 @@ pub(super) enum DatabasePage {
     Query(Option<usize>),
     Table(usize),
     NewTable(usize),
+    CatalogEditor(usize),
 }
 #[derive(Default)]
 pub(super) struct ConnectionBrowser {
@@ -607,6 +776,8 @@ pub(super) struct ConnectionBrowser {
     tables: Vec<TablePage>,
     designs: BTreeMap<usize, NewTableDesign>,
     next_design: usize,
+    catalog_editors: BTreeMap<usize, CatalogEditor>,
+    next_catalog_editor: usize,
     pub(super) page: DatabasePage,
 }
 impl ConnectionBrowser {
@@ -625,7 +796,9 @@ impl ConnectionBrowser {
         self.rename = None;
     }
     pub(super) fn pending(&self, cx: &App) -> bool {
-        self.tables.iter().any(TablePage::pending) || self.designs.values().any(|d| d.edited(cx))
+        self.tables.iter().any(TablePage::pending)
+            || self.designs.values().any(|d| d.edited(cx))
+            || self.catalog_editors.values().any(|editor| editor.dirty(cx))
     }
     pub(super) fn working(&self) -> bool {
         self.changing_table.is_some()
@@ -633,6 +806,7 @@ impl ConnectionBrowser {
             || self.loading
             || self.nodes.iter().any(Node::loading)
             || self.tables.iter().any(|table| table.busy)
+            || self.catalog_editors.values().any(|editor| editor.busy)
     }
     fn active_table(&self) -> Option<usize> {
         if let DatabasePage::Table(index) = self.page {
@@ -642,6 +816,12 @@ impl ConnectionBrowser {
         }
     }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) -> bool {
+        if let DatabasePage::CatalogEditor(key) = self.page
+            && let Some(draft) = self.catalog_editors.get(&key)
+        {
+            draft.focus(window, cx);
+            return true;
+        }
         if let DatabasePage::NewTable(key) = self.page
             && let Some(design) = self.designs.get(&key)
         {
@@ -661,6 +841,7 @@ impl ConnectionBrowser {
     }
 }
 pub(super) struct GroupEditor {
+    member: Option<String>,
     id: Option<String>,
     name: Entity<InputState>,
     error: String,
@@ -702,6 +883,7 @@ impl Workbench {
         };
         connection.browse = ConnectionBrowser {
             expanded: true,
+            nodes: vec![connection.connection_queries()],
             ..Default::default()
         };
         match Browser::new(
@@ -717,7 +899,7 @@ impl Workbench {
         }
         self.load_database_catalog(id.to_string(), None, window, cx);
     }
-    fn load_database_catalog(
+    pub(super) fn load_database_catalog(
         &mut self,
         id: String,
         object: Option<Object>,
@@ -784,7 +966,7 @@ impl Workbench {
                 .await
                 .context("数据库浏览线程意外退出")
                 .and_then(|reply| reply);
-            let _ = view.update_in(cx, |this, _, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 let Some(connection) = this.database.connections.iter_mut().find(|connection| {
                     connection.profile.id == id && connection.generation == generation
                 }) else {
@@ -804,17 +986,16 @@ impl Workbench {
                                 .collect();
                             connection.pg_database_nodes(database, schemas)
                         }
-                        BrowseRequest::PgObjects {
-                            database,
-                            schema,
-                            kind: PgObjectKind::Function,
-                        } => names
+                        BrowseRequest::Mongo(
+                            devkit::database::catalog::mongo::Operation::ListFunctions(database),
+                        ) => names
                             .into_iter()
-                            .map(|signature| {
-                                Node::new(Object::PgFunction {
+                            .map(|name| {
+                                Node::new(Object::CatalogItem {
                                     database: database.clone(),
-                                    schema: schema.clone(),
-                                    signature,
+                                    section: Section::Functions,
+                                    procedure: false,
+                                    name,
                                 })
                             })
                             .collect(),
@@ -848,16 +1029,40 @@ impl Workbench {
                             .map(|name| Node::new(Object::Database(name)))
                             .collect(),
                     }),
+                    Ok(BrowseReply::MysqlViews(views)) => match &request {
+                        BrowseRequest::Mysql(MysqlRequest::Views(database)) => Ok(views
+                            .into_iter()
+                            .map(|(name, updatable)| {
+                                let mut node = Node::new(Object::CatalogItem {
+                                    database: database.clone(),
+                                    section: Section::Views,
+                                    procedure: false,
+                                    name,
+                                });
+                                node.details
+                                    .push(if updatable == "YES" { "是" } else { "否" }.into());
+                                node
+                            })
+                            .collect()),
+                        _ => Err("目录请求已改变".into()),
+                    },
                     Ok(BrowseReply::MysqlRoutines(routines)) => match &request {
                         BrowseRequest::Mysql(MysqlRequest::Routines(database)) => Ok(routines
                             .into_iter()
-                            .map(|(name, procedure)| {
-                                Node::new(Object::CatalogItem {
+                            .map(|(name, procedure, modified, deterministic, comment)| {
+                                let mut node = Node::new(Object::CatalogItem {
                                     database: database.clone(),
                                     section: Section::Functions,
                                     procedure,
                                     name,
-                                })
+                                });
+                                node.details = vec![
+                                    modified,
+                                    if procedure { "存储过程" } else { "函数" }.into(),
+                                    if deterministic == "YES" { "是" } else { "否" }.into(),
+                                    comment,
+                                ];
+                                node
                             })
                             .collect()),
                         _ => Err("目录请求已改变".into()),
@@ -867,6 +1072,17 @@ impl Workbench {
                             .into_iter()
                             .map(|entry| {
                                 let object = match &request {
+                                    BrowseRequest::PgObjects {
+                                        kind: PgObjectKind::Function,
+                                        ..
+                                    } => Object::PgFunction {
+                                        database: entry.table.database,
+                                        schema: entry
+                                            .table
+                                            .schema
+                                            .expect("PostgreSQL routine schema"),
+                                        signature: entry.table.name,
+                                    },
                                     BrowseRequest::PgObjects { kind, .. } => Object::PgRelation {
                                         table: entry.table,
                                         section: if *kind == PgObjectKind::MaterializedView {
@@ -938,10 +1154,22 @@ impl Workbench {
                                     }
                                 } else if connection.profile.config.kind() == DriverKind::Mongodb {
                                     for child in &mut children {
-                                        if let Some(previous) =
-                                            Node::find(&node.children, &child.object)
+                                        if let Some(i) = node
+                                            .children
+                                            .iter()
+                                            .position(|previous| previous.object == child.object)
                                         {
+                                            let previous = &mut node.children[i];
                                             child.expanded = previous.expanded;
+                                            if matches!(
+                                                child.object,
+                                                Object::Folder {
+                                                    section: Section::Functions,
+                                                    ..
+                                                }
+                                            ) {
+                                                std::mem::swap(child, previous);
+                                            }
                                         }
                                     }
                                 }
@@ -956,15 +1184,13 @@ impl Workbench {
                     connection.browse.loading = false;
                     match nodes {
                         Ok(mut nodes) => {
-                            if matches!(
-                                connection.profile.config.kind(),
-                                DriverKind::Mysql
-                                    | DriverKind::Sqlite
-                                    | DriverKind::Mongodb
-                                    | DriverKind::Redis
-                                    | DriverKind::Postgres
-                            ) {
-                                let previous = std::mem::take(&mut connection.browse.nodes);
+                            let mut previous = std::mem::take(&mut connection.browse.nodes);
+                            let queries = previous
+                                .iter()
+                                .position(|node| node.object == Object::connection_queries())
+                                .map(|index| previous.remove(index))
+                                .unwrap_or_else(|| connection.connection_queries());
+                            if connection.profile.config.kind() != DriverKind::Elasticsearch {
                                 let mut previous: BTreeMap<_, _> = previous
                                     .into_iter()
                                     .filter(|node| matches!(node.object, Object::Database(_)))
@@ -975,27 +1201,21 @@ impl Workbench {
                                         *node = old;
                                     }
                                 }
-                                if connection.profile.config.kind() == DriverKind::Mysql
-                                    && connection.drafts.iter().any(|d| d.database.is_empty())
+                            }
+                            nodes.insert(0, queries);
+                            for selection in [
+                                &mut connection.browse.selected,
+                                &mut connection.browse.list_selection,
+                            ] {
+                                if selection
+                                    .as_ref()
+                                    .is_some_and(|object| Node::find(&nodes, object).is_none())
                                 {
-                                    nodes.insert(0, connection.mysql_server_queries());
+                                    *selection = None;
                                 }
-                                for selection in [
-                                    &mut connection.browse.selected,
-                                    &mut connection.browse.list_selection,
-                                ] {
-                                    if selection
-                                        .as_ref()
-                                        .is_some_and(|object| Node::find(&nodes, object).is_none())
-                                    {
-                                        *selection = None;
-                                    }
-                                }
-                            } else {
-                                connection.browse.selected = None;
-                                connection.browse.list_selection = None;
                             }
                             connection.browse.nodes = nodes;
+                            connection.refresh_database_pickers(window, cx);
                             connection.browse.error = None;
                         }
                         Err(error) => connection.browse.error = Some(error),
@@ -1066,6 +1286,8 @@ impl Workbench {
             } if double => {
                 if connection.profile.config.kind() == DriverKind::Sqlite {
                     self.open_sqlite_item(&id, section, name, window, cx);
+                } else if connection.profile.config.kind() == DriverKind::Mongodb {
+                    self.design_mongo_catalog(&id, object, window, cx);
                 } else {
                     self.open_mysql_item(&id, database, section, *procedure, name, window, cx);
                 }
@@ -1591,6 +1813,7 @@ impl Workbench {
                 .scroll_to_item(self.database.groups.len());
         }
         self.database.group_editor = Some(GroupEditor {
+            member: None,
             id,
             name: input,
             error: String::new(),
@@ -1634,6 +1857,15 @@ impl Workbench {
                 name,
                 collapsed: false,
             });
+            if let Some(member) = &form.member
+                && let Some(connection) = self
+                    .database
+                    .connections
+                    .iter_mut()
+                    .find(|c| &c.profile.id == member)
+            {
+                connection.profile.group = Some(id.clone());
+            }
             self.database.selected_group = Some(id);
         }
         self.database.group_editor = None;
@@ -1772,8 +2004,10 @@ impl Workbench {
             Object::Table(_) => (object_icon(kind), palette.accent),
         };
         let has_arrow = match object {
-            Object::Database(_) | Object::Schema { .. } => node.loaded,
-            Object::Folder { .. } | Object::PgFolder { .. } => true,
+            Object::Database(_) | Object::Schema { .. } => node.loaded && !node.children.is_empty(),
+            Object::Folder { .. } | Object::PgFolder { .. } => {
+                !node.loaded || !node.children.is_empty()
+            }
             Object::Table(_)
             | Object::CatalogItem { .. }
             | Object::Query { .. }
@@ -1874,6 +2108,20 @@ impl Workbench {
                     if editing {
                         return row.into_any_element();
                     }
+                    if matches!(
+                        node.object,
+                        Object::Query { .. }
+                            | Object::Folder {
+                                section: Section::Queries,
+                                ..
+                            }
+                            | Object::PgFolder {
+                                section: Section::Queries,
+                                ..
+                            }
+                    ) {
+                        return self.query_object_menu(row, connection, &node.object, true, cx);
+                    }
                     if let Object::Table(table) = &node.object {
                         return TableTarget::new(connection, table).with_menu(
                             row,
@@ -1888,6 +2136,23 @@ impl Workbench {
                         )
                     {
                         return self.sqlite_object_menu(row, connection, node, true, cx);
+                    }
+                    if kind == DriverKind::Mongodb
+                        && matches!(
+                            node.object,
+                            Object::CatalogItem {
+                                section: Section::Functions,
+                                ..
+                            }
+                        )
+                    {
+                        return self.mongo_function_menu(
+                            row,
+                            connection,
+                            &node.object,
+                            TableSurface::Tree,
+                            cx,
+                        );
                     }
                     if matches!(
                         node.object,
@@ -1922,7 +2187,7 @@ impl Workbench {
                         && matches!(
                             node.object,
                             Object::Folder {
-                                section: Section::Collections,
+                                section: Section::Collections | Section::Views | Section::Functions,
                                 ..
                             }
                         )
@@ -1962,43 +2227,6 @@ impl Workbench {
                         );
                         return self.new_table_menu(row, connection, folder, cx);
                     }
-                    if let Object::Folder {
-                        section: Section::Queries,
-                        database,
-                    } = &node.object
-                    {
-                        let view = cx.entity().downgrade();
-                        let connection_id = connection.profile.id.clone();
-                        let database = database.clone();
-                        let select_id = connection_id.clone();
-                        let folder = node.object.clone();
-                        return row
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.toggle_database_object(
-                                        select_id.clone(),
-                                        folder.clone(),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .context_menu(move |menu, _, _| {
-                                let id = connection_id.clone();
-                                let database = database.clone();
-                                menu.item(tree_menu_item(
-                                    &view,
-                                    "新建查询",
-                                    assets::IconName::FilePlus,
-                                    move |this, window, cx| {
-                                        this.new_sql_query(&id, &database, window, cx);
-                                    },
-                                ))
-                            })
-                            .into_any_element();
-                    }
                     if !matches!(node.object, Object::Database(_)) {
                         return row.into_any_element();
                     }
@@ -2023,7 +2251,7 @@ impl Workbench {
                             );
                         }),
                     )
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |menu, window, cx| {
                         let (label, icon) = if open {
                             ("打开数据库", assets::IconName::FolderOpen)
                         } else {
@@ -2036,21 +2264,31 @@ impl Workbench {
                             })
                             .disabled(loading),
                         );
-                        if matches!(
-                            kind,
-                            DriverKind::Mysql
-                                | DriverKind::Sqlite
-                                | DriverKind::Mongodb
-                                | DriverKind::Redis
-                                | DriverKind::Postgres
-                        ) && let Some(workbench) = view.upgrade()
+                        if let Some(workbench) = view.upgrade()
                             && let Some(index) =
                                 workbench.read(cx).database.connection_index(&menu_id)
                         {
                             let connection = &workbench.read(cx).database.connections[index];
-                            return match kind {
+                            let target = TableTarget::new(
+                                connection,
+                                &TableRef {
+                                    database: database.clone(),
+                                    schema: None,
+                                    name: String::new(),
+                                },
+                            );
+                            let ready = connection.catalog_scope_ready(Some(&database))
+                                && connection.can_manage(cx);
+                            let writable = target.can_change(connection);
+                            let menu = menu.item(connection.console_item(&view, Some(&database)));
+                            let menu = if matches!(kind, DriverKind::Mongodb | DriverKind::Redis) {
+                                menu.item(connection.sql_script_item(&view, Some(&database)))
+                            } else {
+                                menu
+                            };
+                            let menu = match kind {
                                 DriverKind::Sqlite => {
-                                    connection.sqlite_database_menu(&view, menu, &database)
+                                    connection.sqlite_database_menu(&view, menu, Some(&database))
                                 }
                                 DriverKind::Mysql => {
                                     connection.mysql_menu(&view, menu, Some(&database), cx)
@@ -2061,9 +2299,31 @@ impl Workbench {
                                 DriverKind::Redis => connection
                                     .redis_database_menu(&view, &database, menu, open, loading),
                                 DriverKind::Postgres => {
-                                    connection.pg_database_menu(&view, menu, &database, loading, cx)
+                                    connection.pg_database_menu(&view, menu, &database, cx)
                                 }
-                                _ => menu,
+                                DriverKind::Elasticsearch => menu
+                                    .separator()
+                                    .item(connection.new_query_item(&view, ""))
+                                    .item(connection.catalog_refresh_item(&view, Some(&database))),
+                            };
+                            let menu = if matches!(kind, DriverKind::Mysql | DriverKind::Sqlite) {
+                                target.dump_menu(
+                                    &view,
+                                    menu,
+                                    ready,
+                                    kind == DriverKind::Mysql,
+                                    window,
+                                    cx,
+                                )
+                            } else {
+                                menu
+                            };
+                            return if matches!(kind, DriverKind::Postgres | DriverKind::Sqlite) {
+                                target.maintenance_menu(
+                                    &view, kind, menu, ready, writable, window, cx,
+                                )
+                            } else {
+                                menu
                             };
                         }
                         menu
@@ -2104,15 +2364,6 @@ impl Workbench {
                                     )
                                 })),
                         ),
-                );
-            } else if node.loaded && node.children.is_empty() {
-                body = body.child(
-                    div()
-                        .pl(px(26. + depth as f32 * 14.))
-                        .py_1()
-                        .text_size(px(11.))
-                        .text_color(palette.muted)
-                        .child("暂无对象"),
                 );
             }
         }
@@ -2218,15 +2469,102 @@ impl Workbench {
                         cx.notify();
                     }
                 }))
-                .context_menu(move |menu, _, cx| {
+                .context_menu(move |menu, window, cx| {
                     let Some(workbench) = view.upgrade() else {
                         return menu;
                     };
                     let db = &workbench.read(cx).database;
-                    match db.connection_index(&menu_id) {
-                        Some(index) => connection_menu(&view, &db.connections[index], menu, cx),
-                        None => menu,
-                    }
+                    let Some(index) = db.connection_index(&menu_id) else {
+                        return menu;
+                    };
+                    let c = &db.connections[index];
+                    let menu =
+                        connection_menu(&view, c, menu, cx).item(c.console_item(&view, None));
+                    let group = c.profile.group.clone();
+                    let choices: Vec<_> = db
+                        .groups
+                        .iter()
+                        .map(|g| (g.id.clone(), g.name.clone()))
+                        .collect();
+                    let id = menu_id.clone();
+                    let group_view = view.clone();
+                    let mysql = c.profile.config.kind() == DriverKind::Mysql;
+                    let reload = TableTarget::new(
+                        c,
+                        &TableRef {
+                            database: String::new(),
+                            schema: None,
+                            name: String::new(),
+                        },
+                    );
+                    let ready = c.catalog_scope_ready(None) && c.can_manage(cx);
+                    let menu = if mysql {
+                        reload.maintenance_menu(
+                            &view,
+                            DriverKind::Mysql,
+                            menu,
+                            ready,
+                            true,
+                            window,
+                            cx,
+                        )
+                    } else {
+                        menu
+                    };
+                    menu.submenu("管理组", window, cx, move |m, w, cx| {
+                        let create = id.clone();
+                        let remove = id.clone();
+                        let move_id = id.clone();
+                        let view = group_view.clone();
+                        let groups = choices.clone();
+                        let current = group.clone();
+                        let m = m.item(tree_menu_item(
+                            &group_view,
+                            "新建组",
+                            assets::IconName::FolderPlus,
+                            move |wb, w, cx| {
+                                wb.open_database_group(None, w, cx);
+                                if let Some(editor) = &mut wb.database.group_editor {
+                                    editor.member = Some(create.clone())
+                                }
+                            },
+                        ));
+                        let m = if groups.is_empty() {
+                            m.item(PopupMenuItem::new("移动到").disabled(true))
+                        } else {
+                            m.submenu("移动到", w, cx, move |mut m, _, _| {
+                                for (choice, name) in &groups {
+                                    let connection = move_id.clone();
+                                    let dest = choice.clone();
+                                    m = m.item(
+                                        tree_menu_item(
+                                            &view,
+                                            name,
+                                            assets::IconName::FolderOpen,
+                                            move |wb, _, cx| {
+                                                wb.move_database_connection(
+                                                    &connection,
+                                                    Some(dest.clone()),
+                                                    cx,
+                                                )
+                                            },
+                                        )
+                                        .disabled(current.as_ref() == Some(choice)),
+                                    );
+                                }
+                                m
+                            })
+                        };
+                        m.item(
+                            tree_menu_item(
+                                &group_view,
+                                "从组中排除",
+                                assets::IconName::FolderOpen,
+                                move |wb, _, cx| wb.move_database_connection(&remove, None, cx),
+                            )
+                            .disabled(group.is_none()),
+                        )
+                    })
                 }),
         );
         if connection.browse.expanded && connection.main.connected {
@@ -2453,10 +2791,16 @@ impl Workbench {
                     .track_focus(&self.database.tree_focus)
                     .key_context("DatabaseTableBrowser")
                     .on_action(cx.listener(|this, _: &RenameDatabaseTable, window, cx| {
-                        this.rename_selected_table(TableSurface::Tree, window, cx);
+                        if !this.query_shortcut(TableSurface::Tree, false, window, cx) {
+                            this.rename_selected_table(TableSurface::Tree, window, cx);
+                        }
                     }))
                     .on_action(cx.listener(|this, _: &DeleteDatabaseTable, window, cx| {
-                        this.delete_selected_table(TableSurface::Tree, window, cx);
+                        if !this.query_shortcut(TableSurface::Tree, true, window, cx)
+                            && !this.mysql_delete_shortcut(TableSurface::Tree, window, cx)
+                        {
+                            this.delete_selected_table(TableSurface::Tree, window, cx);
+                        }
                     }))
                     .flex_1()
                     .min_h_0()
@@ -2535,8 +2879,9 @@ impl Workbench {
                     })),
             )
             .when_some(
-                connection
-                    .filter(|c| c.main.connected && c.profile.config.kind().language() != "sql"),
+                connection.filter(|c| {
+                    c.main.connected && c.profile.config.kind() == DriverKind::Elasticsearch
+                }),
                 |tabs, connection| {
                     tabs.child(
                         Button::new("database-query-page")
@@ -2594,6 +2939,14 @@ impl Workbench {
                                     ("database-new-table-page", i),
                                     ("database-close-design", i),
                                     format!("新建表 {}", i + 1),
+                                )
+                            }))
+                            .chain(c.browse.catalog_editors.iter().map(|(&i, editor)| {
+                                (
+                                    DatabasePage::CatalogEditor(i),
+                                    ("database-catalog-editor-page", i),
+                                    ("database-close-catalog-editor", i),
+                                    editor.tab_label(cx),
                                 )
                             }))
                     })

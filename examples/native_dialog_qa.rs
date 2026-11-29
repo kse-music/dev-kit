@@ -128,13 +128,23 @@ fn main() -> anyhow::Result<()> {
             } else {
                 ConnectionConfig::Mysql(server)
             };
-            workspace.database.connections.push(ConnectionProfile {
+            let profile = ConnectionProfile {
                 id: format!("qa-{prefix}"),
                 name: format!("{} 真实实例验收", config.kind().name()),
                 config,
                 command: String::new(),
                 group: None,
-            });
+            };
+            let password =
+                std::env::var(format!("DEVKIT_TEST_{prefix}_PASSWORD")).unwrap_or_default();
+            if let Some(protected) = devkit::database::ProtectedPassword::seal(&profile, &password)?
+            {
+                workspace
+                    .database
+                    .protected_passwords
+                    .insert(profile.id.clone(), protected);
+            }
+            workspace.database.connections.push(profile);
         }
         workspace.database.active_connection = Some(workspace.database.connections[0].id.clone());
         store.save(&workspace)?;
