@@ -1,6 +1,6 @@
 use super::*;
 use devkit::database::catalog::{
-    design::{column_identifier, column_terms},
+    design::{IndexKey, column_identifier, column_terms},
     quote_identifier,
 };
 use gpui_kit::component::WindowExt;
@@ -42,6 +42,7 @@ impl PickKind {
 struct Choice {
     label: String,
     value: String,
+    key: Option<IndexKey>,
 }
 struct Choices {
     items: Vec<Choice>,
@@ -63,30 +64,42 @@ impl Choices {
                 } else {
                     label.clone()
                 };
-                Choice { label, value }
+                let key = (pick == PickKind::IndexFields)
+                    .then(|| IndexKey::parse(&value, driver))
+                    .transpose()?;
+                Ok(Choice { label, value, key })
             })
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         let available = items.len();
         let mut selected = vec![];
         if pick.multiple() {
             for term in column_terms(current, driver)? {
-                let name = column_identifier(term, driver);
+                let key = (pick == PickKind::IndexFields)
+                    .then(|| IndexKey::parse(term, driver))
+                    .transpose()?;
+                let name = match &key {
+                    Some(key) => key.column(driver),
+                    None => column_identifier(term, driver),
+                };
                 let index = name.as_deref().and_then(|name| {
                     items[..available].iter().position(|c| {
                         c.label == name
                             || (driver == DriverKind::Mysql && c.label.eq_ignore_ascii_case(name))
                     })
                 });
-                if let Some(index) = index {
-                    // Preserve the server's spelling for existing keys when reordering.
-                    items[index].value = term.to_owned();
-                    selected.push(index);
-                } else if name.is_none() && pick == PickKind::IndexFields {
-                    // Expression, prefix-length and descending keys remain intact until removed.
+                if let Some(i) = index.filter(|i| !selected.contains(i)) {
+                    items[i].value = term.to_owned();
+                    items[i].key = key;
+                    selected.push(i);
+                } else if let Some(key) = key
+                    && (index.is_some() || name.is_none())
+                {
+                    // An expression or another occurrence of the same column has its own options.
                     selected.push(items.len());
                     items.push(Choice {
-                        label: term.into(),
+                        label: name.unwrap_or_else(|| key.operand().into()),
                         value: term.into(),
+                        key: Some(key),
                     });
                 }
             }
@@ -103,7 +116,12 @@ impl Choices {
         let values: Vec<_> = self
             .selected
             .iter()
-            .map(|&i| self.items[i].value.as_str())
+            .map(|&i| {
+                let item = &self.items[i];
+                item.key
+                    .as_ref()
+                    .map_or_else(|| item.value.clone(), IndexKey::sql)
+            })
             .collect();
         if pick.multiple() && column_terms(current, driver).is_ok_and(|old| old == values) {
             current.to_owned()
@@ -127,6 +145,10 @@ struct DesignPicker {
     row: usize,
     schema: String,
     workbench: WeakEntity<Workbench>,
+    allow_order: bool,
+    prefix_limits: BTreeMap<String, Option<u32>>,
+    prefix_inputs: BTreeMap<usize, Entity<InputState>>,
+    validation: Option<String>,
 }
 
 impl Workbench {
@@ -207,6 +229,35 @@ impl Workbench {
         let include_self =
             (pick == PickKind::Table && &schema == home && !table.name.trim().is_empty())
                 .then_some(table.name);
+        let index_item = sheet.draft.objects.items(ItemGroup::Index).get(row);
+        let order_supported = match object_editor::server_version(&c.description) {
+            Some(("MySQL", version)) => {
+                version.0 >= 8
+                    && (sheet.draft.objects.options.engine.is_empty()
+                        || sheet
+                            .draft
+                            .objects
+                            .options
+                            .engine
+                            .eq_ignore_ascii_case("innodb"))
+            }
+            Some(("MariaDB", version)) => version >= (10, 8, 0),
+            _ => true,
+        };
+        let prefix_limits = if pick == PickKind::IndexFields
+            && !pg
+            && index_item.is_none_or(DesignItem::supports_index_prefix)
+        {
+            sheet
+                .draft
+                .fields
+                .iter()
+                .filter(|f| f.supports_index_prefix())
+                .map(|f| (f.name.clone(), f.length.parse().ok()))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         let workbench = cx.entity().downgrade();
         let picker = cx.new(|cx| {
             let mut picker = DesignPicker {
@@ -219,6 +270,11 @@ impl Workbench {
                 row,
                 schema,
                 workbench,
+                allow_order: order_supported
+                    && index_item.is_none_or(DesignItem::supports_index_order),
+                prefix_limits,
+                prefix_inputs: BTreeMap::new(),
+                validation: None,
             };
             if let Err(error) = source
                 .and_then(|s| picker.load_choices(s, c.browse.session.as_ref(), include_self, cx))
@@ -236,7 +292,17 @@ impl Workbench {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .centered()
-                .width(px(if pick.multiple() { 520. } else { 340. }))
+                .width(px(match pick {
+                    PickKind::IndexFields => {
+                        if pg {
+                            610.
+                        } else {
+                            710.
+                        }
+                    }
+                    p if p.multiple() => 520.,
+                    _ => 340.,
+                }))
                 .title(pick.title())
                 .on_ok(|_, _, _| false)
                 .child(picker.clone())
@@ -289,10 +355,41 @@ impl DesignPicker {
         Ok(())
     }
 
-    fn apply(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Ok(choices)) = &self.choices else {
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(choices)) = &mut self.choices else {
             return;
         };
+        for &i in &choices.selected {
+            if let Some(input) = self.prefix_inputs.get(&i) {
+                let text = input.read(cx).value();
+                let label = &choices.items[i].label;
+                let length = text.trim();
+                let prefix = if length.is_empty() {
+                    None
+                } else {
+                    let limit = self.prefix_limits.get(label).copied().flatten();
+                    let parsed = length.parse::<u32>().ok().filter(|&n| {
+                        n > 0
+                            && length.bytes().all(|b| b.is_ascii_digit())
+                            && limit.is_none_or(|max| n <= max)
+                    });
+                    if parsed.is_none() {
+                        let range = limit.map_or_else(
+                            || "正整数".to_string(),
+                            |max| format!("1 至 {max} 之间的整数"),
+                        );
+                        self.validation =
+                            Some(format!("“{label}”的前缀长度须为{range}，留空表示整列。"));
+                        cx.notify();
+                        return;
+                    }
+                    parsed
+                };
+                if let Some(key) = &mut choices.items[i].key {
+                    key.options.prefix = prefix;
+                }
+            }
+        }
         let value = choices.value(&self.current, self.pick, self.driver);
         let id = cx.entity_id();
         let _ = self.workbench.update(cx, |view, cx| {
@@ -324,6 +421,7 @@ impl DesignPicker {
     }
     fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
         if let Some(Ok(c)) = &mut self.choices {
+            self.validation = None;
             if c.selected.contains(&i) {
                 c.selected.retain(|&v| v != i);
             } else {
@@ -343,14 +441,38 @@ impl DesignPicker {
 }
 
 impl Render for DesignPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(cx.global::<Theme>().mode.is_dark());
         let mut root = div().flex().flex_col().gap_2().text_size(px(13.));
         let multi = self.pick.multiple();
+        let index = self.pick == PickKind::IndexFields;
+        let mysql_prefix = index && self.driver == DriverKind::Mysql;
         match &self.choices {
             None => root = root.child("正在读取数据库目录…"),
             Some(Err(e)) => root = root.child(format!("{e:#}")),
             Some(Ok(c)) => {
+                if mysql_prefix {
+                    for &i in &c.selected {
+                        let item = &c.items[i];
+                        if let Some(key) = &item.key
+                            && key.column(self.driver).is_some()
+                            && self.prefix_limits.contains_key(&item.label)
+                        {
+                            self.prefix_inputs.entry(i).or_insert_with(|| {
+                                cx.new(|cx| {
+                                    InputState::new(window, cx)
+                                        .placeholder("整列")
+                                        .default_value(
+                                            key.options
+                                                .prefix
+                                                .map(|n| n.to_string())
+                                                .unwrap_or_default(),
+                                        )
+                                })
+                            });
+                        }
+                    }
+                }
                 let available = div()
                     .id("design-picker-choices")
                     .test_support()
@@ -423,6 +545,42 @@ impl Render for DesignPicker {
                                         .text_ellipsis()
                                         .child(c.items[i].label.clone()),
                                 )
+                                .when_some(c.items[i].key.as_ref(), |row, key| {
+                                    let desc = key.options.descending;
+                                    row.child(
+                                        Button::new(("picker-sort", pos))
+                                            .ghost()
+                                            .small()
+                                            .w(px(58.))
+                                            .label(if desc { "降序" } else { "升序" })
+                                            .tooltip(if self.allow_order {
+                                                "切换升序或降序"
+                                            } else {
+                                                "当前索引类型或服务器不支持降序"
+                                            })
+                                            .disabled(!self.allow_order && !desc)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(Ok(c)) = &mut this.choices
+                                                    && let Some(key) = &mut c.items[i].key
+                                                {
+                                                    key.options.descending =
+                                                        !key.options.descending;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                })
+                                .when(mysql_prefix, |row| {
+                                    let mut cell = div().w(px(72.)).flex_none();
+                                    if let Some(input) = self.prefix_inputs.get(&i) {
+                                        cell = cell.child(
+                                            Input::new(input).id(("picker-prefix", pos)).small(),
+                                        );
+                                    } else {
+                                        cell = cell.text_color(p.muted).child("—");
+                                    }
+                                    row.child(cell)
+                                })
                                 .child(
                                     Button::new(("picker-up", pos))
                                         .ghost()
@@ -463,15 +621,51 @@ impl Render for DesignPicker {
                         div()
                             .flex()
                             .gap_3()
-                            .child(pane("可选字段").child(available))
-                            .child(pane("已选字段（按顺序）").child(ordered)),
+                            .child(
+                                pane("可选字段")
+                                    .when(index, |pane| pane.flex_none().w(px(174.)))
+                                    .child(available),
+                            )
+                            .child(if index {
+                                let header = div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_color(p.muted)
+                                    .child(div().flex_1().child("已选字段"))
+                                    .child(div().w(px(58.)).text_center().child("排序"))
+                                    .when(mysql_prefix, |h| {
+                                        h.child(div().w(px(72.)).child("前缀长度"))
+                                    })
+                                    .child(div().w(px(76.)));
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(header)
+                                    .child(ordered)
+                            } else {
+                                pane("已选字段（按顺序）").child(ordered)
+                            }),
                     );
                 } else {
                     root = root.child(available);
                 }
             }
         }
-        root.child(
+        root.when_some(self.validation.as_ref(), |r, error| {
+            r.child(
+                div()
+                    .id("picker-validation")
+                    .test_support()
+                    .aria_label(error.clone())
+                    .text_color(rgb(0xc05050))
+                    .child(error.clone()),
+            )
+        })
+        .child(
             div()
                 .flex()
                 .justify_end()
@@ -515,7 +709,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(choices.value(before, pick, driver), before);
-        assert_eq!(choices.selected, [4, 5, 0]);
+        assert_eq!(choices.selected, [4, 1, 0]);
         choices.selected.swap(0, 1);
         choices.selected.push(3);
         assert_eq!(

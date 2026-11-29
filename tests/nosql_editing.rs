@@ -86,6 +86,191 @@ fn success(outcome: CommitOutcome, count: usize) {
 }
 
 #[test]
+fn mongo_collection_catalog_shows_stats_and_keeps_entries_when_stats_are_denied() {
+    use devkit::database::catalog::mongo::Operation;
+    let fixture = MongoFixture::new();
+    let browser = browser(fixture.config());
+    let load = |request| block_on(browser.load(request).unwrap()).unwrap().unwrap();
+    let table = table("test");
+    load(BrowseRequest::Mongo(Operation::Create(TableRef {
+        name: "denied_stats".into(),
+        ..table.clone()
+    })));
+    let BrowseReply::Tables(entries) = load(BrowseRequest::Tables {
+        database: table.database,
+        schema: None,
+    }) else {
+        panic!()
+    };
+    assert_eq!(entries[0].table.name, "denied_stats");
+    assert_eq!(entries[0].details, ["collection"]);
+    assert_eq!(entries[1].table.name, "items");
+    assert_eq!(
+        entries[1].details,
+        [
+            "collection",
+            "1",
+            "否",
+            "256 B",
+            "4.00 KiB",
+            "1",
+            "2.00 KiB"
+        ]
+    );
+}
+
+#[test]
+fn mongo_catalog_operations_keep_types_indexes_and_existing_destinations() {
+    use devkit::database::catalog::{
+        TableChange,
+        mongo::{Find, Operation},
+    };
+    let fixture = MongoFixture::new();
+    let browser = browser(fixture.config());
+    let load = |request| block_on(browser.load(request).unwrap()).unwrap();
+    let run = |operation| load(BrowseRequest::Mongo(operation));
+    let change = |table: &TableRef, change| {
+        load(BrowseRequest::ChangeTable {
+            table: table.clone(),
+            change,
+        })
+    };
+    let table = table("disposable");
+    assert!(matches!(
+        run(Operation::CreateDatabase(table.clone())).unwrap(),
+        BrowseReply::TableChanged
+    ));
+    let another = TableRef {
+        name: "another".into(),
+        ..table.clone()
+    };
+    assert!(
+        run(Operation::CreateDatabase(another.clone()))
+            .unwrap_err()
+            .to_string()
+            .contains("数据库已存在")
+    );
+    run(Operation::Create(another.clone())).unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("input.jsonl");
+    std::fs::write(&input, concat!(
+        "{\"_id\":{\"$oid\":\"507f1f77bcf86cd799439011\"},\"counter\":{\"$numberLong\":\"9007199254740993\"},\"kind\":\"match\"}\n",
+        "{\"_id\":2,\"counter\":{\"$numberLong\":\"9\"},\"kind\":\"match\"}\n",
+        "{\"_id\":3,\"kind\":\"skip\"}\n"
+    )).unwrap();
+    assert!(matches!(
+        run(Operation::Import {
+            table: table.clone(),
+            path: input
+        })
+        .unwrap(),
+        BrowseReply::MongoTransferred(3)
+    ));
+    let invalid = directory.path().join("invalid.jsonl");
+    std::fs::write(&invalid, "{\"_id\":4}\n{malformed}").unwrap();
+    assert!(
+        run(Operation::Import {
+            table: table.clone(),
+            path: invalid
+        })
+        .is_err()
+    );
+    assert_eq!(data(&browser, &table).rows.len(), 3);
+    let BrowseReply::Data { result, .. } = load(BrowseRequest::MongoFind {
+        table: table.clone(),
+        page: 0,
+        find: Find {
+            filter: r#"{"kind":"match"}"#.into(),
+            sort: r#"{"counter":-1}"#.into(),
+        },
+    })
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(result.rows.len(), 2);
+    assert!(result.rows[0][0].text().contains("9007199254740993"));
+    assert!(result.rows[0][0].text().contains("$oid"));
+    let output = directory.path().join("output.json");
+    std::fs::write(&output, "old file").unwrap();
+    assert!(matches!(
+        run(Operation::Export {
+            table: table.clone(),
+            path: output.clone()
+        })
+        .unwrap(),
+        BrowseReply::MongoTransferred(3)
+    ));
+    let exported: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+    assert_eq!(exported[0]["counter"]["$numberLong"], "9007199254740993");
+
+    let indexes = |table: &TableRef| {
+        let BrowseReply::Structure { indexes, .. } = load(BrowseRequest::Structure {
+            table: table.clone(),
+        })
+        .unwrap() else {
+            panic!()
+        };
+        indexes
+    };
+    run(Operation::CreateIndex {
+        table: table.clone(),
+        name: "by_kind".into(),
+        keys: r#"{"kind":1,"counter":-1}"#.into(),
+        unique: true,
+    })
+    .unwrap();
+    assert!(change(&table, TableChange::Copy(another.name.clone())).is_err());
+    assert!(data(&browser, &another).rows.is_empty());
+    let BrowseReply::Tables(entries) = load(BrowseRequest::Tables {
+        database: table.database.clone(),
+        schema: None,
+    })
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(entries.len(), 2, "failed copy leaves no staging collection");
+    let copy = TableRef {
+        name: "copy".into(),
+        ..table.clone()
+    };
+    change(&table, TableChange::Copy(copy.name.clone())).unwrap();
+    assert_eq!(data(&browser, &copy).rows, data(&browser, &table).rows);
+    assert!(indexes(&copy).tsv().contains("by_kind"));
+    let definition = TableRef {
+        name: "definition".into(),
+        ..table.clone()
+    };
+    change(
+        &table,
+        TableChange::CopyCollectionStructure(definition.name.clone()),
+    )
+    .unwrap();
+    assert!(data(&browser, &definition).rows.is_empty());
+    assert!(indexes(&definition).tsv().contains("by_kind"));
+    let renamed = TableRef {
+        name: "renamed".into(),
+        ..table.clone()
+    };
+    change(&copy, TableChange::Rename(renamed.name.clone())).unwrap();
+    change(&renamed, TableChange::Truncate).unwrap();
+    assert!(data(&browser, &renamed).rows.is_empty());
+    assert!(indexes(&renamed).tsv().contains("by_kind"));
+    run(Operation::DropIndex {
+        table: renamed.clone(),
+        name: "by_kind".into(),
+    })
+    .unwrap();
+    assert!(!indexes(&renamed).tsv().contains("by_kind"));
+    change(&renamed, TableChange::Drop).unwrap();
+    run(Operation::DropDatabase(table.database.clone())).unwrap();
+    let BrowseReply::Names(names) = load(BrowseRequest::Databases).unwrap() else {
+        panic!()
+    };
+    assert_eq!(names, ["test", "archive"]);
+}
+
+#[test]
 fn mongo_interface_crud_preserves_bson_types_checks_conflicts_and_reports_partial_writes() {
     let fixture = MongoFixture::new();
     let browser = browser(fixture.config());

@@ -12,9 +12,12 @@ pub enum TableChange {
     Design(Box<design::DesignEdit>),
     Create(Vec<NewColumn>),
     Truncate,
+    DeleteRows,
+    CopyStructure(String),
     Drop,
     Rename(String),
     Copy(String),
+    CopyCollectionStructure(String),
     AddColumn { name: String, data_type: String },
     RenameColumn { from: String, to: String },
     DropColumn(String),
@@ -58,6 +61,18 @@ impl TableChange {
                 &table.name
             }
             Self::Rename(name) | Self::Copy(name) => name,
+            Self::CopyStructure(name) => {
+                ensure!(kind == DriverKind::Mysql, "仅 MySQL 支持此操作");
+                name
+            }
+            Self::DeleteRows => {
+                ensure!(kind == DriverKind::Mysql, "仅 MySQL 支持此操作");
+                return Ok(());
+            }
+            Self::CopyCollectionStructure(name) => {
+                ensure!(kind == DriverKind::Mongodb, "此操作仅支持 MongoDB");
+                name
+            }
             Self::AddColumn { name, data_type } => {
                 ensure!(
                     Self::COLUMN_TYPES.contains(&data_type.as_str()),
@@ -68,6 +83,10 @@ impl TableChange {
             Self::RenameColumn { to, .. } => to,
             Self::Truncate | Self::Drop | Self::DropColumn(_) => return Ok(()),
         };
+        if kind == DriverKind::Mongodb {
+            ensure!(name != &table.name, "目标集合名必须与源集合不同");
+            return mongo::collection_name(name);
+        }
         validate_name(kind, name)
     }
 
@@ -91,6 +110,15 @@ impl TableChange {
                 }
                 format!("CREATE TABLE {source} ({})", definitions.join(", "))
             }
+            Self::DeleteRows => format!("DELETE FROM {source}"),
+            Self::CopyStructure(name) => {
+                let target = TableRef {
+                    name: name.clone(),
+                    ..table.clone()
+                }
+                .qualified_name(kind)?;
+                format!("CREATE TABLE {target} LIKE {source}")
+            }
             Self::Truncate => format!("TRUNCATE TABLE {source}"),
             Self::Drop => format!("DROP TABLE {source}"),
             Self::Rename(name) => format!("ALTER TABLE {source} RENAME TO {}", quote(name)),
@@ -105,6 +133,7 @@ impl TableChange {
             ),
             Self::DropColumn(name) => format!("ALTER TABLE {source} DROP COLUMN {}", quote(name)),
             Self::Copy(_) => anyhow::bail!("复制表需要同时复制结构和数据"),
+            Self::CopyCollectionStructure(_) => anyhow::bail!("此操作仅支持 MongoDB"),
         })
     }
 }

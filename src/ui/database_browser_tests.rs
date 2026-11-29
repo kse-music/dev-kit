@@ -5,13 +5,16 @@ use gpui_kit::{AppContext, SharedString, TestAppContext, test::TestWindowExt};
 
 #[path = "../../tests/support/nosql_crud_server.rs"]
 #[allow(dead_code)]
-mod nosql_crud_server;
+pub(super) mod nosql_crud_server;
 #[path = "../../tests/support/nosql_server.rs"]
 #[allow(dead_code)]
 mod nosql_server;
 
 #[path = "database_table_action_tests.rs"]
 mod table_actions;
+
+#[path = "database_mongo_tests.rs"]
+mod mongo_catalog;
 
 #[gpui_kit::test]
 fn empty_database_has_only_the_blank_tree_menu_in_both_themes(cx: &mut TestAppContext) {
@@ -304,6 +307,7 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
         let connection = &mut view.database.connections[0];
         connection.main.connected = true;
         connection.drafts.push(SqlDraft {
+            schema: None,
             database: "test-only".into(),
             command: "SELECT 42".into(),
         });
@@ -383,7 +387,16 @@ fn offline_objects_show_driver_columns_without_an_action_toolbar(cx: &mut TestAp
     for (index, columns) in [
         &["名称", "行", "数据长度", "引擎", "修改日期", "注释"][..],
         &["名称", "模式", "类型", "注释"][..],
-        &["名称", "类型"][..],
+        &[
+            "名称",
+            "类型",
+            "文档数",
+            "封顶",
+            "数据大小",
+            "存储大小",
+            "索引数",
+            "索引大小",
+        ][..],
         &["名称", "数据库"][..],
         &["名称", "健康状态", "文档数", "存储大小"][..],
     ]
@@ -1118,22 +1131,48 @@ pub(in crate::ui::database) fn open_sql_folders(
     if !expanded {
         double_click(h, cx, id);
     }
-    h.update(cx, |view, window, _| {
-        assert!(window.try_find("database-query-page").is_none());
+    let schema = h.update(cx, |view, _, _| {
+        let connection = &view.database.connections[0];
+        if connection.profile.config.kind() != devkit::database::DriverKind::Postgres {
+            return None;
+        }
         let node = super::Node::find(
-            &view.database.connections[0].browse.nodes,
-            &super::Object::Database(database.into()),
+            &connection.browse.nodes,
+            &super::Object::Schema {
+                database: database.into(),
+                name: "public".into(),
+            },
         )
         .unwrap();
+        Some((node.element_id(), node.expanded))
+    });
+    if let Some((schema, false)) = &schema {
+        double_click(h, cx, schema.clone());
+    }
+    h.update(cx, |view, window, _| {
+        assert!(window.try_find("database-query-page").is_none());
+        let object = if schema.is_some() {
+            super::Object::Schema {
+                database: database.into(),
+                name: "public".into(),
+            }
+        } else {
+            super::Object::Database(database.into())
+        };
+        let node = super::Node::find(&view.database.connections[0].browse.nodes, &object).unwrap();
         assert!(node.error.is_none(), "{:?}", node.error);
-        assert_eq!(
+        let names: Vec<_> = node.children.iter().map(|n| n.object.name()).collect();
+        let expected = ["表", "视图", "函数", "查询"];
+        for name in expected {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        expected.map(|name| {
             node.children
                 .iter()
-                .map(|n| n.object.name())
-                .collect::<Vec<_>>(),
-            ["表", "视图", "函数", "查询"]
-        );
-        std::array::from_fn(|i| node.children[i].element_id())
+                .find(|n| n.object.name() == name)
+                .unwrap()
+                .element_id()
+        })
     })
 }
 
@@ -1254,7 +1293,6 @@ fn real_tree_double_click_table_structure_paging_and_live_connection_drag(cx: &m
                 other
             );
         });
-        double_click(&h, cx, tables);
         if postgres {
             let schema_id = h.update(cx, |view, _, _| {
                 super::Node::find(
@@ -1268,6 +1306,17 @@ fn real_tree_double_click_table_structure_paging_and_live_connection_drag(cx: &m
                 .element_id()
             });
             double_click(&h, cx, schema_id);
+            let folder = h.update(cx, |view, _, _| {
+                super::Node::find(
+                    &view.database.connections[0].browse.nodes,
+                    &super::Object::pg_tables(&other, "业务 \"schema"),
+                )
+                .unwrap()
+                .element_id()
+            });
+            double_click(&h, cx, folder);
+        } else {
+            double_click(&h, cx, tables);
         }
         let table_id = h.update(cx, |view, _, _| {
             let browser = &view.database.connections[0].browse;

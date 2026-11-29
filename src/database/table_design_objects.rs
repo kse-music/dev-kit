@@ -44,6 +44,16 @@ pub struct DesignItem {
 }
 
 impl DesignItem {
+    pub fn supports_index_order(&self) -> bool {
+        !matches!(
+            self.qualifier.as_str(),
+            "FULLTEXT" | "SPATIAL" | "UNIQUE CONSTRAINT"
+        ) && (self.index_method.is_empty() || self.index_method.eq_ignore_ascii_case("btree"))
+    }
+    pub fn supports_index_prefix(&self) -> bool {
+        !matches!(self.qualifier.as_str(), "FULLTEXT" | "SPATIAL")
+    }
+
     fn same_definition(&self, original: &Self, ignore_index_comment: bool) -> bool {
         if self.original.as_ref() != Some(&original.name) {
             return false;
@@ -1021,7 +1031,38 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
             if matches!(group, ItemGroup::Index | ItemGroup::ForeignKey) {
                 let local = if group == ItemGroup::Index { def } else { ty };
                 for term in column_terms(local, kind)? {
-                    if let Some(column) = column_identifier(term, kind) {
+                    let column = if group == ItemGroup::Index {
+                        let key = IndexKey::parse(term, kind)?;
+                        ensure!(
+                            !key.options.descending || item.supports_index_order(),
+                            "索引“{}”的类型或方法不支持降序",
+                            item.name
+                        );
+                        let column = key.column(kind);
+                        if let Some(prefix) = key.options.prefix {
+                            let field = column.as_ref().and_then(|name| {
+                                edit.after
+                                    .fields
+                                    .iter()
+                                    .find(|f| f.name.eq_ignore_ascii_case(name))
+                            });
+                            ensure!(
+                                prefix > 0
+                                    && item.supports_index_prefix()
+                                    && field.is_some_and(|f| f.supports_index_prefix()
+                                        && f.length
+                                            .parse::<u32>()
+                                            .map_or(true, |max| prefix <= max)),
+                                "索引“{}”的前缀长度不适用于字段 {}",
+                                item.name,
+                                key.operand()
+                            );
+                        }
+                        column
+                    } else {
+                        column_identifier(term, kind)
+                    };
+                    if let Some(column) = column {
                         ensure!(
                             edit.after.fields.iter().any(|f| f.name == column
                                 || (mysql && f.name.eq_ignore_ascii_case(&column))),

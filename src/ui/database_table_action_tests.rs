@@ -145,7 +145,7 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
         let mut db = Node::new(Object::Database("demo".into()));
         db.loaded = true;
         db.expanded = true;
-        db.children = c.sql_sections(
+        db.children = c.pg_database_nodes(
             "demo",
             ["inventory", "public"]
                 .into_iter()
@@ -157,7 +157,7 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
                 })
                 .collect(),
         );
-        c.browse.selected = Some(db.children[0].object.clone());
+        c.browse.selected = Some(db.object.clone());
         c.browse.nodes.push(db);
         cx.notify();
     });
@@ -394,10 +394,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
             sql(format!("DROP SCHEMA {schema}"));
         }
         let parent = if postgres {
-            Object::Schema {
-                database: other.clone(),
-                name: "public".into(),
-            }
+            Object::pg_tables(&other, "public")
         } else {
             Object::Folder {
                 database: other.clone(),
@@ -410,7 +407,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
                     .unwrap()
                     .element_id()
             });
-            double_click(&h, cx, id);
+            h.click(cx, id);
         }
         let row = |cx: &mut TestAppContext, name: &str| {
             h.update(cx, |view, _, _| {
@@ -438,6 +435,11 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         };
         let source_row = row(cx, &name);
         choose_tree_menu(&h, cx, source_row, "复制表");
+        if !postgres {
+            cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+                .unwrap();
+            h.settle(cx);
+        }
         submit_name(&h, cx, &copy);
         h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
         let dest = qualified(&copy);
@@ -454,6 +456,11 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         // Reusing the destination must fail without replacing either table.
         let source_tree = tree(cx, &name);
         choose_tree_menu(&h, cx, source_tree, "复制表");
+        if !postgres {
+            cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+                .unwrap();
+            h.settle(cx);
+        }
         submit_name(&h, cx, &copy);
         h.update(cx, |v, _, _| assert!(v.status_error));
         assert_eq!(

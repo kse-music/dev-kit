@@ -1,5 +1,8 @@
 use super::table_change::validate_name;
 use super::*;
+#[path = "index_key.rs"]
+mod index_key;
+pub use index_key::IndexKey;
 #[path = "table_design_objects.rs"]
 mod objects;
 pub use objects::{DesignItem, ItemGroup, TableObjects, TableOptions};
@@ -34,6 +37,23 @@ impl Default for FieldDesign {
 }
 
 impl FieldDesign {
+    pub fn supports_index_prefix(&self) -> bool {
+        matches!(
+            self.data_type.to_ascii_lowercase().as_str(),
+            "char"
+                | "varchar"
+                | "binary"
+                | "varbinary"
+                | "tinytext"
+                | "text"
+                | "mediumtext"
+                | "longtext"
+                | "tinyblob"
+                | "blob"
+                | "mediumblob"
+                | "longblob"
+        )
+    }
     fn sql_type(&self) -> String {
         if self.length.is_empty() {
             self.data_type.clone()

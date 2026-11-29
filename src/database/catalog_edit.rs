@@ -146,7 +146,7 @@ fn metadata(columns: ResultSet, keys: Vec<String>, reason: Option<String>) -> Ed
         ..Default::default()
     }
 }
-fn mysql_value(value: &Cell) -> mysql::Value {
+pub(super) fn mysql_value(value: &Cell) -> mysql::Value {
     match value {
         Cell::Null => mysql::Value::NULL,
         Cell::Text(value) => mysql::Value::Bytes(value.as_bytes().to_vec()),

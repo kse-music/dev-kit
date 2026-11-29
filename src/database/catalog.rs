@@ -4,6 +4,14 @@ use super::*;
 pub mod design;
 #[path = "catalog_edit.rs"]
 pub mod edit;
+#[path = "mongo_catalog.rs"]
+pub mod mongo;
+#[path = "mysql_catalog.rs"]
+pub mod mysql_catalog;
+#[path = "mysql_transfer.rs"]
+mod mysql_transfer;
+#[path = "postgres_transfer.rs"]
+pub mod postgres_transfer;
 #[path = "table_change.rs"]
 mod table_change;
 use edit::{CommitOutcome, EditMetadata, RowChange};
@@ -52,8 +60,24 @@ pub enum SqlObjectKind {
     View,
     Function,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PgObjectKind {
+    View,
+    MaterializedView,
+    Function,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PgCatalogChange {
+    Create { name: String },
+    Rename { name: String, new_name: String },
+    Drop { name: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowseRequest {
+    Mysql(mysql_catalog::Request),
     Databases,
     Schemas {
         database: String,
@@ -61,6 +85,32 @@ pub enum BrowseRequest {
     SqlObjects {
         database: String,
         kind: SqlObjectKind,
+    },
+    PgObjects {
+        database: String,
+        schema: String,
+        kind: PgObjectKind,
+    },
+    PgRelation {
+        table: TableRef,
+        page: u64,
+    },
+    PgFunction {
+        database: String,
+        signature: String,
+    },
+    PgChange {
+        // None runs database DDL on the configured database. Some runs schema DDL in that database.
+        database: Option<String>,
+        change: PgCatalogChange,
+    },
+    PgTransfer {
+        table: TableRef,
+        transfer: postgres_transfer::Transfer,
+    },
+    MysqlTransfer {
+        table: TableRef,
+        transfer: postgres_transfer::Transfer,
     },
     Tables {
         database: String,
@@ -83,6 +133,18 @@ pub enum BrowseRequest {
         table: TableRef,
         change: TableChange,
     },
+    MongoFind {
+        table: TableRef,
+        page: u64,
+        find: mongo::Find,
+    },
+    RedisScan {
+        table: TableRef,
+        page: u64,
+        pattern: String,
+        kind: Option<String>,
+    },
+    Mongo(mongo::Operation),
     Commit {
         table: TableRef,
         columns: Vec<String>,
@@ -92,16 +154,25 @@ pub enum BrowseRequest {
 impl BrowseRequest {
     pub(super) fn database(&self) -> Option<&str> {
         match self {
-            Self::Databases => None,
+            Self::Databases | Self::Mysql(_) => None,
+            Self::PgChange { database, .. } => database.as_deref(),
             Self::Schemas { database }
             | Self::Tables { database, .. }
+            | Self::PgObjects { database, .. }
+            | Self::PgFunction { database, .. }
             | Self::SqlObjects { database, .. } => Some(database),
             Self::Data { table, .. }
             | Self::Structure { table }
             | Self::ColumnNames { table }
             | Self::Design { table }
             | Self::Commit { table, .. }
+            | Self::MongoFind { table, .. }
+            | Self::RedisScan { table, .. }
+            | Self::PgRelation { table, .. }
+            | Self::PgTransfer { table, .. }
+            | Self::MysqlTransfer { table, .. }
             | Self::ChangeTable { table, .. } => Some(&table.database),
+            Self::Mongo(operation) => Some(operation.database()),
         }
     }
 }
@@ -154,7 +225,16 @@ impl DriverKind {
         match self {
             Self::Mysql => &["名称", "行", "数据长度", "引擎", "修改日期", "注释"],
             Self::Postgres => &["名称", "模式", "类型", "注释"],
-            Self::Mongodb => &["名称", "类型"],
+            Self::Mongodb => &[
+                "名称",
+                "类型",
+                "文档数",
+                "封顶",
+                "数据大小",
+                "存储大小",
+                "索引数",
+                "索引大小",
+            ],
             Self::Redis => &["名称", "数据库"],
             Self::Elasticsearch => &["名称", "健康状态", "文档数", "存储大小"],
         }
@@ -162,6 +242,7 @@ impl DriverKind {
 }
 #[derive(Clone, Debug)]
 pub enum BrowseReply {
+    MysqlRoutines(Vec<(String, bool)>),
     Names(Vec<String>),
     Tables(Vec<CatalogEntry>),
     Data {
@@ -176,6 +257,12 @@ pub enum BrowseReply {
     },
     Commit(CommitOutcome),
     TableChanged,
+    Definition(String),
+    PgImported(u64),
+    PgExported,
+    MysqlImported(u64),
+    MysqlExported,
+    MongoTransferred(u64),
     Design(Box<design::DesignCatalog>),
 }
 
@@ -214,6 +301,14 @@ impl Browser {
                         config.database()
                     };
                     let result = (|| {
+                        if let BrowseRequest::Mysql(mysql_catalog::Request::DropDatabase(name)) =
+                            &job.request
+                        {
+                            ensure!(
+                                !name.eq_ignore_ascii_case(&config.database()),
+                                "连接的默认数据库受保护"
+                            );
+                        }
                         if connection
                             .as_ref()
                             .is_none_or(|(database, _)| database != &target)
@@ -237,7 +332,16 @@ impl Browser {
                                     || error
                                         .downcast_ref::<tokio_postgres::Error>()
                                         .is_some_and(|e| e.is_closed());
-                                if lost && matches!(job.request, BrowseRequest::ChangeTable { .. })
+                                if lost
+                                    && matches!(
+                                        job.request,
+                                        BrowseRequest::ChangeTable { .. }
+                                            | BrowseRequest::PgChange { .. }
+                                            | BrowseRequest::Mysql(
+                                                mysql_catalog::Request::SaveDatabase { .. }
+                                                    | mysql_catalog::Request::DropDatabase(_)
+                                            )
+                                    )
                                 {
                                     error.context("连接中断，表操作结果未确认，请刷新目录核对")
                                 } else {
@@ -248,7 +352,11 @@ impl Browser {
                     if result.is_err()
                         || matches!(
                             job.request,
-                            BrowseRequest::Commit { .. } | BrowseRequest::ChangeTable { .. }
+                            BrowseRequest::Commit { .. }
+                                | BrowseRequest::ChangeTable { .. }
+                                | BrowseRequest::PgChange { .. }
+                                | BrowseRequest::PgTransfer { .. }
+                                | BrowseRequest::MysqlTransfer { .. }
                         )
                     {
                         connection = None;
@@ -305,16 +413,32 @@ fn data_page(
     if let Some(error) = execution.error {
         anyhow::bail!("{error}");
     }
-    let mut result = execution.results.pop().context("表数据查询未返回结果集")?;
+    let result = execution.results.pop().context("表数据查询未返回结果集")?;
+    Ok(finish_data_page(result, page, editing))
+}
+
+fn finish_data_page(mut result: ResultSet, page: u64, mut editing: EditMetadata) -> BrowseReply {
     let has_more = result.rows.len() > TABLE_PAGE_SIZE;
     result.rows.truncate(TABLE_PAGE_SIZE);
     result.row_count = result.rows.len() as u64;
-    Ok(BrowseReply::Data {
+    if editing.columns.is_empty() && editing.read_only_reason.is_some() {
+        editing.columns = result
+            .columns
+            .iter()
+            .map(|name| edit::EditColumn {
+                name: name.clone(),
+                generated: false,
+                binary: false,
+                json_type: None,
+            })
+            .collect();
+    }
+    BrowseReply::Data {
         result,
         page,
         has_more,
         editing,
-    })
+    }
 }
 
 impl MysqlDriver {
@@ -343,6 +467,9 @@ impl MysqlDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::Mysql(request) => self.mysql_catalog(request),
+            BrowseRequest::MysqlTransfer { table, transfer } => self.transfer_table(table, transfer),
+            BrowseRequest::PgTransfer { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
             BrowseRequest::Design { table } => {
                 Ok(BrowseReply::Design(Box::new(self.table_design(table)?)))
             }
@@ -352,6 +479,9 @@ impl MysqlDriver {
                 (&table.database, &table.name),
             )?)),
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
+            BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
+            BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
+            BrowseRequest::PgObjects { .. } | BrowseRequest::PgRelation { .. } | BrowseRequest::PgFunction { .. } | BrowseRequest::PgChange { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
             BrowseRequest::Schemas { .. } => anyhow::bail!("MySQL 数据库下直接展示表"),
             BrowseRequest::SqlObjects { database, kind } => {
                 let sql = match kind {
@@ -460,6 +590,9 @@ impl PostgresDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::Mysql(_) => anyhow::bail!("此操作仅支持 MySQL"),
+            BrowseRequest::PgTransfer { table, transfer } => self.transfer_table(table, transfer),
+            BrowseRequest::MysqlTransfer { .. } => anyhow::bail!("此操作仅支持 MySQL"),
             BrowseRequest::Design { table } => Ok(BrowseReply::Design(Box::new(self.table_design(table)?))),
             BrowseRequest::ColumnNames { table } => {
                 let schema = table.schema.as_ref().context("请选择 PostgreSQL schema")?;
@@ -470,7 +603,72 @@ impl PostgresDriver {
             }
             BrowseRequest::Databases => Ok(BrowseReply::Names(self.names("SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate AND has_database_privilege(oid, 'CONNECT') ORDER BY datname", &[])?)),
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
+            BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
+            BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
             BrowseRequest::Schemas { .. } => Ok(BrowseReply::Names(self.names("SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname", &[])?)),
+            BrowseRequest::PgObjects { database, schema, kind } => {
+                if *kind == PgObjectKind::Function {
+                    return Ok(BrowseReply::Names(self.names(
+                        "SELECT pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
+                            pg_catalog.oidvectortypes(p.proargtypes))
+                         FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                         WHERE n.nspname = $1 AND p.prokind IN ('f','w') AND has_function_privilege(p.oid, 'EXECUTE') ORDER BY 1",
+                        &[schema],
+                    )?));
+                }
+                let kind = if *kind == PgObjectKind::View { "v" } else { "m" };
+                let names = self.names(
+                    "SELECT c.relname::text FROM pg_catalog.pg_class c
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = $1 AND c.relkind::text = $2 AND has_table_privilege(c.oid, 'SELECT') ORDER BY 1",
+                    &[schema, &kind],
+                )?;
+                Ok(BrowseReply::Tables(names.into_iter().map(|name| CatalogEntry::new(database, Some(schema), name, vec![])).collect()))
+            }
+            BrowseRequest::PgRelation { table, page } => {
+                let editing = EditMetadata {
+                    read_only_reason: Some("PostgreSQL 视图为只读".into()),
+                    ..EditMetadata::default()
+                };
+                data_page(self, DriverKind::Postgres, table, *page, editing)
+            }
+            BrowseRequest::PgFunction { signature, .. } => {
+                let mut definitions = self.names(
+                    "SELECT pg_catalog.pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p
+                     WHERE p.oid = pg_catalog.to_regprocedure($1) AND p.prokind IN ('f','w')
+                     AND has_function_privilege(p.oid, 'EXECUTE')",
+                    &[signature],
+                )?;
+                Ok(BrowseReply::Definition(definitions.pop().context("找不到函数或没有查看权限")?))
+            }
+            BrowseRequest::PgChange { database, change } => {
+                let target = if database.is_some() { "SCHEMA" } else { "DATABASE" };
+                let identifier = |name: &str| -> Result<String> {
+                    ensure!(!name.trim().is_empty() && !name.contains('\0'), "请输入有效的 PostgreSQL 对象名称");
+                    Ok(quote_identifier(DriverKind::Postgres, name))
+                };
+                let new_identifier = |name: &str| -> Result<String> {
+                    ensure!(name.len() <= 63, "PostgreSQL 名称最多 63 个 UTF-8 字节");
+                    identifier(name)
+                };
+                let sql = match change {
+                    PgCatalogChange::Create { name } => format!("CREATE {target} {}", new_identifier(name)?),
+                    PgCatalogChange::Rename { name, new_name } => format!("ALTER {target} {} RENAME TO {}", identifier(name)?, new_identifier(new_name)?),
+                    PgCatalogChange::Drop { name } => format!("DROP {target} {}", identifier(name)?),
+                };
+                self.runtime.block_on(async {
+                    tokio::time::timeout(QUERY_TIMEOUT, self.client.batch_execute(&sql)).await
+                }).context("PostgreSQL 操作超时，执行结果未确认，请刷新目录核对")?
+                    .map_err(|error| {
+                        if let Some(db_error) = error.as_db_error() {
+                            let message = format!("{}（SQLSTATE {}）", db_error.message(), db_error.code().code());
+                            anyhow::Error::new(error).context(message)
+                        } else {
+                            anyhow::Error::new(error)
+                        }
+                    })?;
+                Ok(BrowseReply::TableChanged)
+            }
             BrowseRequest::SqlObjects { kind, .. } => {
                 let sql = match kind {
                     SqlObjectKind::View => "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v','m') AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') ORDER BY 1",

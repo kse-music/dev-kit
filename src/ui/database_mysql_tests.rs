@@ -1,0 +1,405 @@
+use super::{
+    Cell, ConnectionConfig, ConnectionProfile, DatabaseConnection, Module, Node, Object, Section,
+    ServerConfig, Session, TableRef, Tool,
+};
+use crate::ui::database::tests::{choose_connection_menu, choose_tree_menu};
+use crate::ui::tests::Harness;
+use futures::executor::block_on;
+use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable local MySQL or MariaDB server"]
+fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut TestAppContext) {
+    use devkit::database::catalog::quote_identifier;
+    use std::fs;
+    let value = |name| std::env::var(format!("DEVKIT_TEST_MYSQL_{name}")).unwrap();
+    let db = format!("files_{}", uuid::Uuid::new_v4().simple());
+    let qualified_db = quote_identifier(super::DriverKind::Mysql, &db);
+    let config = ConnectionConfig::Mysql(ServerConfig {
+        host: value("HOST"),
+        port: value("PORT").parse().unwrap(),
+        user: value("USER"),
+        database: value("DATABASE"),
+        tls: false,
+    });
+    let password = value("PASSWORD");
+    let (setup, ready) = Session::connect(config.clone(), password.clone()).unwrap();
+    block_on(ready).unwrap().unwrap();
+    let sql = |statement: &str| {
+        let result = block_on(setup.execute(statement.into()).unwrap()).unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        result.results
+    };
+    sql(&format!(
+        "CREATE DATABASE {qualified_db} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin; USE {qualified_db}"
+    ));
+    sql(r#"CREATE TABLE export_source (
+              id BIGINT UNSIGNED PRIMARY KEY, label TEXT, payload VARBINARY(8),
+              amount DECIMAL(32,8), day DATE, derived INT AS (CHAR_LENGTH(label)) STORED
+           ) ENGINE=InnoDB;
+           CREATE TABLE import_target LIKE export_source;
+           CREATE TABLE non_transactional (id BIGINT UNSIGNED PRIMARY KEY) ENGINE=MyISAM;
+           INSERT INTO export_source (id,label,payload,amount,day) VALUES
+              (9007199254740993, CONCAT('中文,',CHAR(34),'引号',CHAR(34),CHAR(13),CHAR(10),'换行'), X'00ff', 12345678901234567890.12345678, '2024-02-29'),
+              (2, '', X'', 0, NULL), (3, NULL, NULL, NULL, NULL), (4, CONCAT(CHAR(92),'N'), NULL, 1, '2025-01-02')"#);
+    let rows = (100..=220)
+        .map(|id| format!("({id},'page')"))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&format!(
+        "INSERT INTO export_source (id,label) VALUES {rows}"
+    ));
+    let scalar = |statement: &str| sql(statement)[0].rows[0][0].text();
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.update(cx, |view, window, cx| {
+        let mut connection = DatabaseConnection::new(
+            ConnectionProfile {
+                id: "mysql-table-files".into(),
+                name: "MySQL file fixture".into(),
+                config,
+                group: None,
+                command: String::new(),
+            },
+            window,
+            cx,
+        );
+        connection.password = password;
+        view.database.connections.push(connection);
+        cx.notify();
+    });
+    h.click(cx, ("module", Module::Database as usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let find = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |view, _, _| {
+            Node::find(&view.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let database = find(cx, &Object::Database(db.clone()));
+    choose_tree_menu(&h, cx, database, "打开数据库");
+    let folder = Object::Folder {
+        database: db.clone(),
+        section: Section::Tables,
+    };
+    let folder_id = find(cx, &folder);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.double_click(folder_id, cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    let source = find(
+        cx,
+        &Object::Table(TableRef {
+            database: db.clone(),
+            schema: None,
+            name: "export_source".into(),
+        }),
+    );
+    let row = |cx: &mut TestAppContext, name: &str| {
+        h.update(cx, |view, _, _| {
+            let tree = &view.database.connections[0].browse.nodes;
+            let rows = &Node::find(tree, &folder).unwrap().children;
+            (
+                "database-object-list-row",
+                rows.iter()
+                    .position(|node| node.object.name() == name)
+                    .unwrap(),
+            )
+        })
+    };
+    let target = row(cx, "import_target");
+    let choose_import = |cx: &mut TestAppContext, target, format, path: &std::path::Path| {
+        choose_tree_menu(&h, cx, target, "导入数据…");
+        h.click(cx, format);
+        h.choose_path(cx, path);
+    };
+
+    for (format, extension) in [
+        ("pg-transfer-csv", "csv"),
+        ("pg-transfer-tsv", "tsv"),
+        ("pg-transfer-xlsx", "xlsx"),
+    ] {
+        let path = h.directory.path().join(format!("data.{extension}"));
+        choose_tree_menu(&h, cx, source.clone(), "导出数据…");
+        h.click(cx, format);
+        h.save_to(cx, &path);
+        h.update(cx, |view, _, _| assert_eq!(view.status, "表数据已导出"));
+        assert!(path.is_file());
+
+        choose_import(cx, target, format, &path);
+        let (_, detail) = h.confirmation(cx).unwrap();
+        assert!(detail.contains("import_target"));
+        assert_eq!(scalar("SELECT COUNT(*) FROM import_target"), "0");
+        if extension == "csv" {
+            h.answer_confirmation(cx, "取消");
+            h.settle(cx);
+            assert_eq!(scalar("SELECT COUNT(*) FROM import_target"), "0");
+            choose_import(cx, target, format, &path);
+        }
+        h.answer_confirmation(cx, "开始导入");
+        h.settle(cx);
+        h.update(cx, |view, _, _| assert_eq!(view.status, "已导入 125 行"));
+        assert_eq!(scalar("SELECT COUNT(*) FROM import_target"), "125");
+        assert_eq!(scalar(
+            "SELECT COUNT(*) FROM export_source s JOIN import_target t ON s.id=t.id AND s.label<=>t.label
+             AND s.payload<=>t.payload AND s.amount<=>t.amount AND s.day<=>t.day AND s.derived<=>t.derived"
+        ), "125");
+        sql("DELETE FROM import_target");
+    }
+
+    sql("INSERT INTO import_target(id) VALUES (2)");
+    let duplicate = h.directory.path().join("duplicate.csv");
+    fs::write(&duplicate, "label,id\r\n先写入,1\r\n重复键,2\r\n").unwrap();
+    choose_import(cx, target, "pg-transfer-csv", &duplicate);
+    h.answer_confirmation(cx, "开始导入");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(
+            view.status_error && view.status.contains("1062"),
+            "{}",
+            view.status
+        )
+    });
+    assert_eq!(scalar("SELECT COUNT(*) FROM import_target WHERE id=1"), "0");
+
+    let invalid_engine = row(cx, "non_transactional");
+    let single = h.directory.path().join("ids.csv");
+    fs::write(&single, "id\n1\n").unwrap();
+    choose_import(cx, invalid_engine, "pg-transfer-csv", &single);
+    h.answer_confirmation(cx, "开始导入");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(
+            view.status_error && view.status.contains("支持事务的表引擎"),
+            "{}",
+            view.status
+        )
+    });
+    assert_eq!(scalar("SELECT COUNT(*) FROM non_transactional"), "0");
+    sql(&format!("DROP DATABASE {qualified_db}"));
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable local MySQL server"]
+fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut TestAppContext) {
+    let var = |name| std::env::var(format!("DEVKIT_TEST_MYSQL_{name}")).unwrap();
+    let db = format!("menu_{}", uuid::Uuid::new_v4().simple());
+    let password = var("PASSWORD");
+    let mut server = ServerConfig {
+        host: var("HOST"),
+        port: var("PORT").parse().unwrap(),
+        user: var("USER"),
+        database: var("DATABASE"),
+        tls: false,
+    };
+    let (setup, ready) =
+        Session::connect(ConnectionConfig::Mysql(server.clone()), password.clone()).unwrap();
+    block_on(ready).unwrap().unwrap();
+    let sql = |sql: String| {
+        let result = block_on(setup.execute(sql).unwrap()).unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+    };
+    sql(format!("CREATE DATABASE `{db}`; USE `{db}`"));
+    sql(
+        "CREATE TABLE menu_fixture (id INTEGER PRIMARY KEY, label VARCHAR(40));
+         INSERT INTO menu_fixture VALUES (1,'first'),(2,'second');
+         CREATE VIEW menu_view AS SELECT label FROM menu_fixture"
+            .into(),
+    );
+    server.database = db.clone();
+    let config = ConnectionConfig::Mysql(server);
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.update(cx, |view, window, cx| {
+        let mut c = DatabaseConnection::new(
+            ConnectionProfile {
+                id: "mysql-fixture".into(),
+                name: "MySQL fixture".into(),
+                config,
+                group: None,
+                command: String::new(),
+            },
+            window,
+            cx,
+        );
+        c.password = password;
+        view.database.connections.push(c);
+        cx.notify();
+    });
+    h.click(cx, ("module", Module::Database as usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let find = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |v, _, _| {
+            Node::find(&v.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let db_node = find(cx, &Object::Database(db.clone()));
+    choose_tree_menu(&h, cx, db_node.clone(), "打开数据库");
+    let folder = |section| Object::Folder {
+        database: db.clone(),
+        section,
+    };
+    let views = find(cx, &folder(Section::Views));
+    h.click(cx, views);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开视图");
+    h.update(cx, |view, window, cx| {
+        let c = &view.database.connections[0];
+        let table = &c.browse.tables[c.browse.active_table().unwrap()];
+        assert!(
+            table.mysql_view
+                && table
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .read_only_reason
+                    .is_some()
+        );
+        assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 2);
+        assert!(window.try_find("database-table-structure").is_none());
+    });
+    let tables = find(cx, &folder(Section::Tables));
+    h.click(cx, tables.clone());
+    let fixture = Object::Table(TableRef {
+        database: db.clone(),
+        schema: None,
+        name: "menu_fixture".into(),
+    });
+    let list_row = h.update(cx, |v, _, _| {
+        let c = &v.database.connections[0];
+        Node::find(&c.browse.nodes, &folder(Section::Tables))
+            .unwrap()
+            .children
+            .iter()
+            .position(|n| n.object == fixture)
+            .unwrap()
+    });
+    choose_tree_menu(&h, cx, ("database-object-list-row", list_row), "打开表");
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 3usize), "复制字段名称");
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        "label"
+    );
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 3usize), "筛选");
+    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |v, _, cx| {
+        let b = &v.database.connections[0].browse;
+        let t = &b.tables[b.active_table().unwrap()];
+        assert_eq!(
+            t.grid.read(cx).delegate().data.rows,
+            [vec![Cell::Text("2".into()), Cell::Text("second".into())]]
+        );
+    });
+    h.click(cx, "mysql-reset-find");
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 0usize), "排序");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |v, _, cx| {
+        let b = &v.database.connections[0].browse;
+        let t = &b.tables[b.active_table().unwrap()];
+        assert_eq!(t.grid.read(cx).delegate().data.rows[0][0].text(), "2");
+    });
+    h.click(cx, "mysql-reset-find");
+    h.click(cx, "mysql-add-filter");
+    h.click(cx, "mysql-filter-column");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.click(cx, "mysql-filter-value");
+    cx.update_window(h.window.into(), |_, window, cx| window.input("second", cx))
+        .unwrap();
+    h.click(cx, "ok");
+    let count = |cx: &mut TestAppContext| {
+        h.update(cx, |v, _, cx| {
+            let c = &v.database.connections[0];
+            let page = &c.browse.tables[c.browse.active_table().unwrap()];
+            assert!(page.error.is_none(), "{:?}", page.error);
+            page.grid.read(cx).delegate().data.rows.clone()
+        })
+    };
+    assert_eq!(
+        count(cx),
+        [vec![Cell::Text("2".into()), Cell::Text("second".into())]]
+    );
+    h.click(cx, "mysql-reset-find");
+    assert_eq!(count(cx).len(), 2);
+    h.click(cx, tables);
+    choose_tree_menu(&h, cx, ("database-object-list-row", list_row), "截断表");
+    assert!(h.confirmation(cx).unwrap().1.contains("重置自增计数"));
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    choose_tree_menu(&h, cx, ("database-object-list-row", list_row), "复制表");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.click(cx, "ok");
+    let copy = block_on(
+        setup
+            .execute("SELECT COUNT(*) FROM menu_fixture_copy".into())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(copy.error.is_none(), "{:?}", copy.error);
+    assert_eq!(copy.results[0].rows[0][0].text(), "0");
+    choose_connection_menu(&h, cx, 0, "新建数据库…");
+    let scratch = format!("menu_{}", uuid::Uuid::new_v4().simple());
+    h.click(cx, "mysql-db-name");
+    cx.update_window(h.window.into(), |_, window, cx| window.input(&scratch, cx))
+        .unwrap();
+    h.click(cx, "ok");
+    h.settle(cx);
+    let created = find(cx, &Object::Database(scratch.clone()));
+    choose_tree_menu(&h, cx, created.clone(), "编辑数据库…");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("mysql-db-collation").visible())
+    });
+    cx.update_window(h.window.into(), |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    h.settle(cx);
+    choose_tree_menu(&h, cx, created, "删除数据库");
+    h.answer_confirmation(cx, "删除数据库");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(
+            Node::find(
+                &view.database.connections[0].browse.nodes,
+                &Object::Database(scratch)
+            )
+            .is_none()
+        )
+    });
+    choose_tree_menu(&h, cx, db_node, "新建查询");
+    let script = "SELECT '中文'; SELECT COUNT(*) FROM menu_fixture";
+    h.update(cx, |v, window, cx| {
+        let c = &v.database.connections[0];
+        let pane = &c.query_tabs[&0];
+        assert!(pane.connected, "{}", pane.message);
+        pane.editor.update(cx, |editor, cx| {
+            editor.set_value(script, window, cx);
+            editor.set_selected_range(script.find("SELECT COUNT").unwrap()..script.len(), cx);
+        });
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |v, _, _| {
+        let c = &v.database.connections[0];
+        let pane = &c.query_tabs[&0];
+        assert_eq!(pane.execution.results.len(), 1);
+        assert_eq!(pane.execution.results[0].rows[0][0].text(), "2");
+        assert_eq!(c.drafts[0].command, script);
+    });
+    sql(format!("DROP DATABASE `{db}`"));
+}

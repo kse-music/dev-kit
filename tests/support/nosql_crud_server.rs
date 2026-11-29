@@ -16,90 +16,298 @@ pub struct MongoFixture {
     pub server: Server,
     pub documents: Arc<Mutex<Vec<Document>>>,
 }
-impl MongoFixture {
-    pub fn new() -> Self {
-        let documents = Arc::new(Mutex::new(vec![
-            doc! {"_id": 1, "name":"hello", "counter":1i64, "nested":{"enabled":true}},
-        ]));
-        let state = documents.clone();
-        let server = Server::new(move |socket, trace| {
-            let state = state.clone();
-            mongo_connection(socket, trace, |request| {
-                let name = request.keys().next().unwrap().to_ascii_lowercase();
-                let mut documents = state.lock().unwrap();
-                Some(match name.as_str() {
-                    "hello" | "ismaster" => {
-                        doc! {"ok":1.0,"isWritablePrimary":true,"ismaster":true,"minWireVersion":0,"maxWireVersion":25,"maxBsonObjectSize":16777216,"maxMessageSizeBytes":48000000,"maxWriteBatchSize":100000}
-                    }
-                    "ping" | "killcursors" => doc! {"ok":1.0},
-                    "listdatabases" => {
-                        doc! {"ok":1.0,"databases":[{"name":"test"}, {"name":"archive"}]}
-                    }
-                    "listcollections" => {
-                        let database = request.get_str("$db").unwrap();
-                        let collections = if database == "test" {
-                            vec![doc! {"name":"items"}]
-                        } else {
-                            vec![]
-                        };
-                        doc! {"ok":1.0,"cursor":{"id":0i64,"ns":format!("{database}.$cmd.listCollections"),"firstBatch":collections}}
-                    }
-                    "listindexes" => {
-                        doc! {"ok":1.0,"cursor":{"id":0i64,"ns":"test.items","firstBatch":[{"name":"_id_"}]}}
-                    }
-                    "find" => {
-                        let skip = request.get_i64("skip").unwrap_or(0) as usize;
-                        let limit = request.get_i64("limit").unwrap_or(1000) as usize;
-                        doc! {"ok":1.0,"cursor":{"id":0i64,"ns":"test.items","firstBatch":documents.iter().skip(skip).take(limit).cloned().collect::<Vec<_>>()}}
-                    }
-                    "insert" => {
-                        let value = request.get_array("documents").unwrap()[0]
+
+type MongoCatalog = BTreeMap<String, BTreeMap<String, MongoCollection>>;
+
+struct MongoCollection {
+    documents: Arc<Mutex<Vec<Document>>>,
+    indexes: Vec<Document>,
+    options: Document,
+}
+
+impl MongoCollection {
+    fn new(documents: Arc<Mutex<Vec<Document>>>, options: Document) -> Self {
+        Self {
+            documents,
+            options,
+            indexes: vec![doc! {"name":"_id_", "key":{"_id":1}, "v":2}],
+        }
+    }
+}
+
+fn mongo_cursor(database: &str, collection: &str, documents: Vec<Document>) -> Document {
+    doc! {"ok":1.0,"cursor":{"id":0i64,"ns":format!("{database}.{collection}"),"firstBatch":documents}}
+}
+
+fn mongo_error(code: i32, message: &str) -> Document {
+    doc! {"ok":0.0,"code":code,"errmsg":message}
+}
+
+fn mongo_catalog_command(
+    catalog: &mut MongoCatalog,
+    command: &Document,
+    name: &str,
+) -> Option<Document> {
+    let database = command.get_str("$db").unwrap_or("admin");
+    let reply = match name {
+        "hello" | "ismaster" => {
+            doc! {"ok":1.0,"isWritablePrimary":true,"ismaster":true,"minWireVersion":0,"maxWireVersion":25,"maxBsonObjectSize":16777216,"maxMessageSizeBytes":48000000,"maxWriteBatchSize":100000}
+        }
+        "ping" | "killcursors" => doc! {"ok":1.0, "database":database},
+        "listdatabases" => {
+            let filter = command
+                .get_document("filter")
+                .ok()
+                .and_then(|filter| filter.get_str("name").ok());
+            let mut names: Vec<_> = catalog
+                .keys()
+                .filter(|name| filter.is_none_or(|filter| *name == filter))
+                .collect();
+            names.sort_by_key(|name| (name.as_str() != "test", name.as_str()));
+            doc! {"ok":1.0,"databases":names.into_iter().map(|name| doc! {"name":name}).collect::<Vec<_>>()}
+        }
+        "listcollections" => {
+            let filter = command
+                .get_document("filter")
+                .ok()
+                .and_then(|filter| filter.get_str("name").ok());
+            let collections = catalog.get(database).into_iter().flat_map(|collections| collections.iter())
+                .filter(|(name, _)| filter.is_none_or(|filter| *name == filter))
+                .map(|(name, collection)| doc! {"name":name,"type":"collection","options":&collection.options}).collect();
+            mongo_cursor(database, "$cmd.listCollections", collections)
+        }
+        "create" => {
+            let collection = command.get_str("create").unwrap();
+            let collections = catalog.entry(database.into()).or_default();
+            if collections.contains_key(collection) {
+                return Some(mongo_error(48, "collection already exists"));
+            }
+            let options = command
+                .get_document("validator")
+                .ok()
+                .map(|validator| doc! {"validator":validator})
+                .unwrap_or_default();
+            collections.insert(
+                collection.into(),
+                MongoCollection::new(Default::default(), options),
+            );
+            doc! {"ok":1.0}
+        }
+        "dropdatabase" => {
+            catalog.remove(database);
+            doc! {"ok":1.0,"dropped":database}
+        }
+        "renamecollection" => {
+            assert_eq!(database, "admin");
+            assert!(!command.get_bool("dropTarget").unwrap());
+            let (database, source) = command
+                .get_str("renameCollection")
+                .unwrap()
+                .split_once('.')
+                .unwrap();
+            let (target_database, target) = command.get_str("to").unwrap().split_once('.').unwrap();
+            assert_eq!(database, target_database);
+            let collections = catalog.get_mut(database).unwrap();
+            if collections.contains_key(target) {
+                return Some(mongo_error(48, "collection already exists"));
+            }
+            let Some(collection) = collections.remove(source) else {
+                return Some(mongo_error(26, "collection does not exist"));
+            };
+            collections.insert(target.into(), collection);
+            doc! {"ok":1.0}
+        }
+        "drop" => {
+            if catalog
+                .get_mut(database)
+                .and_then(|collections| collections.remove(command.get_str("drop").unwrap()))
+                .is_none()
+            {
+                return Some(mongo_error(26, "collection does not exist"));
+            }
+            doc! {"ok":1.0}
+        }
+        _ => {
+            let collection = command.iter().next().unwrap().1.as_str().unwrap_or("");
+            let Some(state) = catalog
+                .get_mut(database)
+                .and_then(|collections| collections.get_mut(collection))
+            else {
+                return Some(if name == "find" {
+                    mongo_cursor(database, collection, vec![])
+                } else {
+                    mongo_error(26, "collection does not exist")
+                });
+            };
+            let mut documents = state.documents.lock().unwrap();
+            match name {
+                "aggregate" => {
+                    let pipeline = command.get_array("pipeline").unwrap();
+                    assert!(
+                        pipeline[0]
                             .as_document()
                             .unwrap()
-                            .clone();
+                            .contains_key("$collStats")
+                    );
+                    assert!(pipeline[1].as_document().unwrap().contains_key("$project"));
+                    if collection == "denied_stats" {
+                        mongo_error(13, "synthetic collection statistics denied")
+                    } else {
+                        mongo_cursor(
+                            database,
+                            collection,
+                            vec![doc! {
+                                "count": documents.len() as i64,
+                                "capped": false,
+                                "size": 256i64,
+                                "storageSize": 4096i64,
+                                "nindexes": state.indexes.len() as i32,
+                                "totalIndexSize": 2048i64,
+                            }],
+                        )
+                    }
+                }
+                "listindexes" => mongo_cursor(database, collection, state.indexes.clone()),
+                "createindexes" => {
+                    state.indexes.extend(
+                        command
+                            .get_array("indexes")
+                            .unwrap()
+                            .iter()
+                            .map(|index| index.as_document().unwrap().clone()),
+                    );
+                    doc! {"ok":1.0}
+                }
+                "dropindexes" => {
+                    let name = command.get_str("index").unwrap();
+                    state
+                        .indexes
+                        .retain(|index| index.get_str("name").unwrap() != name);
+                    doc! {"ok":1.0}
+                }
+                "find" => {
+                    let skip = command.get_i64("skip").unwrap_or(0) as usize;
+                    let limit = command.get_i64("limit").unwrap_or(i64::MAX) as usize;
+                    let filter = command.get_document("filter").cloned().unwrap_or_default();
+                    let mut matching: Vec<_> = documents
+                        .iter()
+                        .filter(|document| {
+                            filter.iter().all(|(key, expected)| {
+                                let actual = document.get(key);
+                                if let Some(operators) = expected.as_document() {
+                                    let exists = operators.get_bool("$exists").ok();
+                                    if exists.is_some() || operators.contains_key("$eq") {
+                                        return exists
+                                            .is_none_or(|value| actual.is_some() == value)
+                                            && operators
+                                                .get("$eq")
+                                                .is_none_or(|value| actual == Some(value));
+                                    }
+                                }
+                                actual == Some(expected)
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    if let Ok(sort) = command.get_document("sort")
+                        && let Some((key, order)) = sort.iter().next()
+                        && key == "counter"
+                    {
+                        matching.sort_by_key(|document| {
+                            document.get_i64(key).unwrap_or(0) * i64::from(order.as_i32().unwrap())
+                        });
+                    }
+                    mongo_cursor(
+                        database,
+                        collection,
+                        matching.into_iter().skip(skip).take(limit).collect(),
+                    )
+                }
+                "delete" => {
+                    let delete = command.get_array("deletes").unwrap()[0]
+                        .as_document()
+                        .unwrap();
+                    assert!(delete.get_document("q").unwrap().is_empty());
+                    assert_eq!(delete.get_i32("limit").unwrap(), 0);
+                    let count = documents.len() as i64;
+                    documents.clear();
+                    doc! {"ok":1.0,"n":count}
+                }
+                "insert" => {
+                    let mut added = 0;
+                    for value in command.get_array("documents").unwrap() {
+                        let value = value.as_document().unwrap().clone();
                         if value.get_str("name").ok() == Some("REJECT")
                             || documents
                                 .iter()
                                 .any(|document| document.get("_id") == value.get("_id"))
                         {
-                            doc! {"ok":1.0,"n":0,"writeErrors":[{"code":11000,"errmsg":"synthetic rejected document"}]}
-                        } else {
-                            let drop_reply = value.get_str("name").ok() == Some("DROP_RESPONSE");
-                            documents.push(value);
-                            if drop_reply {
-                                return None;
-                            }
-                            doc! {"ok":1.0,"n":1}
+                            return Some(
+                                doc! {"ok":1.0,"n":added,"writeErrors":[{"index":added,"code":11000,"errmsg":"synthetic rejected document"}]},
+                            );
                         }
-                    }
-                    "findandmodify" => {
-                        let original = request
-                            .get_document("query")
-                            .unwrap()
-                            .get_document("$expr")
-                            .unwrap()
-                            .get_array("$eq")
-                            .unwrap()[1]
-                            .as_document()
-                            .unwrap()
-                            .get_document("$literal")
-                            .unwrap();
-                        if let Some(index) =
-                            documents.iter().position(|document| document == original)
-                        {
-                            let old = documents[index].clone();
-                            if request.get_bool("remove").unwrap_or(false) {
-                                documents.remove(index);
-                            } else {
-                                documents[index] = request.get_document("update").unwrap().clone();
-                            }
-                            doc! {"ok":1.0,"value":old}
-                        } else {
-                            doc! {"ok":1.0,"value":Bson::Null}
+                        let drop_reply = value.get_str("name").ok() == Some("DROP_RESPONSE");
+                        documents.push(value);
+                        if drop_reply {
+                            return None;
                         }
+                        added += 1;
                     }
-                    _ => doc! {"ok":0.0,"code":59,"errmsg":"unsupported fixture command"},
-                })
+                    doc! {"ok":1.0,"n":added}
+                }
+                "findandmodify" => {
+                    let original = command
+                        .get_document("query")
+                        .unwrap()
+                        .get_document("$expr")
+                        .unwrap()
+                        .get_array("$eq")
+                        .unwrap()[1]
+                        .as_document()
+                        .unwrap()
+                        .get_document("$literal")
+                        .unwrap();
+                    let Some(index) = documents.iter().position(|document| document == original)
+                    else {
+                        return Some(doc! {"ok":1.0,"value":Bson::Null});
+                    };
+                    let old = if command.get_bool("remove").unwrap_or(false) {
+                        documents.remove(index)
+                    } else {
+                        std::mem::replace(
+                            &mut documents[index],
+                            command.get_document("update").unwrap().clone(),
+                        )
+                    };
+                    doc! {"ok":1.0,"value":old}
+                }
+                _ => mongo_error(59, "unsupported fixture command"),
+            }
+        }
+    };
+    Some(reply)
+}
+
+impl MongoFixture {
+    pub fn new() -> Self {
+        let documents = Arc::new(Mutex::new(vec![
+            doc! {"_id": 1, "name":"hello", "counter":1i64, "nested":{"enabled":true}},
+        ]));
+        let state = Arc::new(Mutex::new(BTreeMap::from([
+            (
+                "test".into(),
+                BTreeMap::from([(
+                    "items".into(),
+                    MongoCollection::new(documents.clone(), Document::new()),
+                )]),
+            ),
+            ("archive".into(), BTreeMap::new()),
+        ])));
+        let server = Server::new(move |socket, trace| {
+            let state = state.clone();
+            mongo_connection(socket, trace, |request| {
+                let name = request.keys().next().unwrap().to_ascii_lowercase();
+                mongo_catalog_command(&mut state.lock().unwrap(), request, &name)
             });
         });
         Self { server, documents }
@@ -339,7 +547,31 @@ impl RedisFixture {
                         R::SimpleString("OK".into())
                     }
                     "PING" => R::SimpleString("PONG".into()),
-                    "SCAN" => R::Array(vec![bulk("0"), R::Array(keys.keys().map(bulk).collect())]),
+                    "SCAN" => {
+                        let option = |name: &[u8]| {
+                            args[2..]
+                                .chunks_exact(2)
+                                .find(|pair| pair[0] == name)
+                                .map(|pair| pair[1].as_slice())
+                        };
+                        let pattern = option(b"MATCH");
+                        let kind = option(b"TYPE");
+                        let matching = keys
+                            .iter()
+                            .filter(|(key, entry)| {
+                                pattern.is_none_or(|pattern| {
+                                    pattern
+                                        .strip_suffix(b"*")
+                                        .map_or(key.as_slice() == pattern, |prefix| {
+                                            key.starts_with(prefix)
+                                        })
+                                }) && kind.is_none_or(|kind| entry.kind.as_bytes() == kind)
+                            })
+                            .map(|(key, _)| bulk(key))
+                            .collect();
+                        R::Array(vec![bulk("0"), R::Array(matching)])
+                    }
+                    "DBSIZE" => R::Int(keys.len() as i64),
                     "EVAL" if args[2] == b"1" => match keys.get(&args[3]) {
                         None => R::Nil,
                         Some(entry) => R::Array(vec![

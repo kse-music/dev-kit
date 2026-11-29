@@ -344,7 +344,24 @@ pub fn mongo_connection(
             }
             _ => panic!("unexpected MongoDB opcode {opcode}"),
         };
-        let command = Document::from_reader(&mut &body[offset..]).unwrap();
+        let mut sections = &body[offset..];
+        let mut command = Document::from_reader(&mut sections).unwrap();
+        if opcode == 2013 {
+            while let Some((&kind, remaining)) = sections.split_first() {
+                assert_eq!(kind, 1);
+                let size = i32::from_le_bytes(remaining[..4].try_into().unwrap()) as usize;
+                let (sequence, rest) = remaining[..].split_at(size);
+                let end = sequence[4..].iter().position(|&b| b == 0).unwrap() + 4;
+                let name = std::str::from_utf8(&sequence[4..end]).unwrap();
+                let mut documents = &sequence[end + 1..];
+                let mut array = Vec::new();
+                while !documents.is_empty() {
+                    array.push(Document::from_reader(&mut documents).unwrap());
+                }
+                command.insert(name, array);
+                sections = rest;
+            }
+        }
         let name = command.keys().next().unwrap().clone();
         trace.lock().unwrap().push(name.clone());
         if name == "wait" {

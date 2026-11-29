@@ -77,13 +77,26 @@ API 测试只绑定 `127.0.0.1` 随机端口，不访问业务接口；`tests/fi
 | `DEVKIT_TEST_REDIS_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`TLS`；Redis 集成测试可设置 `MODE` 为 `standalone`（默认）、`cluster` 或 `sentinel`，哨兵模式还需填写 `SERVICE` 主服务名。单机或哨兵可另设 `OTHER_DATABASE`，用第二个独立可丢弃的库验证同名键的读写隔离 |
 | `DEVKIT_TEST_ES_` | `HOST`、`PORT`、`USER`、`PASSWORD`、`TLS` |
 
-例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前真实驱动测试配置使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。
+例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前真实驱动测试配置使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。MySQL 的库管理验收还需测试账号能创建和删除临时数据库。用 `cargo test --locked --bin devkit mysql_menus_ -- --ignored` 运行 MySQL 右键菜单、视图、筛选及 SQL 选区执行的界面验收。
 
 准备好两种驱动的环境变量和临时数据库后执行：
 
 ```powershell
 cargo test --test database_integration --locked -- --ignored
 cargo test --bin devkit --locked -- --ignored
+```
+
+单独验收 PostgreSQL 表的 CSV、TSV 和 Excel 导入导出时，使用两份新建的可丢弃 PostgreSQL 数据库。测试从树与对象列表打开右键菜单，验证跨库整表往返、Excel 类型和精度、重复键回滚及导出失败保留原文件。
+
+```powershell
+cargo test --bin devkit --locked postgres_transfer::tests -- --ignored
+```
+
+单独验收 MySQL 或 MariaDB 的三种表文件格式时，配置可新建和删除测试库的独立实例。这两个用例覆盖树与对象列表、完整表往返、取消和重复键回滚。界面用例还检查不支持事务的表引擎。
+
+```powershell
+cargo test --bin devkit --locked mysql_table_files_use_tree_and_object_menus_and_roll_back_errors -- --ignored
+cargo test --test database_integration --locked mysql_navicat_catalog_filters_copies_transfers_and_dumps -- --ignored
 ```
 
 端口、账号、密码及数据库实例的数据目录仅保存在本机，辅助启动脚本、凭据文件和日志统一放入 `.work/<任务名>/`，不得提交。

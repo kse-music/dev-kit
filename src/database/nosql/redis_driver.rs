@@ -185,11 +185,22 @@ impl RedisConnection {
         Ok((0..=last).map(|db| db.to_string()).collect())
     }
 
-    async fn scan_keys(&mut self, end: usize) -> Result<Vec<Vec<u8>>> {
+    async fn scan_keys(
+        &mut self,
+        end: usize,
+        pattern: &str,
+        kind: Option<&str>,
+    ) -> Result<Vec<Vec<u8>>> {
         type Batch = (u64, Vec<Vec<u8>>);
         let scan = |cursor: u64| {
             let mut cmd = redis::cmd("SCAN");
             cmd.arg(cursor).arg("COUNT").arg(100);
+            if !pattern.is_empty() {
+                cmd.arg("MATCH").arg(pattern);
+            }
+            if let Some(kind) = kind {
+                cmd.arg("TYPE").arg(kind);
+            }
             cmd
         };
         // Cursors belong to one node. Stable node order keeps page offsets consistent.
@@ -409,10 +420,14 @@ impl DatabaseDriver for RedisDriver {
             match request {
                 catalog::BrowseRequest::Databases => Ok(BrowseReply::Names(self.connection.database_names(self.database).await?)),
                 catalog::BrowseRequest::Tables { database, .. } => Ok(BrowseReply::Tables(vec![CatalogEntry::new(database, None, "keys".into(), vec![database.clone()])])),
-                catalog::BrowseRequest::Data { page, .. } => {
+                catalog::BrowseRequest::Data { page, .. } | catalog::BrowseRequest::RedisScan { page, .. } => {
                     let offset = usize::try_from(*page).ok().and_then(|page| page.checked_mul(catalog::TABLE_PAGE_SIZE)).context("分页位置超出范围")?;
                     let end = offset.checked_add(catalog::TABLE_PAGE_SIZE + 1).context("分页位置超出范围")?;
-                    let keys = self.connection.scan_keys(end).await?;
+                    let (pattern, kind) = match request {
+                        catalog::BrowseRequest::RedisScan { pattern, kind, .. } => (pattern.as_str(), kind.as_deref()),
+                        _ => ("", None),
+                    };
+                    let keys = self.connection.scan_keys(end, pattern, kind).await?;
                     let mut data = ResultSet { columns: edit::metadata().columns.iter().map(|column| column.name.clone()).collect(), ..Default::default() };
                     for key in keys.into_iter().skip(offset).take(catalog::TABLE_PAGE_SIZE + 1) {
                         let snapshot = self.connection.query(redis::cmd("EVAL").arg(edit::SNAPSHOT).arg(1).arg(&key)).await?;

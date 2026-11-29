@@ -22,6 +22,8 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/database_browser.rs`：库表树、双击表标签、数据和结构视图、连接分组与拖拽。
 - `src/ui/database_queries.rs` 管理按数据库创建的 SQL 查询标签和独立会话。草稿保存在工作空间，结果和会话仅保存在内存。
 - `src/ui/database_objects.rs` 负责“对象”页，根据驱动显示目录列，从已加载的目录打开数据或结构。
+- `src/ui/database_mongo.rs` 提供 MongoDB 连接、数据库和集合的菜单、索引管理、筛选及文件选择。`src/database/mongo_catalog.rs` 定义浏览请求，由 MongoDB 驱动在独立浏览会话中执行，复制在临时集合中完成后按目标名发布，目标名冲突时保留已有集合。
+- `src/ui/database_mysql.rs` 组织 MySQL 库和对象右键菜单、单元格筛选与排序。`src/database/mysql_catalog.rs` 使用元数据验证字段名，并通过绑定参数读取筛选结果。`src/database/mysql_transfer.rs` 负责事务内导入、逐行导出及表级 SQL 转储。
 - `src/ui/database_table_actions.rs` 为数据库树与对象列表提供表菜单和应用内确认。`src/database/table_change.rs` 在独立浏览会话中执行指定表的操作，PostgreSQL 在事务中复制表，MySQL 在数据复制完成后将中间表改为目标名称。
 - `src/ui/database_designer.rs` 和 `src/ui/database_designer_objects.rs` 为新建表和已有表编辑同一份草稿。`src/database/table_design.rs` 与 `src/database/table_design_objects.rs` 读取字段、约束、索引、触发器及表选项的快照，以同一份 SQL 计划驱动预览和保存。已有表写入前会重新核对快照。PostgreSQL 在事务中逐条执行。MySQL/MariaDB 合并可合并的 ALTER 子句，同名外键替换和触发器变更可能需要多条 DDL，已确认的部分成功会重新读取快照并保留剩余草稿。
 - `src/ui/database_new_table.rs` 管理连接下的新表设计页签。表名、模式与各项设计在保存前保存在内存中，由独立浏览会话执行建表及关联的对象定义。
@@ -42,5 +44,11 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 MongoDB 使用一个后台执行线程的 Tokio 运行时，让驱动监控在命令线程空闲时继续处理心跳和连接池事件；不能随命令等待暂停运行时，否则流式监控会在空闲后超时。Redis 和 Elasticsearch 保持各自的当前线程运行时。
 
 NoSQL 数据编辑复用公共暂存/提交生命周期，使用完整文档或键值行模型，隐藏并发令牌并标记不可修改的标识列。MongoDB 保存 canonical Extended JSON 并以 findAndModify 原子校验原文档；ES 使用 `_seq_no` / `_primary_term` 条件写入；Redis 使用 DUMP 指纹与 Lua 临时键构造/替换，保留 TTL 和 stream 消费者组状态。每个记录独立提交；统一结果区分全部成功、未写入、部分成功和结果未知。部分成功及未知结果在 UI 中锁住再次提交，核对并清除暂存后才能刷新，不能按 SQL 整批回滚语义处理。
+
+`src/ui/database_redis.rs` 将键菜单接到现有暂存网格，并将键名和类型筛选作为 SCAN 参数传给当前逻辑库。Redis 查询草稿由独立命令会话连接对应的逻辑库。
+
+`src/ui/database_postgres.rs` 提供模式目录和数据库、模式的右键操作。数据库 DDL 使用配置的默认库作为维护会话，模式 DDL 连接目标库。只读视图浏览和函数定义沿用独立浏览会话。模式查询使用单独的 SQL 会话，保存目标模式并在连接时设置搜索路径。
+
+PostgreSQL 表文件传输由 `src/ui/database_postgres_transfer.rs` 处理格式选择、系统文件窗口和导入确认，`src/database/postgres_transfer.rs` 使用独立浏览会话分块执行客户端 COPY。导入在事务内按文件列名匹配目标字段，导出在完整读取后原子替换文件。服务端类型和约束错误保留 SQLSTATE，界面提示省略原始载荷。`src/database/postgres_xlsx.rs` 按单元格读取第一张工作表并复用 COPY 导入，导出逐行写入工作簿。
 
 兼容回归保留了 53 个原实现样本，另有 120 个 HTML 对照样本及 34 个 Mermaid 语法/内容样本。HTML 对照包含原版的成功/失败行为和嵌入脚本/样式。33 个 HTML 排版差异已用浏览器核对 DOM 与保留内容。完整范围、修复及限制见 [验收记录](ACCEPTANCE.md)。

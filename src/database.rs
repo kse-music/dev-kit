@@ -318,6 +318,8 @@ pub struct SavedDatabase {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SqlDraft {
     pub database: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     pub command: String,
 }
 
@@ -411,7 +413,19 @@ impl Session {
         config: ConnectionConfig,
         password: String,
     ) -> Result<(Self, oneshot::Receiver<Result<String>>)> {
+        Self::connect_in_schema(config, password, None)
+    }
+
+    pub fn connect_in_schema(
+        config: ConnectionConfig,
+        password: String,
+        schema: Option<String>,
+    ) -> Result<(Self, oneshot::Receiver<Result<String>>)> {
         config.validate()?;
+        ensure!(
+            schema.is_none() || config.kind() == DriverKind::Postgres,
+            "查询模式仅用于 PostgreSQL"
+        );
         let (sender, receiver) = mpsc::channel::<Query>();
         let (ready, response) = oneshot::channel();
         let cancel_action = Arc::new(Mutex::new(None));
@@ -431,6 +445,26 @@ impl Session {
                             return;
                         }
                     };
+                if let Some(schema) = schema {
+                    let command = format!(
+                        "SET search_path TO {}; SELECT current_schema()",
+                        catalog::quote_identifier(DriverKind::Postgres, &schema)
+                    );
+                    let result = driver.execute(&command, &cancelled);
+                    let active = result
+                        .results
+                        .last()
+                        .and_then(|result| result.rows.first())
+                        .and_then(|row| row.first());
+                    if let Some(error) = result.error {
+                        let _ = ready.send(Err(anyhow::anyhow!("无法设置查询模式：{error}")));
+                        return;
+                    }
+                    if !matches!(active, Some(Cell::Text(name)) if name == &schema) {
+                        let _ = ready.send(Err(anyhow::anyhow!("查询模式不存在或没有访问权限")));
+                        return;
+                    }
+                }
                 *action.lock().expect("database cancellation lock poisoned") = Some(cancel_query);
                 if ready.send(Ok(description)).is_err() {
                     return;

@@ -11,7 +11,7 @@
 | 数据处理 | JSON 格式化与 Schema 推断/校验；YAML、TOML、Properties、JSON、XML 互转；HTML 格式化；文本比较 |
 | 密码与编码 | Base64 / Base64URL、SM2、SM3、SM4、JWT 结构解析（不验签） |
 | 文档 | Markdown 实时预览与 PDF 导出；Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
-| 数据库 | MySQL / MariaDB、PostgreSQL、MongoDB、Redis、Elasticsearch 连接与命令执行；目录浏览、SQL 表设计与管理、分页、界面增删改与暂存提交、SQL 事务提交、连接分组 |
+| 数据库 | MySQL / MariaDB、PostgreSQL、MongoDB、Redis、Elasticsearch 连接与命令执行；目录浏览、SQL 表设计与管理、MongoDB 集合与索引管理及 JSON 导入导出、分页、界面增删改与暂存提交、SQL 事务提交、连接分组 |
 | API | HTTP/HTTPS 请求、认证、环境表达式、历史、JSONPath/XPath 断言、项目/服务文件夹及批量执行；Talend / Postman / OpenAPI / HAR 导入与 Talend 仓库导出 |
 | 工作台 | 默认首页与工具搜索、独立模块工作区、多标签、草稿保留与手动恢复、深浅主题、后台任务与取消 |
 

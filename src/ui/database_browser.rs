@@ -1,7 +1,7 @@
 use super::*;
 use devkit::database::catalog::edit::{CommitOutcome, EditMetadata, EditValue, RowChange};
 use devkit::database::catalog::{
-    BrowseReply, BrowseRequest, Browser, SqlObjectKind, TABLE_PAGE_SIZE, TableRef,
+    BrowseReply, BrowseRequest, Browser, PgObjectKind, SqlObjectKind, TABLE_PAGE_SIZE, TableRef,
 };
 use gpui_kit::base::Selectable;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -96,7 +96,8 @@ fn connection_menu(
             Workbench::connect_database,
         )
     };
-    menu.item(session)
+    let menu = menu
+        .item(session)
         .separator()
         .item(item(
             "编辑连接",
@@ -107,7 +108,38 @@ fn connection_menu(
             "删除连接",
             assets::IconName::Trash,
             Workbench::remove_database,
-        ))
+        ));
+    match connection.profile.config.kind() {
+        DriverKind::Mysql if connection.main.connected => {
+            connection.mysql_menu(view, menu, None, cx)
+        }
+        DriverKind::Mongodb if connection.main.connected => {
+            connection.mongo_connection_menu(view, menu)
+        }
+        DriverKind::Redis | DriverKind::Postgres if connection.main.connected => {
+            let id = connection.profile.id.clone();
+            let menu = menu
+                .separator()
+                .item(connection.new_query_item(view, &connection.profile.config.database()))
+                .item(
+                    tree_menu_item(
+                        view,
+                        "刷新",
+                        assets::IconName::RefreshCw,
+                        move |this, window, cx| {
+                            this.load_database_catalog(id.clone(), None, window, cx);
+                        },
+                    )
+                    .disabled(connection.browse.working()),
+                );
+            if connection.profile.config.kind() == DriverKind::Postgres {
+                connection.pg_catalog_menu(view, menu, None, None, cx)
+            } else {
+                menu
+            }
+        }
+        _ => menu,
+    }
 }
 
 #[path = "database_editing.rs"]
@@ -123,9 +155,26 @@ mod objects;
 use objects::object_icon;
 #[path = "database_queries.rs"]
 mod queries;
+#[path = "database_redis.rs"]
+mod redis;
+use redis::{RedisFilter, RedisFilterControls};
+#[path = "database_postgres.rs"]
+mod postgres;
+#[path = "database_postgres_transfer.rs"]
+mod postgres_transfer;
 #[path = "database_table_actions.rs"]
 mod table_actions;
 use table_actions::{TableRename, TableSurface, TableTarget};
+#[path = "database_object_form.rs"]
+mod object_form;
+use object_form::object_form;
+#[path = "database_mysql.rs"]
+mod mysql;
+use devkit::database::catalog::mysql_catalog::{
+    DefinitionKind, Find as MysqlFind, Request as MysqlRequest,
+};
+#[path = "database_mongo.rs"]
+mod mongo;
 #[path = "database_new_table.rs"]
 mod new_table;
 use new_table::NewTableDesign;
@@ -140,6 +189,8 @@ enum Section {
     Functions,
     Queries,
     Collections,
+    Keys,
+    MaterializedViews,
 }
 impl Section {
     fn label(&self) -> &'static str {
@@ -149,6 +200,8 @@ impl Section {
             Self::Functions => "函数",
             Self::Queries => "查询",
             Self::Collections => "集合",
+            Self::Keys => "数据",
+            Self::MaterializedViews => "物化视图",
         }
     }
     fn icon(&self) -> assets::IconName {
@@ -158,6 +211,8 @@ impl Section {
             Self::Functions => assets::IconName::SquareFunction,
             Self::Queries => assets::IconName::FileCode,
             Self::Collections => assets::IconName::Files,
+            Self::Keys => assets::IconName::KeyRound,
+            Self::MaterializedViews => assets::IconName::Layers,
         }
     }
 }
@@ -172,9 +227,24 @@ enum Object {
         database: String,
         section: Section,
     },
+    PgFolder {
+        database: String,
+        schema: String,
+        section: Section,
+    },
+    PgRelation {
+        table: TableRef,
+        section: Section,
+    },
+    PgFunction {
+        database: String,
+        schema: String,
+        signature: String,
+    },
     CatalogItem {
         database: String,
         section: Section,
+        procedure: bool,
         name: String,
     },
     Query {
@@ -188,9 +258,10 @@ impl Object {
     fn name(&self) -> &str {
         match self {
             Self::Database(name) | Self::Schema { name, .. } => name,
-            Self::Folder { section, .. } => section.label(),
+            Self::Folder { section, .. } | Self::PgFolder { section, .. } => section.label(),
             Self::CatalogItem { name, .. } | Self::Query { name, .. } => name,
-            Self::Table(table) => &table.name,
+            Self::PgFunction { signature, .. } => signature,
+            Self::Table(table) | Self::PgRelation { table, .. } => &table.name,
         }
     }
     fn request(&self, kind: DriverKind) -> Option<BrowseRequest> {
@@ -208,6 +279,28 @@ impl Object {
                 database: database.clone(),
                 schema: Some(name.clone()),
             }),
+            Self::PgFolder {
+                database,
+                schema,
+                section,
+            } => Some(match section {
+                Section::Tables => BrowseRequest::Tables {
+                    database: database.clone(),
+                    schema: Some(schema.clone()),
+                },
+                Section::Views | Section::MaterializedViews | Section::Functions => {
+                    BrowseRequest::PgObjects {
+                        database: database.clone(),
+                        schema: schema.clone(),
+                        kind: match section {
+                            Section::Views => PgObjectKind::View,
+                            Section::MaterializedViews => PgObjectKind::MaterializedView,
+                            _ => PgObjectKind::Function,
+                        },
+                    }
+                }
+                _ => return None,
+            }),
             Self::Folder {
                 database,
                 section: Section::Tables,
@@ -215,6 +308,12 @@ impl Object {
                 database: database.clone(),
                 schema: None,
             }),
+            Self::Folder {
+                database,
+                section: Section::Functions,
+            } if kind == DriverKind::Mysql => Some(BrowseRequest::Mysql(MysqlRequest::Routines(
+                database.clone(),
+            ))),
             Self::Folder { database, section } => Some(BrowseRequest::SqlObjects {
                 database: database.clone(),
                 kind: match section {
@@ -283,16 +382,43 @@ impl Node {
     fn loading(&self) -> bool {
         self.loading || self.children.iter().any(Self::loading)
     }
+    fn find_id_mut(nodes: &mut [Node], id: u64) -> Option<&mut Node> {
+        for node in nodes {
+            if node.id == id {
+                return Some(node);
+            }
+            if let Some(found) = Self::find_id_mut(&mut node.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
 }
 impl DatabaseConnection {
+    fn new_query_item(&self, view: &WeakEntity<Workbench>, database: &str) -> PopupMenuItem {
+        let id = self.profile.id.clone();
+        let database = database.to_owned();
+        tree_menu_item(
+            view,
+            "新建查询",
+            assets::IconName::FilePlus,
+            move |this, window, cx| {
+                this.new_sql_query(&id, &database, window, cx);
+            },
+        )
+    }
+
+    fn query_nodes(&self, database: &str) -> Vec<Node> {
+        self.drafts
+            .iter()
+            .enumerate()
+            .filter(|(_, query)| query.database == database && query.schema.is_none())
+            .map(|(i, _)| Node::query(database, i))
+            .collect()
+    }
+
     fn sql_sections(&mut self, database: &str, tables: Vec<Node>) -> Vec<Node> {
-        let configured = self.profile.config.database();
-        if !self.profile.command.is_empty() && (configured.is_empty() || configured == database) {
-            self.drafts.push(SqlDraft {
-                database: database.into(),
-                command: std::mem::take(&mut self.profile.command),
-            });
-        }
+        self.migrate_sql_draft(database);
         let mut tables = tables;
         [
             Section::Tables,
@@ -313,19 +439,24 @@ impl DatabaseConnection {
                 }
                 Section::Queries => {
                     node.loaded = true;
-                    node.children = self
-                        .drafts
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, q)| q.database == database)
-                        .map(|(i, _)| Node::query(database, i))
-                        .collect();
+                    node.children = self.query_nodes(database);
                 }
                 _ => {}
             }
             node
         })
         .collect()
+    }
+
+    fn migrate_sql_draft(&mut self, database: &str) {
+        let configured = self.profile.config.database();
+        if !self.profile.command.is_empty() && (configured.is_empty() || configured == database) {
+            self.drafts.push(SqlDraft {
+                database: database.into(),
+                schema: None,
+                command: std::mem::take(&mut self.profile.command),
+            });
+        }
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -335,6 +466,13 @@ enum TableMode {
 }
 struct TablePage {
     object: TableRef,
+    mysql_find: MysqlFind,
+    mysql_view: bool,
+    mongo_find: Option<devkit::database::catalog::mongo::Find>,
+    redis_filter: Option<RedisFilterControls>,
+    pg_relation: bool,
+    mongo_fields: bool,
+    mongo_view: bool,
     token: u64,
     mode: TableMode,
     data: Option<(ResultSet, u64, bool)>,
@@ -351,14 +489,26 @@ struct TablePage {
     notice: Option<String>,
     _selection: Subscription,
 }
+
+enum TableFind {
+    Mysql(MysqlFind),
+    Mongo(devkit::database::catalog::mongo::Find),
+    Redis(RedisFilter),
+}
 impl TablePage {
     fn selected_data(&self) -> ResultSet {
         match self.mode {
             TableMode::Data => self
                 .draft
                 .as_ref()
-                .map(TableDraft::display)
-                .unwrap_or_default(),
+                .map_or_else(ResultSet::default, |draft| {
+                    let data = draft.display();
+                    if self.mongo_fields && draft.kind == DriverKind::Mongodb {
+                        mongo::document_fields(data)
+                    } else {
+                        data
+                    }
+                }),
             TableMode::Structure => self
                 .structure
                 .as_ref()
@@ -411,6 +561,8 @@ pub(super) enum DatabasePage {
 }
 #[derive(Default)]
 pub(super) struct ConnectionBrowser {
+    mongo_show_system: bool,
+    pg_function_loading: bool,
     rename: Option<TableRename>,
     changing_table: Option<TableRef>,
     session: Option<Browser>,
@@ -426,6 +578,15 @@ pub(super) struct ConnectionBrowser {
     pub(super) page: DatabasePage,
 }
 impl ConnectionBrowser {
+    pub(super) fn changing_database(&self, database: &str) -> bool {
+        self.changing_table
+            .as_ref()
+            .is_some_and(|target| target.name.is_empty() && target.database == database)
+    }
+
+    fn changing_object(&self, table: &TableRef) -> bool {
+        self.changing_table.as_ref() == Some(table) || self.changing_database(&table.database)
+    }
     pub(super) fn clear_selection(&mut self) {
         self.selected = None;
         self.list_selection = None;
@@ -436,6 +597,7 @@ impl ConnectionBrowser {
     }
     pub(super) fn working(&self) -> bool {
         self.changing_table.is_some()
+            || self.pg_function_loading
             || self.loading
             || self.nodes.iter().any(Node::loading)
             || self.tables.iter().any(|table| table.busy)
@@ -608,13 +770,28 @@ impl Workbench {
                                     })
                                 })
                                 .collect();
-                            connection.sql_sections(database, schemas)
+                            connection.pg_database_nodes(database, schemas)
                         }
+                        BrowseRequest::PgObjects {
+                            database,
+                            schema,
+                            kind: PgObjectKind::Function,
+                        } => names
+                            .into_iter()
+                            .map(|signature| {
+                                Node::new(Object::PgFunction {
+                                    database: database.clone(),
+                                    schema: schema.clone(),
+                                    signature,
+                                })
+                            })
+                            .collect(),
                         BrowseRequest::SqlObjects { database, kind } => names
                             .into_iter()
                             .map(|name| {
                                 Node::new(Object::CatalogItem {
                                     database: database.clone(),
+                                    procedure: false,
                                     section: match kind {
                                         SqlObjectKind::View => Section::Views,
                                         SqlObjectKind::Function => Section::Functions,
@@ -628,16 +805,44 @@ impl Workbench {
                             .map(|name| Node::new(Object::Database(name)))
                             .collect(),
                     }),
+                    Ok(BrowseReply::MysqlRoutines(routines)) => match &request {
+                        BrowseRequest::Mysql(MysqlRequest::Routines(database)) => Ok(routines
+                            .into_iter()
+                            .map(|(name, procedure)| {
+                                Node::new(Object::CatalogItem {
+                                    database: database.clone(),
+                                    section: Section::Functions,
+                                    procedure,
+                                    name,
+                                })
+                            })
+                            .collect()),
+                        _ => Err("目录请求已改变".into()),
+                    },
                     Ok(BrowseReply::Tables(tables)) => {
                         let mut children: Vec<_> = tables
                             .into_iter()
                             .map(|entry| {
-                                let mut node = Node::new(Object::Table(entry.table));
+                                let object = match &request {
+                                    BrowseRequest::PgObjects { kind, .. } => Object::PgRelation {
+                                        table: entry.table,
+                                        section: if *kind == PgObjectKind::MaterializedView {
+                                            Section::MaterializedViews
+                                        } else {
+                                            Section::Views
+                                        },
+                                    },
+                                    _ => Object::Table(entry.table),
+                                };
+                                let mut node = Node::new(object);
                                 node.details = entry.details;
                                 node
                             })
                             .collect();
                         let kind = connection.profile.config.kind();
+                        if let Some(Object::Schema { database, name }) = &object {
+                            children = connection.pg_schema_nodes(database, name, children);
+                        }
                         if let BrowseRequest::Tables {
                             database,
                             schema: None,
@@ -648,13 +853,9 @@ impl Workbench {
                             {
                                 children = connection.sql_sections(database, children);
                             } else if kind == DriverKind::Mongodb {
-                                let mut folder = Node::new(Object::Folder {
-                                    database: database.clone(),
-                                    section: Section::Collections,
-                                });
-                                folder.children = children;
-                                folder.loaded = true;
-                                children = vec![folder];
+                                children = connection.mongo_sections(database, children);
+                            } else if kind == DriverKind::Redis {
+                                children = connection.redis_sections(database, children);
                             }
                         }
                         Ok(children)
@@ -669,6 +870,38 @@ impl Workbench {
                         node.loading = false;
                         match nodes {
                             Ok(children) => {
+                                let mut children = children;
+                                if connection.profile.config.kind() == DriverKind::Postgres {
+                                    for old in std::mem::take(&mut node.children) {
+                                        if let Some(child) = children
+                                            .iter_mut()
+                                            .find(|child| child.object == old.object)
+                                        {
+                                            if matches!(
+                                                old.object,
+                                                Object::Schema { .. }
+                                                    | Object::PgFolder {
+                                                        section: Section::Views
+                                                            | Section::MaterializedViews
+                                                            | Section::Functions,
+                                                        ..
+                                                    }
+                                            ) {
+                                                *child = old;
+                                            } else {
+                                                child.expanded = old.expanded;
+                                            }
+                                        }
+                                    }
+                                } else if connection.profile.config.kind() == DriverKind::Mongodb {
+                                    for child in &mut children {
+                                        if let Some(previous) =
+                                            Node::find(&node.children, &child.object)
+                                        {
+                                            child.expanded = previous.expanded;
+                                        }
+                                    }
+                                }
                                 node.children = children;
                                 node.loaded = true;
                                 node.error = None;
@@ -679,10 +912,46 @@ impl Workbench {
                 } else {
                     connection.browse.loading = false;
                     match nodes {
-                        Ok(nodes) => {
+                        Ok(mut nodes) => {
+                            if matches!(
+                                connection.profile.config.kind(),
+                                DriverKind::Mysql
+                                    | DriverKind::Mongodb
+                                    | DriverKind::Redis
+                                    | DriverKind::Postgres
+                            ) {
+                                let previous = std::mem::take(&mut connection.browse.nodes);
+                                let mut previous: BTreeMap<_, _> = previous
+                                    .into_iter()
+                                    .filter(|node| matches!(node.object, Object::Database(_)))
+                                    .map(|node| (node.object.name().to_owned(), node))
+                                    .collect();
+                                for node in &mut nodes {
+                                    if let Some(old) = previous.remove(node.object.name()) {
+                                        *node = old;
+                                    }
+                                }
+                                if connection.profile.config.kind() == DriverKind::Mysql
+                                    && connection.drafts.iter().any(|d| d.database.is_empty())
+                                {
+                                    nodes.insert(0, connection.mysql_server_queries());
+                                }
+                                for selection in [
+                                    &mut connection.browse.selected,
+                                    &mut connection.browse.list_selection,
+                                ] {
+                                    if selection
+                                        .as_ref()
+                                        .is_some_and(|object| Node::find(&nodes, object).is_none())
+                                    {
+                                        *selection = None;
+                                    }
+                                }
+                            } else {
+                                connection.browse.selected = None;
+                                connection.browse.list_selection = None;
+                            }
                             connection.browse.nodes = nodes;
-                            connection.browse.selected = None;
-                            connection.browse.list_selection = None;
                             connection.browse.error = None;
                         }
                         Err(error) => connection.browse.error = Some(error),
@@ -727,7 +996,11 @@ impl Workbench {
         connection.browse.selected = Some(object.clone());
         connection.browse.list_selection = matches!(
             object,
-            Object::Table(_) | Object::Query { .. } | Object::CatalogItem { .. }
+            Object::Table(_)
+                | Object::Query { .. }
+                | Object::CatalogItem { .. }
+                | Object::PgRelation { .. }
+                | Object::PgFunction { .. }
         )
         .then(|| object.clone());
         connection.browse.page = DatabasePage::Objects;
@@ -738,12 +1011,34 @@ impl Workbench {
             Object::Table(table) if double => {
                 self.open_database_table(id, table.clone(), window, cx)
             }
-            Object::Database(_) | Object::Schema { .. } | Object::Folder { .. } => {
+            Object::PgRelation { table, .. } if double => {
+                self.open_database_table(id, table.clone(), window, cx)
+            }
+            Object::CatalogItem {
+                database,
+                section,
+                procedure,
+                name,
+            } if double => {
+                self.open_mysql_item(&id, database, section, *procedure, name, window, cx);
+            }
+            Object::PgFunction {
+                database,
+                signature,
+                ..
+            } if double => {
+                self.show_pg_function(&id, database, signature, window, cx);
+            }
+            Object::Database(_)
+            | Object::Schema { .. }
+            | Object::Folder { .. }
+            | Object::PgFolder { .. } => {
                 if let Some(node) = Node::find_mut(&mut connection.browse.nodes, &object) {
                     if double {
                         node.expanded = !node.loaded || !node.expanded;
                     }
-                    if (node.expanded || matches!(object, Object::Folder { .. }))
+                    if (node.expanded
+                        || matches!(object, Object::Folder { .. } | Object::PgFolder { .. }))
                         && !node.loaded
                         && !node.loading
                     {
@@ -767,12 +1062,7 @@ impl Workbench {
             return;
         };
         let connection = &mut self.database.connections[index];
-        let Some(node) = connection
-            .browse
-            .nodes
-            .iter_mut()
-            .find(|node| node.id == node_id)
-        else {
+        let Some(node) = Node::find_id_mut(&mut connection.browse.nodes, node_id) else {
             return;
         };
         if !connection.main.connected || node.loaded == open || node.loading {
@@ -814,7 +1104,7 @@ impl Workbench {
         else {
             return;
         };
-        if connection.browse.changing_table.as_ref() == Some(&object) {
+        if connection.browse.changing_object(&object) {
             return;
         }
         if let Some(index) = connection
@@ -828,10 +1118,31 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let grid =
-            cx.new(|cx| TableState::new(ResultGrid::default(), window, cx).cell_selectable(true));
-        let connection_id = id.clone();
         let token = rand::random();
+        let pg_relation = connection.is_pg_relation(&object);
+        let mysql = connection.profile.config.kind() == DriverKind::Mysql;
+        let mysql_view = mysql
+            && Node::find(
+                &connection.browse.nodes,
+                &Object::CatalogItem {
+                    database: object.database.clone(),
+                    name: object.name.clone(),
+                    section: Section::Views,
+                    procedure: false,
+                },
+            )
+            .is_some();
+        let redis = connection.profile.config.kind() == DriverKind::Redis;
+        let view = cx.entity().downgrade();
+        let grid = cx.new(|cx| {
+            let grid = ResultGrid {
+                mysql_menu: mysql.then_some((view.clone(), token)),
+                redis_menu: redis.then_some((view, token)),
+                ..Default::default()
+            };
+            TableState::new(grid, window, cx).cell_selectable(true)
+        });
+        let connection_id = id.clone();
         let selection = cx.subscribe_in(
             &grid,
             window,
@@ -863,6 +1174,13 @@ impl Workbench {
         );
         connection.browse.tables.push(TablePage {
             object: object.clone(),
+            mysql_find: MysqlFind::default(),
+            mysql_view,
+            mongo_find: None,
+            redis_filter: redis.then(|| RedisFilterControls::new(window, cx)),
+            pg_relation,
+            mongo_fields: connection.profile.config.kind() == DriverKind::Mongodb,
+            mongo_view: connection.mongo_is_view(&object),
             token,
             mode,
             data: None,
@@ -891,6 +1209,19 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.load_database_table_with_find(id, object, mode, page, None, window, cx);
+    }
+
+    fn load_database_table_with_find(
+        &mut self,
+        id: String,
+        object: TableRef,
+        mode: TableMode,
+        page: u64,
+        applied: Option<TableFind>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(connection) = self
             .database
             .connections
@@ -899,7 +1230,7 @@ impl Workbench {
         else {
             return;
         };
-        if !connection.main.connected {
+        if !connection.main.connected || connection.browse.changing_object(&object) {
             return;
         }
         let Some(table) = connection
@@ -920,9 +1251,44 @@ impl Workbench {
             return;
         };
         let request = match mode {
-            TableMode::Data => BrowseRequest::Data {
+            TableMode::Data if table.pg_relation => BrowseRequest::PgRelation {
                 table: object.clone(),
                 page,
+            },
+            TableMode::Data => match &applied {
+                Some(TableFind::Mysql(find)) => BrowseRequest::Mysql(MysqlRequest::Find {
+                    table: object.clone(),
+                    page,
+                    find: find.clone(),
+                }),
+                Some(TableFind::Mongo(find)) => BrowseRequest::MongoFind {
+                    table: object.clone(),
+                    page,
+                    find: find.clone(),
+                },
+                Some(TableFind::Redis(filter)) => filter.request(&object, page),
+                None => {
+                    if table.mysql_find != MysqlFind::default() {
+                        BrowseRequest::Mysql(MysqlRequest::Find {
+                            table: object.clone(),
+                            page,
+                            find: table.mysql_find.clone(),
+                        })
+                    } else if let Some(filter) = &table.redis_filter {
+                        filter.applied.request(&object, page)
+                    } else if let Some(find) = &table.mongo_find {
+                        BrowseRequest::MongoFind {
+                            table: object.clone(),
+                            page,
+                            find: find.clone(),
+                        }
+                    } else {
+                        BrowseRequest::Data {
+                            table: object.clone(),
+                            page,
+                        }
+                    }
+                }
             },
             TableMode::Structure if connection.profile.config.kind().language() == "sql" => {
                 BrowseRequest::Design {
@@ -944,6 +1310,7 @@ impl Workbench {
         table.busy = true;
         table.error = None;
         let token = table.token;
+        let mongo_view = table.mongo_view;
         let generation = connection.generation;
         cx.spawn_in(window, async move |view, cx| {
             let reply = response
@@ -970,8 +1337,24 @@ impl Workbench {
                         result,
                         page,
                         has_more,
-                        editing,
+                        mut editing,
                     }) => {
+                        if mongo_view {
+                            editing.read_only_reason = Some("MongoDB 视图为只读".into());
+                        }
+                        if table.mysql_view {
+                            editing.read_only_reason = Some("MySQL 视图为只读".into());
+                        }
+                        match applied {
+                            Some(TableFind::Mysql(find)) => table.mysql_find = find,
+                            Some(TableFind::Mongo(find)) => table.mongo_find = Some(find),
+                            Some(TableFind::Redis(filter)) => {
+                                if let Some(controls) = &mut table.redis_filter {
+                                    controls.applied = filter;
+                                }
+                            }
+                            None => {}
+                        }
                         table.draft = Some(
                             TableDraft::new(&result, editing)
                                 .with_kind(connection.profile.config.kind()),
@@ -1325,16 +1708,22 @@ impl Workbench {
                 },
             ),
             Object::Schema { .. } => (assets::IconName::FolderOpen, palette.accent),
-            Object::Folder { section, .. } | Object::CatalogItem { section, .. } => {
-                (section.icon(), palette.accent)
-            }
+            Object::Folder { section, .. }
+            | Object::PgFolder { section, .. }
+            | Object::PgRelation { section, .. }
+            | Object::CatalogItem { section, .. } => (section.icon(), palette.accent),
             Object::Query { .. } => (Section::Queries.icon(), palette.accent),
+            Object::PgFunction { .. } => (Section::Functions.icon(), palette.accent),
             Object::Table(_) => (object_icon(kind), palette.accent),
         };
         let has_arrow = match object {
-            Object::Database(_) => node.loaded,
-            Object::Schema { .. } | Object::Folder { .. } => true,
-            Object::Table(_) | Object::CatalogItem { .. } | Object::Query { .. } => false,
+            Object::Database(_) | Object::Schema { .. } => node.loaded,
+            Object::Folder { .. } | Object::PgFolder { .. } => true,
+            Object::Table(_)
+            | Object::CatalogItem { .. }
+            | Object::Query { .. }
+            | Object::PgRelation { .. }
+            | Object::PgFunction { .. } => false,
         };
         let selected = self.database.selected_group.is_none()
             && self.database.active.as_ref() == Some(&id)
@@ -1437,6 +1826,60 @@ impl Workbench {
                             cx,
                         );
                     }
+                    if matches!(
+                        node.object,
+                        Object::Folder {
+                            section: Section::Views | Section::Functions,
+                            ..
+                        }
+                    ) && kind == DriverKind::Mysql
+                    {
+                        return self.mysql_folder_menu(row, connection, node, true, cx);
+                    }
+                    if matches!(
+                        node.object,
+                        Object::Schema { .. }
+                            | Object::CatalogItem { .. }
+                            | Object::PgFolder { .. }
+                            | Object::PgRelation { .. }
+                            | Object::PgFunction { .. }
+                    ) {
+                        return self.pg_object_menu(row, connection, node, true, cx);
+                    }
+                    if matches!(
+                        node.object,
+                        Object::Folder {
+                            section: Section::Keys,
+                            ..
+                        }
+                    ) {
+                        return self.redis_keys_folder_menu(row, connection, &node.object, cx);
+                    }
+                    if kind == DriverKind::Mongodb
+                        && matches!(
+                            node.object,
+                            Object::Folder {
+                                section: Section::Collections,
+                                ..
+                            }
+                        )
+                    {
+                        let id = connection.profile.id.clone();
+                        let object = node.object.clone();
+                        let row = row.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, window, cx| {
+                                this.toggle_database_object(
+                                    id.clone(),
+                                    object.clone(),
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        );
+                        return self.mongo_folder_menu(row, connection, &node.object, cx);
+                    }
                     if let Some(folder) = connection.table_design_folder(&node.object)
                         && matches!(node.object, Object::Folder { .. } | Object::Schema { .. })
                     {
@@ -1500,9 +1943,11 @@ impl Workbench {
                     let select_id = connection.profile.id.clone();
                     let object = node.object.clone();
                     let connection_id = select_id.clone();
+                    let menu_id = select_id.clone();
                     let node_id = node.id;
                     let open = !node.loaded;
                     let loading = node.loading;
+                    let database = node.object.name().to_owned();
                     row.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _, window, cx| {
@@ -1515,19 +1960,46 @@ impl Workbench {
                             );
                         }),
                     )
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, _, cx| {
                         let (label, icon) = if open {
                             ("打开数据库", assets::IconName::FolderOpen)
                         } else {
                             ("关闭数据库", assets::IconName::FolderClosed)
                         };
                         let connection_id = connection_id.clone();
-                        menu.item(
+                        let menu = menu.item(
                             tree_menu_item(&view, label, icon, move |this, window, cx| {
                                 this.set_database_open(&connection_id, node_id, open, window, cx);
                             })
                             .disabled(loading),
-                        )
+                        );
+                        if matches!(
+                            kind,
+                            DriverKind::Mysql
+                                | DriverKind::Mongodb
+                                | DriverKind::Redis
+                                | DriverKind::Postgres
+                        ) && let Some(workbench) = view.upgrade()
+                            && let Some(index) =
+                                workbench.read(cx).database.connection_index(&menu_id)
+                        {
+                            let connection = &workbench.read(cx).database.connections[index];
+                            return match kind {
+                                DriverKind::Mysql => {
+                                    connection.mysql_menu(&view, menu, Some(&database), cx)
+                                }
+                                DriverKind::Mongodb => {
+                                    connection.mongo_database_menu(&view, &database, menu)
+                                }
+                                DriverKind::Redis => connection
+                                    .redis_database_menu(&view, &database, menu, open, loading),
+                                DriverKind::Postgres => {
+                                    connection.pg_database_menu(&view, menu, &database, loading, cx)
+                                }
+                                _ => menu,
+                            };
+                        }
+                        menu
                     })
                     .into_any_element()
                 }),
@@ -1712,6 +2184,11 @@ impl Workbench {
                 .browse
                 .nodes
                 .iter()
+                .filter(|node| {
+                    connection.profile.config.kind() != DriverKind::Mongodb
+                        || connection.browse.mongo_show_system
+                        || !mongo::system_database(node.object.name())
+                })
                 .rev()
                 .map(|node| (node, 1))
                 .collect();
@@ -2154,19 +2631,21 @@ impl Workbench {
                                 this.set_database_table_mode(TableMode::Data, window, cx)
                             })),
                     )
-                    .child(
-                        Button::new("database-table-structure")
-                            .label("结构")
-                            .small()
-                            .ghost()
-                            .when(table.mode == TableMode::Structure, |button| {
-                                button.primary()
-                            })
-                            .disabled(table.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_database_table_mode(TableMode::Structure, window, cx)
-                            })),
-                    )
+                    .when(!table.pg_relation && !table.mysql_view, |body| {
+                        body.child(
+                            Button::new("database-table-structure")
+                                .label("结构")
+                                .small()
+                                .ghost()
+                                .when(table.mode == TableMode::Structure, |button| {
+                                    button.primary()
+                                })
+                                .disabled(table.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_database_table_mode(TableMode::Structure, window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("database-table-refresh")
                             .label("刷新")
@@ -2255,8 +2734,23 @@ impl Workbench {
                     }),
                 ),
             );
+            if connection.profile.config.kind() == DriverKind::Mongodb && table.structure_index == 1
+            {
+                body = body.child(self.mongo_index_toolbar(connection, table, cx));
+            }
         }
         if table.mode == TableMode::Data {
+            if connection.profile.config.kind() == DriverKind::Mongodb {
+                body = body
+                    .child(self.mongo_document_toolbar(table, cx))
+                    .child(self.mongo_find_toolbar(connection, table, cx));
+            }
+            if connection.profile.config.kind() == DriverKind::Mysql {
+                body = body.child(self.mysql_find_bar(table, cx));
+            }
+            if let Some(filter) = &table.redis_filter {
+                body = body.child(self.redis_filter_bar(table, filter, cx));
+            }
             body = body.child(self.database_edit_toolbar(cx));
         }
         if let Some(notice) = &table.notice {

@@ -36,6 +36,16 @@ impl DatabaseConnection {
         if !self.main.connected || self.profile.config.kind().language() != "sql" {
             return None;
         }
+        if self.profile.config.kind() == DriverKind::Postgres
+            && let Object::Database(_) = object
+        {
+            let node = Node::find(&self.browse.nodes, object)?;
+            return node
+                .children
+                .iter()
+                .any(|child| matches!(child.object, Object::Schema { .. }))
+                .then(|| object.clone());
+        }
         let (database, schema) = match object {
             Object::Database(db)
             | Object::Folder {
@@ -43,6 +53,11 @@ impl DatabaseConnection {
                 section: Section::Tables,
             } => (db, None),
             Object::Schema { database, name } => (database, Some(name)),
+            Object::PgFolder {
+                database,
+                schema,
+                section: Section::Tables,
+            } => (database, Some(schema)),
             Object::Table(table) => (&table.database, table.schema.as_ref()),
             _ => return None,
         };
@@ -58,6 +73,30 @@ impl DatabaseConnection {
         };
         Node::find(&self.browse.nodes, &folder).map(|_| folder)
     }
+
+    pub(super) fn new_table_item(
+        view: &WeakEntity<Workbench>,
+        id: String,
+        generation: u64,
+        folder: Object,
+    ) -> PopupMenuItem {
+        tree_menu_item(
+            view,
+            "新建表",
+            assets::IconName::FilePlus,
+            move |this, window, cx| {
+                let Some(index) = this.database.connection_index(&id) else {
+                    return;
+                };
+                let connection = &this.database.connections[index];
+                if connection.generation == generation
+                    && connection.table_design_folder(&folder).is_some()
+                {
+                    this.open_new_table(index, &folder, window, cx);
+                }
+            },
+        )
+    }
 }
 
 impl Workbench {
@@ -71,25 +110,28 @@ impl Workbench {
         let view = cx.entity().downgrade();
         let id = connection.profile.id.clone();
         let generation = connection.generation;
+        let mysql = connection.profile.config.kind() == DriverKind::Mysql;
         row.context_menu(move |menu, _, _| {
-            let folder = folder.clone();
-            let id = id.clone();
-            menu.item(tree_menu_item(
+            let menu = menu.item(DatabaseConnection::new_table_item(
                 &view,
-                "新建表",
-                assets::IconName::FilePlus,
-                move |this, window, cx| {
-                    let Some(index) = this.database.connection_index(&id) else {
-                        return;
-                    };
-                    let connection = &this.database.connections[index];
-                    if connection.generation == generation
-                        && connection.table_design_folder(&folder).is_some()
-                    {
-                        this.open_new_table(index, &folder, window, cx);
-                    }
-                },
-            ))
+                id.clone(),
+                generation,
+                folder.clone(),
+            ));
+            if mysql {
+                let id = id.clone();
+                let folder = folder.clone();
+                menu.item(tree_menu_item(
+                    &view,
+                    "刷新",
+                    assets::IconName::RefreshCw,
+                    move |this, window, cx| {
+                        this.load_database_catalog(id.clone(), Some(folder.clone()), window, cx)
+                    },
+                ))
+            } else {
+                menu
+            }
         })
         .into_any_element()
     }
@@ -102,21 +144,24 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let (database, selected) = match folder {
+            Object::Database(database) => (database, None),
             Object::Folder {
                 database,
                 section: Section::Tables,
             } => (database, None),
             Object::Schema { database, name } => (database, Some(name)),
+            Object::PgFolder {
+                database,
+                schema,
+                section: Section::Tables,
+            } => (database, Some(schema)),
             _ => return,
         };
         let connection = &mut self.database.connections[index];
         let schema = (connection.profile.config.kind() == DriverKind::Postgres).then(|| {
             let schemas: Vec<SharedString> = Node::find(
                 &connection.browse.nodes,
-                &Object::Folder {
-                    database: database.clone(),
-                    section: Section::Tables,
-                },
+                &Object::Database(database.clone()),
             )
             .into_iter()
             .flat_map(|n| &n.children)

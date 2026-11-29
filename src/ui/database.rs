@@ -5,6 +5,7 @@ use devkit::database::{
     Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology, ResultSet,
     SavedDatabase, ServerConfig, Session, SqlDraft,
 };
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 
 #[path = "database_browser.rs"]
@@ -18,6 +19,8 @@ struct ResultGrid {
     data: ResultSet,
     row_marks: Vec<u8>,
     compact_json: bool,
+    mysql_menu: Option<(WeakEntity<Workbench>, u64)>,
+    redis_menu: Option<(WeakEntity<Workbench>, u64)>,
 }
 impl ResultGrid {
     fn cell_preview(&self, row: usize, column: usize) -> String {
@@ -57,7 +60,7 @@ impl TableDelegate for ResultGrid {
     ) -> impl IntoElement {
         let cell = &self.data.rows[row][column];
         let palette = Palette::new(cx.global::<Theme>().mode.is_dark());
-        div()
+        let content = div()
             .w_full()
             .bg(match self.row_marks.get(row).copied().unwrap_or(0) {
                 1 => rgba(0x26784855).into(),
@@ -72,7 +75,30 @@ impl TableDelegate for ResultGrid {
             } else {
                 palette.text
             })
-            .child(self.cell_preview(row, column))
+            .child(self.cell_preview(row, column));
+        if let Some((view, token)) = &self.mysql_menu {
+            let view = view.clone();
+            let token = *token;
+            content
+                .id(("mysql-grid-cell", row * self.data.columns.len() + column))
+                .test_support()
+                .context_menu(move |menu, window, cx| {
+                    Workbench::mysql_grid_menu(&view, token, row, column, menu, window, cx)
+                })
+                .into_any_element()
+        } else if let Some((view, token)) = &self.redis_menu {
+            let view = view.clone();
+            let token = *token;
+            content
+                .id(("redis-grid-cell", row * self.data.columns.len() + column))
+                .test_support()
+                .context_menu(move |menu, _, cx| {
+                    Workbench::redis_grid_menu(&view, token, row, menu, cx)
+                })
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        }
     }
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
         Some(self.data.rows[row][column].text().into())
@@ -934,8 +960,17 @@ impl Workbench {
         let browser::DatabasePage::Query(query) = connection.browse.page else {
             return;
         };
+        if connection.profile.config.kind() == DriverKind::Mongodb {
+            let database = query
+                .map(|i| connection.drafts[i].database.clone())
+                .unwrap_or_else(|| connection.profile.config.database());
+            if connection.browse.changing_database(&database) {
+                return;
+            }
+        }
         let id = connection.profile.id.clone();
         let generation = connection.generation;
+        let mysql = connection.profile.config.kind() == DriverKind::Mysql;
         let Some(pane) = connection.pane_mut(query) else {
             return;
         };
@@ -944,7 +979,17 @@ impl Workbench {
         }
         let command = pane.editor.read(cx).value().to_string();
         let Some(session) = &pane.session else { return };
-        let response = match session.execute(command.clone()) {
+        let selected = if mysql {
+            pane.editor.read(cx).selected_text().to_string()
+        } else {
+            String::new()
+        };
+        let sql = if selected.is_empty() {
+            command.clone()
+        } else {
+            selected
+        };
+        let response = match session.execute(sql) {
             Ok(response) => response,
             Err(error) => {
                 pane.message = format!("{error:#}");

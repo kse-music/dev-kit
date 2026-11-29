@@ -105,10 +105,9 @@ fn columns(group: ItemGroup) -> &'static [(ItemCell, &'static str, f32)] {
     }
 }
 
-fn supports_not_enforced(description: &str) -> bool {
-    let Some((vendor, version)) = description.split_once(' ') else {
-        return false;
-    };
+pub(super) fn server_version(description: &str) -> Option<(&str, (u32, u32, u32))> {
+    let (vendor, version) = description.split_once(' ')?;
+    let version = version.strip_prefix("5.5.5-").unwrap_or(version);
     let mut numbers = version.split('.').map(|s| {
         s.split(|c: char| !c.is_ascii_digit())
             .next()
@@ -121,9 +120,12 @@ fn supports_not_enforced(description: &str) -> bool {
         numbers.next().unwrap_or(0),
         numbers.next().unwrap_or(0),
     );
-    match vendor {
-        "MySQL" => version >= (8, 0, 16),
-        "PostgreSQL" => version.0 >= 18,
+    Some((vendor, version))
+}
+fn supports_not_enforced(description: &str) -> bool {
+    match server_version(description) {
+        Some(("MySQL", v)) => v >= (8, 0, 16),
+        Some(("PostgreSQL", v)) => v.0 >= 18,
         _ => false,
     }
 }

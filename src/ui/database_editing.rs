@@ -120,7 +120,16 @@ impl TableDraft {
             ..Default::default()
         }
     }
-    fn editable(&self, row: usize, column: usize) -> bool {
+    pub(super) fn mongo_document(&self, row: usize) -> Option<&str> {
+        if self.kind == DriverKind::Mongodb
+            && let EditValue::Value(Cell::Text(document)) = self.rows.get(row)?.values.first()?
+        {
+            Some(document)
+        } else {
+            None
+        }
+    }
+    pub(super) fn editable(&self, row: usize, column: usize) -> bool {
         self.metadata.read_only_reason.is_none()
             && self.rows.get(row).is_some_and(|row| {
                 !row.deleted
@@ -203,6 +212,38 @@ impl Workbench {
         .detach();
         false
     }
+    pub(super) fn stage_mysql_cell(
+        &mut self,
+        token: u64,
+        row: usize,
+        column: usize,
+        value: Cell,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(table) = self.active_database_table_mut() else {
+            return;
+        };
+        if table.token != token
+            || table.mode != TableMode::Data
+            || table.busy
+            || table.uncertain
+            || table.editor.is_some()
+        {
+            return;
+        }
+        let Some(draft) = table
+            .draft
+            .as_mut()
+            .filter(|d| d.kind == DriverKind::Mysql && d.editable(row, column))
+        else {
+            return;
+        };
+        draft.rows[row].values[column] = EditValue::Value(value);
+        table.error = None;
+        table.refresh_grid(cx);
+        cx.notify();
+    }
+
     fn active_database_table_mut(&mut self) -> Option<&mut TablePage> {
         let index = self.database.index()?;
         let connection = self.database.connections.get_mut(index)?;
@@ -237,6 +278,11 @@ impl Workbench {
             return;
         }
         let Some(draft) = &table.draft else { return };
+        let column = if draft.kind == DriverKind::Mongodb {
+            0
+        } else {
+            column
+        };
         if !draft.editable(row, column) {
             return;
         }
@@ -347,7 +393,7 @@ impl Workbench {
         cx.notify();
         true
     }
-    fn add_database_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_database_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.apply_database_cell(cx) {
             return;
         }
@@ -402,15 +448,21 @@ impl Workbench {
         cx.notify();
     }
     fn delete_database_row(&mut self, cx: &mut Context<Self>) {
+        let row = self
+            .active_database_table_mut()
+            .and_then(|table| table.grid.read(cx).selected_cell().map(|(row, _)| row));
+        if let Some(row) = row {
+            self.toggle_database_row_delete(row, cx);
+        }
+    }
+
+    pub(super) fn toggle_database_row_delete(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(table) = self.active_database_table_mut() else {
             return;
         };
         if table.busy || table.uncertain || table.editor.is_some() {
             return;
         }
-        let Some((row, _)) = table.grid.read(cx).selected_cell() else {
-            return;
-        };
         let Some(draft) = &mut table.draft else {
             return;
         };

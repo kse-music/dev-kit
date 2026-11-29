@@ -814,6 +814,214 @@ fn mysql_catalog_browse_structure_paging_and_transaction_isolation() {
 }
 
 #[test]
+#[ignore = "requires a disposable MySQL server with database creation privileges"]
+fn mysql_navicat_catalog_filters_copies_transfers_and_dumps() {
+    use devkit::database::catalog::{
+        TableChange,
+        mysql_catalog::{DefinitionKind, Find, Operator, Request},
+        postgres_transfer::{Format, Transfer},
+    };
+    let (config, password) = config("DEVKIT_TEST_MYSQL", false);
+    let (session, ready) = Session::connect(config.clone(), password.clone()).unwrap();
+    block_on(ready).unwrap().unwrap();
+    let browser = Browser::new(config, password).unwrap();
+    let name = format!("devkit_{}", uuid::Uuid::new_v4().simple());
+    let table = |s: &str| TableRef {
+        database: name.clone(),
+        schema: None,
+        name: s.into(),
+    };
+    let request = |r| browse(&browser, BrowseRequest::Mysql(r));
+    request(Request::SaveDatabase {
+        name: name.clone(),
+        create: true,
+        charset: "utf8mb4".into(),
+        collation: "utf8mb4_bin".into(),
+    });
+    assert!(
+        matches!(request(Request::DatabaseOptions(name.clone())),BrowseReply::Names(v) if v==["utf8mb4","utf8mb4_bin"])
+    );
+    request(Request::SaveDatabase {
+        name: name.clone(),
+        create: false,
+        charset: "utf8mb4".into(),
+        collation: "utf8mb4_general_ci".into(),
+    });
+    assert!(
+        matches!(request(Request::DatabaseOptions(name.clone())),BrowseReply::Names(v) if v[1]=="utf8mb4_general_ci")
+    );
+    successful(
+        &session,
+        &format!(
+            "USE `{name}`; CREATE TABLE sample (id INT AUTO_INCREMENT PRIMARY KEY,t TEXT,b BLOB,n DECIMAL(24,2),derived INT AS (LENGTH(t)) VIRTUAL) ENGINE=InnoDB"
+        ),
+    );
+    successful(
+        &session,
+        "INSERT INTO sample(t,b,n) VALUES (NULL,X'00FF',12345678901234567890.12),('',NULL,0),('查%_!',X'',NULL),(CONCAT(CHAR(92),'N'),NULL,1),('查abc',NULL,1); CREATE VIEW vv AS SELECT id FROM sample; CREATE PROCEDURE rr() SELECT 1",
+    );
+    let ddl = request(Request::Definition {
+        object: table("sample"),
+        kind: DefinitionKind::Table,
+    });
+    assert!(
+        matches!(ddl,BrowseReply::Definition(s) if s.contains("InnoDB") && s.contains("derived"))
+    );
+    assert!(
+        matches!(request(Request::Definition{object:table("vv"),kind:DefinitionKind::View}),BrowseReply::Definition(s) if s.contains("VIEW"))
+    );
+    assert!(
+        matches!(request(Request::Routines(name.clone())),BrowseReply::MysqlRoutines(r) if r.contains(&("rr".into(),true)))
+    );
+    assert!(
+        matches!(request(Request::Definition{object:table("rr"),kind:DefinitionKind::Procedure}),BrowseReply::Definition(s) if s.contains("PROCEDURE"))
+    );
+    let find = |filters, order, page| match request(Request::Find {
+        table: table("sample"),
+        page,
+        find: Find { filters, order },
+    }) {
+        BrowseReply::Data { result, .. } => result,
+        _ => panic!("expected data"),
+    };
+    for (op, value, id) in [
+        (Operator::Equal, Cell::Null, "1"),
+        (Operator::Equal, Cell::Text(String::new()), "2"),
+        (Operator::Contains, Cell::Text("%_!".into()), "3"),
+    ] {
+        let r = find(vec![("t".into(), op, value)], None, 0);
+        assert_eq!(r.rows.len(), 1);
+        assert_eq!(r.rows[0][0].text(), id);
+    }
+    assert_eq!(
+        find(
+            vec![
+                ("id".into(), Operator::Greater, Cell::Text("2".into())),
+                ("t".into(), Operator::NotContains, Cell::Text("abc".into()))
+            ],
+            Some(("id".into(), true)),
+            0
+        )
+        .rows[0][0]
+            .text(),
+        "4"
+    );
+    assert_eq!(
+        find(
+            vec![("t".into(), Operator::NotEqual, Cell::Text(String::new()))],
+            None,
+            0
+        )
+        .rows
+        .len(),
+        3
+    );
+    let change = |obj: &str, change| {
+        browse(
+            &browser,
+            BrowseRequest::ChangeTable {
+                table: table(obj),
+                change,
+            },
+        )
+    };
+    change("sample", TableChange::CopyStructure("newtable".into()));
+    let scalar = |s: &str| successful(&session, s).results[0].rows[0][0].text();
+    assert_eq!(scalar("SELECT COUNT(*) FROM newtable"), "0");
+    let temp = tempfile::tempdir().unwrap();
+    for format in [Format::Csv, Format::Tsv, Format::Xlsx] {
+        let path = temp.path().join(format.extension());
+        let export = Transfer::Export {
+            path: path.clone(),
+            format,
+        };
+        let import = Transfer::Import { path, format };
+        browse(
+            &browser,
+            BrowseRequest::MysqlTransfer {
+                table: table("sample"),
+                transfer: export,
+            },
+        );
+        assert!(matches!(
+            browse(
+                &browser,
+                BrowseRequest::MysqlTransfer {
+                    table: table("newtable"),
+                    transfer: import.clone()
+                }
+            ),
+            BrowseReply::MysqlImported(5)
+        ));
+        assert_eq!(
+            scalar(
+                "SELECT COUNT(*) FROM sample s JOIN newtable t ON s.id=t.id AND s.t<=>t.t AND s.b<=>t.b AND s.n<=>t.n AND s.derived<=>t.derived"
+            ),
+            "5"
+        );
+        successful(&session, "DELETE FROM newtable WHERE id<5");
+        assert!(
+            block_on(
+                browser
+                    .load(BrowseRequest::MysqlTransfer {
+                        table: table("newtable"),
+                        transfer: import
+                    })
+                    .unwrap()
+            )
+            .unwrap()
+            .is_err()
+        );
+        assert_eq!(scalar("SELECT COUNT(*) FROM newtable"), "1");
+        change("newtable", TableChange::DeleteRows);
+    }
+    successful(&session, "INSERT INTO newtable(t) VALUES('next')");
+    assert_eq!(scalar("SELECT id FROM newtable"), "6");
+    change("newtable", TableChange::Truncate);
+    successful(&session, "INSERT INTO newtable(t) VALUES('reset')");
+    assert_eq!(scalar("SELECT id FROM newtable"), "1");
+    for data in [false, true] {
+        let path = temp.path().join("dump.sql");
+        request(Request::Dump {
+            table: table("sample"),
+            path: path.clone(),
+            data,
+        });
+        let dump = std::fs::read_to_string(path).unwrap();
+        successful(&session, &dump.replace("`sample`", "`restored`"));
+        assert_eq!(
+            scalar("SELECT COUNT(*) FROM restored"),
+            if data { "5" } else { "0" }
+        );
+        if data {
+            assert_eq!(
+                scalar(
+                    "SELECT COUNT(*) FROM sample s JOIN restored r ON s.id=r.id AND s.t<=>r.t AND s.b<=>r.b AND s.n<=>r.n"
+                ),
+                "5"
+            );
+        }
+        successful(&session, "DROP TABLE restored");
+    }
+    let records = (6..=207).map(|_| "('page')").collect::<Vec<_>>().join(",");
+    successful(&session, &format!("INSERT INTO sample(t) VALUES {records}"));
+    assert_eq!(
+        find(
+            vec![("t".into(), Operator::Equal, Cell::Text("page".into()))],
+            Some(("id".into(), true)),
+            1
+        )
+        .rows[0][0]
+            .text(),
+        "107"
+    );
+    request(Request::DropDatabase(name.clone()));
+    assert!(
+        matches!(browse(&browser,BrowseRequest::Databases),BrowseReply::Names(v) if !v.contains(&name))
+    );
+}
+
+#[test]
 #[ignore = "requires disposable PostgreSQL databases including OTHER_DATABASE"]
 fn postgres_catalog_browse_structure_paging_and_transaction_isolation() {
     browser_acceptance("DEVKIT_TEST_POSTGRES", true);

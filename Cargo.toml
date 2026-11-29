@@ -60,6 +60,9 @@ ammonia = "4"
 ironpress = "1.7"
 tempfile = "3"
 url = "2"
+csv = "1.4"
+calamine = { version = "0.38", features = ["chrono"] }
+rust_xlsxwriter = { version = "0.102", features = ["constant_memory", "chrono"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }

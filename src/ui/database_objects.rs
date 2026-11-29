@@ -11,21 +11,60 @@ pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
 }
 
 impl ConnectionBrowser {
-    fn listed_nodes(&self) -> &[Node] {
+    fn listed_nodes(&self, drafts: &[SqlDraft]) -> &[Node] {
         let Some(selected) = &self.selected else {
             return &[];
         };
         let parent = match selected {
             Object::Table(table) => match &table.schema {
-                Some(schema) => Object::Schema {
-                    database: table.database.clone(),
-                    name: schema.clone(),
-                },
-                None => Object::Database(table.database.clone()),
+                Some(schema) => Object::pg_tables(&table.database, schema),
+                None => {
+                    let views = Object::Folder {
+                        database: table.database.clone(),
+                        section: Section::Views,
+                    };
+                    let keys = Object::Folder {
+                        database: table.database.clone(),
+                        section: Section::Keys,
+                    };
+                    if Node::find(&self.nodes, &keys).is_some() {
+                        keys
+                    } else if Node::find(&self.nodes, &views)
+                        .is_some_and(|folder| Node::find(&folder.children, selected).is_some())
+                    {
+                        views
+                    } else {
+                        Object::Database(table.database.clone())
+                    }
+                }
             },
-            Object::Query { database, .. } => Object::Folder {
+            Object::Query {
+                database, index, ..
+            } => {
+                if let Some(schema) = drafts.get(*index).and_then(|draft| draft.schema.clone()) {
+                    Object::PgFolder {
+                        database: database.clone(),
+                        schema,
+                        section: Section::Queries,
+                    }
+                } else {
+                    Object::Folder {
+                        database: database.clone(),
+                        section: Section::Queries,
+                    }
+                }
+            }
+            Object::PgRelation { table, section } => Object::PgFolder {
+                database: table.database.clone(),
+                schema: table.schema.clone().unwrap_or_default(),
+                section: section.clone(),
+            },
+            Object::PgFunction {
+                database, schema, ..
+            } => Object::PgFolder {
                 database: database.clone(),
-                section: Section::Queries,
+                schema: schema.clone(),
+                section: Section::Functions,
             },
             Object::CatalogItem {
                 database, section, ..
@@ -40,11 +79,23 @@ impl ConnectionBrowser {
         };
         match node.children.as_slice() {
             [folder, ..]
+                if matches!(node.object, Object::Schema { .. })
+                    && matches!(
+                        folder.object,
+                        Object::PgFolder {
+                            section: Section::Tables,
+                            ..
+                        }
+                    ) =>
+            {
+                &folder.children
+            }
+            [folder, ..]
                 if matches!(node.object, Object::Database(_))
                     && matches!(
                         folder.object,
                         Object::Folder {
-                            section: Section::Tables | Section::Collections,
+                            section: Section::Tables | Section::Collections | Section::Keys,
                             ..
                         }
                     ) =>
@@ -73,28 +124,27 @@ impl Workbench {
         let kind = connection.map(|c| c.profile.config.kind());
         let schemas = online.is_some_and(|c| {
             kind == Some(DriverKind::Postgres)
-                && matches!(
-                    c.browse.selected,
-                    Some(
-                        Object::Database(_)
-                            | Object::Folder {
-                                section: Section::Tables,
-                                ..
-                            }
-                    )
-                )
+                && matches!(c.browse.selected, Some(Object::Database(_)))
         });
         let section = online.and_then(|c| match c.browse.selected.as_ref()? {
-            Object::Folder { section, .. } | Object::CatalogItem { section, .. } => Some(section),
+            Object::Folder { section, .. }
+            | Object::PgFolder { section, .. }
+            | Object::PgRelation { section, .. }
+            | Object::CatalogItem { section, .. } => Some(section),
+            Object::PgFunction { .. } => Some(&Section::Functions),
             Object::Query { .. } => Some(&Section::Queries),
             _ => None,
         });
         let names_only = matches!(
             section,
-            Some(Section::Views | Section::Functions | Section::Queries)
+            Some(
+                Section::Views | Section::MaterializedViews | Section::Functions | Section::Queries
+            )
         );
         let folder_status = online.and_then(|c| {
-            let folder @ Object::Folder { .. } = c.browse.selected.as_ref()? else {
+            let folder @ (Object::Folder { .. } | Object::PgFolder { .. } | Object::Schema { .. }) =
+                c.browse.selected.as_ref()?
+            else {
                 return None;
             };
             let node = Node::find(&c.browse.nodes, folder)?;
@@ -106,7 +156,9 @@ impl Workbench {
                     .map(|error| (error, rgb(0xd06470).into()))
             }
         });
-        let columns = if names_only {
+        let columns = if kind == Some(DriverKind::Mysql) && section == Some(&Section::Functions) {
+            &["名称", "类型"][..]
+        } else if names_only {
             &["名称"][..]
         } else if schemas {
             &["名称", "类型"][..]
@@ -130,7 +182,7 @@ impl Workbench {
                     .text_size(px(12.))
                     .child(Label::new(label))
             }));
-        let count = online.map_or(0, |c| c.browse.listed_nodes().len());
+        let count = online.map_or(0, |c| c.browse.listed_nodes(&c.drafts).len());
         let section = section.cloned();
         let list = uniform_list(
             "database-object-list",
@@ -140,7 +192,7 @@ impl Workbench {
                     return Vec::new();
                 };
                 let connection = &this.database.connections[index];
-                let nodes = connection.browse.listed_nodes();
+                let nodes = connection.browse.listed_nodes(&connection.drafts);
                 let palette = Palette::new(this.workspace.dark);
                 range
                     .filter_map(|i| {
@@ -194,7 +246,14 @@ impl Workbench {
                                         })),
                                 )
                                 .children(columns[1..].iter().enumerate().map(|(i, label)| {
-                                    let value = if schema {
+                                    let value = if let Object::CatalogItem {
+                                        section: Section::Functions,
+                                        procedure,
+                                        ..
+                                    } = &node.object
+                                    {
+                                        if *procedure { "存储过程" } else { "函数" }
+                                    } else if schema {
                                         "模式"
                                     } else {
                                         node.details.get(i).map_or("", String::as_str)
@@ -231,12 +290,13 @@ impl Workbench {
                                     _ if editing => row.into_any_element(),
                                     Object::Table(table) => TableTarget::new(connection, table)
                                         .with_menu(row, TableSurface::List, cx),
-                                    Object::Schema { .. } => this.new_table_menu(
-                                        row,
-                                        connection,
-                                        node.object.clone(),
-                                        cx,
-                                    ),
+                                    Object::Schema { .. }
+                                    | Object::CatalogItem { .. }
+                                    | Object::PgFolder { .. }
+                                    | Object::PgRelation { .. }
+                                    | Object::PgFunction { .. } => {
+                                        this.pg_object_menu(row, connection, node, false, cx)
+                                    }
                                     _ => row.into_any_element(),
                                 }),
                         )
@@ -251,11 +311,31 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .child(list);
-        let list_body = match online
-            .and_then(|c| Some((c, c.table_design_folder(c.browse.selected.as_ref()?)?)))
-        {
-            Some((connection, folder)) => self.new_table_menu(list_body, connection, folder, cx),
-            None => list_body.into_any_element(),
+        let selected_node = online
+            .and_then(|c| Some((c, Node::find(&c.browse.nodes, c.browse.selected.as_ref()?)?)));
+        let list_body = match selected_node {
+            Some((c, node)) if matches!(node.object, Object::PgFolder { .. }) => {
+                self.pg_object_menu(list_body, c, node, false, cx)
+            }
+            Some((c, node))
+                if c.profile.config.kind() == DriverKind::Mysql
+                    && matches!(
+                        node.object,
+                        Object::Folder {
+                            section: Section::Views | Section::Functions,
+                            ..
+                        }
+                    ) =>
+            {
+                self.mysql_folder_menu(list_body, c, node, false, cx)
+            }
+            Some((c, node)) if let Some(folder) = c.table_design_folder(&node.object) => {
+                self.new_table_menu(list_body, c, folder, cx)
+            }
+            Some((c, node)) if c.profile.config.kind() == DriverKind::Mongodb => {
+                self.mongo_folder_menu(list_body, c, &node.object, cx)
+            }
+            _ => list_body.into_any_element(),
         };
         div()
             .id(("module-workspace", Module::Database as usize))

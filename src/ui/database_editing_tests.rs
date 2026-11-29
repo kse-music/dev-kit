@@ -85,15 +85,17 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             let page = view.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{}: {:?}", kind.name(), page.error);
             let data = &page.grid.read(cx).delegate().data;
+            if kind == DriverKind::Mongodb {
+                assert_eq!(data.columns, ["_id", "name", "counter", "nested"]);
+                assert_eq!(data.rows[0][1].text(), "hello");
+                let original = page.draft.as_ref().unwrap().mongo_document(0).unwrap();
+                let mut value: serde_json::Value = serde_json::from_str(original).unwrap();
+                value["name"] = serde_json::json!("GUI暂存");
+                return value.to_string();
+            }
             assert_eq!(
                 data.columns.len(),
-                if kind == DriverKind::Mongodb {
-                    1
-                } else if kind == DriverKind::Redis {
-                    4
-                } else {
-                    2
-                }
+                if kind == DriverKind::Redis { 4 } else { 2 }
             );
             if kind == DriverKind::Redis {
                 "GUI暂存".into()
@@ -111,7 +113,11 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
                 .update(cx, |grid, cx| grid.set_selected_cell(0, 0, cx));
         });
         h.settle(cx);
-        h.click(cx, "database-cell-edit");
+        if kind == DriverKind::Mongodb {
+            double_click(&h, cx, 0, 1);
+        } else {
+            h.click(cx, "database-cell-edit");
+        }
         input(&h, cx, &replacement);
         h.click(cx, "database-cell-apply");
         match kind {

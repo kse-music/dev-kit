@@ -26,9 +26,9 @@ pub(super) struct TableRename {
 
 #[derive(Clone)]
 pub(super) struct TableTarget {
-    connection: String,
-    generation: u64,
-    table: TableRef,
+    pub(super) connection: String,
+    pub(super) generation: u64,
+    pub(super) table: TableRef,
 }
 
 impl TableTarget {
@@ -39,13 +39,13 @@ impl TableTarget {
             table: table.clone(),
         }
     }
-    fn connection<'a>(&self, view: &'a Workbench) -> Option<&'a DatabaseConnection> {
+    pub(super) fn connection<'a>(&self, view: &'a Workbench) -> Option<&'a DatabaseConnection> {
         let connection =
             &view.database.connections[view.database.connection_index(&self.connection)?];
         (connection.main.connected && connection.generation == self.generation)
             .then_some(connection)
     }
-    fn can_change(&self, connection: &DatabaseConnection) -> bool {
+    pub(super) fn can_change(&self, connection: &DatabaseConnection) -> bool {
         self.available(connection, false)
     }
     fn available(&self, connection: &DatabaseConnection, saving_design: bool) -> bool {
@@ -75,6 +75,7 @@ impl TableTarget {
                     return;
                 }
                 let object = Object::Table(target.table.clone());
+                surface.focus(&this.database).focus(window, cx);
                 if surface == TableSurface::Tree {
                     this.toggle_database_object(
                         target.connection.clone(),
@@ -89,7 +90,7 @@ impl TableTarget {
                 }
             }),
         )
-        .context_menu(move |menu, _, cx| {
+        .context_menu(move |menu, window, cx| {
             let Some(entity) = view.upgrade() else {
                 return menu;
             };
@@ -98,6 +99,8 @@ impl TableTarget {
             };
             let kind = connection.profile.config.kind();
             let sql = kind.language() == "sql";
+            let mongo = kind == DriverKind::Mongodb;
+            let collection = mongo && connection.mongo_collection_can_change(&self.table);
             let open = match kind {
                 DriverKind::Mongodb => "打开集合",
                 DriverKind::Redis => "打开键列表",
@@ -132,13 +135,17 @@ impl TableTarget {
                     },
                 ));
             }
-            if sql {
+            if sql || collection {
                 let disabled = !self.can_change(connection);
                 let target = self.clone();
                 menu = menu.separator().item(
                     tree_menu_item(
                         &view,
-                        "重命名表",
+                        if mongo {
+                            "重命名集合"
+                        } else {
+                            "重命名表"
+                        },
                         assets::IconName::SquarePen,
                         move |this, window, cx| {
                             this.start_table_rename(target.clone(), surface, window, cx)
@@ -147,20 +154,36 @@ impl TableTarget {
                     .action(Box::new(RenameDatabaseTable))
                     .disabled(disabled),
                 );
-                for (change, icon) in [
+                let mut changes = vec![
                     (
                         TableChange::Copy(format!("{}_copy", self.table.name)),
                         assets::IconName::Copy,
                     ),
                     (TableChange::Truncate, assets::IconName::Eraser),
                     (TableChange::Drop, assets::IconName::Trash),
-                ] {
+                ];
+                if kind == DriverKind::Mysql {
+                    changes[0] = (TableChange::DeleteRows, assets::IconName::Eraser);
+                }
+                if mongo {
+                    changes.insert(
+                        1,
+                        (
+                            TableChange::CopyCollectionStructure(format!(
+                                "{}_copy",
+                                self.table.name
+                            )),
+                            assets::IconName::Copy,
+                        ),
+                    );
+                }
+                for (change, icon) in changes {
                     let target = self.clone();
                     let delete = change == TableChange::Drop;
                     menu = menu.item(
                         tree_menu_item(
                             &view,
-                            action_label(&change),
+                            action_label(kind, &change),
                             icon,
                             move |this, window, cx| {
                                 this.prompt_table_change(
@@ -176,19 +199,125 @@ impl TableTarget {
                     );
                 }
             }
+            if mongo {
+                menu = self.mongo_collection_menu(&view, connection, menu);
+            }
+            if sql {
+                let folder = match &self.table.schema {
+                    Some(schema) => Object::pg_tables(&self.table.database, schema),
+                    None => Object::Folder {
+                        database: self.table.database.clone(),
+                        section: Section::Tables,
+                    },
+                };
+                let target = self.clone();
+                let refresh_folder = folder.clone();
+                menu = self
+                    .transfer_menu(&view, connection, menu)
+                    .separator()
+                    .item(DatabaseConnection::new_table_item(
+                        &view,
+                        self.connection.clone(),
+                        self.generation,
+                        folder,
+                    ))
+                    .item(
+                        tree_menu_item(
+                            &view,
+                            "刷新",
+                            assets::IconName::RefreshCw,
+                            move |this, window, cx| {
+                                if target.connection(this).is_some() {
+                                    this.load_database_catalog(
+                                        target.connection.clone(),
+                                        Some(refresh_folder.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            },
+                        )
+                        .disabled(connection.browse.working()),
+                    );
+            }
+            if kind == DriverKind::Mysql {
+                let target = self.clone();
+                let copy_view = view.clone();
+                let copy_target = self.clone();
+                let disabled = !self.can_change(connection);
+                menu = menu.submenu("复制表", window, cx, move |mut menu, _, _| {
+                    for (only_structure, label) in [(false, "结构和数据"), (true, "仅结构")]
+                    {
+                        let target = copy_target.clone();
+                        menu = menu.item(
+                            tree_menu_item(
+                                &copy_view,
+                                label,
+                                assets::IconName::Copy,
+                                move |this, window, cx| {
+                                    let name = format!("{}_copy", target.table.name);
+                                    let change = if only_structure {
+                                        TableChange::CopyStructure(name)
+                                    } else {
+                                        TableChange::Copy(name)
+                                    };
+                                    this.prompt_table_change(target.clone(), change, window, cx);
+                                },
+                            )
+                            .disabled(disabled),
+                        );
+                    }
+                    menu
+                });
+                let dump_view = view.clone();
+                menu = menu
+                    .item(self.mysql_definition_item(&view, DefinitionKind::Table))
+                    .submenu("转储 SQL 文件", window, cx, move |mut menu, _, _| {
+                        for (data, label) in [(true, "结构和数据…"), (false, "仅结构…")]
+                        {
+                            let target = target.clone();
+                            menu = menu.item(
+                                tree_menu_item(
+                                    &dump_view,
+                                    label,
+                                    assets::IconName::Download,
+                                    move |this, window, cx| {
+                                        this.export_mysql_sql(target.clone(), data, window, cx)
+                                    },
+                                )
+                                .disabled(disabled),
+                            );
+                        }
+                        menu
+                    });
+            }
             menu
         })
         .into_any_element()
     }
 }
 
-fn action_label(change: &TableChange) -> &'static str {
+fn action_label(kind: DriverKind, change: &TableChange) -> &'static str {
+    if kind == DriverKind::Mongodb {
+        return match change {
+            TableChange::Truncate => "清空集合",
+            TableChange::Drop => "删除集合",
+            TableChange::Copy(_) => "复制集合（结构和数据）",
+            TableChange::CopyCollectionStructure(_) => "复制集合（仅结构）",
+            TableChange::Rename(_) => "重命名集合",
+            _ => "集合操作",
+        };
+    }
     match change {
         TableChange::Design(_) => "保存设计",
         TableChange::Create(_) => "新建表",
+        TableChange::DeleteRows => "清空表",
+        TableChange::Truncate if kind == DriverKind::Mysql => "截断表",
         TableChange::Truncate => "清空表",
+        TableChange::CopyStructure(_) => "复制表（仅结构）",
         TableChange::Drop => "删除表",
         TableChange::Copy(_) => "复制表",
+        TableChange::CopyCollectionStructure(_) => "复制集合（仅结构）",
         TableChange::Rename(_) => "重命名表",
         TableChange::AddColumn { .. } => "添加字段",
         TableChange::RenameColumn { .. } => "重命名字段",
@@ -208,14 +337,18 @@ impl ConnectionBrowser {
 }
 
 impl Workbench {
-    fn focused_sql_table(&self, surface: TableSurface, window: &Window) -> Option<TableTarget> {
+    fn focused_changeable_table(
+        &self,
+        surface: TableSurface,
+        window: &Window,
+    ) -> Option<TableTarget> {
         if !surface.focus(&self.database).is_focused(window)
             || (surface == TableSurface::Tree && self.database.selected_group.is_some())
         {
             return None;
         }
         let connection = &self.database.connections[self.database.index()?];
-        if !connection.main.connected || connection.profile.config.kind().language() != "sql" {
+        if !connection.main.connected {
             return None;
         }
         let selected = match surface {
@@ -226,6 +359,11 @@ impl Workbench {
         let Object::Table(table) = &Node::find(&connection.browse.nodes, selected)?.object else {
             return None;
         };
+        if connection.profile.config.kind().language() != "sql"
+            && !connection.mongo_collection_can_change(table)
+        {
+            return None;
+        }
         Some(TableTarget::new(connection, table))
     }
 
@@ -235,7 +373,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(target) = self.focused_sql_table(surface, window) {
+        if let Some(target) = self.focused_changeable_table(surface, window) {
             self.start_table_rename(target, surface, window, cx);
         }
     }
@@ -246,7 +384,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(target) = self.focused_sql_table(surface, window) {
+        if let Some(target) = self.focused_changeable_table(surface, window) {
             self.prompt_table_change(target, TableChange::Drop, window, cx);
         }
     }
@@ -262,7 +400,8 @@ impl Workbench {
             return;
         };
         let object = Object::Table(target.table.clone());
-        if connection.profile.config.kind().language() != "sql"
+        if (connection.profile.config.kind().language() != "sql"
+            && !connection.mongo_collection_can_change(&target.table))
             || !target.can_change(connection)
             || Node::find(&connection.browse.nodes, &object).is_none()
         {
@@ -384,15 +523,30 @@ impl Workbench {
             return;
         };
         let kind = connection.profile.config.kind();
-        let label = action_label(&change);
+        let label = action_label(kind, &change);
+        let mongo = kind == DriverKind::Mongodb;
         let destination = format!("{} · {}", connection.profile.name, target.table.label());
         let name = match &change {
-            TableChange::Copy(name) => name,
-            TableChange::Truncate | TableChange::Drop => {
+            TableChange::Copy(name)
+            | TableChange::CopyStructure(name)
+            | TableChange::CopyCollectionStructure(name) => name,
+            TableChange::DeleteRows | TableChange::Truncate | TableChange::Drop => {
                 if self.database.table_change_prompt {
                     return;
                 }
                 let detail = match &change {
+                    TableChange::Truncate if mongo => {
+                        format!("{destination}\n将永久删除集合中的全部文档，保留集合及其索引。")
+                    }
+                    TableChange::Drop if mongo => {
+                        format!("{destination}\n将永久删除此集合及其全部文档和索引。")
+                    }
+                    TableChange::DeleteRows => format!(
+                        "{destination}\n将通过 DELETE 删除全部记录，触发删除触发器，保留自增计数。"
+                    ),
+                    TableChange::Truncate if kind == DriverKind::Mysql => {
+                        format!("{destination}\n将通过 TRUNCATE 删除全部记录并重置自增计数。")
+                    }
                     TableChange::Truncate => {
                         format!("{destination}\n将永久删除这张表的全部记录，保留表结构。")
                     }
@@ -421,6 +575,10 @@ impl Workbench {
                 .placeholder("名称")
         });
         let view = cx.entity().downgrade();
+        let structure_only = matches!(
+            change,
+            TableChange::CopyStructure(_) | TableChange::CopyCollectionStructure(_)
+        );
         let focus = std::cell::Cell::new(true);
         let validation = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         window.open_alert_dialog(cx, move |dialog, window, cx| {
@@ -444,13 +602,27 @@ impl Workbench {
                         .test_support()
                         .child(Input::new(&input)),
                 )
-                .child("复制字段、索引和数据。外键、触发器及权限需单独配置。")
+                .child(if structure_only && !mongo {
+                    "复制字段和索引，目标表为空。外键、触发器及权限需单独配置。"
+                } else if structure_only {
+                    "复制集合的选项和索引，目标集合为空。"
+                } else if mongo {
+                    "复制集合的选项、索引和文档。"
+                } else {
+                    "复制字段、索引和数据。外键、触发器及权限需单独配置。"
+                })
                 .when(!validation.borrow().is_empty(), |dialog| {
                     dialog.child(validation.borrow().clone())
                 })
                 .on_ok(move |_, window, cx| {
                     let name = field.read(cx).value().to_string();
-                    let change = TableChange::Copy(name);
+                    let change = if structure_only && !mongo {
+                        TableChange::CopyStructure(name)
+                    } else if structure_only {
+                        TableChange::CopyCollectionStructure(name)
+                    } else {
+                        TableChange::Copy(name)
+                    };
                     if let Err(error) = change.validate(kind, &target.table) {
                         *message.borrow_mut() = error.to_string();
                         window.refresh();
@@ -477,6 +649,11 @@ impl Workbench {
                 let c = target
                     .connection(self)
                     .context("连接已关闭或已重新打开，请重新选择表")?;
+                anyhow::ensure!(
+                    c.profile.config.kind() != DriverKind::Mongodb
+                        || c.mongo_collection_can_change(&target.table),
+                    "请重新选择可编辑的集合"
+                );
                 anyhow::ensure!(
                     target.available(
                         c,
@@ -513,6 +690,8 @@ impl Workbench {
             }
         };
         let index = self.database.connection_index(&target.connection).unwrap();
+        let kind = self.database.connections[index].profile.config.kind();
+        let label = action_label(kind, &change);
         let browse = &mut self.database.connections[index].browse;
         browse.changing_table = Some(target.table.clone());
         if let Some(draft) = design.and_then(|id| browse.designs.get_mut(&id)) {
@@ -521,7 +700,7 @@ impl Workbench {
         } else if let Some(tab) = browse.tables.iter_mut().find(|t| t.object == target.table) {
             tab.busy = true;
         }
-        self.status = format!("正在{} · {}", action_label(&change), target.table.label());
+        self.status = format!("正在{label} · {}", target.table.label());
         self.status_error = false;
         cx.spawn_in(window, async move |view, cx| {
             let result = response
@@ -554,11 +733,7 @@ impl Workbench {
                     browse.tables[i].busy = false;
                 }
                 if let Err(error) = result {
-                    this.status = format!(
-                        "{} · {} · {error:#}",
-                        action_label(&change),
-                        target.table.label()
-                    );
+                    this.status = format!("{} · {} · {error:#}", label, target.table.label());
                     this.status_error = true;
                     let partial =
                         error.downcast_ref::<devkit::database::catalog::design::PartialDesign>();
@@ -607,6 +782,9 @@ impl Workbench {
                         database: target.table.database.clone(),
                         name: schema.clone(),
                     },
+                    None if kind == DriverKind::Mongodb => {
+                        Object::Database(target.table.database.clone())
+                    }
                     None => Object::Folder {
                         database: target.table.database.clone(),
                         section: Section::Tables,
@@ -650,7 +828,12 @@ impl Workbench {
                 if let Some(i) = tab {
                     if change == TableChange::Drop {
                         browse.remove_table_tab(i);
-                    } else if !matches!(change, TableChange::Copy(_)) {
+                    } else if !matches!(
+                        change,
+                        TableChange::Copy(_)
+                            | TableChange::CopyStructure(_)
+                            | TableChange::CopyCollectionStructure(_)
+                    ) {
                         let tab = &mut browse.tables[i];
                         if let TableChange::Rename(name) = &change {
                             tab.object.name = name.clone();
@@ -698,7 +881,7 @@ impl Workbench {
                 {
                     browse.selected = Some(parent.clone());
                 }
-                this.status = format!("{}完成 · {}", action_label(&change), target.table.label());
+                this.status = format!("{label}完成 · {}", target.table.label());
                 if let Some(surface) = rename_focus {
                     surface.focus(&this.database).focus(window, cx);
                 }

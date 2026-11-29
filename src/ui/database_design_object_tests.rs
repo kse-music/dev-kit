@@ -144,6 +144,20 @@ fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext
     let candidates = open_picker(&h, cx, "design-object-definition");
     assert_eq!(candidates, ["new_code"]);
     pick_named(&h, cx, &candidates, "new_code");
+    h.click(cx, ("picker-sort", 0usize));
+    for invalid in ["0", "256", "2.5"] {
+        enter_name(&h, cx, ("picker-prefix", 0usize), invalid);
+        h.click(cx, "picker-apply");
+        h.update(cx, |_, w, _| {
+            assert!(
+                w.find("picker-validation")
+                    .label()
+                    .unwrap()
+                    .contains("new_code")
+            )
+        });
+    }
+    enter_name(&h, cx, ("picker-prefix", 0usize), "12");
     h.click(cx, "picker-apply");
     h.click(cx, ("database-structure-part", 3usize));
     enter_name(&h, cx, ("design-object-name", 0usize), "ck");
@@ -169,7 +183,7 @@ fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext
     let sql = cx.update(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
     assert!(
         sql.contains("CHECK (new_code IS NOT NULL) NOT ENFORCED")
-            && sql.contains("INDEX `ix_code` (`new_code`)"),
+            && sql.contains("INDEX `ix_code` (`new_code`(12) DESC)"),
         "{sql}"
     );
     assert!(
@@ -576,6 +590,84 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
         let end = read();
         assert!(ItemGroup::ALL.into_iter().all(|g| end.items(g).is_empty()));
+
+        // Build an independent index so that its prefix lengths do not affect FK eligibility.
+        add(cx, 1, &ix);
+        let names = open_picker(&h, cx, "design-object-definition");
+        for name in ["code", "tenant,key"] {
+            pick_named(&h, cx, &names, name);
+        }
+        h.click(cx, ("picker-sort", 0usize));
+        if !pg {
+            enter_name(&h, cx, ("picker-prefix", 0usize), "7");
+            enter_name(&h, cx, ("picker-prefix", 1usize), "9");
+        }
+        h.click(cx, ("picker-down", 0usize));
+        h.click(cx, "picker-apply");
+        let ddl = preview(cx);
+        let keys = if pg {
+            format!("{local_key}, {code} DESC")
+        } else {
+            format!("{local_key}(9), {code}(7) DESC")
+        };
+        assert!(ddl.contains(&keys), "{ddl}");
+        assert_eq!(read(), end);
+        let save_reopen = |cx: &mut TestAppContext| {
+            h.click(cx, "new-table-save");
+            h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
+            h.click(cx, ("database-close-table", 0usize));
+            let target = h.update(cx, |v, _, _| {
+                Node::find(
+                    &v.database.connections[0].browse.nodes,
+                    &Object::Table(table.clone()),
+                )
+                .unwrap()
+                .element_id()
+            });
+            choose_tree_menu(&h, cx, target, "设计表");
+            tab(cx, 1);
+            open_picker(&h, cx, "design-object-definition");
+        };
+        save_reopen(cx);
+        h.update(cx, |_, w, _| {
+            assert_eq!(w.find(("picker-sort", 0usize)).label(), Some("升序"));
+            assert_eq!(w.find(("picker-sort", 1usize)).label(), Some("降序"));
+            if pg {
+                assert!(w.try_find(("picker-prefix", 0usize)).is_none());
+            } else {
+                assert_eq!(w.find(("picker-prefix", 0usize)).value(), Some("9"));
+                assert_eq!(w.find(("picker-prefix", 1usize)).value(), Some("7"));
+            }
+        });
+        h.click(cx, ("picker-sort", 1usize));
+        h.click(cx, ("picker-sort", 0usize));
+        if !pg {
+            h.click(cx, ("picker-prefix", 1usize));
+            press(&h, cx, "ctrl-a");
+            press(&h, cx, "backspace");
+        }
+        h.click(cx, "picker-apply");
+        let sql = preview(cx);
+        assert!(
+            sql.contains(" ASC") && sql.contains(" DESC") && !sql.contains("(7)"),
+            "{sql}"
+        );
+        save_reopen(cx);
+        h.update(cx, |_, w, _| {
+            assert_eq!(w.find(("picker-sort", 0usize)).label(), Some("降序"));
+            assert_eq!(w.find(("picker-sort", 1usize)).label(), Some("升序"));
+            if !pg {
+                assert_eq!(w.find(("picker-prefix", 0usize)).value(), Some("9"));
+                assert!(
+                    w.find(("picker-prefix", 1usize))
+                        .value()
+                        .unwrap_or("")
+                        .is_empty()
+                );
+            }
+        });
+        h.click(cx, "picker-apply");
+        assert_eq!(preview(cx), "没有待保存的 SQL");
         run(format!("DROP TABLE {name}"));
         run(format!("DROP TABLE {parent}"));
         run(format!("DROP TABLE {other_schema}.{parent}"));

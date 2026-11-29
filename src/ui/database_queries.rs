@@ -8,30 +8,76 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_database_query(id, database, None, window, cx);
+    }
+
+    pub(super) fn new_database_query(
+        &mut self,
+        id: &str,
+        database: &str,
+        schema: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_database_query_with_text(id, database, schema, String::new(), window, cx);
+    }
+
+    pub(super) fn new_database_query_with_text(
+        &mut self,
+        id: &str,
+        database: &str,
+        schema: Option<&str>,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
         let connection = &mut self.database.connections[index];
-        if !connection.main.connected {
+        if !connection.main.connected || connection.browse.changing_database(database) {
             return;
         }
-        let object = Object::Folder {
-            database: database.into(),
-            section: Section::Queries,
+        let object = match schema {
+            Some(schema) => Object::PgFolder {
+                database: database.into(),
+                schema: schema.into(),
+                section: Section::Queries,
+            },
+            None => Object::Folder {
+                database: database.into(),
+                section: Section::Queries,
+            },
         };
-        let Some(folder) = Node::find_mut(&mut connection.browse.nodes, &object) else {
+        if connection.profile.config.kind() == DriverKind::Mysql
+            && database.is_empty()
+            && Node::find(&connection.browse.nodes, &object).is_none()
+        {
+            let folder = connection.mysql_server_queries();
+            connection.browse.nodes.insert(0, folder);
+        }
+        let folder = Node::find_mut(&mut connection.browse.nodes, &object);
+        if folder.is_none()
+            && !matches!(
+                connection.profile.config.kind(),
+                DriverKind::Mysql | DriverKind::Mongodb | DriverKind::Redis | DriverKind::Postgres
+            )
+        {
             return;
-        };
+        }
         let query = connection.drafts.len();
         connection.drafts.push(SqlDraft {
             database: database.into(),
-            command: String::new(),
+            schema: schema.map(str::to_owned),
+            command,
         });
         let node = Node::query(database, query);
-        connection.browse.selected = Some(node.object.clone());
-        connection.browse.list_selection = Some(node.object.clone());
-        folder.expanded = true;
-        folder.children.push(node);
+        if let Some(folder) = folder {
+            connection.browse.selected = Some(node.object.clone());
+            connection.browse.list_selection = Some(node.object.clone());
+            folder.expanded = true;
+            folder.children.push(node);
+        }
         self.open_sql_query(index, query, window, cx);
         self.persist(cx);
     }
@@ -46,7 +92,7 @@ impl Workbench {
         let Some(draft) = connection.drafts.get(query) else {
             return;
         };
-        if !connection.main.connected {
+        if !connection.main.connected || connection.browse.changing_database(&draft.database) {
             return;
         }
         let new_tab = !connection.query_tabs.contains_key(&query);
@@ -54,7 +100,7 @@ impl Workbench {
             CommandPane::new(
                 connection.profile.id.clone(),
                 Some(query),
-                "sql",
+                connection.profile.config.kind().language(),
                 draft.command.clone(),
                 window,
                 cx,
@@ -77,6 +123,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let connection = &mut self.database.connections[index];
+        if connection
+            .browse
+            .changing_database(&connection.drafts[query].database)
+        {
+            return;
+        }
         let Some(pane) = connection.query_tabs.get_mut(&query) else {
             return;
         };
@@ -84,20 +136,34 @@ impl Workbench {
             return;
         }
         let mut config = connection.profile.config.clone();
-        let (ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server)) = &mut config
-        else {
-            return;
-        };
-        server.database = connection.drafts[query].database.clone();
-        let (session, ready) = match Session::connect(config, connection.password.clone()) {
-            Ok(session) => session,
-            Err(error) => {
-                pane.error = true;
-                pane.message = format!("{error:#}");
-                cx.notify();
-                return;
+        let database = connection.drafts[query].database.clone();
+        match &mut config {
+            ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => {
+                server.database = database
             }
-        };
+            ConnectionConfig::Mongodb(server) => server.database = database,
+            ConnectionConfig::Redis(server) => {
+                let Ok(database) = database.parse() else {
+                    pane.error = true;
+                    pane.message = "无效的 Redis 库号".into();
+                    cx.notify();
+                    return;
+                };
+                server.database = database;
+            }
+            _ => return,
+        }
+        let schema = connection.drafts[query].schema.clone();
+        let (session, ready) =
+            match Session::connect_in_schema(config, connection.password.clone(), schema) {
+                Ok(session) => session,
+                Err(error) => {
+                    pane.error = true;
+                    pane.message = format!("{error:#}");
+                    cx.notify();
+                    return;
+                }
+            };
         pane.busy = true;
         pane.session = Some(session);
         pane.message = "正在连接查询数据库…".into();
@@ -163,6 +229,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
+        let connection = &self.database.connections[self.database.index().unwrap()];
+        let draft = &connection.drafts[query];
+        let label = match (connection.profile.config.kind(), &draft.schema) {
+            (DriverKind::Redis, _) => format!("查询 {} · 库 {}", query + 1, draft.database),
+            (DriverKind::Postgres, Some(schema)) => {
+                format!("查询 {} · {}.{}", query + 1, draft.database, schema)
+            }
+            _ => format!("查询 {}", query + 1),
+        };
         div()
             .id(("sql-query-tab", query))
             .test_support()
@@ -180,11 +255,7 @@ impl Workbench {
                 palette.background
             })
             .cursor_pointer()
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .child(format!("查询 {}", query + 1)),
-            )
+            .child(div().text_size(px(12.)).child(label))
             .child(
                 Button::new(("sql-query-close", query))
                     .small()
