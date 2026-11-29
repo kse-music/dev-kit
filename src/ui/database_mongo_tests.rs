@@ -1,4 +1,4 @@
-use super::super::{DatabasePage, Node, Object, Section};
+use super::super::{DatabasePage, Node, Object, Section, TableRef};
 use super::*;
 
 fn enter(h: &Harness, cx: &mut TestAppContext, field: &'static str, value: &str) {
@@ -112,7 +112,8 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     )
     .unwrap();
     let row = ("database-object-list-row", 1usize);
-    choose_tree_menu(&h, cx, row, "导入 JSON…");
+    choose_tree_menu(&h, cx, row, "导入数据…");
+    h.click(cx, "mongo-transfer-json");
     h.choose_path(cx, &input);
     assert_eq!(h.confirmation(cx).unwrap().0, "导入 JSON");
     h.answer_confirmation(cx, "导入 JSON");
@@ -192,12 +193,82 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         );
     });
     h.click(cx, "database-objects-page");
-    choose_tree_menu(&h, cx, row, "导出 JSON…");
+    choose_tree_menu(&h, cx, row, "导出数据…");
+    h.click(cx, "mongo-transfer-json");
     let output = fixture.path().join("output.json");
     h.save_to(cx, &output);
     let exported: serde_json::Value =
         serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
     assert_eq!(exported.as_array().unwrap().len(), 2);
+
+    let (source, disclosure) = h.update(cx, |view, _, _| {
+        let nodes = &view.database.connections[0].browse.nodes;
+        let folder = Node::find(
+            nodes,
+            &Object::Folder {
+                database: "workbench_menu".into(),
+                section: Section::Collections,
+            },
+        )
+        .unwrap();
+        let source = Node::find(
+            &folder.children,
+            &Object::Table(TableRef {
+                database: "workbench_menu".into(),
+                schema: None,
+                name: "second".into(),
+            }),
+        )
+        .unwrap()
+        .element_id();
+        let disclosure = (!folder.expanded)
+            .then(|| gpui_kit::SharedString::from(format!("database-disclosure-{}", folder.id)));
+        (source, disclosure)
+    });
+    if let Some(disclosure) = disclosure {
+        h.click(cx, disclosure);
+    }
+    choose_tree_menu(&h, cx, source, "导出数据…");
+    h.click(cx, "mongo-transfer-csv");
+    let output = fixture.path().join("output.csv");
+    h.save_to(cx, &output);
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        "_id,name\n1,first\n2,second\n"
+    );
+    let first = ("database-object-list-row", 0usize);
+    let choose_csv = |cx: &mut TestAppContext| {
+        choose_tree_menu(&h, cx, first, "导入数据…");
+        h.click(cx, "mongo-transfer-csv");
+        h.choose_path(cx, &output);
+        let (title, detail) = h.confirmation(cx).unwrap();
+        assert_eq!(title, "导入 CSV");
+        assert!(detail.contains("workbench_menu / first"));
+    };
+    let insert_count = || {
+        server
+            .server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| *name == "insert")
+            .count()
+    };
+    let before = insert_count();
+    choose_csv(cx);
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    assert_eq!(insert_count(), before);
+    choose_csv(cx);
+    h.answer_confirmation(cx, "导入 CSV");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error, "{}", view.status);
+        assert_eq!(view.status, "导入 CSV完成 · 2 个文档");
+    });
+    assert_eq!(insert_count(), before + 1);
+    h.click(cx, "database-objects-page");
 
     let delete_count = || {
         server

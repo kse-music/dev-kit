@@ -9,11 +9,9 @@ use mongodb::{
     bson::{Bson, Document, doc},
     options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions},
 };
-use std::{
-    fs::File,
-    io::{BufReader, BufWriter, Write},
-    path::Path,
-};
+
+#[path = "mongo_transfer.rs"]
+mod transfer;
 
 pub(in crate::database) fn connect_mongo(
     config: &MongoConfig,
@@ -577,84 +575,24 @@ async fn operate(client: &Client, operation: &Operation) -> Result<BrowseReply> 
             )
             .await?;
         }
-        Operation::Import { table, path } => {
-            let path = path.clone();
-            let documents = tokio::task::spawn_blocking(move || read_import(&path))
-                .await
-                .context("读取导入文件的任务意外结束")??;
-            let collection = client
-                .database(&table.database)
-                .collection::<Document>(&table.name);
-            let result = collection
-                .insert_many(documents)
-                .await
-                .context("导入未全部确认，可能已有文档写入，请刷新集合核对")?;
-            return Ok(BrowseReply::MongoTransferred(
-                result.inserted_ids.len() as u64
-            ));
+        Operation::Import {
+            table,
+            path,
+            format,
+        } => {
+            let count = transfer::import(client, table, path.clone(), *format).await?;
+            return Ok(BrowseReply::MongoTransferred(count));
         }
-        Operation::Export { table, path } => {
-            return Ok(BrowseReply::MongoTransferred(
-                export_json(client, table, path).await?,
-            ));
+        Operation::Export {
+            table,
+            path,
+            format,
+        } => {
+            let count = transfer::export(client, table, path, *format).await?;
+            return Ok(BrowseReply::MongoTransferred(count));
         }
     }
     Ok(BrowseReply::TableChanged)
-}
-
-fn read_import(path: &Path) -> Result<Vec<Document>> {
-    let file = BufReader::new(File::open(path).context("无法打开待导入文件")?);
-    let mut values = serde_json::Deserializer::from_reader(file).into_iter::<Value>();
-    let first = values
-        .next()
-        .context("导入文件为空")?
-        .context("导入文件 JSON 格式错误")?;
-    let documents = if let Value::Array(documents) = first {
-        ensure!(values.next().is_none(), "JSON 数组后存在额外内容");
-        documents
-            .into_iter()
-            .map(mongo::from_json)
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        std::iter::once(Ok(first))
-            .chain(values)
-            .enumerate()
-            .map(|(i, value)| {
-                mongo::from_json(value?).with_context(|| format!("第 {} 个文档格式错误", i + 1))
-            })
-            .collect::<Result<Vec<_>>>()?
-    };
-    ensure!(!documents.is_empty(), "导入文件没有文档");
-    Ok(documents)
-}
-
-async fn export_json(client: &Client, table: &TableRef, path: &Path) -> Result<u64> {
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory).context("无法创建导出文件")?;
-    let collection = client
-        .database(&table.database)
-        .collection::<Document>(&table.name);
-    let mut cursor = collection.find(doc! {}).sort(doc! { "_id": 1 }).await?;
-    let mut count = 0;
-    {
-        let mut writer = BufWriter::new(file.as_file_mut());
-        writer.write_all(b"[")?;
-        while let Some(document) = cursor.try_next().await? {
-            writer.write_all(if count == 0 { b"\n" } else { b",\n" })?;
-            serde_json::to_writer(
-                &mut writer,
-                &Bson::Document(document).into_canonical_extjson(),
-            )?;
-            count += 1;
-        }
-        writer.write_all(b"\n]\n")?;
-        writer.flush()?;
-    }
-    file.persist(path).context("无法保存导出的 JSON 文件")?;
-    Ok(count)
 }
 
 fn mongo_metadata() -> EditMetadata {

@@ -61,6 +61,21 @@ pub fn collection_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Json,
+    Csv,
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Csv => "csv",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
     Create(TableRef),
@@ -79,10 +94,12 @@ pub enum Operation {
     Import {
         table: TableRef,
         path: PathBuf,
+        format: Format,
     },
     Export {
         table: TableRef,
         path: PathBuf,
+        format: Format,
     },
 }
 

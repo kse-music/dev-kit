@@ -1,5 +1,5 @@
 use super::*;
-use devkit::database::catalog::mongo::{self, Find, Operation};
+use devkit::database::catalog::mongo::{self, Find, Format, Operation};
 use gpui_kit::component::WindowExt;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -345,9 +345,9 @@ impl TableTarget {
         tree_menu_item(
             view,
             if import {
-                "导入 JSON…"
+                "导入数据…"
             } else {
-                "导出 JSON…"
+                "导出数据…"
             },
             if import {
                 assets::IconName::Upload
@@ -355,7 +355,7 @@ impl TableTarget {
                 assets::IconName::Download
             },
             move |this, window, cx| {
-                this.prompt_mongo_file(target.clone(), import, window, cx);
+                this.choose_mongo_format(target.clone(), import, window, cx);
             },
         )
         .disabled(!self.can_change(connection))
@@ -542,6 +542,10 @@ impl Workbench {
                 connection.mongo_collection_can_change(table),
                 "请重新选择可编辑的集合"
             ),
+            Operation::Export { table, .. } => anyhow::ensure!(
+                connection.mongo_type(table).is_some(),
+                "请刷新并重新选择要导出的集合或视图"
+            ),
             _ => {}
         }
         let response = connection
@@ -579,7 +583,11 @@ impl Workbench {
                     Ok(BrowseReply::MongoTransferred(count)) => this.status = format!("{label}完成 · {count} 个文档"),
                     other => {
                         let error = other.err().unwrap_or_else(|| anyhow::anyhow!("MongoDB 返回了不匹配的结果"));
-                        this.status = format!("{label} · {error:#}");
+                        this.status = if matches!(operation, Operation::Import { .. }) {
+                            format!("{label} · {error}")
+                        } else {
+                            format!("{label} · {error:#}")
+                        };
                         this.status_error = true;
                         if let Some(table) = browse.tables.iter_mut().find(|table| table.object == target.table) {
                             table.error = Some(this.status.clone());
@@ -621,7 +629,7 @@ impl Workbench {
         Ok(())
     }
 
-    fn prompt_mongo_file(
+    fn choose_mongo_format(
         &mut self,
         target: TableTarget,
         import: bool,
@@ -634,7 +642,68 @@ impl Workbench {
         {
             return;
         }
-        let label = if import { "导入 JSON" } else { "导出 JSON" };
+        let view = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .centered()
+                .title(if import {
+                    "导入集合数据"
+                } else {
+                    "导出集合数据"
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(target.table.label())
+                        .child(if import {
+                            "JSON 可使用数组或逐行文档。CSV 首行须为字段名。"
+                        } else {
+                            "导出整个集合的数据。"
+                        }),
+                )
+                .footer(
+                    div().flex().justify_end().gap_2().children(
+                        [
+                            (Format::Json, "mongo-transfer-json", "JSON"),
+                            (Format::Csv, "mongo-transfer-csv", "CSV"),
+                        ]
+                        .map(|(format, id, label)| {
+                            let view = view.clone();
+                            let target = target.clone();
+                            Button::new(id).label(label).on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = view.update(cx, |this, cx| {
+                                    this.prompt_mongo_file(
+                                        target.clone(),
+                                        import,
+                                        format,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })
+                        }),
+                    ),
+                )
+        });
+    }
+
+    fn prompt_mongo_file(
+        &mut self,
+        target: TableTarget,
+        import: bool,
+        format: Format,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = match (import, format) {
+            (true, Format::Json) => "导入 JSON",
+            (false, Format::Json) => "导出 JSON",
+            (true, Format::Csv) => "导入 CSV",
+            (false, Format::Csv) => "导出 CSV",
+        };
         let safe_name: String = target
             .table
             .name
@@ -648,9 +717,15 @@ impl Workbench {
             })
             .collect();
         let prompt = if import {
-            dialogs::open_file("选择 MongoDB JSON 文件", cx)
+            dialogs::open_file(
+                match format {
+                    Format::Json => "选择 MongoDB JSON 文件",
+                    Format::Csv => "选择 MongoDB CSV 文件",
+                },
+                cx,
+            )
         } else {
-            dialogs::save_file(&format!("{safe_name}.json"), cx)
+            dialogs::save_file(&format!("{safe_name}.{}", format.extension()), cx)
         };
         cx.spawn_in(window, async move |view, cx| {
             let path = prompt.await;
@@ -665,6 +740,7 @@ impl Workbench {
                         let operation = Operation::Import {
                             table: target.table.clone(),
                             path,
+                            format,
                         };
                         this.confirm_mongo_operation(target, operation, label, detail, window, cx);
                         return;
@@ -673,6 +749,7 @@ impl Workbench {
                         let operation = Operation::Export {
                             table: target.table.clone(),
                             path,
+                            format,
                         };
                         this.run_mongo_operation(target, operation, label, window, cx)
                     }

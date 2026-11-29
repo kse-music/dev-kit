@@ -123,7 +123,7 @@ fn mongo_collection_catalog_shows_stats_and_keeps_entries_when_stats_are_denied(
 fn mongo_catalog_operations_keep_types_indexes_and_existing_destinations() {
     use devkit::database::catalog::{
         TableChange,
-        mongo::{Find, Operation},
+        mongo::{Find, Format, Operation},
     };
     let fixture = MongoFixture::new();
     let browser = browser(fixture.config());
@@ -162,7 +162,8 @@ fn mongo_catalog_operations_keep_types_indexes_and_existing_destinations() {
     assert!(matches!(
         run(Operation::Import {
             table: table.clone(),
-            path: input
+            path: input,
+            format: Format::Json,
         })
         .unwrap(),
         BrowseReply::MongoTransferred(3)
@@ -172,7 +173,8 @@ fn mongo_catalog_operations_keep_types_indexes_and_existing_destinations() {
     assert!(
         run(Operation::Import {
             table: table.clone(),
-            path: invalid
+            path: invalid,
+            format: Format::Json,
         })
         .is_err()
     );
@@ -196,7 +198,8 @@ fn mongo_catalog_operations_keep_types_indexes_and_existing_destinations() {
     assert!(matches!(
         run(Operation::Export {
             table: table.clone(),
-            path: output.clone()
+            path: output.clone(),
+            format: Format::Json,
         })
         .unwrap(),
         BrowseReply::MongoTransferred(3)
@@ -268,6 +271,117 @@ fn mongo_catalog_operations_keep_types_indexes_and_existing_destinations() {
         panic!()
     };
     assert_eq!(names, ["test", "archive"]);
+}
+
+#[test]
+fn mongo_csv_round_trips_sparse_bson_and_validates_before_writing() {
+    use devkit::database::catalog::mongo::{Format, Operation};
+    use mongodb::bson::{Binary, Bson, DateTime, doc, oid::ObjectId, spec::BinarySubtype};
+    use std::fs;
+
+    let fixture = MongoFixture::new();
+    let original = vec![
+        doc! {
+            "_id": ObjectId::parse_str("507f1f77bcf86cd799439011").unwrap(),
+            "amount": 9007199254740993i64, "small_long": 2i64,
+            "date": DateTime::from_millis(1735689600000),
+            "payload": Binary { subtype: BinarySubtype::Generic, bytes: vec![0, 255] },
+            "text": "中文, \"引号\"\r\n第二行", "empty": "", "nothing": Bson::Null,
+            "array": [1, 2], "nested": { "c": 1, "a": "value" },
+            "numeric_text": "123", "null_text": "null", "formula_text": "=1+1",
+        },
+        doc! { "_id": 2, "only_later": true, "=field": "data" },
+    ];
+    *fixture.documents.lock().unwrap() = original.clone();
+    let browser = browser(fixture.config());
+    let source = table("test");
+    let target = table("archive");
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("transfer.csv");
+    let run = |operation| block_on(browser.load(BrowseRequest::Mongo(operation)).unwrap()).unwrap();
+    let export = |table: &TableRef, path: &std::path::Path| {
+        run(Operation::Export {
+            table: table.clone(),
+            path: path.into(),
+            format: Format::Csv,
+        })
+        .unwrap()
+    };
+    let import = |path: &std::path::Path| {
+        run(Operation::Import {
+            table: target.clone(),
+            path: path.into(),
+            format: Format::Csv,
+        })
+    };
+    run(Operation::Create(target.clone())).unwrap();
+    assert!(matches!(
+        export(&target, &path),
+        BrowseReply::MongoTransferred(0)
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "_id\n");
+    assert!(matches!(
+        export(&source, &path),
+        BrowseReply::MongoTransferred(2)
+    ));
+    let mut reader = csv::Reader::from_path(&path).unwrap();
+    let header = reader.headers().unwrap().clone();
+    assert_eq!(&header[0], "_id");
+    assert!(header.iter().any(|key| key == "only_later"));
+    assert!(header.iter().all(|key| !key.starts_with('=')));
+    let records = reader.records().collect::<Result<Vec<_>, _>>().unwrap();
+    let column = |name| header.iter().position(|key| key == name).unwrap();
+    assert_eq!(&records[0][column("formula_text")], r#""=1+1""#);
+    assert_eq!(&records[0][column("only_later")], "");
+
+    assert!(matches!(
+        import(&path).unwrap(),
+        BrowseReply::MongoTransferred(2)
+    ));
+    let received: Vec<_> = data(&browser, &target)
+        .rows
+        .iter()
+        .map(|row| serde_json::from_str::<Value>(&row[0].text()).unwrap())
+        .collect();
+    let expected: Vec<_> = original
+        .into_iter()
+        .map(|doc| Bson::Document(doc).into_canonical_extjson())
+        .collect();
+    assert_eq!(received, expected);
+
+    let insert_count = || {
+        fixture
+            .server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| *name == "insert")
+            .count()
+    };
+    let before = insert_count();
+    fs::write(&path, "_id,name\n3,valid\n4\n").unwrap();
+    let error = import(&path).unwrap_err().to_string();
+    assert!(error.contains("第 2 条记录"), "{error}");
+    fs::write(&path, "_id,_id\n3,3\n").unwrap();
+    assert!(
+        import(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("字段名重复")
+    );
+    assert_eq!(insert_count(), before);
+
+    fs::write(&path, "_id,name\n3,已写入\n2,重复\n4,未写入\n").unwrap();
+    let error = import(&path).unwrap_err().to_string();
+    assert!(
+        error.contains("第 2 个文档的唯一键重复") && error.contains("11000"),
+        "{error}"
+    );
+    assert_eq!(insert_count(), before + 1);
+    let received = data(&browser, &target);
+    assert_eq!(received.rows.len(), 3);
+    assert!(received.rows[2][0].text().contains("已写入"));
 }
 
 #[test]
