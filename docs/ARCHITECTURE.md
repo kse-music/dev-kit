@@ -23,6 +23,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/database_queries.rs` 管理按数据库创建的 SQL 查询标签和独立会话。草稿保存在工作空间，结果和会话仅保存在内存。
 - `src/ui/database_objects.rs` 负责“对象”页，根据驱动显示目录列，从已加载的目录打开数据或结构。
 - `src/ui/database_mongo.rs` 提供 MongoDB 连接、数据库和集合的菜单、索引管理、筛选及文件选择。`src/database/mongodb/catalog.rs` 定义浏览请求，由 MongoDB 驱动在独立浏览会话中执行，复制在临时集合中完成后按目标名发布，目标名冲突时保留已有集合。`src/database/mongodb/transfer.rs` 负责 JSON 和 CSV 导入导出，CSV 导出以临时 BSON 文件收集完整字段集合并重放同一次游标读取结果。
+- `src/database/sqlite.rs` 通过内嵌 SQLite 打开已存在的文件，查询标签和浏览器分别持有连接。目录来自 `sqlite_schema` 及 SQLite 的元数据查询。`src/database/sqlite/editing.rs` 在同一写事务中校验原始记录并提交暂存操作。`src/ui/database_sqlite.rs` 处理对象菜单与 SQL 草稿入口。
 - `src/ui/database_mysql.rs` 组织 MySQL 库和对象右键菜单、单元格筛选与排序。`src/database/mysql/catalog.rs` 使用元数据验证字段名，并通过绑定参数读取筛选结果。`src/database/mysql/transfer.rs` 负责事务内导入、逐行导出及表级 SQL 转储。
 - `src/ui/database_table_actions.rs` 为数据库树与对象列表提供表菜单和应用内确认。`src/database/catalog/table_change.rs` 定义表操作及名称校验。MySQL 和 PostgreSQL 各自的 `table_change.rs` 在独立浏览会话中执行 SQL。PostgreSQL 在事务中复制表，MySQL 在数据复制完成后将中间表改为目标名称。
 - `src/ui/database_designer.rs` 和 `src/ui/database_designer_objects.rs` 为新建表和已有表编辑同一份草稿。两种 SQL 驱动各自的 `design.rs` 读取字段、约束、索引、触发器及表选项的快照。`src/database/catalog/design/` 集中管理草稿、快照模型以及预览和保存共用的 SQL 计划。已有表写入前会重新核对快照。PostgreSQL 在事务中逐条执行。MySQL/MariaDB 合并可合并的 ALTER 子句，同名外键替换和触发器变更可能需要多条 DDL，已确认的部分成功会重新读取快照并保留剩余草稿。

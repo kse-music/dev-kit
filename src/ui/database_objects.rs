@@ -3,7 +3,7 @@ use gpui_kit::component::label::Label;
 
 pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
     match kind {
-        DriverKind::Mysql | DriverKind::Postgres => assets::IconName::Table,
+        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite => assets::IconName::Table,
         DriverKind::Mongodb => assets::IconName::Files,
         DriverKind::Redis => assets::IconName::KeyRound,
         DriverKind::Elasticsearch => assets::IconName::Layers,
@@ -138,7 +138,12 @@ impl Workbench {
         let names_only = matches!(
             section,
             Some(
-                Section::Views | Section::MaterializedViews | Section::Functions | Section::Queries
+                Section::Views
+                    | Section::MaterializedViews
+                    | Section::Functions
+                    | Section::Queries
+                    | Section::Indexes
+                    | Section::Triggers
             )
         );
         let folder_status = online.and_then(|c| {
@@ -290,6 +295,12 @@ impl Workbench {
                                     _ if editing => row.into_any_element(),
                                     Object::Table(table) => TableTarget::new(connection, table)
                                         .with_menu(row, TableSurface::List, cx),
+                                    Object::CatalogItem { .. }
+                                        if connection.profile.config.kind()
+                                            == DriverKind::Sqlite =>
+                                    {
+                                        this.sqlite_object_menu(row, connection, node, false, cx)
+                                    }
                                     Object::Schema { .. }
                                     | Object::CatalogItem { .. }
                                     | Object::PgFolder { .. }
@@ -314,6 +325,12 @@ impl Workbench {
         let selected_node = online
             .and_then(|c| Some((c, Node::find(&c.browse.nodes, c.browse.selected.as_ref()?)?)));
         let list_body = match selected_node {
+            Some((c, node))
+                if c.profile.config.kind() == DriverKind::Sqlite
+                    && matches!(node.object, Object::Database(_) | Object::Folder { .. }) =>
+            {
+                self.sqlite_object_menu(list_body, c, node, false, cx)
+            }
             Some((c, node)) if matches!(node.object, Object::PgFolder { .. }) => {
                 self.pg_object_menu(list_body, c, node, false, cx)
             }

@@ -60,7 +60,11 @@ impl Workbench {
         if folder.is_none()
             && !matches!(
                 connection.profile.config.kind(),
-                DriverKind::Mysql | DriverKind::Mongodb | DriverKind::Redis | DriverKind::Postgres
+                DriverKind::Mysql
+                    | DriverKind::Mongodb
+                    | DriverKind::Redis
+                    | DriverKind::Postgres
+                    | DriverKind::Sqlite
             )
         {
             return;
@@ -141,6 +145,7 @@ impl Workbench {
             ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => {
                 server.database = database
             }
+            ConnectionConfig::Sqlite(_) if database == "main" => {}
             ConnectionConfig::Mongodb(server) => server.database = database,
             ConnectionConfig::Redis(server) => {
                 let Ok(database) = database.parse() else {

@@ -32,6 +32,7 @@ impl MysqlDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } => anyhow::bail!("此操作仅支持 SQLite"),
             BrowseRequest::Mysql(request) => self.mysql_catalog(request),
             BrowseRequest::MysqlTransfer { table, transfer } => self.transfer_table(table, transfer),
             BrowseRequest::PgTransfer { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),

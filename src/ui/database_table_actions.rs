@@ -49,7 +49,8 @@ impl TableTarget {
         self.available(connection, false)
     }
     fn available(&self, connection: &DatabaseConnection, saving_design: bool) -> bool {
-        connection.browse.changing_table.is_none()
+        !matches!(&connection.profile.config, ConnectionConfig::Sqlite(s) if s.read_only)
+            && connection.browse.changing_table.is_none()
             && !connection.browse.loading
             && !connection.browse.nodes.iter().any(Node::loading)
             && !connection.browse.tables.iter().any(|t| {
@@ -111,7 +112,11 @@ impl TableTarget {
             for (label, icon, mode) in [
                 (open, assets::IconName::FolderOpen, TableMode::Data),
                 (
-                    if sql { "设计表" } else { "查看结构" },
+                    if kind.has_table_designer() {
+                        "设计表"
+                    } else {
+                        "查看结构"
+                    },
                     assets::IconName::TableProperties,
                     TableMode::Structure,
                 ),
@@ -165,6 +170,12 @@ impl TableTarget {
                 if kind == DriverKind::Mysql {
                     changes[0] = (TableChange::DeleteRows, assets::IconName::Eraser);
                 }
+                if kind == DriverKind::Sqlite {
+                    changes = vec![
+                        (TableChange::DeleteRows, assets::IconName::Eraser),
+                        (TableChange::Drop, assets::IconName::Trash),
+                    ];
+                }
                 if mongo {
                     changes.insert(
                         1,
@@ -202,7 +213,13 @@ impl TableTarget {
             if mongo {
                 menu = self.mongo_collection_menu(&view, connection, menu);
             }
-            if sql {
+            if kind == DriverKind::Sqlite {
+                menu = menu
+                    .separator()
+                    .item(self.sqlite_definition_item(&view, SqliteObjectKind::Table));
+                menu = connection.sqlite_section_actions(&view, menu, &Section::Tables);
+            }
+            if kind.has_table_designer() {
                 let folder = match &self.table.schema {
                     Some(schema) => Object::pg_tables(&self.table.database, schema),
                     None => Object::Folder {

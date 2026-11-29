@@ -3,7 +3,7 @@ use anyhow::Context as _;
 use devkit::database::{
     Cell, ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, ElasticsearchConfig,
     Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology, ResultSet,
-    SavedDatabase, ServerConfig, Session, SqlDraft,
+    SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig,
 };
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
@@ -401,6 +401,8 @@ struct ConnectionForm {
     port: Entity<InputState>,
     user: Entity<InputState>,
     password: Entity<InputState>,
+    sqlite_path: Entity<InputState>,
+    sqlite_read_only: bool,
     password_unreadable: bool,
     database: Entity<InputState>,
     auth_database: Entity<InputState>,
@@ -437,17 +439,24 @@ impl ConnectionForm {
         let host = self.host.read(cx).value().trim().to_string();
         let server = ServerConfig {
             host: host.clone(),
-            port: self
-                .port
-                .read(cx)
-                .value()
-                .parse::<u16>()
-                .context("端口必须在 1–65535 之间")?,
+            port: if kind == DriverKind::Sqlite {
+                0
+            } else {
+                self.port
+                    .read(cx)
+                    .value()
+                    .parse::<u16>()
+                    .context("端口必须在 1–65535 之间")?
+            },
             user: self.user.read(cx).value().trim().into(),
             database: self.database.read(cx).value().trim().into(),
             tls: self.tls,
         };
         let config = match kind {
+            DriverKind::Sqlite => ConnectionConfig::Sqlite(SqliteConfig {
+                path: self.sqlite_path.read(cx).value().trim().into(),
+                read_only: self.sqlite_read_only,
+            }),
             DriverKind::Mysql => ConnectionConfig::Mysql(server),
             DriverKind::Postgres => ConnectionConfig::Postgres(server),
             DriverKind::Mongodb => ConnectionConfig::Mongodb(MongoConfig {
@@ -517,7 +526,15 @@ impl ConnectionForm {
                     .clone()
                     .unwrap_or_else(|| format!("connection-{:016x}", rand::random::<u64>())),
                 name: if name.is_empty() {
-                    format!("{host}:{}", config.endpoint().1)
+                    if let ConnectionConfig::Sqlite(s) = &config {
+                        s.path
+                            .file_stem()
+                            .context("请选择数据库文件")?
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        format!("{host}:{}", config.endpoint().1)
+                    }
                 } else {
                     name
                 },
@@ -525,7 +542,11 @@ impl ConnectionForm {
                 command: String::new(),
                 group: self.group.clone(),
             },
-            self.password.read(cx).value().to_string(),
+            if kind == DriverKind::Sqlite {
+                String::new()
+            } else {
+                self.password.read(cx).value().to_string()
+            },
         ))
     }
 }
@@ -621,6 +642,19 @@ impl Workbench {
                     .placeholder(placeholder)
             })
         };
+        let sqlite = connection.and_then(|c| match &c.profile.config {
+            ConnectionConfig::Sqlite(s) => Some(s),
+            _ => None,
+        });
+        let sqlite_path = input(
+            sqlite
+                .map(|s| s.path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            "SQLite 数据库文件的完整路径",
+            window,
+            cx,
+        );
+        let sqlite_read_only = sqlite.is_none_or(|s| s.read_only);
         let name = input(name_value, "例如：本地开发库", window, cx);
         let host = input(server.host, "主机或 IP 地址", window, cx);
         let port = input(server.port.to_string(), "端口", window, cx);
@@ -717,6 +751,8 @@ impl Workbench {
             port,
             user,
             password,
+            sqlite_path,
+            sqlite_read_only,
             password_unreadable: password_error.is_some(),
             database,
             auth_database,
@@ -740,6 +776,58 @@ impl Workbench {
         self.database.focus(window, cx);
         cx.notify();
     }
+    fn pick_sqlite_file(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.database.form.as_ref().map(|f| f.id) else {
+            return;
+        };
+        let prompt = if create {
+            dialogs::save_file("database.sqlite3", cx)
+        } else {
+            dialogs::open_file("选择 SQLite 数据库文件", cx)
+        };
+        cx.spawn_in(window, async move |view, cx| {
+            let result = match prompt.await {
+                Ok(Some(path)) if create => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            SqliteConfig::create_file(&path)?;
+                            Ok(Some(path))
+                        })
+                        .await
+                }
+                other => other,
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                let Some(form) = this
+                    .database
+                    .form
+                    .as_mut()
+                    .filter(|f| f.id == id && f.driver(cx) == DriverKind::Sqlite)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(Some(path)) => {
+                        if create {
+                            form.sqlite_read_only = false;
+                        }
+                        form.sqlite_path.update(cx, |s, cx| {
+                            s.set_value(path.to_string_lossy().into_owned(), window, cx)
+                        });
+                        form.message.clear();
+                        form.error = false;
+                    }
+                    Ok(None) => return,
+                    Err(error) => {
+                        form.message = format!("{error:#}");
+                        form.error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     fn save_database_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.try_save_database_form(window, cx)
             && let Some(form) = &mut self.database.form
@@ -762,7 +850,9 @@ impl Workbench {
         }
         let (mut profile, password) = form.values(cx)?;
         anyhow::ensure!(
-            !form.password_unreadable || !password.is_empty(),
+            !form.password_unreadable
+                || !password.is_empty()
+                || profile.config.kind() == DriverKind::Sqlite,
             "请重新输入密码后保存。"
         );
         let index = form
@@ -970,7 +1060,10 @@ impl Workbench {
         }
         let id = connection.profile.id.clone();
         let generation = connection.generation;
-        let mysql = connection.profile.config.kind() == DriverKind::Mysql;
+        let run_selection = matches!(
+            connection.profile.config.kind(),
+            DriverKind::Mysql | DriverKind::Sqlite
+        );
         let Some(pane) = connection.pane_mut(query) else {
             return;
         };
@@ -979,7 +1072,7 @@ impl Workbench {
         }
         let command = pane.editor.read(cx).value().to_string();
         let Some(session) = &pane.session else { return };
-        let selected = if mysql {
+        let selected = if run_selection {
             pane.editor.read(cx).selected_text().to_string()
         } else {
             String::new()
@@ -1195,16 +1288,20 @@ impl Workbench {
         let database = query
             .map(|i| connection.drafts[i].database.clone())
             .unwrap_or_else(|| config.database());
-        let endpoint = format!(
-            "{}:{}{}",
-            host,
-            port,
-            if database.is_empty() {
-                String::new()
-            } else {
-                format!(" / {database}")
-            }
-        );
+        let endpoint = if let ConnectionConfig::Sqlite(s) = config {
+            s.path.display().to_string()
+        } else {
+            format!(
+                "{}:{}{}",
+                host,
+                port,
+                if database.is_empty() {
+                    String::new()
+                } else {
+                    format!(" / {database}")
+                }
+            )
+        };
         let mut results = div().size_full().min_h_0().flex().flex_col();
         let tabs =
             div()
@@ -1607,121 +1704,174 @@ impl Workbench {
                                     )
                                     .child(field("连接名称", "database-form-name", &form.name)),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child("连接地址"),
-                            )
-                            .when(kind == DriverKind::Redis, |body| {
+                            .when(kind == DriverKind::Sqlite, |body| {
                                 body.child(
                                     div()
-                                        .id("database-form-redis-mode")
-                                        .test_support()
                                         .flex()
-                                        .flex_col()
-                                        .gap_1()
+                                        .items_end()
+                                        .gap_2()
+                                        .child(field(
+                                            "数据库文件",
+                                            "database-form-sqlite-path",
+                                            &form.sqlite_path,
+                                        ))
                                         .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(palette.muted)
-                                                .child("连接模式"),
+                                            Button::new("database-form-sqlite-browse")
+                                                .label("浏览…")
+                                                .disabled(form.testing)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.pick_sqlite_file(false, window, cx)
+                                                })),
                                         )
                                         .child(
-                                            Select::new(&form.redis_mode).disabled(form.testing),
+                                            Button::new("database-form-sqlite-create")
+                                                .label("新建文件…")
+                                                .disabled(form.testing)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.pick_sqlite_file(true, window, cx)
+                                                })),
                                         ),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_4()
-                                    .child(field(
-                                        match (kind, redis_mode) {
-                                            (DriverKind::Redis, "集群") => "集群种子节点",
-                                            (DriverKind::Redis, "哨兵") => "哨兵节点",
-                                            _ => "主机",
+                                .child(
+                                    gpui_kit::component::checkbox::Checkbox::new(
+                                        "database-form-sqlite-readonly",
+                                    )
+                                    .label("只读打开")
+                                    .checked(form.sqlite_read_only)
+                                    .disabled(form.testing)
+                                    .on_click(cx.listener(
+                                        |this, checked, _, cx| {
+                                            if let Some(form) = &mut this.database.form {
+                                                form.sqlite_read_only = *checked;
+                                                form.message.clear();
+                                            }
+                                            cx.notify();
                                         },
-                                        "database-form-host",
-                                        &form.host,
-                                    ))
-                                    .child(div().w(px(112.)).flex_none().child(field(
-                                        "端口",
-                                        "database-form-port",
-                                        &form.port,
-                                    ))),
-                            )
-                            .when(kind == DriverKind::Redis && redis_mode != "单机", |body| {
-                                body.child(field(
-                                    "其他节点（可选）",
-                                    "database-form-redis-nodes",
-                                    &form.redis_nodes,
-                                ))
+                                    )),
+                                )
                             })
-                            .when(kind == DriverKind::Redis && redis_mode == "哨兵", |body| {
+                            .when(kind != DriverKind::Sqlite, |body| {
                                 body.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child("连接地址"),
+                                )
+                                .when(kind == DriverKind::Redis, |body| {
+                                    body.child(
+                                        div()
+                                            .id("database-form-redis-mode")
+                                            .test_support()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(palette.muted)
+                                                    .child("连接模式"),
+                                            )
+                                            .child(
+                                                Select::new(&form.redis_mode)
+                                                    .disabled(form.testing),
+                                            ),
+                                    )
+                                })
+                                .child(
                                     div()
                                         .flex()
                                         .gap_4()
                                         .child(field(
-                                            "主服务名",
-                                            "database-form-sentinel-service",
-                                            &form.sentinel_service,
+                                            match (kind, redis_mode) {
+                                                (DriverKind::Redis, "集群") => "集群种子节点",
+                                                (DriverKind::Redis, "哨兵") => "哨兵节点",
+                                                _ => "主机",
+                                            },
+                                            "database-form-host",
+                                            &form.host,
                                         ))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.))
-                                                        .text_color(palette.muted)
-                                                        .child("哨兵认证"),
-                                                )
-                                                .child(
-                                                    Select::new(&form.sentinel_auth)
-                                                        .disabled(form.testing),
-                                                ),
-                                        ),
+                                        .child(div().w(px(112.)).flex_none().child(field(
+                                            "端口",
+                                            "database-form-port",
+                                            &form.port,
+                                        ))),
                                 )
-                            })
-                            .when(
-                                !matches!(kind, DriverKind::Redis | DriverKind::Elasticsearch),
-                                |body| {
+                                .when(kind == DriverKind::Redis && redis_mode != "单机", |body| {
+                                    body.child(field(
+                                        "其他节点（可选）",
+                                        "database-form-redis-nodes",
+                                        &form.redis_nodes,
+                                    ))
+                                })
+                                .when(kind == DriverKind::Redis && redis_mode == "哨兵", |body| {
                                     body.child(
                                         div()
                                             .flex()
                                             .gap_4()
                                             .child(field(
-                                                "数据库",
-                                                "database-form-database",
-                                                &form.database,
+                                                "主服务名",
+                                                "database-form-sentinel-service",
+                                                &form.sentinel_service,
                                             ))
-                                            .when(kind == DriverKind::Mongodb, |row| {
-                                                row.child(field(
-                                                    "认证数据库",
-                                                    "database-form-auth-database",
-                                                    &form.auth_database,
-                                                ))
-                                            }),
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .text_color(palette.muted)
+                                                            .child("哨兵认证"),
+                                                    )
+                                                    .child(
+                                                        Select::new(&form.sentinel_auth)
+                                                            .disabled(form.testing),
+                                                    ),
+                                            ),
                                     )
-                                },
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child("身份认证"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_4()
-                                    .child(field("用户名", "database-form-user", &form.user))
-                                    .child(field("密码", "database-form-password", &form.password)),
-                            ),
+                                })
+                                .when(
+                                    !matches!(kind, DriverKind::Redis | DriverKind::Elasticsearch),
+                                    |body| {
+                                        body.child(
+                                            div()
+                                                .flex()
+                                                .gap_4()
+                                                .child(field(
+                                                    "数据库",
+                                                    "database-form-database",
+                                                    &form.database,
+                                                ))
+                                                .when(kind == DriverKind::Mongodb, |row| {
+                                                    row.child(field(
+                                                        "认证数据库",
+                                                        "database-form-auth-database",
+                                                        &form.auth_database,
+                                                    ))
+                                                }),
+                                        )
+                                    },
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child("身份认证"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_4()
+                                        .child(field("用户名", "database-form-user", &form.user))
+                                        .child(field(
+                                            "密码",
+                                            "database-form-password",
+                                            &form.password,
+                                        )),
+                                )
+                            }),
                     )
                     .when(!form.message.is_empty(), |el| {
                         el.child(

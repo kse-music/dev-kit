@@ -15,10 +15,12 @@ mod postgres;
 mod redis;
 mod result;
 mod session;
+mod sqlite;
 
 pub use config::{
     ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, ElasticsearchConfig,
     MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase, ServerConfig, SqlDraft,
+    SqliteConfig,
 };
 pub use password::ProtectedPassword;
 pub use result::{Cell, Execution, ROW_LIMIT, ResultSet};
@@ -39,6 +41,7 @@ fn connect_driver(
     password: &str,
 ) -> Result<(Box<dyn DatabaseDriver>, String, CancelAction)> {
     match config {
+        ConnectionConfig::Sqlite(config) => sqlite::connect(config),
         ConnectionConfig::Mysql(config) => mysql::connect(config, password),
         ConnectionConfig::Postgres(config) => postgres::connect(config, password),
         ConnectionConfig::Mongodb(config) => mongodb::connect(config, password),

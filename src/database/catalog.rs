@@ -13,6 +13,7 @@ mod table_change;
 pub mod transfer;
 pub use super::mongodb::catalog as mongo;
 pub use super::mysql::catalog as mysql_catalog;
+pub use super::sqlite::ObjectKind as SqliteObjectKind;
 use edit::{CommitOutcome, EditMetadata, RowChange};
 pub(super) use table_change::validate_name;
 pub use table_change::{NewColumn, TableChange};
@@ -35,7 +36,7 @@ impl TableRef {
     }
     pub fn qualified_name(&self, kind: DriverKind) -> Result<String> {
         let namespace = match kind {
-            DriverKind::Mysql => &self.database,
+            DriverKind::Mysql | DriverKind::Sqlite => &self.database,
             DriverKind::Postgres => self
                 .schema
                 .as_ref()
@@ -78,6 +79,16 @@ pub enum PgCatalogChange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowseRequest {
+    SqliteObjects(SqliteObjectKind),
+    SqliteDefinition {
+        kind: SqliteObjectKind,
+        name: String,
+    },
+    SqliteFind {
+        table: TableRef,
+        page: u64,
+        find: mysql_catalog::Find,
+    },
     Mysql(mysql_catalog::Request),
     Databases,
     Schemas {
@@ -155,7 +166,11 @@ pub enum BrowseRequest {
 impl BrowseRequest {
     pub(super) fn database(&self) -> Option<&str> {
         match self {
-            Self::Databases | Self::Mysql(_) => None,
+            Self::Databases
+            | Self::Mysql(_)
+            | Self::SqliteObjects(_)
+            | Self::SqliteDefinition { .. } => None,
+            Self::SqliteFind { table, .. } => Some(&table.database),
             Self::PgChange { database, .. } => database.as_deref(),
             Self::Schemas { database }
             | Self::Tables { database, .. }
@@ -228,6 +243,7 @@ impl CatalogEntry {
 impl DriverKind {
     pub fn object_columns(self) -> &'static [&'static str] {
         match self {
+            Self::Sqlite => &["名称", "有索引", "有触发器", "根页面"],
             Self::Mysql => &["名称", "行", "数据长度", "引擎", "修改日期", "注释"],
             Self::Postgres => &["名称", "模式", "类型", "注释"],
             Self::Mongodb => &[

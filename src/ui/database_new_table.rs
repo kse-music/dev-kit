@@ -33,7 +33,7 @@ impl NewTableDesign {
 
 impl DatabaseConnection {
     pub(super) fn table_design_folder(&self, object: &Object) -> Option<Object> {
-        if !self.main.connected || self.profile.config.kind().language() != "sql" {
+        if !self.main.connected || !self.profile.config.kind().has_table_designer() {
             return None;
         }
         if self.profile.config.kind() == DriverKind::Postgres

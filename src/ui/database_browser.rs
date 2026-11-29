@@ -1,7 +1,8 @@
 use super::*;
 use devkit::database::catalog::edit::{CommitOutcome, EditMetadata, EditValue, RowChange};
 use devkit::database::catalog::{
-    BrowseReply, BrowseRequest, Browser, PgObjectKind, SqlObjectKind, TABLE_PAGE_SIZE, TableRef,
+    BrowseReply, BrowseRequest, Browser, PgObjectKind, SqlObjectKind, SqliteObjectKind,
+    TABLE_PAGE_SIZE, TableRef,
 };
 use gpui_kit::base::Selectable;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -116,6 +117,9 @@ fn connection_menu(
         DriverKind::Mongodb if connection.main.connected => {
             connection.mongo_connection_menu(view, menu)
         }
+        DriverKind::Sqlite if connection.main.connected => {
+            connection.sqlite_database_menu(view, menu.separator(), "main")
+        }
         DriverKind::Redis | DriverKind::Postgres if connection.main.connected => {
             let id = connection.profile.id.clone();
             let menu = menu
@@ -177,6 +181,11 @@ use devkit::database::catalog::mysql_catalog::{
 mod mongo;
 #[path = "database_new_table.rs"]
 mod new_table;
+#[path = "database_sqlite.rs"]
+mod sqlite;
+#[cfg(test)]
+#[path = "database_sqlite_tests.rs"]
+mod sqlite_tests;
 use new_table::NewTableDesign;
 #[path = "database_designer.rs"]
 mod designer;
@@ -191,6 +200,8 @@ enum Section {
     Collections,
     Keys,
     MaterializedViews,
+    Indexes,
+    Triggers,
 }
 impl Section {
     fn label(&self) -> &'static str {
@@ -202,6 +213,8 @@ impl Section {
             Self::Collections => "集合",
             Self::Keys => "数据",
             Self::MaterializedViews => "物化视图",
+            Self::Indexes => "索引",
+            Self::Triggers => "触发器",
         }
     }
     fn icon(&self) -> assets::IconName {
@@ -213,6 +226,8 @@ impl Section {
             Self::Collections => assets::IconName::Files,
             Self::Keys => assets::IconName::KeyRound,
             Self::MaterializedViews => assets::IconName::Layers,
+            Self::Indexes => assets::IconName::KeyRound,
+            Self::Triggers => assets::IconName::SquareFunction,
         }
     }
 }
@@ -304,16 +319,21 @@ impl Object {
             Self::Folder {
                 database,
                 section: Section::Tables,
-            } if kind == DriverKind::Mysql => Some(BrowseRequest::Tables {
-                database: database.clone(),
-                schema: None,
-            }),
+            } if matches!(kind, DriverKind::Mysql | DriverKind::Sqlite) => {
+                Some(BrowseRequest::Tables {
+                    database: database.clone(),
+                    schema: None,
+                })
+            }
             Self::Folder {
                 database,
                 section: Section::Functions,
             } if kind == DriverKind::Mysql => Some(BrowseRequest::Mysql(MysqlRequest::Routines(
                 database.clone(),
             ))),
+            Self::Folder { section, .. } if kind == DriverKind::Sqlite => {
+                section.sqlite_kind().map(BrowseRequest::SqliteObjects)
+            }
             Self::Folder { database, section } => Some(BrowseRequest::SqlObjects {
                 database: database.clone(),
                 kind: match section {
@@ -420,32 +440,44 @@ impl DatabaseConnection {
     fn sql_sections(&mut self, database: &str, tables: Vec<Node>) -> Vec<Node> {
         self.migrate_sql_draft(database);
         let mut tables = tables;
-        [
-            Section::Tables,
-            Section::Views,
-            Section::Functions,
-            Section::Queries,
-        ]
-        .into_iter()
-        .map(|section| {
-            let mut node = Node::new(Object::Folder {
-                database: database.into(),
-                section: section.clone(),
-            });
-            match section {
-                Section::Tables => {
-                    node.loaded = true;
-                    node.children = std::mem::take(&mut tables);
+        let sections: &[Section] = if self.profile.config.kind() == DriverKind::Sqlite {
+            &[
+                Section::Tables,
+                Section::Views,
+                Section::Indexes,
+                Section::Triggers,
+                Section::Queries,
+            ]
+        } else {
+            &[
+                Section::Tables,
+                Section::Views,
+                Section::Functions,
+                Section::Queries,
+            ]
+        };
+        sections
+            .iter()
+            .cloned()
+            .map(|section| {
+                let mut node = Node::new(Object::Folder {
+                    database: database.into(),
+                    section: section.clone(),
+                });
+                match section {
+                    Section::Tables => {
+                        node.loaded = true;
+                        node.children = std::mem::take(&mut tables);
+                    }
+                    Section::Queries => {
+                        node.loaded = true;
+                        node.children = self.query_nodes(database);
+                    }
+                    _ => {}
                 }
-                Section::Queries => {
-                    node.loaded = true;
-                    node.children = self.query_nodes(database);
-                }
-                _ => {}
-            }
-            node
-        })
-        .collect()
+                node
+            })
+            .collect()
     }
 
     fn migrate_sql_draft(&mut self, database: &str) {
@@ -786,6 +818,17 @@ impl Workbench {
                                 })
                             })
                             .collect(),
+                        BrowseRequest::SqliteObjects(kind) => names
+                            .into_iter()
+                            .map(|name| {
+                                Node::new(Object::CatalogItem {
+                                    database: "main".into(),
+                                    section: Section::from_sqlite(*kind),
+                                    procedure: false,
+                                    name,
+                                })
+                            })
+                            .collect(),
                         BrowseRequest::SqlObjects { database, kind } => names
                             .into_iter()
                             .map(|name| {
@@ -848,7 +891,7 @@ impl Workbench {
                             schema: None,
                         } = &request
                         {
-                            if kind == DriverKind::Mysql
+                            if matches!(kind, DriverKind::Mysql | DriverKind::Sqlite)
                                 && matches!(object, Some(Object::Database(_)))
                             {
                                 children = connection.sql_sections(database, children);
@@ -916,6 +959,7 @@ impl Workbench {
                             if matches!(
                                 connection.profile.config.kind(),
                                 DriverKind::Mysql
+                                    | DriverKind::Sqlite
                                     | DriverKind::Mongodb
                                     | DriverKind::Redis
                                     | DriverKind::Postgres
@@ -1020,7 +1064,11 @@ impl Workbench {
                 procedure,
                 name,
             } if double => {
-                self.open_mysql_item(&id, database, section, *procedure, name, window, cx);
+                if connection.profile.config.kind() == DriverKind::Sqlite {
+                    self.open_sqlite_item(&id, section, name, window, cx);
+                } else {
+                    self.open_mysql_item(&id, database, section, *procedure, name, window, cx);
+                }
             }
             Object::PgFunction {
                 database,
@@ -1120,8 +1168,8 @@ impl Workbench {
         }
         let token = rand::random();
         let pg_relation = connection.is_pg_relation(&object);
-        let mysql = connection.profile.config.kind() == DriverKind::Mysql;
-        let mysql_view = mysql
+        let cell_filters = connection.profile.config.kind().has_cell_filters();
+        let mysql_view = connection.profile.config.kind() == DriverKind::Mysql
             && Node::find(
                 &connection.browse.nodes,
                 &Object::CatalogItem {
@@ -1136,7 +1184,7 @@ impl Workbench {
         let view = cx.entity().downgrade();
         let grid = cx.new(|cx| {
             let grid = ResultGrid {
-                mysql_menu: mysql.then_some((view.clone(), token)),
+                mysql_menu: cell_filters.then_some((view.clone(), token)),
                 redis_menu: redis.then_some((view, token)),
                 ..Default::default()
             };
@@ -1250,17 +1298,28 @@ impl Workbench {
         let Some(session) = &connection.browse.session else {
             return;
         };
+        let filter_request = |find: &MysqlFind| {
+            if connection.profile.config.kind() == DriverKind::Sqlite {
+                BrowseRequest::SqliteFind {
+                    table: object.clone(),
+                    page,
+                    find: find.clone(),
+                }
+            } else {
+                BrowseRequest::Mysql(MysqlRequest::Find {
+                    table: object.clone(),
+                    page,
+                    find: find.clone(),
+                })
+            }
+        };
         let request = match mode {
             TableMode::Data if table.pg_relation => BrowseRequest::PgRelation {
                 table: object.clone(),
                 page,
             },
             TableMode::Data => match &applied {
-                Some(TableFind::Mysql(find)) => BrowseRequest::Mysql(MysqlRequest::Find {
-                    table: object.clone(),
-                    page,
-                    find: find.clone(),
-                }),
+                Some(TableFind::Mysql(find)) => filter_request(find),
                 Some(TableFind::Mongo(find)) => BrowseRequest::MongoFind {
                     table: object.clone(),
                     page,
@@ -1269,11 +1328,7 @@ impl Workbench {
                 Some(TableFind::Redis(filter)) => filter.request(&object, page),
                 None => {
                     if table.mysql_find != MysqlFind::default() {
-                        BrowseRequest::Mysql(MysqlRequest::Find {
-                            table: object.clone(),
-                            page,
-                            find: table.mysql_find.clone(),
-                        })
+                        filter_request(&table.mysql_find)
                     } else if let Some(filter) = &table.redis_filter {
                         filter.applied.request(&object, page)
                     } else if let Some(find) = &table.mongo_find {
@@ -1290,7 +1345,7 @@ impl Workbench {
                     }
                 }
             },
-            TableMode::Structure if connection.profile.config.kind().language() == "sql" => {
+            TableMode::Structure if connection.profile.config.kind().has_table_designer() => {
                 BrowseRequest::Design {
                     table: object.clone(),
                 }
@@ -1826,6 +1881,14 @@ impl Workbench {
                             cx,
                         );
                     }
+                    if kind == DriverKind::Sqlite
+                        && matches!(
+                            node.object,
+                            Object::Folder { .. } | Object::CatalogItem { .. }
+                        )
+                    {
+                        return self.sqlite_object_menu(row, connection, node, true, cx);
+                    }
                     if matches!(
                         node.object,
                         Object::Folder {
@@ -1976,6 +2039,7 @@ impl Workbench {
                         if matches!(
                             kind,
                             DriverKind::Mysql
+                                | DriverKind::Sqlite
                                 | DriverKind::Mongodb
                                 | DriverKind::Redis
                                 | DriverKind::Postgres
@@ -1985,6 +2049,9 @@ impl Workbench {
                         {
                             let connection = &workbench.read(cx).database.connections[index];
                             return match kind {
+                                DriverKind::Sqlite => {
+                                    connection.sqlite_database_menu(&view, menu, &database)
+                                }
                                 DriverKind::Mysql => {
                                     connection.mysql_menu(&view, menu, Some(&database), cx)
                                 }
@@ -2108,6 +2175,7 @@ impl Workbench {
                 })
                 .child({
                     let color = match connection.profile.config.kind() {
+                        DriverKind::Sqlite => 0x289c9d,
                         DriverKind::Mysql => 0x169c66,
                         DriverKind::Postgres => 0x477db4,
                         DriverKind::Mongodb => 0x239657,
@@ -2577,7 +2645,7 @@ impl Workbench {
         let connection = &self.database.connections[self.database.index().unwrap()];
         let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
         if table.mode == TableMode::Structure
-            && connection.profile.config.kind().language() == "sql"
+            && connection.profile.config.kind().has_table_designer()
         {
             return self.table_designer_center(connection.browse.page, cx);
         }
@@ -2745,7 +2813,7 @@ impl Workbench {
                     .child(self.mongo_document_toolbar(table, cx))
                     .child(self.mongo_find_toolbar(connection, table, cx));
             }
-            if connection.profile.config.kind() == DriverKind::Mysql {
+            if connection.profile.config.kind().has_cell_filters() {
                 body = body.child(self.mysql_find_bar(table, cx));
             }
             if let Some(filter) = &table.redis_filter {

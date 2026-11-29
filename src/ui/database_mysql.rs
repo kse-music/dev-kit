@@ -14,7 +14,7 @@ impl Workbench {
             .tables
             .get(connection.browse.active_table()?)?;
         (connection.main.connected
-            && connection.profile.config.kind() == DriverKind::Mysql
+            && connection.profile.config.kind().has_cell_filters()
             && page.token == token
             && page.mode == TableMode::Data)
             .then_some((connection, page))
@@ -227,7 +227,8 @@ impl Workbench {
         let editable = page.draft.as_ref().is_some_and(|d| d.editable(row, column))
             && !page.busy
             && !page.uncertain;
-        let disabled = !target.can_change(connection);
+        let disabled =
+            page.busy || page.data_pending() || connection.browse.changing_object(&page.object);
         let writable = page
             .draft
             .as_ref()
@@ -559,7 +560,7 @@ impl DatabaseConnection {
                 "打开 SQL 文件…",
                 assets::IconName::FileCode,
                 move |this, window, cx| {
-                    this.mysql_open_script(script.clone(), window, cx);
+                    this.open_sql_script(script.clone(), window, cx);
                 },
             ))
             .item(
@@ -772,7 +773,7 @@ impl Workbench {
         }
     }
 
-    fn mysql_open_script(
+    pub(super) fn open_sql_script(
         &mut self,
         target: TableTarget,
         window: &mut Window,

@@ -234,7 +234,7 @@ impl Workbench {
         let Some(draft) = table
             .draft
             .as_mut()
-            .filter(|d| d.kind == DriverKind::Mysql && d.editable(row, column))
+            .filter(|d| d.kind.has_cell_filters() && d.editable(row, column))
         else {
             return;
         };
@@ -296,7 +296,7 @@ impl Workbench {
             EditValue::Default => (ValueMode::Default, String::new()),
             EditValue::Value(Cell::Null) => (ValueMode::Null, String::new()),
             EditValue::Value(Cell::Binary(bytes)) => (
-                if draft.kind == DriverKind::Redis {
+                if matches!(draft.kind, DriverKind::Redis | DriverKind::Sqlite) {
                     ValueMode::Hex
                 } else {
                     ValueMode::Value
@@ -859,7 +859,7 @@ impl Workbench {
                                 .enumerate()
                                 .filter(|(_, (mode, _))| {
                                     if kind.language() == "sql" {
-                                        *mode != ValueMode::Hex
+                                        *mode != ValueMode::Hex || kind == DriverKind::Sqlite
                                     } else {
                                         *mode == ValueMode::Value
                                             || (kind == DriverKind::Redis

@@ -11,14 +11,16 @@ pub enum DriverKind {
     Mongodb,
     Redis,
     Elasticsearch,
+    Sqlite,
 }
 impl DriverKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Mysql,
         Self::Postgres,
         Self::Mongodb,
         Self::Redis,
         Self::Elasticsearch,
+        Self::Sqlite,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -27,6 +29,7 @@ impl DriverKind {
             Self::Mongodb => "MongoDB",
             Self::Redis => "Redis",
             Self::Elasticsearch => "Elasticsearch",
+            Self::Sqlite => "SQLite",
         }
     }
     pub fn port(self) -> u16 {
@@ -36,18 +39,25 @@ impl DriverKind {
             Self::Mongodb => 27017,
             Self::Redis => 6379,
             Self::Elasticsearch => 9200,
+            Self::Sqlite => 0,
         }
+    }
+    pub fn has_table_designer(self) -> bool {
+        matches!(self, Self::Mysql | Self::Postgres)
+    }
+    pub fn has_cell_filters(self) -> bool {
+        matches!(self, Self::Mysql | Self::Sqlite)
     }
     pub fn language(self) -> &'static str {
         match self {
-            Self::Mysql | Self::Postgres => "sql",
+            Self::Mysql | Self::Postgres | Self::Sqlite => "sql",
             Self::Mongodb => "json",
             Self::Redis | Self::Elasticsearch => "plaintext",
         }
     }
     pub fn command_label(self) -> &'static str {
         match self {
-            Self::Mysql | Self::Postgres => "SQL 查询",
+            Self::Mysql | Self::Postgres | Self::Sqlite => "SQL 查询",
             Self::Mongodb => "JSON 命令",
             Self::Redis => "Redis 命令",
             Self::Elasticsearch => "HTTP 请求",
@@ -55,7 +65,8 @@ impl DriverKind {
     }
     pub fn command_hint(self) -> &'static str {
         match self {
-            Self::Mysql | Self::Postgres => "执行编辑器全部内容 · 更改按 SQL 和事务生效",
+            Self::Mysql | Self::Sqlite => "执行选中的 SQL，无选区时执行全部内容",
+            Self::Postgres => "执行编辑器全部内容 · 更改按 SQL 和事务生效",
             Self::Mongodb => "JSON 数据库命令，例如 {\"find\":\"users\",\"filter\":{}}",
             Self::Redis => "单条命令，例如 GET key 或 SET key \"hello world\"",
             Self::Elasticsearch => "请求行 + JSON 正文，例如 GET /_search",
@@ -72,6 +83,7 @@ impl DriverKind {
         match self {
             Self::Postgres => "postgres",
             Self::Mongodb => "test",
+            Self::Sqlite => "main",
             _ => "",
         }
     }
@@ -190,6 +202,11 @@ pub struct ElasticsearchConfig {
     #[serde(default)]
     pub tls: bool,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SqliteConfig {
+    pub path: std::path::PathBuf,
+    pub read_only: bool,
+}
 // Provider-specific tagged configurations allow file, URI and other non-SQL
 // connections to introduce their own fields without changing existing profiles.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -200,6 +217,7 @@ pub enum ConnectionConfig {
     Mongodb(MongoConfig),
     Redis(RedisConfig),
     Elasticsearch(ElasticsearchConfig),
+    Sqlite(SqliteConfig),
 }
 impl ConnectionConfig {
     pub fn kind(&self) -> DriverKind {
@@ -209,6 +227,7 @@ impl ConnectionConfig {
             Self::Mongodb(_) => DriverKind::Mongodb,
             Self::Redis(_) => DriverKind::Redis,
             Self::Elasticsearch(_) => DriverKind::Elasticsearch,
+            Self::Sqlite(_) => DriverKind::Sqlite,
         }
     }
     pub fn endpoint(&self) -> (&str, u16, &str, bool) {
@@ -217,6 +236,7 @@ impl ConnectionConfig {
             Self::Mongodb(s) => (&s.host, s.port, &s.user, s.tls),
             Self::Redis(s) => (&s.host, s.port, &s.user, s.tls),
             Self::Elasticsearch(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Sqlite(_) => ("", 0, "", false),
         }
     }
     pub fn database(&self) -> String {
@@ -225,9 +245,14 @@ impl ConnectionConfig {
             Self::Mongodb(s) => s.database.clone(),
             Self::Redis(s) => s.database.to_string(),
             Self::Elasticsearch(_) => String::new(),
+            Self::Sqlite(_) => "main".into(),
         }
     }
     pub fn validate(&self) -> Result<()> {
+        if let Self::Sqlite(s) = self {
+            ensure!(s.path.is_absolute(), "请选择本地数据库文件或填写绝对路径");
+            return Ok(());
+        }
         let (host, port, _, _) = self.endpoint();
         ensure!(!host.trim().is_empty(), "主机不能为空");
         ensure!(port > 0, "端口必须在 1–65535 之间");

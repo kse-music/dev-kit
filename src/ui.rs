@@ -2367,7 +2367,7 @@ impl Render for Workbench {
                     .child(match self.workspace.module {
                         Module::Home | Module::Tools => "本地优先",
                         Module::Database => {
-                            "MySQL / MariaDB · PostgreSQL · MongoDB · Redis · Elasticsearch"
+                            "MySQL / MariaDB · PostgreSQL · SQLite · MongoDB · Redis · Elasticsearch"
                         }
                         Module::Http => "HTTP / HTTPS · 本地 API 工作区",
                     }),

@@ -156,6 +156,10 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 assert_eq!(form.driver(cx), kind);
                 assert_eq!(form.port.read(cx).value(), kind.port().to_string());
                 assert_eq!(form.database.read(cx).value(), kind.default_database());
+                if kind == DriverKind::Sqlite {
+                    assert!(form.values(cx).is_err());
+                    return;
+                }
                 let (profile, password) = form.values(cx).unwrap();
                 assert!(password.is_empty());
                 assert_eq!(profile.name, format!("127.0.0.1:{}", kind.port()));
@@ -184,8 +188,16 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                     "database-form-save",
                     "database-form-cancel",
                     "database-test",
-                    "database-form-host",
-                    "database-form-user",
+                    if kind == DriverKind::Sqlite {
+                        "database-form-sqlite-path"
+                    } else {
+                        "database-form-host"
+                    },
+                    if kind == DriverKind::Sqlite {
+                        "database-form-sqlite-browse"
+                    } else {
+                        "database-form-user"
+                    },
                 ] {
                     let element = window.find(id);
                     assert!(element.visible(), "{kind:?}: {id}");
@@ -197,7 +209,10 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 }
                 assert_eq!(
                     !window.find_all("database-form-database").is_empty(),
-                    !matches!(kind, DriverKind::Elasticsearch | DriverKind::Redis)
+                    !matches!(
+                        kind,
+                        DriverKind::Elasticsearch | DriverKind::Redis | DriverKind::Sqlite
+                    )
                 );
                 assert_eq!(
                     !window.find_all("database-form-redis-mode").is_empty(),
@@ -308,11 +323,15 @@ fn legacy_redis_profile_preserves_its_database_and_switches_topologies(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn connection_form_uses_host_and_port_for_blank_names(cx: &mut TestAppContext) {
+fn network_connection_form_uses_host_and_port_for_blank_names(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
-    for (index, kind) in super::DriverKind::ALL.into_iter().enumerate() {
+    for (index, kind) in super::DriverKind::ALL
+        .into_iter()
+        .enumerate()
+        .filter(|(_, kind)| *kind != super::DriverKind::Sqlite)
+    {
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
             form.kind.update(cx, |state, cx| {
