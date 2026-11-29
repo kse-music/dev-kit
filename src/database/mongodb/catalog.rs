@@ -1,4 +1,4 @@
-use super::TableRef;
+use crate::database::catalog::TableRef;
 use anyhow::{Context, Result, ensure};
 use mongodb::bson::Document;
 use std::path::PathBuf;
@@ -34,7 +34,7 @@ pub fn document(text: &str) -> Result<Document> {
     from_json(value)
 }
 
-pub(in crate::database) fn from_json(value: serde_json::Value) -> Result<Document> {
+pub(super) fn from_json(value: serde_json::Value) -> Result<Document> {
     let serde_json::Value::Object(value) = value else {
         anyhow::bail!("文档必须是 JSON 对象");
     };
@@ -104,7 +104,7 @@ pub enum Operation {
 }
 
 impl Operation {
-    pub(super) fn database(&self) -> &str {
+    pub(in crate::database) fn database(&self) -> &str {
         match self {
             Self::DropDatabase(database) => database,
             Self::Create(table)

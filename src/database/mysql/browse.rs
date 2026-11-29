@@ -1,0 +1,90 @@
+use super::{MysqlDriver, mysql_cell};
+use crate::database::catalog::{
+    BrowseReply, BrowseRequest, CatalogEntry, SqlObjectKind, data_page,
+};
+use crate::database::{DriverKind, ResultSet};
+use ::mysql::prelude::Queryable;
+use anyhow::{Result, ensure};
+
+impl MysqlDriver {
+    pub(super) fn metadata(&mut self, sql: &str, params: mysql::Params) -> Result<ResultSet> {
+        let mut query = self.0.exec_iter(sql, params)?;
+        let columns = query.columns().as_ref().to_vec();
+        let mut rows = Vec::new();
+        for row in &mut query {
+            rows.push(
+                row?.unwrap()
+                    .into_iter()
+                    .zip(&columns)
+                    .map(|(value, column)| mysql_cell(value, column))
+                    .collect(),
+            );
+        }
+        Ok(ResultSet {
+            columns: columns
+                .iter()
+                .map(|column| column.name_str().into_owned())
+                .collect(),
+            row_count: rows.len() as u64,
+            rows,
+            ..Default::default()
+        })
+    }
+    pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
+        match request {
+            BrowseRequest::Mysql(request) => self.mysql_catalog(request),
+            BrowseRequest::MysqlTransfer { table, transfer } => self.transfer_table(table, transfer),
+            BrowseRequest::PgTransfer { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
+            BrowseRequest::Design { table } => {
+                Ok(BrowseReply::Design(Box::new(self.table_design(table)?)))
+            }
+            BrowseRequest::Databases => Ok(BrowseReply::Names(self.0.query("SHOW DATABASES")?)),
+            BrowseRequest::ColumnNames { table } => Ok(BrowseReply::Names(self.0.exec(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
+                (&table.database, &table.name),
+            )?)),
+            BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
+            BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
+            BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
+            BrowseRequest::PgObjects { .. } | BrowseRequest::PgRelation { .. } | BrowseRequest::PgFunction { .. } | BrowseRequest::PgChange { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
+            BrowseRequest::Schemas { .. } => anyhow::bail!("MySQL 数据库下直接展示表"),
+            BrowseRequest::SqlObjects { database, kind } => {
+                let sql = match kind {
+                    SqlObjectKind::View => {
+                        "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
+                    }
+                    SqlObjectKind::Function => {
+                        "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION' ORDER BY ROUTINE_NAME"
+                    }
+                };
+                Ok(BrowseReply::Names(self.0.exec(sql, (database,))?))
+            }
+            BrowseRequest::Tables { database, .. } => {
+                let rows = self.metadata(
+                    "SELECT TABLE_NAME, TABLE_ROWS, CONCAT(DATA_LENGTH, ' B'), ENGINE, CAST(UPDATE_TIME AS CHAR), TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
+                    (database,).into(),
+                )?;
+                Ok(BrowseReply::Tables(CatalogEntry::from_rows(
+                    database, None, rows,
+                )?))
+            }
+            BrowseRequest::Data { table, page } => {
+                let editing = self.edit_metadata(table)?;
+                data_page(self, DriverKind::Mysql, table, *page, editing)
+            }
+            BrowseRequest::Commit {
+                table,
+                columns,
+                changes,
+            } => Ok(BrowseReply::Commit(
+                self.commit_edits(table, columns, changes),
+            )),
+            BrowseRequest::Structure { table } => {
+                let columns = self.metadata("SELECT COLUMN_NAME AS `字段`, COLUMN_TYPE AS `类型`, IS_NULLABLE AS `允许NULL`, COLUMN_KEY AS `键`, COLUMN_DEFAULT AS `默认值`, EXTRA AS `扩展`, COLUMN_COMMENT AS `注释` FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION", (&table.database, &table.name).into())?;
+                ensure!(!columns.rows.is_empty(), "表不存在或无权读取其结构");
+                let indexes = self.metadata("SELECT INDEX_NAME AS `索引`, CASE NON_UNIQUE WHEN 0 THEN '是' ELSE '否' END AS `唯一`, SEQ_IN_INDEX AS `列顺序`, COLUMN_NAME AS `字段`, INDEX_TYPE AS `类型`, INDEX_COMMENT AS `注释` FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY INDEX_NAME, SEQ_IN_INDEX", (&table.database, &table.name).into())?;
+                Ok(BrowseReply::Structure { columns, indexes })
+            }
+        }
+    }
+}

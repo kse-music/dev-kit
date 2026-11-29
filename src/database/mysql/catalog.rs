@@ -1,4 +1,11 @@
-use super::*;
+use super::{MysqlDriver, edit::mysql_value};
+use crate::database::catalog::validate_name;
+use crate::database::catalog::{
+    BrowseReply, TABLE_PAGE_SIZE, TableRef, finish_data_page, quote_identifier,
+};
+use crate::database::{Cell, DriverKind};
+use ::mysql::prelude::Queryable;
+use anyhow::{Context, Result, ensure};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -109,7 +116,7 @@ impl MysqlDriver {
                 charset,
                 collation,
             } => {
-                table_change::validate_name(kind, name)?;
+                validate_name(kind, name)?;
                 ensure!(!system_database(name), "系统数据库受保护");
                 let mut sql = format!(
                     "{} DATABASE {}",
@@ -135,7 +142,7 @@ impl MysqlDriver {
                 Ok(BrowseReply::TableChanged)
             }
             Request::DropDatabase(name) => {
-                table_change::validate_name(kind, name)?;
+                validate_name(kind, name)?;
                 ensure!(!system_database(name), "系统数据库受保护");
                 self.0
                     .query_drop(format!("DROP DATABASE {}", quote_identifier(kind, name)))?;
@@ -209,7 +216,7 @@ impl MysqlDriver {
                             )
                             .into()
                         }
-                        value => edit::mysql_value(value),
+                        value => mysql_value(value),
                     };
                     params.push(value);
                     conditions.push(expression);

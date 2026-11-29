@@ -1,6 +1,11 @@
 use super::*;
-pub(super) const SNAPSHOT: &str = include_str!("redis_snapshot.lua");
-const COMMIT: &str = include_str!("redis_commit.lua");
+use crate::database::catalog::edit::{CommitOutcome, EditMetadata, EditValue, RowChange};
+use crate::database::nosql::editing::{
+    WriteFailure, cell_text, edit_metadata, edit_text, write_failure,
+};
+use serde_json::Value;
+pub(super) const SNAPSHOT: &str = include_str!("snapshot.lua");
+const COMMIT: &str = include_str!("commit.lua");
 pub(super) fn metadata() -> EditMetadata {
     edit_metadata(
         &[

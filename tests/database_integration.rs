@@ -819,7 +819,7 @@ fn mysql_navicat_catalog_filters_copies_transfers_and_dumps() {
     use devkit::database::catalog::{
         TableChange,
         mysql_catalog::{DefinitionKind, Find, Operator, Request},
-        postgres_transfer::{Format, Transfer},
+        transfer::{Format, Transfer},
     };
     let (config, password) = config("DEVKIT_TEST_MYSQL", false);
     let (session, ready) = Session::connect(config.clone(), password.clone()).unwrap();

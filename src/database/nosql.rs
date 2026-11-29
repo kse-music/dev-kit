@@ -1,21 +1,19 @@
-use super::*;
-use catalog::{
-    BrowseReply, CatalogEntry, TableRef,
-    edit::{CommitOutcome, EditColumn, EditMetadata, EditValue, RowChange},
-};
+use super::{CancelAction, Cell, Execution, QUERY_TIMEOUT, ROW_LIMIT, ResultSet, catalog};
+use crate::database::catalog::{BrowseReply, edit::EditMetadata};
+use anyhow::{Context, Result};
 use serde_json::Value;
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
-mod editing;
-mod elasticsearch;
-mod mongo;
-mod redis_driver;
-use editing::*;
-pub(super) use elasticsearch::connect_elasticsearch;
-pub(super) use mongo::connect_mongo;
-pub(super) use redis_driver::connect_redis;
+pub(super) mod editing;
 
-fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(super) fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?)
@@ -23,7 +21,10 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 
 // Cancellation drops the whole worker/runtime, so a partially sent write is
 // never followed by another command or automatically retried.
-async fn interruptible<T>(cancel: &AtomicBool, work: impl Future<Output = Result<T>>) -> Result<T> {
+pub(super) async fn interruptible<T>(
+    cancel: &AtomicBool,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
     tokio::select! {
         result = tokio::time::timeout(QUERY_TIMEOUT, work) => result.context("操作超过 30 秒，连接已关闭；写入结果请在重新连接后核对")?,
         _ = async {
@@ -34,7 +35,7 @@ async fn interruptible<T>(cancel: &AtomicBool, work: impl Future<Output = Result
         } => anyhow::bail!("操作已取消，连接已关闭；已发送的写入可能已生效，请重新连接后核对"),
     }
 }
-fn execution(result: Result<ResultSet>, cancel: &AtomicBool) -> Execution {
+pub(super) fn execution(result: Result<ResultSet>, cancel: &AtomicBool) -> Execution {
     match result {
         Ok(data) => Execution {
             results: vec![data],
@@ -68,24 +69,24 @@ fn execution(result: Result<ResultSet>, cancel: &AtomicBool) -> Execution {
         }
     }
 }
-fn syntax_error(error: anyhow::Error) -> Execution {
+pub(super) fn syntax_error(error: anyhow::Error) -> Execution {
     Execution {
         error: Some(format!("{error:#}")),
         ..Default::default()
     }
 }
-fn no_cancel_connection() -> CancelAction {
+pub(super) fn no_cancel_connection() -> CancelAction {
     Arc::new(|| Ok(()))
 }
 
-fn json_cell(value: &Value) -> Cell {
+pub(super) fn json_cell(value: &Value) -> Cell {
     match value {
         Value::Null => Cell::Null,
         Value::String(value) => Cell::Text(value.clone()),
         value => Cell::Text(value.to_string()),
     }
 }
-fn json_rows(values: &[Value]) -> ResultSet {
+pub(super) fn json_rows(values: &[Value]) -> ResultSet {
     let mut columns = Vec::new();
     for value in values.iter().take(ROW_LIMIT) {
         if let Some(object) = value.as_object() {
@@ -128,7 +129,11 @@ fn json_rows(values: &[Value]) -> ResultSet {
     }
     result
 }
-fn editable_data(mut result: ResultSet, page: u64, editing: EditMetadata) -> BrowseReply {
+pub(super) fn editable_data(
+    mut result: ResultSet,
+    page: u64,
+    editing: EditMetadata,
+) -> BrowseReply {
     let has_more = result.rows.len() > catalog::TABLE_PAGE_SIZE;
     result.rows.truncate(catalog::TABLE_PAGE_SIZE);
     result.row_count = result.rows.len() as u64;

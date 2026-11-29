@@ -1,4 +1,5 @@
-use crate::database::catalog::{TableRef, mongo};
+use super::catalog as mongo;
+use crate::database::catalog::TableRef;
 use anyhow::{Context, Result, ensure};
 use futures::TryStreamExt;
 use mongodb::{

@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::dialogs;
-use devkit::database::catalog::postgres_transfer::{Format, Transfer};
+use devkit::database::catalog::transfer::{Format, Transfer};
 use gpui_kit::component::WindowExt;
 
 #[cfg(test)]

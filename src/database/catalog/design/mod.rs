@@ -1,10 +1,11 @@
 use super::table_change::validate_name;
-use super::*;
-#[path = "index_key.rs"]
+use super::{TableRef, quote_identifier};
+use crate::database::{Cell, DriverKind, ResultSet};
+use anyhow::{Context, Result, ensure};
+
 mod index_key;
 pub use index_key::IndexKey;
-#[path = "table_design_objects.rs"]
-mod objects;
+pub(in crate::database) mod objects;
 pub use objects::{DesignItem, ItemGroup, TableObjects, TableOptions};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,8 +79,9 @@ pub struct DesignSnapshot {
     pub primary_name: String,
     // Exact server definitions retain DEFAULT, AUTO_INCREMENT, collation and vendor attributes
     // when MySQL requires a full column definition for CHANGE / MODIFY.
-    mysql_fields: Vec<String>,
-    trigger_context: std::collections::BTreeMap<String, objects::TriggerContext>,
+    pub(in crate::database) mysql_fields: Vec<String>,
+    pub(in crate::database) trigger_context:
+        std::collections::BTreeMap<String, objects::TriggerContext>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,7 +93,7 @@ pub struct DesignCatalog {
 pub struct PartialDesign {
     pub catalog: DesignCatalog,
     pub draft: TableDefinition,
-    completed: usize,
+    pub(in crate::database) completed: usize,
 }
 impl std::fmt::Display for PartialDesign {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,10 +111,10 @@ pub struct DesignEdit {
     pub before: Option<DesignSnapshot>,
     pub after: TableDefinition,
 }
-struct SavePlan {
-    statements: Vec<String>,
-    table_statement: Option<usize>,
-    trigger_steps: Vec<(usize, String)>,
+pub(in crate::database) struct SavePlan {
+    pub(in crate::database) statements: Vec<String>,
+    pub(in crate::database) table_statement: Option<usize>,
+    pub(in crate::database) trigger_steps: Vec<(usize, String)>,
 }
 
 pub const FIELD_TYPES: &[&str] = &[
@@ -136,7 +138,7 @@ pub const FIELD_TYPES: &[&str] = &[
 fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
-fn cell(row: &[Cell], i: usize) -> String {
+pub(in crate::database) fn cell(row: &[Cell], i: usize) -> String {
     row.get(i)
         .filter(|v| !matches!(v, Cell::Null))
         .map(Cell::text)
@@ -155,7 +157,7 @@ fn split_type(s: &str) -> (String, String, String) {
     (s.into(), String::new(), String::new())
 }
 
-fn fields(data: ResultSet) -> Vec<FieldDesign> {
+pub(in crate::database) fn fields(data: ResultSet) -> Vec<FieldDesign> {
     data.rows
         .iter()
         .enumerate()
@@ -211,7 +213,7 @@ pub fn column_terms(list: &str, kind: DriverKind) -> Result<Vec<&str>> {
 
 // Split only at top level. Quoted identifiers, literals, nested expressions and vendor
 // comments remain intact. The MySQL design session uses NO_BACKSLASH_ESCAPES.
-fn sql_parts(s: &str, commas: bool) -> Result<Vec<&str>> {
+pub(in crate::database) fn sql_parts(s: &str, commas: bool) -> Result<Vec<&str>> {
     split_sql_parts(s, commas, None)
 }
 fn split_sql_parts(s: &str, commas: bool, fragment: Option<DriverKind>) -> Result<Vec<&str>> {
@@ -319,7 +321,11 @@ impl DesignEdit {
     pub fn sql(&self, table: &TableRef, kind: DriverKind) -> Result<Vec<String>> {
         Ok(self.save_plan(table, kind)?.statements)
     }
-    fn save_plan(&self, table: &TableRef, kind: DriverKind) -> Result<SavePlan> {
+    pub(in crate::database) fn save_plan(
+        &self,
+        table: &TableRef,
+        kind: DriverKind,
+    ) -> Result<SavePlan> {
         validate_name(kind, &table.name)?;
         let name = table.qualified_name(kind)?;
         let q = |s: &str| quote_identifier(kind, s);
@@ -652,310 +658,4 @@ fn mysql_definition(raw: &str, old: &FieldDesign, field: &FieldDesign) -> Result
         output.push(format!("COMMENT {}", literal(&field.comment)));
     }
     Ok(output.join(" "))
-}
-
-impl MysqlDriver {
-    fn design_mode(&mut self) -> Result<String> {
-        let previous: String = self
-            .0
-            .query_first("SELECT @@SESSION.sql_mode")?
-            .context("读取 SQL 模式失败")?;
-        let mut modes: Vec<_> = previous
-            .split(',')
-            .filter(|s| !s.is_empty() && *s != "ANSI_QUOTES")
-            .collect();
-        if !modes.contains(&"NO_BACKSLASH_ESCAPES") {
-            modes.push("NO_BACKSLASH_ESCAPES");
-        }
-        self.0
-            .exec_drop("SET SESSION sql_mode = ?", (modes.join(","),))?;
-        Ok(previous)
-    }
-    fn design_catalog(&mut self, t: &TableRef) -> Result<DesignCatalog> {
-        let params = mysql::Params::from((&t.database, &t.name));
-        let columns = fields(self.metadata(
-            "SELECT c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, c.GENERATION_EXPRESSION,
-                    k.ORDINAL_POSITION, c.COLUMN_COMMENT
-             FROM information_schema.COLUMNS c
-             LEFT JOIN information_schema.KEY_COLUMN_USAGE k ON k.TABLE_SCHEMA=c.TABLE_SCHEMA
-                 AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND k.CONSTRAINT_NAME='PRIMARY'
-             WHERE c.TABLE_SCHEMA=? AND c.TABLE_NAME=? ORDER BY c.ORDINAL_POSITION",
-            params.clone(),
-        )?);
-        ensure!(!columns.is_empty(), "表不存在或无权读取其结构");
-        let (_, create): (String, String) = self
-            .0
-            .query_first(format!(
-                "SHOW CREATE TABLE {}",
-                t.qualified_name(DriverKind::Mysql)?
-            ))?
-            .context("无法读取建表定义")?;
-        let body = sql_parts(&create, false)?
-            .into_iter()
-            .find_map(|part| part.strip_prefix('(')?.strip_suffix(')'))
-            .context("无法识别服务器建表定义")?;
-        let parts = sql_parts(body, true)?;
-        let mut raw = vec![];
-        for (i, f) in columns.iter().enumerate() {
-            let line = parts.get(i).context("字段定义缺失")?;
-            let prefix = quote_identifier(DriverKind::Mysql, &f.name);
-            raw.push(
-                line.strip_prefix(&prefix)
-                    .or_else(|| line.strip_prefix(&f.name))
-                    .and_then(|s| s.strip_prefix(' '))
-                    .context("无法匹配服务器字段定义")?
-                    .to_owned(),
-            );
-        }
-        let mut objects = objects::mysql_objects(&parts[columns.len()..])?;
-        let references = self.metadata(
-            "SELECT k.CONSTRAINT_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,r.DELETE_RULE,r.UPDATE_RULE
-             FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r
-             ON k.CONSTRAINT_SCHEMA=r.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME=r.CONSTRAINT_NAME AND k.TABLE_NAME=r.TABLE_NAME
-             WHERE k.TABLE_SCHEMA=? AND k.TABLE_NAME=? AND k.ORDINAL_POSITION=1 AND k.REFERENCED_TABLE_NAME IS NOT NULL",
-            params.clone(),
-        )?;
-        for item in objects.items_mut(ItemGroup::ForeignKey) {
-            let row = references
-                .rows
-                .iter()
-                .find(|r| cell(r, 0) == item.name)
-                .context("缺少外键引用表信息")?;
-            item.referenced_schema = cell(row, 1);
-            item.referenced_table = cell(row, 2);
-            item.on_delete = cell(row, 3);
-            item.on_update = cell(row, 4);
-        }
-        let statistics = self.metadata(
-            "SELECT INDEX_NAME,INDEX_TYPE,INDEX_COMMENT FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND SEQ_IN_INDEX=1",
-            params.clone(),
-        )?;
-        for item in objects.items_mut(ItemGroup::Index) {
-            if let Some(row) = statistics.rows.iter().find(|r| cell(r, 0) == item.name) {
-                item.index_method = cell(row, 1);
-                item.index_comment = cell(row, 2);
-            }
-        }
-        for (i, raw) in raw.iter().enumerate() {
-            if let Some((expression, _)) = objects::inline_check(raw)? {
-                let mut item = DesignItem::existing(columns[i].name.clone(), "", &expression, "");
-                item.inline_column = Some(i);
-                objects.items_mut(ItemGroup::Check).push(item);
-            }
-        }
-        let triggers = self.metadata(
-            "SELECT TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT,DEFINER,SQL_MODE,ACTION_ORDER
-             FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=? AND EVENT_OBJECT_TABLE=?
-             ORDER BY ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER", params.clone(),
-        )?;
-        let mut trigger_context = std::collections::BTreeMap::new();
-        for row in triggers.rows {
-            let name = cell(&row, 0);
-            let timing = format!("{} {}", cell(&row, 1), cell(&row, 2));
-            objects
-                .items_mut(ItemGroup::Trigger)
-                .push(DesignItem::existing(
-                    name.clone(),
-                    &timing,
-                    &cell(&row, 3),
-                    "",
-                ));
-            trigger_context.insert(
-                name,
-                objects::TriggerContext {
-                    definer: cell(&row, 4),
-                    mode: cell(&row, 5),
-                    order: cell(&row, 6),
-                    ..Default::default()
-                },
-            );
-        }
-        let options = self.metadata(
-            "SELECT ENGINE AS 引擎, TABLE_COLLATION AS 排序规则, ROW_FORMAT AS 行格式,
-                    CREATE_OPTIONS AS 选项, TABLE_COMMENT AS 注释
-             FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
-            params,
-        )?;
-        let row = options.rows.first().context("表不存在")?;
-        objects.options = TableOptions {
-            engine: cell(row, 0),
-            collation: cell(row, 1),
-            row_format: cell(row, 2),
-            ..Default::default()
-        };
-        Ok(DesignCatalog {
-            snapshot: DesignSnapshot {
-                definition: TableDefinition {
-                    fields: columns,
-                    comment: cell(row, 4),
-                    objects,
-                },
-                primary_name: "PRIMARY".into(),
-                mysql_fields: raw,
-                trigger_context,
-            },
-        })
-    }
-    pub(super) fn table_design(&mut self, t: &TableRef) -> Result<DesignCatalog> {
-        let previous = self.design_mode()?;
-        let catalog = self.design_catalog(t);
-        self.0.exec_drop("SET SESSION sql_mode = ?", (previous,))?;
-        catalog
-    }
-    pub(super) fn save_design(&mut self, t: &TableRef, edit: &DesignEdit) -> Result<BrowseReply> {
-        self.design_mode()?;
-        if let Some(before) = &edit.before {
-            ensure!(
-                &self.design_catalog(t)?.snapshot == before,
-                "表结构已更改，请重新载入设计后保存"
-            );
-        }
-        let plan = edit.save_plan(t, DriverKind::Mysql)?;
-        let sql = plan.statements;
-        ensure!(!sql.is_empty(), "没有可保存的改动");
-        for (i, statement) in sql.iter().enumerate() {
-            if let Err(cause) = self.0.query_drop(statement) {
-                let confirmed = matches!(&cause, mysql::Error::MySqlError(_));
-                let error = anyhow::Error::new(cause).context(format!(
-                    "第 {} / {} 条设计语句失败，此前已执行 {} 条",
-                    i + 1,
-                    sql.len(),
-                    i
-                ));
-                if i > 0 && confirmed {
-                    let catalog = self
-                        .table_design(t)
-                        .map_err(|e| anyhow::anyhow!("{error:#}；无法重新读取表设计：{e:#}"))?;
-                    let draft =
-                        if plan.table_statement.is_some_and(|step| step >= i) {
-                            // Only preliminary FK drops succeeded; columns still use the original ordinals.
-                            let mut draft = edit.after.clone();
-                            let current = catalog
-                                .snapshot
-                                .definition
-                                .objects
-                                .items(ItemGroup::ForeignKey);
-                            for fk in draft.objects.items_mut(ItemGroup::ForeignKey) {
-                                if fk.original.as_ref().is_some_and(|name| {
-                                    !current.iter().any(|item| &item.name == name)
-                                }) {
-                                    fk.original = None;
-                                }
-                            }
-                            draft
-                        } else {
-                            let applied = plan
-                                .trigger_steps
-                                .iter()
-                                .take_while(|(step, _)| *step < i)
-                                .map(|(_, name)| name.as_str())
-                                .collect();
-                            objects::remaining_triggers(edit, &catalog, &applied)
-                        };
-                    return Err(error.context(PartialDesign {
-                        catalog,
-                        draft,
-                        completed: i,
-                    }));
-                }
-                return Err(error);
-            }
-        }
-        Ok(BrowseReply::TableChanged)
-    }
-}
-
-impl PostgresDriver {
-    pub(super) fn table_design(&mut self, t: &TableRef) -> Result<DesignCatalog> {
-        let qualified = t.qualified_name(DriverKind::Postgres)?;
-        let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&qualified];
-        let columns = fields(self.metadata(
-            "SELECT a.attname::text, pg_catalog.format_type(a.atttypid,a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,
-            CASE WHEN a.attgenerated<>'' THEN pg_catalog.pg_get_expr(d.adbin,d.adrelid) END,
-            (SELECT k.ord::text FROM pg_catalog.pg_constraint p CROSS JOIN LATERAL unnest(p.conkey) WITH ORDINALITY k(num,ord) WHERE p.conrelid=a.attrelid AND p.contype='p' AND k.num=a.attnum),
-            pg_catalog.col_description(a.attrelid,a.attnum)
-            FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
-            WHERE a.attrelid=$1::text::regclass AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
-            params,
-        )?);
-        let options = self.metadata(
-            r#"SELECT am.amname::text AS "访问方法", pg_catalog.pg_get_userbyid(c.relowner)::text AS "所有者",
-                      array_to_string(c.reloptions,', ') AS "存储选项", pg_catalog.obj_description(c.oid,'pg_class') AS "注释",
-                      (SELECT conname::text FROM pg_catalog.pg_constraint WHERE conrelid=c.oid AND contype='p') AS "主键约束"
-               FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_am am ON c.relam=am.oid WHERE c.oid=$1::text::regclass"#,
-            params,
-        )?;
-        let opt = options.rows.first().context("表不存在")?;
-        let indexes = self.metadata(
-            "SELECT ix.relname::text,pg_catalog.pg_get_indexdef(ix.oid),c.contype::text,pg_catalog.pg_get_constraintdef(c.oid),pg_catalog.obj_description(ix.oid,'pg_class'),am.amname::text
-             FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ix ON ix.oid=i.indexrelid JOIN pg_catalog.pg_am am ON am.oid=ix.relam
-             LEFT JOIN pg_catalog.pg_constraint c ON c.conindid=ix.oid AND c.conrelid=i.indrelid AND c.contype IN ('u','x')
-             WHERE i.indrelid=$1::text::regclass AND NOT i.indisprimary ORDER BY ix.relname",params)?;
-        let constraints=self.metadata(
-            "SELECT c.conname::text,c.contype::text,pg_catalog.pg_get_constraintdef(c.oid),n.nspname::text,r.relname::text
-             FROM pg_catalog.pg_constraint c LEFT JOIN pg_catalog.pg_class r ON r.oid=c.confrelid
-             LEFT JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace
-             WHERE c.conrelid=$1::text::regclass AND c.contype IN ('c','f') ORDER BY c.conname",params)?;
-        let triggers=self.metadata(
-            "SELECT tgname::text,pg_catalog.pg_get_triggerdef(oid),tgenabled::text
-             FROM pg_catalog.pg_trigger WHERE tgrelid=$1::text::regclass AND NOT tgisinternal ORDER BY tgname",params)?;
-        let (mut objects, trigger_context) = objects::pg_objects(indexes, constraints, triggers)?;
-        objects.options = TableOptions {
-            access_method: cell(opt, 0),
-            owner: cell(opt, 1),
-            storage: cell(opt, 2),
-            ..Default::default()
-        };
-        Ok(DesignCatalog {
-            snapshot: DesignSnapshot {
-                definition: TableDefinition {
-                    fields: columns,
-                    comment: cell(opt, 3),
-                    objects,
-                },
-                primary_name: cell(opt, 4),
-                mysql_fields: vec![],
-                trigger_context,
-            },
-        })
-    }
-    pub(super) fn save_design(&mut self, t: &TableRef, edit: &DesignEdit) -> Result<BrowseReply> {
-        // The browser discards this connection on error; an uncommitted transaction rolls back.
-        let lock = if edit.before.is_some() {
-            format!(
-                "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
-                t.qualified_name(DriverKind::Postgres)?
-            )
-        } else {
-            String::new()
-        };
-        self.runtime.block_on(self.client.batch_execute(&format!("BEGIN; SET LOCAL statement_timeout='30s'; SET LOCAL standard_conforming_strings=on; {lock}")))?;
-        if let Some(before) = &edit.before {
-            ensure!(
-                &self.table_design(t)?.snapshot == before,
-                "表结构已更改，请重新载入设计后保存"
-            );
-        }
-        let sql = edit.sql(t, DriverKind::Postgres)?;
-        ensure!(!sql.is_empty(), "没有可保存的改动");
-        self.runtime.block_on(async {
-            for (i, statement) in sql.iter().enumerate() {
-                tokio::time::timeout(QUERY_TIMEOUT, self.client.execute(statement, &[]))
-                    .await
-                    .context("保存表设计超时")?
-                    .with_context(|| {
-                        format!(
-                            "第 {} / {} 条设计语句失败，本次事务将回滚",
-                            i + 1,
-                            sql.len()
-                        )
-                    })?;
-            }
-            tokio::time::timeout(QUERY_TIMEOUT, self.client.batch_execute("COMMIT"))
-                .await
-                .context("提交超时，请刷新核对结果")??;
-            Ok(BrowseReply::TableChanged)
-        })
-    }
 }

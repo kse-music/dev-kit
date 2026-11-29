@@ -1,10 +1,16 @@
-use super::*;
+use crate::database::{
+    Cell, QUERY_TIMEOUT,
+    catalog::edit::{CommitOutcome, EditColumn, EditMetadata, EditValue},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::future::Future;
 
-pub(super) enum WriteFailure {
+pub(in crate::database) enum WriteFailure {
     Rejected(anyhow::Error),
     Unknown(anyhow::Error),
 }
-pub(super) fn write_failure(error: WriteFailure, rows: usize) -> CommitOutcome {
+pub(in crate::database) fn write_failure(error: WriteFailure, rows: usize) -> CommitOutcome {
     match error {
         WriteFailure::Rejected(error) if rows == 0 => CommitOutcome::Rejected {
             message: format!("{error:#}"),
@@ -18,7 +24,9 @@ pub(super) fn write_failure(error: WriteFailure, rows: usize) -> CommitOutcome {
         },
     }
 }
-pub(super) async fn bounded_commit(work: impl Future<Output = CommitOutcome>) -> CommitOutcome {
+pub(in crate::database) async fn bounded_commit(
+    work: impl Future<Output = CommitOutcome>,
+) -> CommitOutcome {
     tokio::time::timeout(QUERY_TIMEOUT, work)
         .await
         .unwrap_or_else(|_| CommitOutcome::Unknown {
@@ -26,7 +34,7 @@ pub(super) async fn bounded_commit(work: impl Future<Output = CommitOutcome>) ->
                 .into(),
         })
 }
-pub(super) fn edit_metadata(
+pub(in crate::database) fn edit_metadata(
     columns: &[(&str, bool, bool)],
     hidden_columns: usize,
     immutable_columns: Vec<usize>,
@@ -47,19 +55,19 @@ pub(super) fn edit_metadata(
         ..Default::default()
     }
 }
-pub(super) fn cell_text(cell: &Cell) -> Result<&str> {
+pub(in crate::database) fn cell_text(cell: &Cell) -> Result<&str> {
     match cell {
         Cell::Text(value) => Ok(value),
         _ => anyhow::bail!("请输入文本或 JSON，不能使用 NULL"),
     }
 }
-pub(super) fn edit_text(value: &EditValue) -> Result<&str> {
+pub(in crate::database) fn edit_text(value: &EditValue) -> Result<&str> {
     match value {
         EditValue::Value(cell) => cell_text(cell),
         EditValue::Default => anyhow::bail!("请填写必需字段"),
     }
 }
-pub(super) fn json_object(text: &str) -> Result<Value> {
+pub(in crate::database) fn json_object(text: &str) -> Result<Value> {
     let value: Value = serde_json::from_str(text).context("JSON 格式错误")?;
     ensure!(value.is_object(), "文档必须是 JSON 对象");
     Ok(value)

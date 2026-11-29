@@ -40,7 +40,7 @@ pub struct DesignItem {
     pub on_update: String,
     pub not_enforced: bool,
     pub(super) trigger_context: Option<TriggerContext>,
-    pub(super) inline_column: Option<usize>,
+    pub(in crate::database) inline_column: Option<usize>,
 }
 
 impl DesignItem {
@@ -129,7 +129,12 @@ impl DesignItem {
             ..Self::default()
         }
     }
-    pub(super) fn existing(name: String, qualifier: &str, definition: &str, rules: &str) -> Self {
+    pub(in crate::database) fn existing(
+        name: String,
+        qualifier: &str,
+        definition: &str,
+        rules: &str,
+    ) -> Self {
         Self {
             original: Some(name.clone()),
             name,
@@ -165,7 +170,7 @@ impl TableObjects {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct TriggerContext {
+pub(in crate::database) struct TriggerContext {
     pub definer: String,
     pub mode: String,
     pub order: String,
@@ -198,7 +203,7 @@ fn inside(s: &str) -> Result<&str> {
 
 // MariaDB exposes an inline CHECK under its column name, but removing it
 // requires redefining that column. Keep every other server-supplied attribute.
-pub(super) fn inline_check(raw: &str) -> Result<Option<(String, String)>> {
+pub(in crate::database) fn inline_check(raw: &str) -> Result<Option<(String, String)>> {
     let mut words = sql_parts(raw, false)?;
     let Some(i) = keyword(&words, "CHECK") else {
         return Ok(None);
@@ -328,7 +333,7 @@ fn read_constraint(group: ItemGroup, name: String, clause: &str) -> Result<Desig
     Ok(item)
 }
 
-pub(super) fn mysql_objects(parts: &[&str]) -> Result<TableObjects> {
+pub(in crate::database) fn mysql_objects(parts: &[&str]) -> Result<TableObjects> {
     let mut objects = TableObjects::default();
     for line in parts {
         let tokens = sql_parts(line, false)?;
@@ -364,7 +369,7 @@ pub(super) fn mysql_objects(parts: &[&str]) -> Result<TableObjects> {
     Ok(objects)
 }
 
-pub(super) fn pg_objects(
+pub(in crate::database) fn pg_objects(
     indexes: ResultSet,
     constraints: ResultSet,
     triggers: ResultSet,
@@ -451,7 +456,7 @@ fn identifier_word(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-pub(super) fn remaining_triggers(
+pub(in crate::database) fn remaining_triggers(
     edit: &DesignEdit,
     current: &DesignCatalog,
     applied: &HashSet<&str>,

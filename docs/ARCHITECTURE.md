@@ -14,20 +14,20 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
 - `src/ui/api.rs` / `api_views.rs`：API 独立原生状态与界面，文件导入、导出、上传和下载的交互回归在 `api_tests.rs`。
 - `src/ui/dialogs.rs` 提供工作台内的业务确认与提示。工具与 API 的文件打开、保存入口通过 GPUI 异步调用系统文件选择框，覆盖确认由系统保存窗口处理。
-- `src/database.rs`：五种驱动的类型化连接配置、独立后台会话、取消命令和结果数据；MySQL 使用 mysql，PostgreSQL 使用 tokio-postgres。
-- `src/database/nosql.rs` / `nosql/`：MongoDB 官方驱动、redis-rs 和 Elasticsearch HTTP 驱动；JSON/键值浏览与增删改、超时取消及写入不重试。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
+- `src/database.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/database/config.rs`，命令会话和取消机制在 `src/database/session.rs`，结果集、行数限制和复制格式在 `src/database/result.rs`。
+- 每种驱动在 `src/database/` 下有独立目录，对应工作台连接类型。`mysql/` 同时支持 MariaDB，`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
 - `src/ui/database.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
 - `src/database/password.rs` 使用 Windows DPAPI 的当前用户保护范围，按连接 ID 和认证目标加密密码。密文与配置在同一次工作空间保存中原子替换，编辑或打开连接时才解密。
-- `src/database/catalog.rs`：通用目录/分页契约、SQL 字段和索引查询，以及独立浏览会话；NoSQL 各自实现集合、键和索引浏览。
+- `src/database/catalog.rs` 定义工作台使用的浏览请求、回复、分页和独立浏览会话。各驱动在自己的目录内执行请求。`src/database/catalog/transfer.rs` 定义两种 SQL 驱动共用的文件格式、传输请求及导出临时文件，`src/database/catalog/transfer/xlsx.rs` 负责 Excel 表头和单元格读取。
 - `src/ui/database_browser.rs`：库表树、双击表标签、数据和结构视图、连接分组与拖拽。
 - `src/ui/database_queries.rs` 管理按数据库创建的 SQL 查询标签和独立会话。草稿保存在工作空间，结果和会话仅保存在内存。
 - `src/ui/database_objects.rs` 负责“对象”页，根据驱动显示目录列，从已加载的目录打开数据或结构。
-- `src/ui/database_mongo.rs` 提供 MongoDB 连接、数据库和集合的菜单、索引管理、筛选及文件选择。`src/database/mongo_catalog.rs` 定义浏览请求，由 MongoDB 驱动在独立浏览会话中执行，复制在临时集合中完成后按目标名发布，目标名冲突时保留已有集合。`src/database/nosql/mongo_transfer.rs` 负责 JSON 和 CSV 导入导出，CSV 导出以临时 BSON 文件收集完整字段集合并重放同一次游标读取结果。
-- `src/ui/database_mysql.rs` 组织 MySQL 库和对象右键菜单、单元格筛选与排序。`src/database/mysql_catalog.rs` 使用元数据验证字段名，并通过绑定参数读取筛选结果。`src/database/mysql_transfer.rs` 负责事务内导入、逐行导出及表级 SQL 转储。
-- `src/ui/database_table_actions.rs` 为数据库树与对象列表提供表菜单和应用内确认。`src/database/table_change.rs` 在独立浏览会话中执行指定表的操作，PostgreSQL 在事务中复制表，MySQL 在数据复制完成后将中间表改为目标名称。
-- `src/ui/database_designer.rs` 和 `src/ui/database_designer_objects.rs` 为新建表和已有表编辑同一份草稿。`src/database/table_design.rs` 与 `src/database/table_design_objects.rs` 读取字段、约束、索引、触发器及表选项的快照，以同一份 SQL 计划驱动预览和保存。已有表写入前会重新核对快照。PostgreSQL 在事务中逐条执行。MySQL/MariaDB 合并可合并的 ALTER 子句，同名外键替换和触发器变更可能需要多条 DDL，已确认的部分成功会重新读取快照并保留剩余草稿。
+- `src/ui/database_mongo.rs` 提供 MongoDB 连接、数据库和集合的菜单、索引管理、筛选及文件选择。`src/database/mongodb/catalog.rs` 定义浏览请求，由 MongoDB 驱动在独立浏览会话中执行，复制在临时集合中完成后按目标名发布，目标名冲突时保留已有集合。`src/database/mongodb/transfer.rs` 负责 JSON 和 CSV 导入导出，CSV 导出以临时 BSON 文件收集完整字段集合并重放同一次游标读取结果。
+- `src/ui/database_mysql.rs` 组织 MySQL 库和对象右键菜单、单元格筛选与排序。`src/database/mysql/catalog.rs` 使用元数据验证字段名，并通过绑定参数读取筛选结果。`src/database/mysql/transfer.rs` 负责事务内导入、逐行导出及表级 SQL 转储。
+- `src/ui/database_table_actions.rs` 为数据库树与对象列表提供表菜单和应用内确认。`src/database/catalog/table_change.rs` 定义表操作及名称校验。MySQL 和 PostgreSQL 各自的 `table_change.rs` 在独立浏览会话中执行 SQL。PostgreSQL 在事务中复制表，MySQL 在数据复制完成后将中间表改为目标名称。
+- `src/ui/database_designer.rs` 和 `src/ui/database_designer_objects.rs` 为新建表和已有表编辑同一份草稿。两种 SQL 驱动各自的 `design.rs` 读取字段、约束、索引、触发器及表选项的快照。`src/database/catalog/design/` 集中管理草稿、快照模型以及预览和保存共用的 SQL 计划。已有表写入前会重新核对快照。PostgreSQL 在事务中逐条执行。MySQL/MariaDB 合并可合并的 ALTER 子句，同名外键替换和触发器变更可能需要多条 DDL，已确认的部分成功会重新读取快照并保留剩余草稿。
 - `src/ui/database_new_table.rs` 管理连接下的新表设计页签。表名、模式与各项设计在保存前保存在内存中，由独立浏览会话执行建表及关联的对象定义。
-- `src/database/catalog_edit.rs`：字段编辑能力、主键定位、原行冲突检查、参数化批量写入和事务结果。
+- `src/database/catalog/edit.rs` 定义行编辑能力、主键元数据、改动校验和提交结果。各驱动的 `edit.rs` 根据这些信息执行原行冲突检查和写入。
 - `src/ui/database_editing.rs`：表标签暂存、单元格编辑、新增/删除/恢复、提交/撤销及退出保护。
 - `src/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
 - `src/native/`：Rust 实现的 JSON/Schema、配置、格式化、差异和 SM2/3/4。JSON 保留 IEEE-754 数值、数字键排序与缩进规则。
@@ -49,6 +49,6 @@ NoSQL 数据编辑复用公共暂存/提交生命周期，使用完整文档或�
 
 `src/ui/database_postgres.rs` 提供模式目录和数据库、模式的右键操作。数据库 DDL 使用配置的默认库作为维护会话，模式 DDL 连接目标库。只读视图浏览和函数定义沿用独立浏览会话。模式查询使用单独的 SQL 会话，保存目标模式并在连接时设置搜索路径。
 
-PostgreSQL 表文件传输由 `src/ui/database_postgres_transfer.rs` 处理格式选择、系统文件窗口和导入确认，`src/database/postgres_transfer.rs` 使用独立浏览会话分块执行客户端 COPY。导入在事务内按文件列名匹配目标字段，导出在完整读取后原子替换文件。服务端类型和约束错误保留 SQLSTATE，界面提示省略原始载荷。`src/database/postgres_xlsx.rs` 按单元格读取第一张工作表并复用 COPY 导入，导出逐行写入工作簿。
+PostgreSQL 表文件传输由 `src/ui/database_postgres_transfer.rs` 处理格式选择、系统文件窗口和导入确认，`src/database/postgres/transfer/mod.rs` 使用独立浏览会话分块执行客户端 COPY。导入在事务内按文件列名匹配目标字段，导出在完整读取后原子替换文件。服务端类型和约束错误保留 SQLSTATE，界面提示省略原始载荷。`src/database/postgres/transfer/xlsx.rs` 按单元格读取第一张工作表并复用 COPY 导入，导出逐行写入工作簿。
 
 兼容回归保留了 53 个原实现样本，另有 120 个 HTML 对照样本及 34 个 Mermaid 语法/内容样本。HTML 对照包含原版的成功/失败行为和嵌入脚本/样式。33 个 HTML 排版差异已用浏览器核对 DOM 与保留内容。完整范围、修复及限制见 [验收记录](ACCEPTANCE.md)。

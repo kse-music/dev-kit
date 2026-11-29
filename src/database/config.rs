@@ -1,0 +1,307 @@
+use super::ProtectedPassword;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DriverKind {
+    #[default]
+    Mysql,
+    Postgres,
+    Mongodb,
+    Redis,
+    Elasticsearch,
+}
+impl DriverKind {
+    pub const ALL: [Self; 5] = [
+        Self::Mysql,
+        Self::Postgres,
+        Self::Mongodb,
+        Self::Redis,
+        Self::Elasticsearch,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mysql => "MySQL / MariaDB",
+            Self::Postgres => "PostgreSQL",
+            Self::Mongodb => "MongoDB",
+            Self::Redis => "Redis",
+            Self::Elasticsearch => "Elasticsearch",
+        }
+    }
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Mysql => 3306,
+            Self::Postgres => 5432,
+            Self::Mongodb => 27017,
+            Self::Redis => 6379,
+            Self::Elasticsearch => 9200,
+        }
+    }
+    pub fn language(self) -> &'static str {
+        match self {
+            Self::Mysql | Self::Postgres => "sql",
+            Self::Mongodb => "json",
+            Self::Redis | Self::Elasticsearch => "plaintext",
+        }
+    }
+    pub fn command_label(self) -> &'static str {
+        match self {
+            Self::Mysql | Self::Postgres => "SQL 查询",
+            Self::Mongodb => "JSON 命令",
+            Self::Redis => "Redis 命令",
+            Self::Elasticsearch => "HTTP 请求",
+        }
+    }
+    pub fn command_hint(self) -> &'static str {
+        match self {
+            Self::Mysql | Self::Postgres => "执行编辑器全部内容 · 更改按 SQL 和事务生效",
+            Self::Mongodb => "JSON 数据库命令，例如 {\"find\":\"users\",\"filter\":{}}",
+            Self::Redis => "单条命令，例如 GET key 或 SET key \"hello world\"",
+            Self::Elasticsearch => "请求行 + JSON 正文，例如 GET /_search",
+        }
+    }
+    pub fn default_user(self) -> &'static str {
+        match self {
+            Self::Mysql => "root",
+            Self::Postgres => "postgres",
+            _ => "",
+        }
+    }
+    pub fn default_database(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Mongodb => "test",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: String,
+    #[serde(default)]
+    pub tls: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MongoConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: String,
+    pub auth_database: String,
+    #[serde(default)]
+    pub tls: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RedisConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    #[serde(default)]
+    pub database: u32,
+    #[serde(default)]
+    pub topology: RedisTopology,
+    #[serde(default)]
+    pub tls: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum RedisTopology {
+    #[default]
+    Standalone,
+    Cluster {
+        nodes: Vec<RedisNode>,
+    },
+    Sentinel {
+        nodes: Vec<RedisNode>,
+        service: String,
+        authenticate_sentinel: bool,
+    },
+}
+
+impl RedisTopology {
+    pub fn nodes(&self) -> &[RedisNode] {
+        match self {
+            Self::Standalone => &[],
+            Self::Cluster { nodes } | Self::Sentinel { nodes, .. } => nodes,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedisNode {
+    pub host: String,
+    pub port: u16,
+}
+
+impl RedisNode {
+    fn validate(host: &str, port: u16) -> Result<()> {
+        ensure!(port > 0, "Redis 节点端口必须在 1–65535 之间");
+        ensure!(
+            !host.is_empty()
+                && !host.contains(char::is_whitespace)
+                && !host.contains(['/', '?', '#', '@', ',', '[', ']'])
+                && (!host.contains(':') || host.parse::<std::net::Ipv6Addr>().is_ok()),
+            "Redis 节点主机必须是主机名或 IP 地址"
+        );
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for RedisNode {
+    type Err = anyhow::Error;
+    fn from_str(value: &str) -> Result<Self> {
+        let (host, port) = value
+            .trim()
+            .rsplit_once(':')
+            .context("Redis 节点格式应为 主机:端口")?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let port = port.parse().context("Redis 节点端口必须在 1–65535 之间")?;
+        Self::validate(host, port)?;
+        Ok(Self {
+            host: host.into(),
+            port,
+        })
+    }
+}
+
+impl std::fmt::Display for RedisNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ElasticsearchConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    #[serde(default)]
+    pub tls: bool,
+}
+// Provider-specific tagged configurations allow file, URI and other non-SQL
+// connections to introduce their own fields without changing existing profiles.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "driver", content = "settings", rename_all = "kebab-case")]
+pub enum ConnectionConfig {
+    Mysql(ServerConfig),
+    Postgres(ServerConfig),
+    Mongodb(MongoConfig),
+    Redis(RedisConfig),
+    Elasticsearch(ElasticsearchConfig),
+}
+impl ConnectionConfig {
+    pub fn kind(&self) -> DriverKind {
+        match self {
+            Self::Mysql(_) => DriverKind::Mysql,
+            Self::Postgres(_) => DriverKind::Postgres,
+            Self::Mongodb(_) => DriverKind::Mongodb,
+            Self::Redis(_) => DriverKind::Redis,
+            Self::Elasticsearch(_) => DriverKind::Elasticsearch,
+        }
+    }
+    pub fn endpoint(&self) -> (&str, u16, &str, bool) {
+        match self {
+            Self::Mysql(s) | Self::Postgres(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Mongodb(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Redis(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Elasticsearch(s) => (&s.host, s.port, &s.user, s.tls),
+        }
+    }
+    pub fn database(&self) -> String {
+        match self {
+            Self::Mysql(s) | Self::Postgres(s) => s.database.clone(),
+            Self::Mongodb(s) => s.database.clone(),
+            Self::Redis(s) => s.database.to_string(),
+            Self::Elasticsearch(_) => String::new(),
+        }
+    }
+    pub fn validate(&self) -> Result<()> {
+        let (host, port, _, _) = self.endpoint();
+        ensure!(!host.trim().is_empty(), "主机不能为空");
+        ensure!(port > 0, "端口必须在 1–65535 之间");
+        ensure!(
+            !host.contains(['/', '?', '#', '@']),
+            "主机只能填写主机名或 IP 地址"
+        );
+        match self {
+            Self::Mysql(s) | Self::Postgres(s) => {
+                ensure!(!s.user.trim().is_empty(), "用户名不能为空");
+                if self.kind() == DriverKind::Postgres {
+                    ensure!(!s.database.trim().is_empty(), "PostgreSQL 数据库名不能为空");
+                }
+            }
+            Self::Mongodb(s) => {
+                ensure!(!s.database.trim().is_empty(), "MongoDB 数据库名不能为空");
+                ensure!(
+                    s.user.is_empty() || !s.auth_database.trim().is_empty(),
+                    "认证数据库不能为空"
+                );
+            }
+            Self::Redis(s) => {
+                RedisNode::validate(&s.host, s.port)?;
+                for node in s.topology.nodes() {
+                    RedisNode::validate(&node.host, node.port)?;
+                }
+                if let RedisTopology::Sentinel { service, .. } = &s.topology {
+                    ensure!(!service.trim().is_empty(), "请填写哨兵监控的主服务名");
+                }
+                ensure!(
+                    !matches!(s.topology, RedisTopology::Cluster { .. }) || s.database == 0,
+                    "Redis 集群连接使用 0 号库"
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectionProfile {
+    pub id: String,
+    pub name: String,
+    pub config: ConnectionConfig,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub group: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectionGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SavedDatabase {
+    #[serde(default)]
+    pub connections: Vec<ConnectionProfile>,
+    #[serde(default)]
+    pub active_connection: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<ConnectionGroup>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub queries: std::collections::BTreeMap<String, Vec<SqlDraft>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub protected_passwords: std::collections::BTreeMap<String, ProtectedPassword>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SqlDraft {
+    pub database: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub command: String,
+}

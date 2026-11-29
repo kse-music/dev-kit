@@ -1,52 +1,26 @@
-use super::*;
+use super::PostgresDriver;
+mod xlsx;
+use crate::database::catalog::transfer::{Format, Transfer, export_file};
+use crate::database::catalog::{BrowseReply, TableRef, quote_identifier};
+use crate::database::{DriverKind, QUERY_TIMEOUT};
+use anyhow::{Context, Result, ensure};
 use futures::{SinkExt, StreamExt};
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tokio_postgres::Transaction;
-
-#[path = "postgres_xlsx.rs"]
-pub(super) mod xlsx;
 
 const CHUNK_SIZE: usize = 64 * 1024;
 // PostgreSQL supports at most 1600 columns with identifiers of up to 63 bytes by default.
 const MAX_HEADER_BYTES: u64 = 512 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Csv,
-    Tsv,
-    Xlsx,
-}
-
 impl Format {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Csv => "csv",
-            Self::Tsv => "tsv",
-            Self::Xlsx => "xlsx",
-        }
-    }
-
-    pub(super) fn delimiter(self) -> u8 {
-        match self {
-            Self::Csv | Self::Xlsx => b',',
-            Self::Tsv => b'\t',
-        }
-    }
-
     fn copy_options(self) -> &'static str {
         match self {
             Self::Csv | Self::Xlsx => "FORMAT csv, ENCODING 'UTF8'",
             Self::Tsv => "FORMAT csv, DELIMITER E'\\t', ENCODING 'UTF8'",
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Transfer {
-    Import { path: PathBuf, format: Format },
-    Export { path: PathBuf, format: Format },
 }
 
 impl PostgresDriver {
@@ -313,14 +287,6 @@ async fn commit_import(tx: Transaction<'_>) -> Result<()> {
         Ok(Err(error)) => Err(anyhow::Error::new(error).context(unknown)),
         Err(error) => Err(anyhow::Error::new(error).context(unknown)),
     }
-}
-
-pub(super) fn export_file(path: &Path) -> Result<tempfile::NamedTempFile> {
-    let directory = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    tempfile::NamedTempFile::new_in(directory).context("无法在保存目录创建临时文件")
 }
 
 async fn export(
