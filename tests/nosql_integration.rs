@@ -308,7 +308,7 @@ fn redis_catalog_discovers_empty_databases_without_config_access() {
             }
         );
         let BrowseReply::RedisDatabases(databases) =
-            browse(&browser, BrowseRequest::RedisDatabases)
+            browse(&browser, BrowseRequest::RedisDatabases { only: None })
         else {
             panic!()
         };
@@ -464,7 +464,7 @@ fn redis_cluster_routes_keys_scans_each_primary_and_never_replays_a_lost_write()
         name: "keys".into(),
     };
     assert!(
-        matches!(browse(&browser, BrowseRequest::RedisDatabases), BrowseReply::RedisDatabases(databases) if databases == [("0".into(), Some(42))])
+        matches!(browse(&browser, BrowseRequest::RedisDatabases { only: None }), BrowseReply::RedisDatabases(databases) if databases == [("0".into(), Some(42))])
     );
     let BrowseReply::Data { result, .. } = browse(
         &browser,

@@ -2,7 +2,60 @@ use super::{ConnectionProfile, DatabaseConnection, Module, RowChange, Tool};
 use crate::ui::database::test_support::nosql_crud_server::RedisFixture;
 use crate::ui::database::test_support::{choose_connection_menu, choose_tree_menu};
 use crate::ui::test_support::Harness;
-use gpui_kit::{TestAppContext, test::TestWindowExt};
+use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+
+#[gpui_kit::test]
+fn redis_data_tabs_show_the_database_and_connection_name(cx: &mut TestAppContext) {
+    use super::{Node, Object};
+    use gpui_kit::base::test_support::texts;
+
+    let fixture = RedisFixture::new();
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.update(cx, |view, window, cx| {
+        for name in ["cache-a", "cache-b"] {
+            view.database.connections.push(DatabaseConnection::new(
+                ConnectionProfile {
+                    id: name.into(),
+                    name: name.into(),
+                    config: fixture.config(),
+                    command: String::new(),
+                    group: None,
+                },
+                window,
+                cx,
+            ));
+        }
+    });
+    h.click(cx, ("module", Module::Database as usize));
+    for index in 0..2 {
+        choose_connection_menu(&h, cx, index, "打开连接");
+        let database = h.update(cx, |view, _, _| {
+            let connection = &view.database.connections[index];
+            assert!(connection.main.connected, "{}", connection.main.message);
+            Node::find(&connection.browse.nodes, &Object::Database("1".into()))
+                .expect("Redis fixture database 1")
+                .element_id()
+        });
+        choose_tree_menu(&h, cx, database, "打开键列表");
+    }
+    h.update(cx, |view, window, _| {
+        let painted = texts(window);
+        for (connection, title) in view.database.connections.iter().zip([
+            "(所有数据) @1 (cache-a) - 数据",
+            "(所有数据) @1 (cache-b) - 数据",
+        ]) {
+            let scope = ("database-tab", connection.browse.tables[0].tab_order);
+            let tab = window.within(scope).find(("database-table-page", 0usize));
+            assert!(tab.visible());
+            assert_eq!(tab.label(), Some(title));
+            assert!(
+                painted
+                    .iter()
+                    .any(|text| { text.path().contains(&scope.into()) && text.text() == title })
+            );
+        }
+    });
+}
 
 #[gpui_kit::test]
 fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mut TestAppContext) {
@@ -192,7 +245,7 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
     });
     h.click(cx, "database-cell-cancel");
     choose_tree_menu(&h, cx, ("redis-grid-cell", 0usize), "删除键");
-    h.update(cx, |view, _, _| {
+    h.update(cx, |view, window, _| {
         let table = &view.database.connections[0].browse.tables[0];
         assert!(matches!(
             table.draft.as_ref().unwrap().changes().as_slice(),
@@ -205,6 +258,46 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
                 .unwrap()
                 .contains_key(b"greeting".as_slice())
         );
+        assert_eq!(window.find(db0.clone()).label(), Some("0，1 个键"));
+    });
+
+    let external = fixture.keys.lock().unwrap()[b"greeting".as_slice()].clone();
+    h.click(cx, "database-table-submit");
+    h.update(cx, |view, window, cx| {
+        let table = &view.database.connections[0].browse.tables[0];
+        assert!(table.error.is_none(), "{:?}", table.error);
+        assert!(table.grid.read(cx).delegate().data.rows.is_empty());
+        assert_eq!(window.find(db0.clone()).label(), Some("0，0 个键"));
+    });
+    assert!(
+        !fixture
+            .keys
+            .lock()
+            .unwrap()
+            .contains_key(b"greeting".as_slice())
+    );
+
+    fixture
+        .keys
+        .lock()
+        .unwrap()
+        .insert(b"outside-filter".to_vec(), external);
+    h.click(cx, "database-row-add");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.input("greeting-new", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find(db0.clone()).label(), Some("0，0 个键"));
+    });
+    h.click(cx, "database-table-submit");
+    h.update(cx, |view, window, cx| {
+        let table = &view.database.connections[0].browse.tables[0];
+        assert!(table.error.is_none(), "{:?}", table.error);
+        assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 1);
+        assert_eq!(window.find(db0.clone()).label(), Some("0，2 个键"));
+        assert_eq!(window.find(db15.clone()).label(), Some("15，0 个键"));
     });
 
     fixture.keys.lock().unwrap().clear();

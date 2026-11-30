@@ -988,6 +988,274 @@ fn env_config(prefix: &str) -> ConnectionConfig {
         })
     }
 }
+
+#[test]
+#[ignore = "requires an administrator on a disposable authenticated MongoDB via DEVKIT_TEST_MONGODB_*"]
+fn real_mongo_create_collection_and_indexes_with_only_creation_permissions() {
+    use devkit::database::catalog::mongo::{CollectionIndex, NewCollectionDesign, Operation};
+    let config = env_config("MONGODB");
+    let admin_password = std::env::var("DEVKIT_TEST_MONGODB_PASSWORD").unwrap_or_default();
+    let (admin, ready) =
+        devkit::database::Session::connect(config.clone(), admin_password.clone()).unwrap();
+    block_on(ready).unwrap().unwrap();
+    let exec = |command: Value| {
+        let result = block_on(admin.execute(command.to_string()).unwrap()).unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+    };
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let database = config.database();
+    let role = format!("collection_creator_{suffix}");
+    let user = format!("creator_{suffix}");
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    exec(json!({
+        "createRole": role,
+        "privileges": [{"resource": {"db": database, "collection": ""}, "actions": ["createCollection", "createIndex"]}],
+        "roles": [],
+    }));
+    exec(json!({"createUser": user, "pwd": password, "roles": [role]}));
+    let admin_browse = Browser::new(config.clone(), admin_password).unwrap();
+    let ConnectionConfig::Mongodb(mut restricted) = config else {
+        unreachable!()
+    };
+    restricted.auth_database = database.clone();
+    restricted.user = user.clone();
+    let limited = Browser::new(
+        ConnectionConfig::Mongodb(restricted.clone()),
+        password.clone(),
+    )
+    .unwrap();
+    let second = Browser::new(ConnectionConfig::Mongodb(restricted), password).unwrap();
+    let table = |prefix| TableRef {
+        database: database.clone(),
+        schema: None,
+        name: format!("{prefix}_{suffix}"),
+    };
+    let created = table("created");
+    let failed = table("failed_indexes");
+    let view = table("existing_view");
+    let request = |table: &TableRef, index: &str, keys: &str| {
+        BrowseRequest::Mongo(Operation::CreateCollectionDesign {
+            table: table.clone(),
+            design: NewCollectionDesign {
+                options: json!({}),
+                indexes: vec![CollectionIndex {
+                    name: index.into(),
+                    keys: keys.into(),
+                    unique: false,
+                    sparse: false,
+                    background: false,
+                    expire_after: String::new(),
+                }],
+            },
+        })
+    };
+    let create = |table: &TableRef, index: &str, keys: &str| {
+        block_on(limited.load(request(table, index, keys)).unwrap()).unwrap()
+    };
+    let indexes = |table: &TableRef| {
+        let response = admin_browse
+            .load(BrowseRequest::Mongo(Operation::DesignCollection(
+                table.clone(),
+            )))
+            .unwrap();
+        let BrowseReply::MongoCollectionDesign { structure, .. } =
+            block_on(response).unwrap().unwrap()
+        else {
+            panic!("expected collection design")
+        };
+        structure.unwrap().1.tsv()
+    };
+
+    assert!(matches!(
+        create(&created, "by_label", r#"{"label":1}"#).unwrap(),
+        BrowseReply::TableChanged
+    ));
+    assert!(indexes(&created).contains("by_label"));
+    exec(json!({"insert": created.name, "documents": [{"_id":1, "label":"original"}]}));
+    let original = data(&admin_browse, &created).tsv();
+    let original_indexes = indexes(&created);
+    exec(json!({"create": view.name, "viewOn": created.name, "pipeline": []}));
+    for target in [&created, &view] {
+        let error = create(target, "would_change_existing", r#"{"other":1}"#).unwrap_err();
+        assert!(
+            error.to_string().contains("同名集合或视图")
+                && error.to_string().contains(&target.name),
+            "{error:#}"
+        );
+    }
+    assert_eq!(data(&admin_browse, &created).tsv(), original);
+    assert_eq!(indexes(&created), original_indexes);
+
+    let BrowseReply::MongoCollectionIndexFailed(message) =
+        create(&failed, "bad_index", r#"{"label":"unsupportedIndexType"}"#).unwrap()
+    else {
+        panic!("expected a confirmed collection with failed indexes")
+    };
+    for text in [
+        &failed.name,
+        "已创建并保留",
+        "索引创建失败",
+        "unsupportedIndexType",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    assert!(data(&admin_browse, &failed).rows.is_empty());
+    let remaining = indexes(&failed);
+    assert!(remaining.contains("_id_") && !remaining.contains("bad_index"));
+
+    for attempt in 0..8 {
+        let race = TableRef {
+            name: format!("race_{attempt}_{suffix}"),
+            ..created.clone()
+        };
+        let simultaneous = std::sync::Barrier::new(2);
+        let run = |connection: &Browser, index, keys| {
+            simultaneous.wait();
+            block_on(connection.load(request(&race, index, keys)).unwrap()).unwrap()
+        };
+        let (left, right) = std::thread::scope(|scope| {
+            let left = scope.spawn(|| run(&limited, "only_first", r#"{"first":1}"#));
+            let right = scope.spawn(|| run(&second, "only_second", r#"{"second":1}"#));
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        let (winner, loser, error) = match (left, right) {
+            (Ok(BrowseReply::TableChanged), Err(error)) => ("only_first", "only_second", error),
+            (Err(error), Ok(BrowseReply::TableChanged)) => ("only_second", "only_first", error),
+            (left, right) => panic!("a single save must win: {left:?} / {right:?}"),
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains(&race.name)
+                && (message.contains("已存在") || message.contains("冲突")),
+            "{error:#}"
+        );
+        let stored = indexes(&race);
+        assert!(
+            stored.contains(winner) && !stored.contains(loser),
+            "{stored}"
+        );
+        exec(json!({"drop":race.name}));
+    }
+
+    for target in [view, failed, created] {
+        exec(json!({"drop":target.name}));
+    }
+    exec(json!({"dropUser":user}));
+    exec(json!({"dropRole":role}));
+}
+
+#[test]
+#[ignore = "requires a disposable MongoDB database via DEVKIT_TEST_MONGODB_*"]
+fn real_mongo_collection_design_round_trip() {
+    use devkit::database::catalog::mongo::{
+        CollectionDesignChanges, CollectionIndex, CollectionValidation, NewCollectionDesign,
+        Operation,
+    };
+    let config = env_config("MONGODB");
+    let password = std::env::var("DEVKIT_TEST_MONGODB_PASSWORD").unwrap_or_default();
+    let table = TableRef {
+        database: config.database(),
+        schema: None,
+        name: format!("devkit_design_{}", uuid::Uuid::new_v4().simple()),
+    };
+    let browser = Browser::new(config, password).unwrap();
+    let run = |operation| block_on(browser.load(BrowseRequest::Mongo(operation)).unwrap()).unwrap();
+    let design = NewCollectionDesign {
+        options: serde_json::json!({
+            "storageEngine": {"wiredTiger":{"configString":"block_compressor=zlib"}},
+            "indexOptionDefaults": {"storageEngine":{"wiredTiger":{"configString":"prefix_compression=false"}}},
+            "capped": true,
+            "size": {"$numberLong":"65536"},
+            "max": {"$numberLong":"200"},
+            "collation": {"locale":"en","numericOrdering":true},
+            "validator": {"$jsonSchema":{"bsonType":"object","required":["label"]}},
+        }),
+        indexes: vec![CollectionIndex {
+            name: "by_label".into(),
+            keys: r#"{"label":1}"#.into(),
+            unique: false,
+            sparse: false,
+            background: false,
+            expire_after: String::new(),
+        }],
+    };
+    let create = Operation::CreateCollectionDesign {
+        table: table.clone(),
+        design,
+    };
+    assert!(matches!(
+        run(create.clone()).unwrap(),
+        BrowseReply::TableChanged
+    ));
+    assert!(run(create).unwrap_err().to_string().contains("已存在"));
+    let read = || {
+        let BrowseReply::MongoCollectionDesign {
+            options,
+            structure,
+            preimages_supported,
+        } = run(Operation::DesignCollection(table.clone())).unwrap()
+        else {
+            panic!("collection design expected")
+        };
+        assert!(preimages_supported);
+        (options.unwrap(), structure.unwrap().1)
+    };
+    let (options, indexes) = read();
+    assert_eq!(
+        options["storageEngine"]["wiredTiger"]["configString"],
+        "block_compressor=zlib"
+    );
+    assert_eq!(
+        options["indexOptionDefaults"]["storageEngine"]["wiredTiger"]["configString"],
+        "prefix_compression=false"
+    );
+    assert_eq!(options["capped"], true);
+    let as_integer = |field: &str| {
+        let value = &options[field];
+        value["$numberLong"]
+            .as_str()
+            .or_else(|| value["$numberInt"].as_str())
+            .and_then(|text| text.parse::<i64>().ok())
+            .or_else(|| value.as_i64())
+    };
+    assert_eq!(as_integer("size"), Some(65536), "{options}");
+    assert_eq!(as_integer("max"), Some(200), "{options}");
+    assert_eq!(options["collation"]["locale"], "en");
+    assert_eq!(options["collation"]["numericOrdering"], true);
+    assert_eq!(options["validator"]["$jsonSchema"]["required"][0], "label");
+    assert!(indexes.tsv().contains("by_label"));
+    let original = CollectionValidation::from_options(&options);
+    let edited = CollectionValidation {
+        action: "warn".into(),
+        ..original.clone()
+    };
+    run(Operation::SaveCollectionDesign {
+        table: table.clone(),
+        changes: CollectionDesignChanges {
+            validation: Some((original, edited)),
+            preimages: Some((false, true)),
+            drop_indexes: ["by_label".into()].into(),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let (options, indexes) = read();
+    assert_eq!(options["validationAction"], "warn");
+    assert_eq!(options["changeStreamPreAndPostImages"]["enabled"], true);
+    assert!(!indexes.tsv().contains("by_label"));
+    let response = browser
+        .load(BrowseRequest::ChangeTable {
+            table,
+            change: devkit::database::catalog::TableChange::Drop,
+        })
+        .unwrap();
+    assert!(matches!(
+        block_on(response).unwrap().unwrap(),
+        BrowseReply::TableChanged
+    ));
+}
+
 #[test]
 #[ignore = "requires a disposable MongoDB database via DEVKIT_TEST_MONGODB_*"]
 fn real_mongo_idle_session_and_browser_remain_usable() {

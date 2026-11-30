@@ -353,10 +353,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
             ConnectionProfile {
                 id: "append-row".into(),
                 name: "新增数据验收".into(),
-                config: ConnectionConfig::Sqlite(SqliteConfig {
-                    path,
-                    read_only: false,
-                }),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
                 command: String::new(),
                 group: None,
             },

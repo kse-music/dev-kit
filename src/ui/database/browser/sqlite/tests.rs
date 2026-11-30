@@ -9,6 +9,302 @@ use crate::ui::{
 use gpui_kit::{AppContext, TestAppContext, px, test::TestWindowExt};
 
 #[gpui_kit::test]
+fn database_tab_strip_reveals_new_tabs_and_scrolls_with_the_wheel(cx: &mut TestAppContext) {
+    use super::super::{DatabasePage, test_support::double_click};
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+    use gpui_kit::{ScrollDelta, point, size};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1024.), px(720.)));
+    let path = h.directory.path().join("overflow.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE early (id INTEGER); CREATE TABLE late (id INTEGER);")
+        .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "overflow".into(),
+                name: "overflow".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let node_id = |cx: &mut TestAppContext, object: Object| {
+        h.update(cx, |view, _, _| {
+            Node::find(&view.database.connections[0].browse.nodes, &object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let main = node_id(cx, Object::Database("main".into()));
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    let tables = node_id(
+        cx,
+        Object::Folder {
+            database: "main".into(),
+            section: Section::Tables,
+        },
+    );
+    double_click(&h, cx, tables);
+    let rows = ["early", "late"].map(|name| node_id(cx, Object::Table(super::object(name))));
+    double_click(&h, cx, rows[0].clone());
+    h.update(cx, |view, window, cx| {
+        for _ in 0..16 {
+            view.new_sql_query("overflow", "main", window, cx);
+        }
+    });
+    h.settle(cx);
+
+    let assert_right = |cx: &mut TestAppContext, query| {
+        h.update(cx, |view, window, _| {
+            let scroll = &view.database.tabs_scroll;
+            assert!(scroll.max_offset().x > px(0.));
+            assert_eq!(scroll.offset().x, -scroll.max_offset().x);
+            let strip = window.find("database-pages").bounds();
+            let tab = window.find(("sql-query-tab", query));
+            assert!(tab.visible());
+            assert!(tab.bounds().left() >= strip.left());
+            assert!(tab.bounds().right() <= strip.right() + px(1.));
+            scroll.offset().x
+        })
+    };
+    let right = assert_right(cx, 15usize);
+    let offset =
+        |cx: &mut TestAppContext| h.update(cx, |view, _, _| view.database.tabs_scroll.offset().x);
+    let wheel = |cx: &mut TestAppContext, lines| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.scroll("database-pages", ScrollDelta::Lines(point(0., lines)), cx);
+        })
+        .unwrap();
+    };
+    wheel(cx, 4.);
+    assert!(offset(cx) > right);
+    wheel(cx, -4.);
+    assert_right(cx, 15usize);
+    wheel(cx, 1000.);
+    assert_eq!(offset(cx), px(0.));
+    h.click(cx, ("sql-query-tab", 0usize));
+    assert_eq!(offset(cx), px(0.));
+
+    choose_connection_menu(&h, cx, 0, "新建查询");
+    assert!(assert_right(cx, 16usize) < right);
+
+    double_click(&h, cx, rows[1].clone());
+    let assert_table_visible = |cx: &mut TestAppContext, index| {
+        h.update(cx, |view, window, _| {
+            let browse = &view.database.connections[0].browse;
+            assert_eq!(browse.tables.len(), 2);
+            assert!(browse.page == DatabasePage::Table(index));
+            let strip = window.find("database-pages").bounds();
+            let tab = window.find(("database-table-page", index));
+            assert!(tab.visible(), "table tab {index} should be visible");
+            assert!(tab.bounds().left() >= strip.left());
+            assert!(tab.bounds().right() <= strip.right() + px(1.));
+        });
+    };
+    assert_table_visible(cx, 1usize);
+    h.update(cx, |_, window, _| {
+        assert!(!window.find(("database-table-page", 0usize)).visible())
+    });
+    double_click(&h, cx, rows[0].clone());
+    assert_table_visible(cx, 0usize);
+    let first_offset = offset(cx);
+    double_click(&h, cx, rows[0].clone());
+    assert_eq!(offset(cx), first_offset);
+    h.update(cx, |_, window, _| {
+        assert!(!window.find(("database-table-page", 1usize)).visible())
+    });
+    double_click(&h, cx, rows[1].clone());
+    assert_table_visible(cx, 1usize);
+}
+
+#[gpui_kit::test]
+fn database_tabs_follow_opening_order_across_connections(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+    use gpui_kit::{MouseButton, size, test::ClickOptions};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1520.), px(760.)));
+    for (id, value) in [("first", 11), ("second", 22)] {
+        let path = h.directory.path().join(format!("{id}.sqlite"));
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE sample (id INTEGER PRIMARY KEY); INSERT INTO sample VALUES ({value});"
+            ))
+            .unwrap();
+        h.update(cx, |view, window, cx| {
+            view.database.connections.push(DatabaseConnection::new(
+                ConnectionProfile {
+                    id: id.into(),
+                    name: id.into(),
+                    group: None,
+                    command: String::new(),
+                    config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+                },
+                window,
+                cx,
+            ));
+        });
+    }
+    h.click(cx, ("module", 1usize));
+    let mut databases = Vec::new();
+    for index in 0..2 {
+        choose_connection_menu(&h, cx, index, "打开连接");
+        let main = h.update(cx, |view, _, _| {
+            Node::find(
+                &view.database.connections[index].browse.nodes,
+                &Object::Database("main".into()),
+            )
+            .unwrap()
+            .element_id()
+        });
+        choose_tree_menu(&h, cx, main.clone(), "打开数据库");
+        choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
+        databases.push(main);
+    }
+    for index in [1, 0] {
+        choose_connection_menu(&h, cx, index, "新建查询");
+    }
+    let [[first_table, first_query], [second_table, second_query]] = h.update(cx, |view, _, _| {
+        [0, 1].map(|index| {
+            let connection = &view.database.connections[index];
+            [
+                ("database-tab", connection.browse.tables[0].tab_order),
+                ("database-tab", connection.query_tabs[&0].tab_order.unwrap()),
+            ]
+        })
+    });
+    let assert_order = |cx: &mut TestAppContext| {
+        h.update(cx, |_, window, _| {
+            let objects = window.find("database-objects-page").bounds();
+            let first_table = window
+                .within(first_table)
+                .find(("database-table-page", 0usize))
+                .bounds();
+            let second_table = window
+                .within(second_table)
+                .find(("database-table-page", 0usize))
+                .bounds();
+            let second_query = window
+                .within(second_query)
+                .find(("sql-query-tab", 0usize))
+                .bounds();
+            let first_query = window
+                .within(first_query)
+                .find(("sql-query-tab", 0usize))
+                .bounds();
+            assert_eq!(objects.right(), first_table.left());
+            assert_eq!(first_table.right(), second_table.left());
+            assert_eq!(second_table.right(), second_query.left());
+            assert_eq!(second_query.right(), first_query.left());
+        });
+    };
+    assert_order(cx);
+
+    let click_tab = |cx: &mut TestAppContext, scope, target, button| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.within(scope).click_with_options(
+                (target, 0usize),
+                ClickOptions::new().with_button(button),
+                cx,
+            );
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    let assert_table = |cx: &mut TestAppContext, id, value| {
+        h.update(cx, |view, _, cx| {
+            assert_eq!(view.database.active.as_deref(), Some(id));
+            let table = view.active_database_table_mut().unwrap();
+            assert_eq!(table.object.name, "sample");
+            assert_eq!(table.grid.read(cx).delegate().data.rows[0][0].text(), value);
+        });
+    };
+    click_tab(cx, first_table, "database-table-page", MouseButton::Left);
+    assert_table(cx, "first", "11");
+    click_tab(cx, second_table, "database-table-page", MouseButton::Left);
+    assert_table(cx, "second", "22");
+    assert_order(cx);
+
+    click_tab(cx, first_query, "sql-query-tab", MouseButton::Left);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.active.as_deref(), Some("first"));
+    });
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.input("SELECT id FROM sample", cx);
+    })
+    .unwrap();
+    h.click(cx, "database-execute");
+    h.update(cx, |view, _, cx| {
+        let first = &view.database.connections[0].query_tabs[&0];
+        let second = &view.database.connections[1].query_tabs[&0];
+        assert_eq!(first.execution.results[0].rows[0][0].text(), "11");
+        assert!(second.editor.read(cx).value().is_empty());
+    });
+
+    click_tab(cx, second_table, "database-table-page", MouseButton::Left);
+    click_tab(cx, first_query, "sql-query-tab", MouseButton::Middle);
+    h.click(cx, "query-close-cancel");
+    assert_table(cx, "second", "22");
+    click_tab(cx, first_query, "sql-query-close", MouseButton::Middle);
+    h.click(cx, "query-close-discard");
+    assert_table(cx, "second", "22");
+    h.update(cx, |view, window, _| {
+        assert!(view.database.connections[0].query_tabs.is_empty());
+        assert!(
+            window
+                .within(second_query)
+                .find(("sql-query-tab", 0usize))
+                .visible()
+        );
+    });
+
+    click_tab(cx, first_table, "database-table-page", MouseButton::Left);
+    click_tab(cx, second_table, "database-close-table", MouseButton::Left);
+    assert_table(cx, "first", "11");
+    h.update(cx, |view, _, _| {
+        assert!(view.database.connections[1].browse.tables.is_empty())
+    });
+    h.click(cx, databases[1].clone());
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
+    h.update(cx, |view, window, _| {
+        let reopened = (
+            "database-tab",
+            view.database.connections[1].browse.tables[0].tab_order,
+        );
+        let query = window
+            .within(second_query)
+            .find(("sql-query-tab", 0usize))
+            .bounds();
+        let table = window
+            .within(reopened)
+            .find(("database-table-page", 0usize))
+            .bounds();
+        assert_eq!(query.right(), table.left());
+    });
+    choose_connection_menu(&h, cx, 1, "关闭连接");
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find(("sql-query-tab", 0usize)).is_none());
+        assert!(
+            window
+                .within(first_table)
+                .find(("database-table-page", 0usize))
+                .visible()
+        );
+    });
+    click_tab(cx, first_table, "database-table-page", MouseButton::Left);
+    assert_table(cx, "first", "11");
+}
+
+#[gpui_kit::test]
 fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut TestAppContext) {
     use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
     use crate::ui::database::test_support::{
@@ -30,10 +326,7 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
                 name: "表数据流程验收".into(),
                 group: None,
                 command: String::new(),
-                config: ConnectionConfig::Sqlite(SqliteConfig {
-                    path,
-                    read_only: false,
-                }),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
             },
             w,
             cx,
@@ -168,6 +461,15 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
             .unwrap()
             .contains("1\talpha\t\\N\r\n")
     );
+    h.click(cx, "database-table-export");
+    choose_transfer_format(&h, cx, "pg-transfer-xlsx");
+    let excel = h.directory.path().join("all.xlsx");
+    save_transfer_export(&h, cx, &excel);
+    use calamine::{Data, Reader, Xlsx};
+    let mut workbook: Xlsx<_> = calamine::open_workbook(&excel).unwrap();
+    let sheet = workbook.worksheet_range_at(0).unwrap().unwrap();
+    assert_eq!(sheet.height(), 4);
+    assert_eq!(sheet.get_value((1, 1)), Some(&Data::String("alpha".into())));
 
     let input = h.directory.path().join("incoming.csv");
     std::fs::write(&input, "label,id,note\r\nnew row,4,\\N\r\n").unwrap();
@@ -238,10 +540,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
                 name: "数据操作测试".into(),
                 group: None,
                 command: String::new(),
-                config: ConnectionConfig::Sqlite(SqliteConfig {
-                    path,
-                    read_only: false,
-                }),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
             },
             w,
             cx,
@@ -546,10 +845,7 @@ fn wide_table_scrollbar_reaches_last_column_and_stays_above_paging(cx: &mut Test
                 name: "宽表验收".into(),
                 group: None,
                 command: String::new(),
-                config: ConnectionConfig::Sqlite(SqliteConfig {
-                    path,
-                    read_only: true,
-                }),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
             },
             w,
             cx,
@@ -657,10 +953,7 @@ fn sqlite_new_view_previews_then_names_on_manual_save(cx: &mut TestAppContext) {
             ConnectionProfile {
                 id: "view-editor".into(),
                 name: "视图验收".into(),
-                config: ConnectionConfig::Sqlite(SqliteConfig {
-                    path: file,
-                    read_only: false,
-                }),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path: file }),
                 command: String::new(),
                 group: None,
             },
@@ -757,10 +1050,7 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
             ConnectionProfile {
                 id: "manual".into(),
                 name: "手动保存验收".into(),
-                config: ConnectionConfig::Sqlite(SqliteConfig {
-                    path: file,
-                    read_only: true,
-                }),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path: file }),
                 command: String::new(),
                 group: None,
             },
@@ -858,11 +1148,12 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppContext) {
+fn sqlite_new_connection_opens_existing_file_for_writes(cx: &mut TestAppContext) {
+    use super::super::test_support::enter_name;
+
     let h = Harness::new(cx, Tool::Base64, "");
     let path = h.directory.path().join("本地 样本.sqlite3");
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO items VALUES (1,'一'),(2,'二'); CREATE VIEW recent AS SELECT * FROM items WHERE id=2; CREATE INDEX labels ON items(name); CREATE TRIGGER inserted AFTER INSERT ON items BEGIN SELECT 1; END;").unwrap();
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
     h.update(cx, |v, w, cx| {
@@ -885,18 +1176,93 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
     h.click(cx, "database-form-sqlite-browse");
     h.choose_path(cx, &path);
     h.click(cx, "database-test");
-    h.settle(cx);
-    h.update(cx, |v, _, cx| {
+    h.update(cx, |v, window, cx| {
         let f = v.database.form.as_ref().unwrap();
-        assert!(!f.error && f.message.contains("只读"), "{}", f.message);
+        assert!(window.try_find("database-form-sqlite-readonly").is_none());
+        assert!(!f.error && f.message.contains("读写"), "{}", f.message);
         let (profile, secret) = f.values(cx).unwrap();
         assert_eq!(profile.name, "本地 样本");
         assert!(secret.is_empty());
+        assert!(matches!(profile.config, ConnectionConfig::Sqlite(s) if s.path == path));
+    });
+    h.click(cx, "database-form-save");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(h.directory.path().join("workspace.json")).unwrap())
+            .unwrap();
+    let config = &saved["database"]["connections"][0]["config"];
+    assert!(config["settings"].get("read_only").is_none());
+    assert!(matches!(
+        serde_json::from_value::<ConnectionConfig>(config.clone()).unwrap(),
+        ConnectionConfig::Sqlite(s) if s.path == path
+    ));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let find = |cx: &mut TestAppContext, object: Object| {
+        h.update(cx, |view, _, _| {
+            Node::find(&view.database.connections[0].browse.nodes, &object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let main = find(cx, Object::Database("main".into()));
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    let tables = find(
+        cx,
+        Object::Folder {
+            database: "main".into(),
+            section: Section::Tables,
+        },
+    );
+    choose_tree_menu(&h, cx, tables, "新建表");
+    enter_name(&h, cx, "new-table-name", "writable");
+    enter_name(&h, cx, ("new-column-name", 0usize), "value");
+    h.click(cx, "new-table-save");
+    let column: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('writable') WHERE name='value'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(column, 1);
+}
+
+#[gpui_kit::test]
+fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("本地 样本.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO items VALUES (1,'一'),(2,'二'); CREATE VIEW recent AS SELECT * FROM items WHERE id=2; CREATE INDEX labels ON items(name); CREATE TRIGGER inserted AFTER INSERT ON items BEGIN SELECT 1; END;").unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(serde_json::json!({
+        "id": "legacy-sqlite",
+        "name": "本地 样本",
+        "config": { "driver": "sqlite", "settings": { "path": path, "read_only": true } }
+    }))
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database
+            .connections
+            .push(DatabaseConnection::new(profile, window, cx));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "编辑连接");
+    h.update(cx, |v, window, cx| {
+        let f = v.database.form.as_ref().unwrap();
+        assert!(window.try_find("database-form-sqlite-readonly").is_none());
         assert!(
-            matches!(profile.config,ConnectionConfig::Sqlite(s) if s.path==path && s.read_only)
+            matches!(f.values(cx).unwrap().0.config, ConnectionConfig::Sqlite(s) if s.path == path)
         );
     });
     h.click(cx, "database-form-save");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(h.directory.path().join("workspace.json")).unwrap())
+            .unwrap();
+    assert!(
+        saved["database"]["connections"][0]["config"]["settings"]
+            .get("read_only")
+            .is_none()
+    );
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, o: &Object| {
         h.update(cx, |v, _, _| {
@@ -922,9 +1288,6 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
     ] {
         find(cx, &folder(section));
     }
-    for label in ["重命名表", "清空表", "删除表"] {
-        check_disabled_item(&h, cx, ("database-object-list-row", 0usize), label);
-    }
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
     h.update(cx, |v, _, _| {
         let page = &v.database.connections[0].browse.tables[0];
@@ -935,7 +1298,7 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
                 .unwrap()
                 .metadata
                 .read_only_reason
-                .is_some()
+                .is_none()
         );
     });
     choose_tree_menu(&h, cx, ("mysql-grid-cell", 3usize), "筛选");
@@ -969,13 +1332,15 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
         assert!(w.try_find("database-table-structure").is_none());
     });
     h.click(cx, "database-objects-page");
-    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "查看结构");
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计表");
     h.settle(cx);
-    h.update(cx, |v, _, _| {
+    h.update(cx, |v, w, _| {
         let p = &v.database.connections[0].browse.tables[0];
         let (columns, indexes) = p.structure.as_ref().unwrap();
         assert_eq!(columns.rows.len(), 2);
         assert_eq!(indexes.rows[0][0].text(), "labels");
+        assert_ne!(w.find("new-table-add-column").disabled(), Some(true));
+        assert_eq!(w.find("new-table-save").disabled(), Some(true));
     });
     let views = find(cx, &folder(Section::Views));
     h.click(cx, views);
@@ -1150,7 +1515,7 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
         wait_log(cx, expected);
     };
     run(cx, "已返回 2 个结果");
-    std::fs::write(&script, "DELETE FROM items;").unwrap();
+    std::fs::write(&script, "INSERT INTO items VALUES (1,'重复主键');").unwrap();
     run(cx, "运行失败");
     assert_eq!(
         db.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))
@@ -1175,11 +1540,838 @@ fn sqlite_file_picker_saved_profile_tree_browsing_and_query(cx: &mut TestAppCont
     let created = h.directory.path().join("新建.sqlite3");
     h.click(cx, "database-form-sqlite-create");
     h.save_to(cx, &created);
-    h.update(cx,|v,_,cx|{
-        let f=v.database.form.as_ref().unwrap();
-        assert!(matches!(f.values(cx).unwrap().0.config,ConnectionConfig::Sqlite(s) if s.path==created && !s.read_only));
-        assert_eq!(rusqlite::Connection::open_with_flags(&created,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap().query_row("SELECT count(*) FROM sqlite_schema",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    h.update(cx, |v, _, cx| {
+        let f = v.database.form.as_ref().unwrap();
+        assert!(
+            matches!(f.values(cx).unwrap().0.config,ConnectionConfig::Sqlite(s) if s.path==created)
+        );
+        assert_eq!(
+            rusqlite::Connection::open_with_flags(
+                &created,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            )
+            .unwrap()
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+            0
+        );
     });
+}
+
+#[gpui_kit::test]
+fn sqlite_new_table_menus_open_visual_designer_and_save_to_main(cx: &mut TestAppContext) {
+    use super::super::{
+        DatabasePage, TableMode,
+        test_support::{double_click, enter_name, press},
+    };
+    use gpui_kit::ElementId;
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("new-table.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE items(value TEXT);
+         INSERT INTO items VALUES ('keep');
+         CREATE TABLE z_parent(id INTEGER PRIMARY KEY, label TEXT);",
+    )
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database
+            .connections
+            .push(super::DatabaseConnection::new(
+                super::ConnectionProfile {
+                    name: "SQLite 新建表验收".into(),
+                    id: "sqlite-new-table".into(),
+                    group: None,
+                    command: String::new(),
+                    config: ConnectionConfig::Sqlite(super::SqliteConfig { path }),
+                },
+                window,
+                cx,
+            ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let find = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |view, _, _| {
+            Node::find(&view.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let main = find(cx, &Object::Database("main".into()));
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    let folder = find(
+        cx,
+        &Object::Folder {
+            database: "main".into(),
+            section: Section::Tables,
+        },
+    );
+    double_click(&h, cx, folder.clone());
+    let items = find(cx, &Object::Table(super::object("items")));
+    let assert_designer = |cx: &mut TestAppContext| {
+        h.update(cx, |view, window, cx| {
+            let c = &view.database.connections[0];
+            let DatabasePage::NewTable(key) = c.browse.page else {
+                panic!("新建表应进入可视化设计");
+            };
+            assert!(c.query_tabs.is_empty());
+            assert!(!c.browse.designs[&key].edited(cx));
+            assert!(window.find("new-table-name").visible());
+            assert!(window.find(("field-type", 0usize)).visible());
+            assert!(window.try_find(("field-length", 0usize)).is_none());
+            key
+        })
+    };
+    for menu in [
+        ElementId::from(folder),
+        items.into(),
+        ("database-object-list-row", 0usize).into(),
+    ] {
+        choose_tree_menu(&h, cx, menu, "新建表");
+        let key = assert_designer(cx);
+        h.click(cx, ("database-close-design", key));
+        h.update(cx, |view, _, _| {
+            assert!(view.database.connections[0].browse.designs.is_empty());
+        });
+    }
+    choose_tree_menu(&h, cx, "database-table-list-body", "新建表");
+    let key = assert_designer(cx);
+    let tab_order = h.update(cx, |view, _, _| {
+        view.database.connections[0].browse.designs[&key].tab_order
+    });
+    enter_name(&h, cx, "new-table-name", "items");
+    enter_name(&h, cx, ("new-column-name", 0usize), "id");
+    h.click(cx, ("field-type", 0usize));
+    h.click(cx, ("field-type", 0usize));
+    press(&h, cx, "up");
+    press(&h, cx, "up");
+    press(&h, cx, "enter");
+    h.click(cx, ("new-column-primary", 0usize));
+    h.click(cx, "new-table-add-column");
+    enter_name(&h, cx, ("new-column-name", 1usize), "value");
+    enter_name(&h, cx, ("sqlite-field-default", 1usize), "NULL");
+    h.click(cx, ("database-structure-part", 1usize));
+    h.click(cx, "design-object-add");
+    enter_name(&h, cx, ("design-object-name", 0usize), "new_items_value");
+    h.click(cx, ("design-object-definition", 0usize));
+    h.click(cx, ("design-picker-option", 1usize));
+    h.click(cx, "picker-apply");
+    let foreign_page = ("database-structure-part", 2usize);
+    h.click(cx, foreign_page);
+    h.click(cx, "design-object-add");
+    enter_name(&h, cx, ("design-object-name", 0usize), "fk_value");
+    h.click(cx, ("design-object-qualifier", 0usize));
+    h.click(cx, ("design-picker-option", 1usize));
+    h.click(cx, "picker-apply");
+    let choose = |cx: &mut TestAppContext, field, name: &str| {
+        h.click(cx, (field, 0usize));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let option = loop {
+            h.settle(cx);
+            if let Some(choice) = h.update(cx, |_, window, _| {
+                (0..)
+                    .map_while(|i: usize| window.try_find(("design-picker-option", i)))
+                    .find(|item| item.label() == Some(name))
+                    .and_then(|item| item.path().last().cloned())
+            }) {
+                break choice;
+            }
+            assert!(std::time::Instant::now() < deadline, "缺少可选项 {name}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        h.click(cx, option);
+    };
+    choose(cx, "reference-table", "z_parent");
+    choose(cx, "design-object-definition", "id");
+    h.click(cx, "picker-apply");
+    h.click(cx, ("database-structure-part", 7usize));
+    h.click(cx, "copy-design-sql");
+    let preview = cx.update(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert!(preview.contains("\"id\" integer NOT NULL"), "{preview}");
+    assert!(
+        preview.contains("\"value\" text DEFAULT (NULL)"),
+        "{preview}"
+    );
+    assert!(preview.contains("PRIMARY KEY (\"id\")"), "{preview}");
+    assert!(
+        preview.contains("FOREIGN KEY (\"value\") REFERENCES \"z_parent\" (\"id\")"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("CREATE INDEX main.\"new_items_value\""),
+        "{preview}"
+    );
+
+    h.click(cx, "new-table-save");
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        let browse = &view.database.connections[0].browse;
+        assert!(browse.page == DatabasePage::NewTable(key));
+        let draft = &browse.designs[&key];
+        assert!(draft.edited(cx));
+        assert!(draft.error.as_ref().unwrap().contains("already exists"));
+    });
+    assert_eq!(
+        db.query_row("SELECT value FROM items", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "keep"
+    );
+
+    enter_name(&h, cx, "new-table-name", "new items");
+    h.click(cx, "new-table-save");
+    h.settle(cx);
+    h.update(cx, |view, window, _| {
+        assert!(!view.status_error, "{}", view.status);
+        let c = &view.database.connections[0];
+        assert!(c.browse.designs.is_empty() && c.query_tabs.is_empty());
+        let created = super::object("new items");
+        assert!(Node::find(&c.browse.nodes, &Object::Table(created.clone())).is_some());
+        let DatabasePage::Table(index) = c.browse.page else {
+            panic!("保存后应打开新表结构");
+        };
+        let table = &c.browse.tables[index];
+        assert_eq!(table.object, created);
+        assert_eq!(table.tab_order, tab_order);
+        assert!(table.mode == TableMode::Structure);
+        assert!(window.find("new-table-add-column").visible());
+    });
+    let columns: Vec<(String, String, i64, i64)> = db
+        .prepare(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info('new items') ORDER BY cid",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        columns,
+        [
+            ("id".into(), "INTEGER".into(), 1, 1),
+            ("value".into(), "TEXT".into(), 0, 0),
+        ]
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT dflt_value FROM pragma_table_info('new items') WHERE name='value'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+        "NULL"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT name FROM pragma_index_info('new_items_value')",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+        "value"
+    );
+    let definition = || {
+        db.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='new items'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert!(definition().contains("fk_value"));
+    h.click(cx, foreign_page);
+    enter_name(&h, cx, ("design-object-name", 0usize), "fk_renamed");
+    assert!(definition().contains("fk_value"));
+    h.click(cx, "new-table-save");
+    assert!(definition().contains("fk_renamed"));
+    h.click(cx, ("design-object-row", 0usize));
+    h.click(cx, "design-object-delete");
+    assert!(definition().contains("fk_renamed"));
+    h.click(cx, "new-table-save");
+    assert!(!definition().contains("FOREIGN KEY"));
+
+    h.click(cx, "database-objects-page");
+    choose_tree_menu(&h, cx, "database-table-list-body", "新建表");
+    let key = assert_designer(cx);
+    enter_name(&h, cx, "new-table-name", "saved on close");
+    enter_name(&h, cx, ("new-column-name", 0usize), "value");
+    h.click(cx, ("database-close-design", key));
+    h.click(cx, "save-changes-save");
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error, "{}", view.status);
+        let browse = &view.database.connections[0].browse;
+        assert_eq!(browse.tables.len(), 1);
+        assert!(browse.designs.is_empty() && browse.page == DatabasePage::Objects);
+    });
+    assert_eq!(
+        db.query_row(
+            "SELECT name FROM pragma_table_info('saved on close')",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+        "value"
+    );
+}
+
+#[gpui_kit::test]
+fn sqlite_table_menus_share_design_and_save_field_changes_atomically(cx: &mut TestAppContext) {
+    use super::super::test_support::{enter_name, press};
+    use gpui_kit::ElementId;
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("table-design.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE items(id INTEGER PRIMARY KEY, label VARCHAR(80) DEFAULT 'fallback', spare INTEGER);
+         CREATE INDEX z_id ON items(id);
+         CREATE INDEX items_label ON items(label);
+         INSERT INTO items VALUES(1, 'keep', 42);",
+    )
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database
+            .connections
+            .push(super::DatabaseConnection::new(
+                super::ConnectionProfile {
+                    name: "SQLite 设计验收".into(),
+                    id: "sqlite-table-design".into(),
+                    group: None,
+                    command: String::new(),
+                    config: ConnectionConfig::Sqlite(super::SqliteConfig { path }),
+                },
+                window,
+                cx,
+            ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let find = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |view, _, _| {
+            Node::find(&view.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let main = find(cx, &Object::Database("main".into()));
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    let folder = find(
+        cx,
+        &Object::Folder {
+            database: "main".into(),
+            section: Section::Tables,
+        },
+    );
+    super::super::test_support::double_click(&h, cx, folder);
+    let table = find(
+        cx,
+        &Object::Table(TableRef {
+            database: "main".into(),
+            schema: None,
+            name: "items".into(),
+        }),
+    );
+    let row = ("database-object-list-row", 0usize);
+    for surface in [ElementId::from(table.clone()), row.into()] {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.right_click(surface, cx)
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let menu = window.within("popup-menu");
+            let ordered = [
+                "打开表",
+                "设计表",
+                "重命名表",
+                "清空表",
+                "删除表",
+                "导入数据…",
+                "导出数据…",
+                "新建表",
+                "刷新",
+                "复制表",
+                "查看建表 SQL",
+                "转储 SQL 文件",
+                "复制名称",
+                "维护",
+            ]
+            .map(|label| menu.find_by_label(label).bounds().top());
+            assert!(ordered.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(menu.try_find_by_label("截断表").is_none());
+            window.press("escape", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    }
+    choose_tree_menu(&h, cx, table.clone(), "设计表");
+    let field_names = || {
+        db.prepare("SELECT name FROM pragma_table_info('items') ORDER BY cid")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let remove = |cx: &mut TestAppContext, row| {
+        h.click(cx, ("field-select", row));
+        h.click(cx, "table-drop-column");
+    };
+    let fields = ("database-structure-part", 0usize);
+    let preview = ("database-structure-part", 7usize);
+    let save = "new-table-save";
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find(save).disabled(), Some(true));
+        assert_eq!(window.find("table-drop-column").disabled(), Some(true));
+        assert!(window.try_find("design-refresh").is_none());
+    });
+    h.click(cx, ("database-structure-part", 1usize));
+    h.update(cx, |view, _, cx| {
+        let table = view.active_database_table_mut().unwrap();
+        assert_eq!(
+            table.grid.read(cx).delegate().data.rows[0][0].text(),
+            "items_label"
+        );
+    });
+    h.click(cx, fields);
+    remove(cx, 1usize);
+    remove(cx, 1usize);
+    assert_eq!(field_names(), ["id", "label", "spare"]);
+    h.click(cx, preview);
+    h.click(cx, "copy-design-sql");
+    let sql = cx.update(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert!(
+        sql.find("DROP COLUMN \"spare\"").unwrap() < sql.find("DROP COLUMN \"label\"").unwrap()
+    );
+    let close = ("database-close-table", 0usize);
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("discard-design").is_none())
+    });
+    h.click(cx, close);
+    assert_eq!(h.confirmation(cx).unwrap().1, "是否保存对表的更改？");
+    h.click(cx, "save-changes-cancel");
+    h.update(cx, |view, _, _| {
+        assert!(view.active_database_table_mut().unwrap().design_dirty());
+    });
+    h.click(cx, close);
+    h.click(cx, "save-changes-save");
+    h.answer_confirmation(cx, "保存并删除字段");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        let table = view.active_database_table_mut().unwrap();
+        assert!(table.design_dirty());
+        assert!(table.error.as_ref().unwrap().contains("items_label"));
+    });
+    assert_eq!(field_names(), ["id", "label", "spare"]);
+    assert_eq!(
+        db.query_row("SELECT spare FROM items", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        42
+    );
+
+    h.click(cx, close);
+    h.click(cx, "save-changes-discard");
+    h.update(cx, |view, _, _| {
+        assert!(view.database.connections[0].browse.tables.is_empty());
+    });
+    choose_tree_menu(&h, cx, table, "设计表");
+    h.click(cx, fields);
+    enter_name(&h, cx, ("new-column-name", 1usize), "display_name");
+    remove(cx, 2usize);
+    h.click(cx, "new-table-add-column");
+    enter_name(&h, cx, ("new-column-name", 2usize), "new_field");
+    assert_eq!(field_names(), ["id", "label", "spare"]);
+    h.click(cx, save);
+    let (_, detail) = h.confirmation(cx).unwrap();
+    assert!(detail.contains("spare") && !detail.contains("label"));
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    assert_eq!(field_names(), ["id", "label", "spare"]);
+    h.click(cx, close);
+    h.click(cx, "save-changes-save");
+    h.answer_confirmation(cx, "保存并删除字段");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error, "{}", view.status);
+        assert!(view.database.connections[0].browse.tables.is_empty());
+    });
+    assert_eq!(field_names(), ["id", "display_name", "new_field"]);
+    let retained = db.query_row(
+        "SELECT display_name, new_field FROM items INDEXED BY items_label WHERE display_name='keep'",
+        [],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+    ).unwrap();
+    assert_eq!(retained, ("keep".into(), None));
+    assert_eq!(
+        db.query_row(
+            "SELECT dflt_value FROM pragma_table_info('items') WHERE name='display_name'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+        "'fallback'"
+    );
+    h.click(cx, "database-objects-page");
+    choose_tree_menu(&h, cx, row, "设计表");
+    h.update(cx, |view, window, _| {
+        let table = view.active_database_table_mut().unwrap();
+        assert!(table.error.is_none(), "{:?}", table.error);
+        assert!(window.find("new-table-add-column").visible());
+        let columns = &table.structure.as_ref().unwrap().0;
+        assert_eq!(
+            columns
+                .rows
+                .iter()
+                .map(|cells| cells[0].text())
+                .collect::<Vec<_>>(),
+            ["id", "display_name", "new_field"]
+        );
+    });
+    h.click(cx, ("field-type", 1usize));
+    h.click(cx, ("field-type", 1usize));
+    for _ in 0..3 {
+        press(&h, cx, "up");
+    }
+    press(&h, cx, "enter");
+    h.click(cx, ("field-not-null", 1usize));
+    h.click(cx, ("new-column-primary", 0usize));
+    h.click(cx, ("new-column-primary", 1usize));
+    let layout = || {
+        db.query_row(
+            "SELECT type, \"notnull\", pk FROM pragma_table_info('items') WHERE name='display_name'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+        ).unwrap()
+    };
+    assert_eq!(layout(), ("VARCHAR(80)".into(), 0, 0));
+    h.click(cx, save);
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error, "{}", view.status);
+        assert!(!view.active_database_table_mut().unwrap().design_dirty());
+    });
+    assert_eq!(layout(), ("BLOB".into(), 1, 1));
+    assert_eq!(
+        db.query_row(
+            "SELECT rowid, id FROM items WHERE display_name='keep'",
+            [],
+            |row| { Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)) }
+        )
+        .unwrap(),
+        (1, 1)
+    );
+    h.click(cx, ("database-structure-part", 1usize));
+    h.click(cx, ("design-object-row", 1usize));
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find("design-object-delete").disabled(), Some(true));
+    });
+    enter_name(&h, cx, ("design-object-name", 0usize), "by_label");
+    enter_name(&h, cx, ("index-condition", 0usize), "id > 0");
+    h.click(cx, ("design-object-definition", 0usize));
+    h.click(cx, "sqlite-index-edit-keys");
+    enter_name(
+        &h,
+        cx,
+        "sqlite-index-keys-input",
+        "lower(display_name) DESC",
+    );
+    h.click(cx, "picker-apply");
+    h.click(cx, ("design-object-row", 2usize));
+    h.click(cx, "design-object-delete");
+    h.click(cx, "design-object-add");
+    enter_name(&h, cx, ("design-object-name", 2usize), "by_id");
+    h.click(cx, ("design-object-definition", 2usize));
+    h.click(cx, ("design-picker-option", 0usize));
+    h.click(cx, ("picker-sort", 0usize));
+    h.click(cx, "picker-apply");
+    let indexes = || {
+        db.prepare("SELECT name FROM pragma_index_list('items') ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        indexes(),
+        ["items_label", "sqlite_autoindex_items_1", "z_id"]
+    );
+    h.click(cx, save);
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error, "{}", view.status);
+        assert!(!view.active_database_table_mut().unwrap().design_dirty());
+    });
+    assert_eq!(indexes(), ["by_id", "by_label", "sqlite_autoindex_items_1"]);
+    assert!(
+        db.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='by_label'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+        .contains("lower(display_name) DESC")
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT \"desc\" FROM pragma_index_xinfo('by_id') WHERE \"key\"=1",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[gpui_kit::test]
+fn sqlite_catalog_opens_index_design_and_stages_a_trigger_on_its_table(cx: &mut TestAppContext) {
+    use super::super::test_support::{enter_name, press};
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("sqlite-catalog-design.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE INDEX by_name ON items(name);",
+    )
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "sqlite-catalog-design".into(),
+                name: "SQLite".into(),
+                command: String::new(),
+                group: None,
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let node = |cx: &mut TestAppContext, object| {
+        h.update(cx, |view, _, _| {
+            Node::find(&view.database.connections[0].browse.nodes, &object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let folder = |cx: &mut TestAppContext, section| {
+        node(
+            cx,
+            Object::Folder {
+                database: "main".into(),
+                section,
+            },
+        )
+    };
+    let main = node(cx, Object::Database("main".into()));
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    let indexes = folder(cx, Section::Indexes);
+    super::super::test_support::double_click(&h, cx, indexes);
+    let index = node(
+        cx,
+        Object::CatalogItem {
+            database: "main".into(),
+            section: Section::Indexes,
+            name: "by_name".into(),
+            procedure: false,
+        },
+    );
+    choose_tree_menu(&h, cx, index, "设计索引");
+    h.update(cx, |view, _, _| {
+        let page = view.active_database_table_mut().unwrap();
+        assert_eq!(page.object.name, "items");
+        assert_eq!(page.structure_index, 1);
+        assert!(!page.design_dirty());
+    });
+    h.click(cx, ("database-structure-part", 0usize));
+    h.click(cx, ("field-type", 1usize));
+    h.click(cx, ("field-type", 1usize));
+    press(&h, cx, "down");
+    press(&h, cx, "down");
+    press(&h, cx, "enter");
+    h.click(cx, "new-table-save");
+    h.settle(cx);
+    assert_eq!(
+        db.query_row(
+            "SELECT type FROM pragma_table_info('items') WHERE name='name'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+        "numeric"
+    );
+    let triggers = folder(cx, Section::Triggers);
+    choose_tree_menu(&h, cx, triggers, "新建触发器…");
+    h.click(cx, "sqlite-design-table-picker");
+    press(&h, cx, "down");
+    press(&h, cx, "enter");
+    h.click(cx, "sqlite-design-table-confirm");
+    h.settle(cx);
+    h.update(cx, |view, window, _| {
+        let page = view.active_database_table_mut().unwrap();
+        assert_eq!(page.object.name, "items");
+        assert_eq!(page.structure_index, 4);
+        assert!(page.design_dirty());
+        assert!(window.find(("design-object-row", 0usize)).visible());
+    });
+    enter_name(&h, cx, ("design-object-name", 0usize), "record_update");
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='trigger'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[gpui_kit::test]
+fn sqlite_constraint_trigger_and_option_pages_share_the_design_draft(cx: &mut TestAppContext) {
+    use super::super::test_support::{enter_name, press};
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("design-pages.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);
+         CREATE TABLE zz_audit (id INTEGER);",
+    )
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "sqlite-design-pages".into(),
+                name: "SQLite 表设计验收".into(),
+                command: String::new(),
+                group: None,
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let main = h.update(cx, |view, _, _| {
+        Node::find(
+            &view.database.connections[0].browse.nodes,
+            &Object::Database("main".into()),
+        )
+        .unwrap()
+        .element_id()
+    });
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计表");
+    let part = |cx: &mut TestAppContext, index| h.click(cx, ("database-structure-part", index));
+    let add = |cx: &mut TestAppContext, name| {
+        h.click(cx, "design-object-add");
+        enter_name(&h, cx, ("design-object-name", 0usize), name);
+    };
+
+    enter_name(&h, cx, ("sqlite-field-default", 1usize), "'valid'");
+    part(cx, 8usize);
+    add(cx, "uq_label");
+    h.click(cx, ("design-object-definition", 0usize));
+    h.click(cx, ("design-picker-option", 1usize));
+    h.click(cx, "picker-apply");
+    part(cx, 3usize);
+    add(cx, "ck_label");
+    enter_name(
+        &h,
+        cx,
+        ("design-object-definition", 0usize),
+        "length(label) > 0",
+    );
+    part(cx, 4usize);
+    add(cx, "tr_record");
+    enter_name(&h, cx, ("trigger-condition", 0usize), "NEW.id > 0");
+    enter_name(
+        &h,
+        cx,
+        ("design-object-definition", 0usize),
+        "INSERT INTO zz_audit VALUES (NEW.id);",
+    );
+    part(cx, 5usize);
+    h.click(cx, "sqlite-option-strict");
+    h.click(cx, "sqlite-option-without-rowid");
+    part(cx, 7usize);
+    h.click(cx, "copy-design-sql");
+    let sql = cx.update(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    for expected in [
+        "uq_label",
+        "ck_label",
+        "tr_record",
+        "WITHOUT ROWID, STRICT",
+        "DEFAULT ('valid')",
+    ] {
+        assert!(sql.contains(expected), "{sql}");
+    }
+    let ddl = || {
+        db.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='items'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert!(!ddl().contains("uq_label"));
+    assert!(!ddl().contains("DEFAULT"));
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='tr_record'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    h.click(cx, "new-table-save");
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error, "{}", view.status)
+    });
+    assert!(ddl().contains("uq_label") && ddl().contains("ck_label"));
+    assert!(ddl().contains("WITHOUT ROWID, STRICT"));
+    db.execute("INSERT INTO items (id) VALUES (7)", []).unwrap();
+    assert_eq!(
+        db.query_row("SELECT id FROM zz_audit", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        7
+    );
+    part(cx, 5usize);
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find("sqlite-option-strict").checked(), Some(true));
+        assert_eq!(
+            window.find("sqlite-option-without-rowid").checked(),
+            Some(true)
+        );
+    });
+    let label = || {
+        db.query_row("SELECT label FROM items WHERE id=7", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(label(), "valid");
+    part(cx, 0usize);
+    h.click(cx, ("sqlite-field-default", 1usize));
+    press(&h, cx, "ctrl-a");
+    press(&h, cx, "backspace");
+    assert!(ddl().contains("DEFAULT ('valid')"));
+    h.click(cx, "new-table-save");
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error, "{}", view.status)
+    });
+    assert!(!ddl().contains("DEFAULT"));
+    assert_eq!(label(), "valid");
 }
 
 #[gpui_kit::test]
@@ -1199,10 +2391,7 @@ fn sqlite_copy_submenu_preserves_generated_columns_and_partial_indexes(cx: &mut 
                 id: "sqlite-copy".into(),
                 group: None,
                 command: String::new(),
-                config: ConnectionConfig::Sqlite(super::SqliteConfig {
-                    path,
-                    read_only: false,
-                }),
+                config: ConnectionConfig::Sqlite(super::SqliteConfig { path }),
             },
             w,
             cx,

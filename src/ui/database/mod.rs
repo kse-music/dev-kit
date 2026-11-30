@@ -313,6 +313,7 @@ struct DatabaseConnection {
     query_tabs: BTreeMap<usize, CommandPane>,
 }
 struct CommandPane {
+    tab_order: Option<u64>,
     editor: Entity<EditorState>,
     grid: Entity<TableState<ResultGrid>>,
     session: Option<Session>,
@@ -337,6 +338,7 @@ impl CommandPane {
         query: Option<usize>,
         language: &'static str,
         command: String,
+        tab_order: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) -> Self {
@@ -382,6 +384,7 @@ impl CommandPane {
             }
         });
         Self {
+            tab_order,
             editor,
             grid,
             session: None,
@@ -412,6 +415,7 @@ impl DatabaseConnection {
             None,
             profile.config.kind().language(),
             profile.command.clone(),
+            None,
             window,
             cx,
         );
@@ -457,10 +461,24 @@ impl DatabaseConnection {
         !self.working() && !self.browse.pending(cx)
     }
 }
+#[derive(Default)]
+struct TabOrders {
+    next: u64,
+}
+
+impl TabOrders {
+    fn allocate(&mut self) -> u64 {
+        let order = self.next;
+        self.next += 1;
+        order
+    }
+}
+
 pub(super) struct DatabaseState {
     pub(super) sidebar_auto_hide: bool,
     pub(super) sidebar_open: bool,
     pub(super) sidebar_layout: Entity<ResizableState>,
+    pub(super) sidebar_focus: FocusHandle,
     search: Entity<InputState>,
     _search_subscription: Subscription,
     search_collapsed_groups: BTreeSet<String>,
@@ -474,6 +492,10 @@ pub(super) struct DatabaseState {
     group_editor: Option<browser::GroupEditor>,
     group_focus: FocusHandle,
     tree_scroll: ScrollHandle,
+    tabs_scroll: ScrollHandle,
+    tab_orders: TabOrders,
+    last_revealed_tab_order: std::cell::Cell<Option<u64>>,
+    tab_to_reveal: std::cell::Cell<Option<u64>>,
     group_delete_prompt: bool,
     table_change_prompt: bool,
 }
@@ -541,6 +563,7 @@ impl DatabaseState {
             sidebar_auto_hide: saved.sidebar_auto_hide,
             sidebar_open: false,
             sidebar_layout: cx.new(|_| ResizableState::default()),
+            sidebar_focus: cx.focus_handle(),
             search,
             _search_subscription: search_subscription,
             search_collapsed_groups: BTreeSet::new(),
@@ -554,6 +577,10 @@ impl DatabaseState {
             group_editor: None,
             group_focus: cx.focus_handle(),
             tree_scroll: ScrollHandle::new(),
+            tabs_scroll: ScrollHandle::new(),
+            tab_orders: TabOrders::default(),
+            last_revealed_tab_order: std::cell::Cell::default(),
+            tab_to_reveal: std::cell::Cell::default(),
             group_delete_prompt: false,
             table_change_prompt: false,
         }
@@ -674,7 +701,6 @@ struct ConnectionForm {
     user: Entity<InputState>,
     password: Entity<InputState>,
     sqlite_path: Entity<InputState>,
-    sqlite_read_only: bool,
     password_unreadable: bool,
     database: Entity<InputState>,
     original_database: Option<(DriverKind, String)>,
@@ -772,7 +798,6 @@ impl ConnectionForm {
         let config = match kind {
             DriverKind::Sqlite => ConnectionConfig::Sqlite(SqliteConfig {
                 path: self.sqlite_path.read(cx).value().trim().into(),
-                read_only: self.sqlite_read_only,
             }),
             DriverKind::Mysql => ConnectionConfig::Mysql(server),
             DriverKind::Postgres => ConnectionConfig::Postgres(server),
@@ -973,7 +998,6 @@ impl Workbench {
             window,
             cx,
         );
-        let sqlite_read_only = sqlite.is_none_or(|s| s.read_only);
         let original_database =
             connection.map(|c| (c.profile.config.kind(), c.profile.config.database()));
         let mongo_auth = cx.new(|cx| {
@@ -1100,7 +1124,6 @@ impl Workbench {
             user,
             password,
             sqlite_path,
-            sqlite_read_only,
             password_unreadable: password_error.is_some(),
             database,
             original_database,
@@ -1159,9 +1182,6 @@ impl Workbench {
                 };
                 match result {
                     Ok(Some(path)) => {
-                        if create {
-                            form.sqlite_read_only = false;
-                        }
                         form.sqlite_path.update(cx, |s, cx| {
                             s.set_value(path.to_string_lossy().into_owned(), window, cx)
                         });
@@ -1256,6 +1276,7 @@ impl Workbench {
             connection.protected_password = protected_password;
             connection.main.session = None;
             connection.main.connected = false;
+            connection.main.tab_order = None;
             connection.generation += 1;
             connection.query_tabs.clear();
             connection.drafts = connection.saved_queries.clone();
@@ -1529,7 +1550,10 @@ impl Workbench {
                 let refresh = (!pane.execution.cancelled && pane.execution.error.is_none())
                     .then(|| pane.refresh_catalog_after_run.clone())
                     .flatten();
-                if query.is_none() && !pane.connected {
+                if query.is_none()
+                    && !pane.connected
+                    && connection.browse.page == browser::DatabasePage::Query(None)
+                {
                     connection.browse.page = browser::DatabasePage::Objects;
                 }
                 if let Some(folder) = refresh {
@@ -1637,6 +1661,7 @@ impl Workbench {
         }
         connection.main.session = None;
         connection.main.connected = false;
+        connection.main.tab_order = None;
         connection.generation += 1;
         connection.description.clear();
         connection.main.message = "已断开连接".into();
@@ -1677,6 +1702,7 @@ impl Workbench {
             Some(browser::DatabasePage::Query(query)) => self.database_query_center(query, cx),
             Some(browser::DatabasePage::Table(_)) => self.database_table_center(cx),
             Some(browser::DatabasePage::NewTable(key)) => self.new_table_center(key, cx),
+            Some(browser::DatabasePage::NewCollection(key)) => self.new_collection_center(key, cx),
             Some(browser::DatabasePage::CatalogEditor(key)) => self.catalog_editor_center(key, cx),
             _ => self.database_objects_center(cx),
         }
@@ -1816,23 +1842,6 @@ impl Workbench {
                                                     this.pick_sqlite_file(true, window, cx)
                                                 })),
                                         ),
-                                )
-                                .child(
-                                    gpui_kit::component::checkbox::Checkbox::new(
-                                        "database-form-sqlite-readonly",
-                                    )
-                                    .label("只读打开")
-                                    .checked(form.sqlite_read_only)
-                                    .disabled(form.testing)
-                                    .on_click(cx.listener(
-                                        |this, checked, _, cx| {
-                                            if let Some(form) = &mut this.database.form {
-                                                form.sqlite_read_only = *checked;
-                                                form.message.clear();
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
                                 )
                             })
                             .when(kind != DriverKind::Sqlite, |body| {

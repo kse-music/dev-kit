@@ -9,6 +9,7 @@ use gpui_kit::component::WindowExt;
 pub(super) enum PickKind {
     IndexFields,
     ForeignFields,
+    TriggerFields,
     Schema,
     Table,
     ReferenceFields,
@@ -17,8 +18,11 @@ impl PickKind {
     pub(super) fn from_cell(cell: CellKind) -> Option<Self> {
         use ItemCell::*;
         match cell {
-            CellKind::Object(ItemGroup::Index, Definition) => Some(Self::IndexFields),
+            CellKind::Object(ItemGroup::Index | ItemGroup::Unique, Definition) => {
+                Some(Self::IndexFields)
+            }
             CellKind::Object(ItemGroup::ForeignKey, Qualifier) => Some(Self::ForeignFields),
+            CellKind::Object(ItemGroup::Trigger, TriggerFields) => Some(Self::TriggerFields),
             CellKind::Object(ItemGroup::ForeignKey, Schema) => Some(Self::Schema),
             CellKind::Object(ItemGroup::ForeignKey, Table) => Some(Self::Table),
             CellKind::Object(ItemGroup::ForeignKey, Definition) => Some(Self::ReferenceFields),
@@ -32,6 +36,7 @@ impl PickKind {
         match self {
             Self::IndexFields => "选择索引字段",
             Self::ForeignFields => "选择外键字段",
+            Self::TriggerFields => "选择更新时触发的字段",
             Self::Schema => "选择被引用的模式",
             Self::Table => "选择被引用的表",
             Self::ReferenceFields => "选择被引用的字段",
@@ -84,7 +89,8 @@ impl Choices {
                 let index = name.as_deref().and_then(|name| {
                     items[..available].iter().position(|c| {
                         c.label == name
-                            || (driver == DriverKind::Mysql && c.label.eq_ignore_ascii_case(name))
+                            || (matches!(driver, DriverKind::Mysql | DriverKind::Sqlite)
+                                && c.label.eq_ignore_ascii_case(name))
                     })
                 });
                 if let Some(i) = index.filter(|i| !selected.contains(i)) {
@@ -148,6 +154,7 @@ struct DesignPicker {
     allow_order: bool,
     prefix_limits: BTreeMap<String, Option<u32>>,
     prefix_inputs: BTreeMap<usize, Entity<InputState>>,
+    sqlite_keys: Option<Entity<InputState>>,
     validation: Option<String>,
 }
 
@@ -202,7 +209,9 @@ impl Workbench {
             schema.clone()
         };
         let source = match pick {
-            PickKind::IndexFields | PickKind::ForeignFields => Ok(local()),
+            PickKind::IndexFields | PickKind::ForeignFields | PickKind::TriggerFields => {
+                Ok(local())
+            }
             PickKind::Schema => Ok(Source::Catalog(if pg {
                 BrowseRequest::Schemas {
                     database: table.database.clone(),
@@ -217,7 +226,14 @@ impl Workbench {
             PickKind::ReferenceFields if ref_table.is_empty() => {
                 Err(anyhow::anyhow!("请先选择被引用的表"))
             }
-            PickKind::ReferenceFields if &schema == home && ref_table == table.name => Ok(local()),
+            PickKind::ReferenceFields
+                if &schema == home
+                    && (ref_table == table.name
+                        || (driver == DriverKind::Sqlite
+                            && ref_table.eq_ignore_ascii_case(&table.name))) =>
+            {
+                Ok(local())
+            }
             PickKind::ReferenceFields => Ok(Source::Catalog(BrowseRequest::ColumnNames {
                 table: TableRef {
                     database: ref_database,
@@ -229,7 +245,12 @@ impl Workbench {
         let include_self =
             (pick == PickKind::Table && &schema == home && !table.name.trim().is_empty())
                 .then_some(table.name);
-        let index_item = sheet.draft.objects.items(ItemGroup::Index).get(row);
+        let index_item = match cell {
+            CellKind::Object(group @ (ItemGroup::Index | ItemGroup::Unique), _) => {
+                sheet.draft.objects.items(group).get(row)
+            }
+            _ => None,
+        };
         let order_supported = match object_editor::server_version(&c.description) {
             Some(("MySQL", version)) => {
                 version.0 >= 8
@@ -245,7 +266,7 @@ impl Workbench {
             _ => true,
         };
         let prefix_limits = if pick == PickKind::IndexFields
-            && !pg
+            && driver == DriverKind::Mysql
             && index_item.is_none_or(DesignItem::supports_index_prefix)
         {
             sheet
@@ -274,6 +295,7 @@ impl Workbench {
                     && index_item.is_none_or(DesignItem::supports_index_order),
                 prefix_limits,
                 prefix_inputs: BTreeMap::new(),
+                sqlite_keys: None,
                 validation: None,
             };
             if let Err(error) = source
@@ -356,6 +378,20 @@ impl DesignPicker {
     }
 
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.sqlite_keys {
+            let value = input.read(cx).value().trim().to_owned();
+            if let Err(error) = column_terms(&value, self.driver).and_then(|terms| {
+                terms
+                    .into_iter()
+                    .try_for_each(|term| IndexKey::parse(term, self.driver).map(drop))
+            }) {
+                self.validation = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+            self.apply_value(value, window, cx);
+            return;
+        }
         let Some(Ok(choices)) = &mut self.choices else {
             return;
         };
@@ -391,6 +427,10 @@ impl DesignPicker {
             }
         }
         let value = choices.value(&self.current, self.pick, self.driver);
+        self.apply_value(value, window, cx);
+    }
+
+    fn apply_value(&self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let id = cx.entity_id();
         let _ = self.workbench.update(cx, |view, cx| {
             let Some(s) = view.active_sheet().filter(|s| s.picker_id == Some(id)) else {
@@ -409,7 +449,9 @@ impl DesignPicker {
                         fk.definition.clear();
                     }
                     PickKind::Table => {
-                        fk.referenced_schema.clone_from(&self.schema);
+                        if self.driver != DriverKind::Sqlite {
+                            fk.referenced_schema.clone_from(&self.schema);
+                        }
                         fk.definition.clear();
                     }
                     _ => {}
@@ -447,10 +489,22 @@ impl Render for DesignPicker {
         let multi = self.pick.multiple();
         let index = self.pick == PickKind::IndexFields;
         let mysql_prefix = index && self.driver == DriverKind::Mysql;
-        match &self.choices {
-            None => root = root.child("正在读取数据库目录…"),
-            Some(Err(e)) => root = root.child(format!("{e:#}")),
-            Some(Ok(c)) => {
+        let sqlite_index = self.driver == DriverKind::Sqlite
+            && self.cell == CellKind::Object(ItemGroup::Index, ItemCell::Definition);
+        match (&self.sqlite_keys, &self.choices) {
+            (Some(input), _) => {
+                root = root
+                    .child("输入以逗号分隔的索引字段或表达式，可包含 COLLATE 和排序方向。")
+                    .child(
+                        div()
+                            .id("sqlite-index-keys-input")
+                            .test_support()
+                            .child(Input::new(input).w_full()),
+                    );
+            }
+            (None, None) => root = root.child("正在读取数据库目录…"),
+            (None, Some(Err(e))) => root = root.child(format!("{e:#}")),
+            (None, Some(Ok(c))) => {
                 if mysql_prefix {
                     for &i in &c.selected {
                         let item = &c.items[i];
@@ -670,6 +724,30 @@ impl Render for DesignPicker {
                 .flex()
                 .justify_end()
                 .gap_2()
+                .when(sqlite_index && self.sqlite_keys.is_none(), |d| {
+                    d.child(
+                        Button::new("sqlite-index-edit-keys")
+                            .small()
+                            .label("编辑表达式…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let keys = match &this.choices {
+                                    Some(Ok(choices)) => {
+                                        choices.value(&this.current, this.pick, this.driver)
+                                    }
+                                    _ => this.current.clone(),
+                                };
+                                let input = cx.new(|cx| {
+                                    InputState::new(window, cx)
+                                        .placeholder("如 lower(name), created_at DESC")
+                                        .default_value(keys)
+                                });
+                                input.update(cx, |input, cx| input.focus(window, cx));
+                                this.sqlite_keys = Some(input);
+                                this.validation = None;
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(
                     Button::new("picker-cancel")
                         .small()
@@ -682,7 +760,9 @@ impl Render for DesignPicker {
                             .small()
                             .primary()
                             .label("确定")
-                            .disabled(!matches!(self.choices, Some(Ok(_))))
+                            .disabled(
+                                self.sqlite_keys.is_none() && !matches!(self.choices, Some(Ok(_))),
+                            )
                             .on_click(cx.listener(|this, _, w, cx| this.apply(w, cx))),
                     )
                 }),

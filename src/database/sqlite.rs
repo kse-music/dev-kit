@@ -2,6 +2,10 @@ use super::{
     CancelAction, Cell, DatabaseDriver, DriverKind, Execution, ResultSet, SqliteConfig,
     catalog::{
         self, BrowseReply, BrowseRequest, CatalogEntry, TABLE_PAGE_SIZE, TableChange, TableRef,
+        design::{
+            DesignCatalog, DesignSnapshot, FieldDesign, ItemGroup, TableDefinition, TableObjects,
+            cell,
+        },
         edit::{CommitOutcome, EditColumn, EditMetadata, rejected},
         mysql_catalog::{Find, Operator},
     },
@@ -20,6 +24,7 @@ use std::sync::{
 use std::time::Duration;
 
 mod copy;
+mod design;
 mod dump;
 mod editing;
 mod transfer;
@@ -62,32 +67,19 @@ impl SqliteConfig {
 pub(super) fn connect(
     config: &SqliteConfig,
 ) -> Result<(Box<dyn DatabaseDriver>, String, CancelAction)> {
-    let flags = if config.read_only {
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-    } else {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-    };
     // Omitting CREATE and URI keeps a missing or mistyped path from creating another database.
-    let db =
-        Connection::open_with_flags(&config.path, flags).context("无法打开所选 SQLite 文件")?;
+    let db = Connection::open_with_flags(&config.path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .context("无法打开所选 SQLite 文件")?;
+    ensure!(
+        !db.is_readonly(rusqlite::MAIN_DB)?,
+        "SQLite 数据库文件需要读写权限"
+    );
     db.busy_timeout(Duration::from_secs(3))?;
     db.pragma_update(None, "foreign_keys", true)?;
     db.query_row("SELECT count(*) FROM main.sqlite_schema", [], |r| {
         r.get::<_, i64>(0)
     })
     .context("无法读取 SQLite 数据库目录")?;
-    if config.read_only {
-        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-        db.pragma_update(None, "query_only", true)?;
-        db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-            AuthAction::Attach { .. } => Authorization::Deny,
-            AuthAction::Pragma {
-                pragma_name,
-                pragma_value: Some(_),
-            } if pragma_name.eq_ignore_ascii_case("query_only") => Authorization::Deny,
-            _ => Authorization::Allow,
-        }))?;
-    }
     let cancelled = Arc::new(AtomicBool::new(false));
     let progress = cancelled.clone();
     db.progress_handler(4096, Some(move || progress.load(Ordering::Relaxed)))?;
@@ -98,21 +90,15 @@ pub(super) fn connect(
         interrupt.interrupt();
         Ok(())
     });
-    let mode = if config.read_only { "只读" } else { "读写" };
     Ok((
-        Box::new(Sqlite {
-            db,
-            read_only: config.read_only,
-            cancelled,
-        }),
-        format!("SQLite {} · {mode}", rusqlite::version()),
+        Box::new(Sqlite { db, cancelled }),
+        format!("SQLite {} · 读写", rusqlite::version()),
         cancel,
     ))
 }
 
 struct Sqlite {
     db: Connection,
-    read_only: bool,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -164,7 +150,7 @@ fn value(cell: &Cell) -> Value {
     }
 }
 
-fn metadata(db: &Connection, table: &TableRef, read_only: bool) -> Result<EditMetadata> {
+fn metadata(db: &Connection, table: &TableRef) -> Result<EditMetadata> {
     let relation: String = db
         .query_row(
             "SELECT type FROM pragma_table_list WHERE schema='main' AND name=?1",
@@ -192,22 +178,62 @@ fn metadata(db: &Connection, table: &TableRef, read_only: bool) -> Result<EditMe
     }
     keys.sort_unstable();
     info.primary_key = keys.into_iter().map(|(_, index)| index).collect();
-    info.read_only_reason = if read_only {
-        Some("连接以只读方式打开".into())
-    } else if relation != "table" {
-        Some("视图、虚拟表及其内部表只供浏览".into())
-    } else {
-        None
-    };
+    info.read_only_reason = (relation != "table").then(|| "视图、虚拟表及其内部表只供浏览".into());
     Ok(info)
+}
+
+fn edit_metadata(db: &Connection, table: &TableRef) -> Result<EditMetadata> {
+    let mut info = metadata(db, table)?;
+    if info.read_only_reason.is_none()
+        && info.primary_key.is_empty()
+        && let Some(alias) =
+            design::free_rowid_name(info.columns.iter().map(|field| field.name.as_str()))
+    {
+        let key = info.columns.len();
+        info.columns.push(EditColumn {
+            name: alias.into(),
+            generated: true,
+            binary: false,
+            json_type: None,
+        });
+        info.primary_key.push(key);
+        info.hidden_columns = 1;
+    }
+    Ok(info)
+}
+
+fn edit_projection(info: &EditMetadata) -> String {
+    if info.hidden_columns == 1 {
+        let alias = quote(&info.columns.last().unwrap().name);
+        format!("*, {alias} AS {alias}")
+    } else {
+        "*".into()
+    }
+}
+
+fn table_definition(db: &Connection, table: &TableRef) -> Result<String> {
+    db.query_row(
+        "SELECT sql FROM main.sqlite_schema WHERE name=?1 AND type IN ('table','view')",
+        [&table.name],
+        |row| row.get(0),
+    )
+    .context("无法读取 SQLite 表定义")
+}
+
+fn table_structure(db: &Connection, table: &TableRef) -> Result<(ResultSet, ResultSet)> {
+    let columns = rows(&mut db.prepare("SELECT name AS 字段,type AS 类型,\"notnull\" AS 非空,dflt_value AS 默认值,pk AS 主键顺序,hidden AS 隐藏或生成 FROM pragma_table_xinfo(?1,'main') ORDER BY cid")?,[&table.name],false)?;
+    let indexes = rows(&mut db.prepare("SELECT name AS 索引,\"unique\" AS 唯一索引, origin AS 来源,partial AS 部分索引 FROM pragma_index_list(?1,'main') ORDER BY seq")?,[&table.name],false)?;
+    Ok((columns, indexes))
 }
 
 impl Sqlite {
     fn data(&self, table: &TableRef, page: u64, find: &Find) -> Result<BrowseReply> {
-        let info = metadata(&self.db, table, self.read_only)?;
+        let info = edit_metadata(&self.db, table)?;
         let field = |name: &str| -> Result<String> {
             ensure!(
-                info.columns.iter().any(|c| c.name == name),
+                info.columns[..info.columns.len() - info.hidden_columns]
+                    .iter()
+                    .any(|c| c.name == name),
                 "字段已不存在，请刷新表"
             );
             Ok(quote(name))
@@ -257,7 +283,8 @@ impl Sqlite {
             conditions.push(predicate);
         }
         let mut sql = format!(
-            "SELECT * FROM {}",
+            "SELECT {} FROM {}",
+            edit_projection(&info),
             table.qualified_name(DriverKind::Sqlite)?
         );
         if !conditions.is_empty() {
@@ -357,7 +384,6 @@ impl DatabaseDriver for Sqlite {
                 view,
                 replace,
             } => {
-                ensure!(!self.read_only, "连接以只读方式打开");
                 let sql = view.create_sql(DriverKind::Sqlite, table, *replace)?;
                 let tx = self
                     .db
@@ -412,6 +438,20 @@ impl DatabaseDriver for Sqlite {
                     rows(&mut self.db.prepare(sql)?, [], false)?,
                 )?)
             }
+            BrowseRequest::ColumnNames { table } => {
+                ensure!(
+                    table.database == "main" && table.schema.is_none(),
+                    "SQLite 表仅支持 main"
+                );
+                let mut columns = self.db.prepare(
+                    "SELECT name FROM pragma_table_xinfo(?1, 'main') WHERE hidden<>1 ORDER BY cid",
+                )?;
+                BrowseReply::Names(
+                    columns
+                        .query_map([&table.name], |row| row.get(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                )
+            }
             BrowseRequest::SqliteObjects(kind) => {
                 let mut st = self.db.prepare("SELECT name FROM main.sqlite_schema WHERE type=?1 AND name NOT GLOB 'sqlite_*' ORDER BY name COLLATE NOCASE")?;
                 BrowseReply::Names(
@@ -428,11 +468,28 @@ impl DatabaseDriver for Sqlite {
                     )
                     .context("无法读取对象定义")?,
             ),
+            BrowseRequest::SqliteDesignTables { object } => {
+                let (kind, name) = object.as_ref().map_or((None, None), |(kind, name)| {
+                    (Some(kind.keyword()), Some(name.as_str()))
+                });
+                let mut tables = self.db.prepare(
+                    "SELECT t.name FROM pragma_table_list t
+                     WHERE t.schema='main' AND t.type='table' AND t.name NOT GLOB 'sqlite_*'
+                       AND (?1 IS NULL OR EXISTS (
+                           SELECT 1 FROM main.sqlite_schema s
+                           WHERE s.tbl_name=t.name AND s.type=?1 AND s.name=?2
+                       )) ORDER BY t.name COLLATE NOCASE",
+                )?;
+                BrowseReply::Names(
+                    tables
+                        .query_map(params![kind, name], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?,
+                )
+            }
             BrowseRequest::DropView {
                 table,
                 materialized: false,
             } => {
-                ensure!(!self.read_only, "连接以只读方式打开");
                 ensure!(!table.name.starts_with("sqlite_"), "系统对象受保护");
                 self.db
                     .execute(&format!("DROP VIEW main.{}", quote(&table.name)), [])?;
@@ -448,17 +505,79 @@ impl DatabaseDriver for Sqlite {
                 self.transfer_data(table, transfer)?
             }
             BrowseRequest::Structure { table } => {
-                let columns = rows(&mut self.db.prepare("SELECT name AS 字段,type AS 类型,\"notnull\" AS 非空,dflt_value AS 默认值,pk AS 主键顺序,hidden AS 隐藏或生成 FROM pragma_table_xinfo(?1,'main') ORDER BY cid")?,[&table.name],false)?;
-                let indexes = rows(&mut self.db.prepare("SELECT name AS 索引,\"unique\" AS 唯一索引, origin AS 来源,partial AS 部分索引 FROM pragma_index_list(?1,'main') ORDER BY seq")?,[&table.name],false)?;
+                let (columns, indexes) = table_structure(&self.db, table)?;
                 BrowseReply::Structure { columns, indexes }
             }
+            BrowseRequest::Design { table } => {
+                let tx = self.db.transaction()?;
+                let writable = metadata(&tx, table)?.read_only_reason.is_none();
+                let sqlite_definition = table_definition(&tx, table)?;
+                let (columns, indexes) = table_structure(&tx, table)?;
+                let mut objects = TableObjects::default();
+                *objects.items_mut(ItemGroup::Index) = design::read_indexes(&tx, table)?;
+                if writable {
+                    *objects.items_mut(ItemGroup::ForeignKey) =
+                        catalog::design::sqlite::foreign::read(
+                            &sqlite_definition,
+                            columns.rows.len(),
+                        )?;
+                    for group in [ItemGroup::Unique, ItemGroup::Check] {
+                        *objects.items_mut(group) = catalog::design::sqlite::constraints::read(
+                            &sqlite_definition,
+                            columns.rows.len(),
+                            group,
+                        )?;
+                    }
+                    *objects.items_mut(ItemGroup::Trigger) = design::read_triggers(&tx, table)?;
+                    objects.options = catalog::design::sqlite::read_options(&sqlite_definition)?;
+                }
+                tx.commit()?;
+                let mut fields: Vec<_> = columns
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| FieldDesign {
+                        source: Some(index),
+                        name: cell(row, 0),
+                        data_type: cell(row, 1),
+                        not_null: cell(row, 2) == "1",
+                        sqlite_default: cell(row, 3),
+                        key: cell(row, 4).parse::<usize>().ok().filter(|key| *key != 0),
+                        generated: matches!(cell(row, 5).as_str(), "2" | "3").then(String::new),
+                        sqlite_virtual: cell(row, 5) == "2",
+                        ..FieldDesign::for_driver(DriverKind::Sqlite)
+                    })
+                    .collect();
+                if writable {
+                    catalog::design::sqlite::read_field_options(&sqlite_definition, &mut fields)?;
+                }
+                BrowseReply::SqliteDesign {
+                    catalog: Box::new(DesignCatalog {
+                        snapshot: DesignSnapshot {
+                            definition: TableDefinition {
+                                fields,
+                                objects,
+                                ..Default::default()
+                            },
+                            sqlite_definition: Some(sqlite_definition),
+                            ..Default::default()
+                        },
+                    }),
+                    columns,
+                    indexes,
+                    writable,
+                }
+            }
             BrowseRequest::ChangeTable { table, change } => {
-                ensure!(!self.read_only, "连接以只读方式打开");
+                if let TableChange::Design(edit) = change {
+                    self.save_design(table, edit)?;
+                    return Ok(BrowseReply::TableChanged);
+                }
                 let tx = self
                     .db
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 ensure!(
-                    metadata(&tx, table, false)?.read_only_reason.is_none(),
+                    metadata(&tx, table)?.read_only_reason.is_none(),
                     "只能修改普通表"
                 );
                 change.validate(DriverKind::Sqlite, table)?;

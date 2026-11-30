@@ -387,6 +387,9 @@ impl Workbench {
         });
         let catalog_toolbar = selected_node
             .and_then(|(connection, node)| self.catalog_list_toolbar(connection, &node.object, cx));
+        let mongo_toolbar = selected_node.and_then(|(connection, node)| {
+            self.mongo_create_collection_toolbar(connection, &node.object, cx)
+        });
         let list_body = match selected_node {
             Some((c, node))
                 if matches!(
@@ -455,6 +458,7 @@ impl Workbench {
             .child(self.database_pages(cx))
             .children(query_toolbar)
             .children(catalog_toolbar)
+            .children(mongo_toolbar)
             .when_some(folder_status, |body, (message, color)| {
                 body.child(
                     div()

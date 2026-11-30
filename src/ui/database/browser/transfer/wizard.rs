@@ -67,7 +67,7 @@ pub(in crate::ui::database::browser) struct TransferWizard {
 impl TransferWizard {
     fn choices(&self) -> &'static [TransferFormat] {
         use TransferFormat::{Mongo, Sql};
-        if self.current_page || self.kind == DriverKind::Sqlite {
+        if self.current_page {
             &[Sql(Format::Csv), Sql(Format::Tsv)]
         } else if self.kind == DriverKind::Mongodb {
             &[Mongo(mongo::Format::Json), Mongo(mongo::Format::Csv)]

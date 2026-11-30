@@ -38,6 +38,11 @@ fn choose_menu(
     h.settle(cx);
 }
 fn page(h: &Harness, cx: &mut TestAppContext, index: usize) {
+    use devkit::workspace::Module;
+
+    if h.update(cx, |view, _, _| view.workspace.module == Module::Settings) {
+        h.click(cx, ("module", Module::Http as usize));
+    }
     if h.update(cx, |view, _, _| view.api_modal_open()) {
         h.click(cx, "api-modal-close");
     }
@@ -1385,7 +1390,6 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                     480.,
                 ),
                 (4, vec!["api-export-all", "api-export-selected"], 400.),
-                (5, vec!["api-setting-redirects", "api-setting-save"], 480.),
                 (6, vec!["api-cookie-add", "api-cookie-clear"], 400.),
             ] {
                 page(&h, cx, index);
@@ -1414,7 +1418,84 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                 assert_dialog_controls(&h, cx, &controls, height);
             }
             h.click(cx, "api-modal-close");
-            h.click(cx, "theme");
+            cx.update_window(h.window.into(), |_, window, cx| {
+                window.press("ctrl-shift-l", cx)
+            })
+            .unwrap();
+            h.settle(cx);
         }
     }
+}
+
+#[gpui_kit::test]
+fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
+    cx: &mut TestAppContext,
+) {
+    use devkit::workspace::Module;
+
+    let h = Harness::new(cx, Tool::Json, "");
+    h.click(cx, ("module", Module::Http as usize));
+    new_draft(&h, cx);
+    let (id, editor) = h.update(cx, |view, _, _| {
+        let editor = view.api.editor.as_ref().unwrap();
+        (editor.id.clone(), editor.url.clone())
+    });
+
+    page(&h, cx, 5);
+    h.update(cx, |view, window, _| {
+        assert_eq!(view.workspace.module, Module::Settings);
+        assert!(window.find("api-settings-form").visible());
+        assert!(window.try_find("api-modal-backdrop").is_none());
+    });
+    h.update(cx, |view, window, cx| {
+        view.api.setting_methods.update(cx, |state, cx| {
+            state.set_value("post, report", window, cx);
+        });
+        view.api.setting_timeout.update(cx, |state, cx| {
+            state.set_value("0", window, cx);
+        });
+    });
+    h.click(cx, "api-setting-save");
+    h.update(cx, |view, window, _| {
+        assert_eq!(view.store.load().unwrap().api.settings.timeout_ms, 30_000);
+        assert_eq!(
+            window.find("api-settings-feedback").label(),
+            Some("超时必须大于零")
+        );
+    });
+    h.update(cx, |view, window, cx| {
+        view.api.setting_timeout.update(cx, |state, cx| {
+            state.set_value("1500", window, cx);
+        });
+    });
+    h.click(cx, "api-setting-save");
+    h.click(cx, "api-setting-redirects");
+    h.click(cx, ("api-setting-view", 2usize));
+    h.update(cx, |view, window, _| {
+        let settings = view.store.load().unwrap().api.settings;
+        assert_eq!(settings.timeout_ms, 1500);
+        assert_eq!(settings.methods, ["POST", "REPORT"]);
+        assert!(settings.follow_redirects);
+        assert_eq!(settings.response_view, "hex");
+        assert_eq!(view.api.response_view, "hex");
+        assert_eq!(view.workspace.module, Module::Settings);
+        assert_eq!(
+            window.find("api-settings-feedback").label(),
+            Some("API 设置已保存")
+        );
+    });
+    h.click(cx, ("module", Module::Http as usize));
+    h.update(cx, |view, window, cx| {
+        let request_editor = view.api.editor.as_ref().unwrap();
+        assert_eq!(request_editor.id, id);
+        assert_eq!(request_editor.url, editor);
+        assert!(view.api.drafts.contains_key(&id));
+        assert!(window.find("api-request-url").visible());
+        let method = &request_editor.method;
+        assert_eq!(method.read(cx).selected_value(), Some(&"GET".into()));
+        method.update(cx, |state, cx| {
+            state.set_selected_value(&"REPORT".into(), window, cx);
+        });
+        assert_eq!(method.read(cx).selected_value(), Some(&"REPORT".into()));
+    });
 }

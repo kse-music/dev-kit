@@ -12,7 +12,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 ## 验证
 
-根据变更影响选择检查；涉及 Rust 实现、依赖或目标配置时执行：
+日常改动按 [AGENTS.md](../AGENTS.md#4-测试与验收) 选择检查和定向测试。影响多个目标或需要全量验证时，可执行：
 
 ```powershell
 cargo fmt --check
@@ -26,7 +26,7 @@ cargo test --all-targets --locked
 cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --lib --target-dir target retained_provider_returns_element_not_available_after_window_destruction
 ```
 
-涉及打包、Windows 资源或运行行为时，另执行 `cargo build --release --locked` 及对应的 Release 实测。仅文档或忽略规则变更，检查相对链接、路径引用和 Git 忽略范围即可，无需重新构建应用。
+只有明确要求打包，或确实需要进行 Release 验收时，才执行 `cargo build --release --locked`，并按需实测。仅文档或忽略规则变更时，按影响检查相对链接、路径引用或 Git 忽略范围。
 
 可按范围执行的回归：
 

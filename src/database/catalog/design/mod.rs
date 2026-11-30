@@ -7,6 +7,7 @@ mod index_key;
 pub use index_key::IndexKey;
 pub(in crate::database) mod objects;
 pub use objects::{DesignItem, ItemGroup, TableObjects, TableOptions};
+pub(in crate::database) mod sqlite;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldDesign {
@@ -19,6 +20,9 @@ pub struct FieldDesign {
     pub generated: Option<String>,
     pub key: Option<usize>,
     pub comment: String,
+    pub sqlite_default: String,
+    pub sqlite_virtual: bool,
+    pub sqlite_collation: String,
 }
 
 impl Default for FieldDesign {
@@ -33,11 +37,26 @@ impl Default for FieldDesign {
             generated: None,
             key: None,
             comment: String::new(),
+            sqlite_default: String::new(),
+            sqlite_virtual: false,
+            sqlite_collation: String::new(),
         }
     }
 }
 
 impl FieldDesign {
+    pub fn for_driver(kind: DriverKind) -> Self {
+        if kind == DriverKind::Sqlite {
+            Self {
+                data_type: "text".into(),
+                length: String::new(),
+                ..Self::default()
+            }
+        } else {
+            Self::default()
+        }
+    }
+
     pub fn supports_index_prefix(&self) -> bool {
         matches!(
             self.data_type.to_ascii_lowercase().as_str(),
@@ -80,6 +99,7 @@ pub struct DesignSnapshot {
     // Exact server definitions retain DEFAULT, AUTO_INCREMENT, collation and vendor attributes
     // when MySQL requires a full column definition for CHANGE / MODIFY.
     pub(in crate::database) mysql_fields: Vec<String>,
+    pub(in crate::database) sqlite_definition: Option<String>,
     pub(in crate::database) trigger_context:
         std::collections::BTreeMap<String, objects::TriggerContext>,
 }
@@ -115,6 +135,8 @@ pub(in crate::database) struct SavePlan {
     pub(in crate::database) statements: Vec<String>,
     pub(in crate::database) table_statement: Option<usize>,
     pub(in crate::database) trigger_steps: Vec<(usize, String)>,
+    pub(in crate::database) sqlite_rebuild: Option<TableDefinition>,
+    pub(in crate::database) sqlite_after_rebuild: Vec<String>,
 }
 
 pub const FIELD_TYPES: &[&str] = &[
@@ -134,6 +156,9 @@ pub const FIELD_TYPES: &[&str] = &[
     "timestamp",
     "json",
 ];
+pub const SQLITE_FIELD_TYPES: &[&str] =
+    &["int", "integer", "real", "text", "blob", "numeric", "any"];
+pub const SQLITE_STRICT_FIELD_TYPES: &[&str] = &["int", "integer", "real", "text", "blob", "any"];
 
 fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -174,6 +199,9 @@ pub(in crate::database) fn fields(data: ResultSet) -> Vec<FieldDesign> {
                 generated: (!expr.is_empty()).then_some(expr),
                 key: cell(row, 4).parse().ok(),
                 comment: cell(row, 5),
+                sqlite_default: String::new(),
+                sqlite_virtual: false,
+                sqlite_collation: String::new(),
             }
         })
         .collect()
@@ -181,7 +209,17 @@ pub(in crate::database) fn fields(data: ResultSet) -> Vec<FieldDesign> {
 
 /// Return a plain column name, or None for index expressions and decorated keys.
 pub fn column_identifier(term: &str, kind: DriverKind) -> Option<String> {
-    let quote = if kind == DriverKind::Mysql { '`' } else { '"' };
+    if kind == DriverKind::Sqlite {
+        if let Some(inner) = term.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return (!inner.contains(']')).then(|| inner.to_owned());
+        }
+    }
+    let quote =
+        if kind == DriverKind::Mysql || (kind == DriverKind::Sqlite && term.starts_with('`')) {
+            '`'
+        } else {
+            '"'
+        };
     if term.starts_with(quote) {
         let mut chars = term.strip_prefix(quote)?.strip_suffix(quote)?.chars();
         let mut name = String::new();
@@ -222,13 +260,17 @@ fn split_sql_parts(s: &str, commas: bool, fragment: Option<DriverKind>) -> Resul
     let mut parts = Vec::new();
     while i < b.len() {
         let c = b[i];
-        if matches!(c, b'\'' | b'"') || (c == b'`' && fragment != Some(DriverKind::Postgres)) {
+        if matches!(c, b'\'' | b'"')
+            || (c == b'`' && fragment != Some(DriverKind::Postgres))
+            || (c == b'[' && fragment == Some(DriverKind::Sqlite))
+        {
+            let end = if c == b'[' { b']' } else { c };
             i += 1;
             loop {
                 ensure!(i < b.len(), "引号不完整");
-                if b[i] == c {
+                if b[i] == end {
                     i += 1;
-                    if b.get(i) != Some(&c) {
+                    if c == b'[' || b.get(i) != Some(&end) {
                         break;
                     }
                 }
@@ -319,7 +361,23 @@ impl DesignEdit {
             .collect()
     }
     pub fn sql(&self, table: &TableRef, kind: DriverKind) -> Result<Vec<String>> {
-        Ok(self.save_plan(table, kind)?.statements)
+        let mut plan = self.save_plan(table, kind)?;
+        if let Some(intermediate) = &plan.sqlite_rebuild {
+            let before = self.before.as_ref().unwrap();
+            plan.statements.push(format!(
+                "-- 保存时在同一事务中重建表、复制数据并校验外键。\n-- 以下为目标表定义，保存操作会处理依赖对象。\n{}",
+                sqlite::rebuild_definition(
+                    before.sqlite_definition.as_deref().unwrap(),
+                    &table.qualified_name(kind)?,
+                    &table.name,
+                    before,
+                    intermediate,
+                    false,
+                )?,
+            ));
+        }
+        plan.statements.extend(plan.sqlite_after_rebuild);
+        Ok(plan.statements)
     }
     pub(in crate::database) fn save_plan(
         &self,
@@ -327,8 +385,29 @@ impl DesignEdit {
         kind: DriverKind,
     ) -> Result<SavePlan> {
         validate_name(kind, &table.name)?;
+        if kind == DriverKind::Sqlite {
+            ensure!(
+                table.database == "main" && table.schema.is_none(),
+                "SQLite 表设计仅支持 main"
+            );
+            ensure!(self.after.comment.is_empty(), "SQLite 表设计不支持表注释");
+            ensure!(
+                !self.after.objects.options.sqlite_without_rowid
+                    || !primary(&self.after).is_empty(),
+                "WITHOUT ROWID 表必须设置主键"
+            );
+        }
         let name = table.qualified_name(kind)?;
         let q = |s: &str| quote_identifier(kind, s);
+        let sqlite_auto =
+            kind == DriverKind::Sqlite && self.after.objects.options.sqlite_autoincrement;
+        if sqlite_auto {
+            ensure!(
+                matches!(primary(&self.after).as_slice(), [key] if key.data_type.eq_ignore_ascii_case("integer"))
+                    && !self.after.objects.options.sqlite_without_rowid,
+                "AUTOINCREMENT 需要单个 INTEGER 主键和 ROWID"
+            );
+        }
         ensure!(
             !self.after.fields.is_empty()
                 || (kind == DriverKind::Postgres
@@ -343,10 +422,10 @@ impl DesignEdit {
         for f in &self.after.fields {
             validate_name(kind, &f.name)?;
             ensure!(
-                names.insert(if kind == DriverKind::Mysql {
-                    f.name.to_lowercase()
-                } else {
-                    f.name.clone()
+                names.insert(match kind {
+                    DriverKind::Mysql => f.name.to_lowercase(),
+                    DriverKind::Sqlite => f.name.to_ascii_lowercase(),
+                    _ => f.name.clone(),
                 }),
                 "字段名重复：{}",
                 f.name
@@ -363,7 +442,56 @@ impl DesignEdit {
                 }
                 None => None,
             };
-            if old.is_none_or(|o| o.sql_type() != f.sql_type()) {
+            if kind == DriverKind::Sqlite {
+                let strict = self.after.objects.options.sqlite_strict;
+                let valid_types = if strict {
+                    SQLITE_STRICT_FIELD_TYPES
+                } else {
+                    SQLITE_FIELD_TYPES
+                };
+                if strict || old.is_none_or(|old| !old.data_type.eq_ignore_ascii_case(&f.data_type))
+                {
+                    ensure!(
+                        valid_types.contains(&f.data_type.to_ascii_lowercase().as_str()),
+                        "SQLite 字段「{}」的类型不受当前表选项支持：{}",
+                        f.name,
+                        f.data_type
+                    );
+                }
+                ensure!(
+                    f.length.is_empty() && f.scale.is_empty() && f.comment.is_empty(),
+                    "SQLite 表设计不支持字段长度、小数位或注释"
+                );
+                ensure!(
+                    f.generated.is_none() || f.key.is_none(),
+                    "SQLite 生成列不能作为主键"
+                );
+                ensure!(
+                    old.is_none_or(|old| old.generated.is_some() == f.generated.is_some()),
+                    "不能转换已有 SQLite 字段「{}」的生成列属性",
+                    f.name
+                );
+                if let Some(expr) = &f.generated
+                    && old.is_none_or(|old| old.generated != f.generated)
+                {
+                    sqlite::validate_default(expr)
+                        .with_context(|| format!("字段「{}」的生成表达式无效", f.name))?;
+                }
+                if old.is_none_or(|old| old.sqlite_collation != f.sqlite_collation) {
+                    ensure!(
+                        ["", "BINARY", "NOCASE", "RTRIM"].contains(&f.sqlite_collation.as_str()),
+                        "不支持的 SQLite 排序规则：{}",
+                        f.sqlite_collation
+                    );
+                }
+                if !f.sqlite_default.trim().is_empty()
+                    && old.is_none_or(|old| old.sqlite_default != f.sqlite_default)
+                {
+                    ensure!(f.generated.is_none(), "SQLite 生成列不能设置默认值");
+                    sqlite::validate_default(&f.sqlite_default)
+                        .with_context(|| format!("字段「{}」的默认值无效", f.name))?;
+                }
+            } else if old.is_none_or(|o| o.sql_type() != f.sql_type()) {
                 ensure!(
                     FIELD_TYPES.contains(&f.data_type.to_ascii_lowercase().as_str())
                         || matches!(
@@ -388,18 +516,25 @@ impl DesignEdit {
                     "长度和小数点必须是有效的数字"
                 );
             }
-            if let Some(old) = old {
-                ensure!(
-                    old.generated == f.generated,
-                    "已有生成列的表达式不能在此修改"
-                );
-            } else if let Some(expr) = &f.generated {
-                validate_expression(expr, kind)?;
+            if kind != DriverKind::Sqlite {
+                if let Some(old) = old {
+                    ensure!(
+                        old.generated == f.generated,
+                        "已有生成列的表达式不能在此修改"
+                    );
+                } else if let Some(expr) = &f.generated {
+                    validate_expression(expr, kind)?;
+                }
             }
             ensure!(
                 !f.comment.contains('\0') && !self.after.comment.contains('\0'),
                 "注释含有无效字符"
             );
+        }
+        if kind == DriverKind::Sqlite
+            && let Some(before) = &self.before
+        {
+            return sqlite::alter(table, &name, before, &self.after, &sources);
         }
         let keys = primary(&self.after);
         let pk = format!(
@@ -410,6 +545,9 @@ impl DesignEdit {
                 .join(", ")
         );
         let column = |f: &FieldDesign| {
+            if kind == DriverKind::Sqlite {
+                return sqlite::column_sql(f, sqlite_auto);
+            }
             let mut d = format!("{} {}", q(&f.name), f.sql_type());
             if let Some(expr) = &f.generated {
                 d.push_str(&format!(
@@ -429,7 +567,11 @@ impl DesignEdit {
             }
             d
         };
-        let mut objects = objects::plan(self, table, kind)?;
+        let mut objects = if kind == DriverKind::Sqlite {
+            objects::ObjectPlan::default()
+        } else {
+            objects::plan(self, table, kind)?
+        };
         let mut statements = std::mem::take(&mut objects.before);
         let mut table_statement = None;
         if let Some(before) = &self.before {
@@ -552,11 +694,19 @@ impl DesignEdit {
             }
         } else {
             let mut columns: Vec<_> = self.after.fields.iter().map(column).collect();
-            if !keys.is_empty() {
+            if !keys.is_empty() && !sqlite_auto {
                 columns.push(pk);
             }
             columns.append(&mut objects.definitions);
-            let suffix = if kind == DriverKind::Mysql && !self.after.comment.is_empty() {
+            if kind == DriverKind::Sqlite {
+                columns.extend(sqlite::foreign::definitions(&table.name, &[], &self.after)?);
+                for group in [ItemGroup::Unique, ItemGroup::Check] {
+                    columns.extend(sqlite::constraints::definitions(group, &[], &self.after)?);
+                }
+            }
+            let suffix = if kind == DriverKind::Sqlite {
+                sqlite::options_sql(&self.after.objects.options)
+            } else if kind == DriverKind::Mysql && !self.after.comment.is_empty() {
                 format!(" COMMENT = {}", literal(&self.after.comment))
             } else {
                 String::new()
@@ -606,6 +756,14 @@ impl DesignEdit {
             statements,
             table_statement,
             trigger_steps: objects.trigger_steps,
+            sqlite_rebuild: None,
+            sqlite_after_rebuild: if kind == DriverKind::Sqlite {
+                let mut statements = sqlite::index_changes(table, &[], &self.after)?.1;
+                statements.extend(sqlite::triggers::changes(table, &[], &self.after)?.1);
+                statements
+            } else {
+                vec![]
+            },
         })
     }
 }

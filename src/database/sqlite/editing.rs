@@ -9,7 +9,6 @@ impl Sqlite {
         columns: &[String],
         changes: &[RowChange],
     ) -> Result<()> {
-        ensure!(!self.read_only, "连接以只读方式打开");
         // Hold the writer lock from the comparison of the original row through the final write.
         let tx = self
             .db
@@ -25,7 +24,7 @@ impl Sqlite {
         columns: &[String],
         changes: &[RowChange],
     ) -> Result<()> {
-        let info = metadata(tx, table, false)?;
+        let info = edit_metadata(tx, table)?;
         info.validate(columns, changes)?;
         let name = table.qualified_name(DriverKind::Sqlite)?;
         for change in changes {
@@ -56,6 +55,15 @@ impl Sqlite {
                     let mut predicates = Vec::new();
                     for &i in &info.primary_key {
                         let col = quote(&columns[i]);
+                        if info.hidden_columns == 1 {
+                            let rowid: i64 = original[i]
+                                .text()
+                                .parse()
+                                .context("原始记录的 ROWID 无效")?;
+                            predicates.push(format!("{col} = ?"));
+                            keys.push(Value::Integer(rowid));
+                            continue;
+                        }
                         let mut choices = vec![format!("{col} COLLATE BINARY IS ?")];
                         keys.push(value(&original[i]));
                         // Unaffinitized keys can hold numeric and text values with the same display.
@@ -76,7 +84,10 @@ impl Sqlite {
                         predicates.push(format!("({})", choices.join(" OR ")));
                     }
                     let predicate = predicates.join(" AND ");
-                    let read = format!("SELECT * FROM {name} WHERE {predicate} LIMIT 2");
+                    let read = format!(
+                        "SELECT {} FROM {name} WHERE {predicate} LIMIT 2",
+                        edit_projection(&info)
+                    );
                     let current = rows(&mut tx.prepare(&read)?, params_from_iter(&keys), false)?;
                     ensure!(
                         current.rows.len() == 1 && current.rows[0] == *original,

@@ -10,13 +10,282 @@ use crate::ui::database::{ConnectionProfile, DatabaseConnection};
 use crate::ui::test_support::Harness;
 use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
 
-fn enter(h: &Harness, cx: &mut TestAppContext, field: &'static str, value: &str) {
+fn enter(h: &Harness, cx: &mut TestAppContext, field: impl Into<gpui_kit::ElementId>, value: &str) {
     h.click(cx, field);
     cx.update_window(h.window.into(), |_, window, cx| {
         window.press("ctrl-a", cx);
         window.input(value, cx);
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let fixture = nosql_crud_server::MongoFixture::new();
+    h.update(cx, |wb, window, cx| {
+        wb.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "mongo-create-design".into(),
+                name: "MongoDB 集合设计验收".into(),
+                config: fixture.config(),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let db = h.update(cx, |wb, _, _| {
+        Node::find(
+            &wb.database.connections[0].browse.nodes,
+            &Object::Database("test".into()),
+        )
+        .unwrap()
+        .element_id()
+    });
+    choose_tree_menu(&h, cx, db.clone(), "打开数据库");
+    choose_tree_menu(&h, cx, db.clone(), "新建集合");
+    let command_count = |name: &str| {
+        fixture
+            .server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|command| command.eq_ignore_ascii_case(name))
+            .count()
+    };
+    assert_eq!(command_count("create"), 0);
+    h.update(cx, |_, w, _| {
+        assert!(w.find("mongo-design-indexes").visible());
+        assert!(w.try_find("mongo-collection-name").is_none());
+    });
+    h.click(cx, "mongo-create-index");
+    enter(&h, cx, ("mongo-index-name", 0usize), "by_label");
+    enter(&h, cx, ("mongo-index-keys", 0usize), r#"{"label":1}"#);
+    h.click(cx, ("database-structure-part", 1usize));
+    h.click(cx, "mongo-schema-add");
+    enter(&h, cx, "mongo-schema-name", "label");
+    enter(&h, cx, "mongo-schema-type", "string");
+    enter(&h, cx, "mongo-schema-required", "true");
+    h.click(cx, "ok");
+    h.update(cx, |_, w, _| {
+        assert!(w.find(("mongo-schema-property", 0usize)).visible())
+    });
+    h.click(cx, ("database-structure-part", 2usize));
+    enter(
+        &h,
+        cx,
+        "mongo-design-storage",
+        r#"{"wiredTiger":{"configString":"block_compressor=zlib"}}"#,
+    );
+    h.click(cx, ("database-structure-part", 3usize));
+    enter(
+        &h,
+        cx,
+        "mongo-design-index-options",
+        r#"{"storageEngine":{"wiredTiger":{"configString":"prefix_compression=false"}}}"#,
+    );
+    h.click(cx, ("database-structure-part", 4usize));
+    h.click(cx, "mongo-create-capped");
+    h.click(cx, "mongo-design-save");
+    h.update(cx, |view, w, _| {
+        assert!(w.try_find("mongo-collection-name").is_none());
+        let browse = &view.database.connections[0].browse;
+        let DatabasePage::NewCollection(key) = browse.page else {
+            panic!("draft expected")
+        };
+        assert!(
+            browse.new_collections[&key]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("最大大小")
+        );
+    });
+    enter(&h, cx, "mongo-create-size", "65536");
+    enter(&h, cx, "mongo-create-max", "200");
+    h.click(cx, ("database-structure-part", 5usize));
+    enter(&h, cx, "mongo-create-locale", "en");
+    h.click(cx, "mongo-collation-numericOrdering");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        let entry = menu.find_by_label("是");
+        menu.click(entry.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.click(cx, ("database-structure-part", 6usize));
+    h.click(cx, "mongo-copy-design-script");
+    cx.update(|cx| {
+        let script = cx.read_from_clipboard().unwrap().text().unwrap();
+        for text in [
+            "Untitled",
+            "createIndexes",
+            "storageEngine",
+            "indexOptionDefaults",
+            "numericOrdering",
+            "65536",
+            "by_label",
+            "$jsonSchema",
+        ] {
+            assert!(script.contains(text), "{script}");
+        }
+    });
+    assert_eq!(command_count("create"), 0);
+    cx.update_window(h.window.into(), |_, window, cx| window.press("ctrl-s", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, w, _| {
+        assert!(w.find("mongo-collection-name").visible())
+    });
+    h.click(cx, "cancel");
+    assert_eq!(command_count("create"), 0);
+    h.click(cx, "mongo-design-save");
+    enter(&h, cx, "mongo-collection-name", "devkit_design");
+    h.click(cx, "ok");
+    h.update(cx, |wb, w, _| {
+        assert!(!wb.status_error, "{}", wb.status);
+        let table = wb.active_database_table_mut().unwrap();
+        assert_eq!(table.object.name, "devkit_design");
+        let options = table.mongo_options.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(options["capped"], true);
+        assert_eq!(options["size"]["$numberLong"], "65536");
+        assert_eq!(options["max"]["$numberLong"], "200");
+        assert_eq!(options["validator"]["$jsonSchema"]["required"][0], "label");
+        assert_eq!(
+            options["collation"],
+            serde_json::json!({"locale": "en", "numericOrdering": true})
+        );
+        assert_eq!(
+            options["storageEngine"]["wiredTiger"]["configString"],
+            "block_compressor=zlib"
+        );
+        assert_eq!(
+            options["indexOptionDefaults"]["storageEngine"]["wiredTiger"]["configString"],
+            "prefix_compression=false"
+        );
+        assert!(
+            table
+                .structure
+                .as_ref()
+                .unwrap()
+                .1
+                .tsv()
+                .contains("by_label")
+        );
+        assert!(w.try_find("mongo-collection-name").is_none());
+    });
+    assert_eq!(command_count("create"), 1);
+    assert_eq!(command_count("createIndexes"), 1);
+    assert_eq!(command_count("renameCollection"), 0);
+    h.click(cx, ("database-structure-part", 4usize));
+    h.click(cx, "mongo-create-capped");
+    h.click(cx, "mongo-design-save");
+    assert_eq!(command_count("collMod"), 0);
+    h.click(cx, "mongo-create-preimages");
+    assert_eq!(command_count("collMod"), 0);
+    h.click(cx, "mongo-design-save");
+    h.update(cx, |wb, _, _| {
+        let table = wb.active_database_table_mut().unwrap();
+        let options = table.mongo_options.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(options["changeStreamPreAndPostImages"]["enabled"], true);
+    });
+    assert_eq!(command_count("collMod"), 1);
+
+    h.click(cx, db);
+    h.click(cx, "mongo-new-collection");
+    h.click(cx, "mongo-create-index");
+    enter(&h, cx, ("mongo-index-name", 0usize), "on_close");
+    enter(&h, cx, ("mongo-index-keys", 0usize), r#"{"label":1}"#);
+    let draft_key = h.update(cx, |wb, _, _| {
+        let DatabasePage::NewCollection(key) = wb.database.connections[0].browse.page else {
+            panic!("draft expected");
+        };
+        key
+    });
+    let close = ("database-close-collection-design", draft_key);
+    h.click(cx, close);
+    h.click(cx, "save-changes-save");
+    h.click(cx, "cancel");
+    assert_eq!(command_count("create"), 1);
+    h.click(cx, close);
+    h.click(cx, "save-changes-save");
+    enter(&h, cx, "mongo-collection-name", "devkit_design");
+    h.click(cx, "ok");
+    h.update(cx, |wb, _, _| {
+        assert!(
+            wb.status_error && wb.status.contains("已存在"),
+            "{}",
+            wb.status
+        );
+        assert!(matches!(
+            wb.database.connections[0].browse.page,
+            DatabasePage::NewCollection(_)
+        ));
+    });
+    assert_eq!(command_count("create"), 1);
+    assert_eq!(command_count("createIndexes"), 1);
+    h.click(cx, close);
+    h.click(cx, "save-changes-save");
+    enter(&h, cx, "mongo-collection-name", "saved_on_close");
+    h.click(cx, "ok");
+    h.update(cx, |wb, _, _| {
+        assert!(!wb.status_error, "{}", wb.status);
+        let browse = &wb.database.connections[0].browse;
+        assert!(browse.new_collections.is_empty() && browse.page == DatabasePage::Objects);
+        assert_eq!(browse.tables.len(), 1);
+    });
+    assert_eq!(command_count("create"), 2);
+    assert_eq!(command_count("createIndexes"), 2);
+
+    h.click(cx, "mongo-new-collection");
+    h.click(cx, "mongo-create-index");
+    enter(&h, cx, ("mongo-index-name", 0usize), "bad_index");
+    enter(
+        &h,
+        cx,
+        ("mongo-index-keys", 0usize),
+        r#"{"label":"unsupportedIndexType"}"#,
+    );
+    h.click(cx, "mongo-design-save");
+    enter(&h, cx, "mongo-collection-name", "kept_after_index_error");
+    h.click(cx, "ok");
+    h.update(cx, |wb, window, _| {
+        let browse = &wb.database.connections[0].browse;
+        let DatabasePage::NewCollection(key) = browse.page else {
+            panic!("draft expected")
+        };
+        let draft = &browse.new_collections[&key];
+        assert!(wb.status_error && !draft.saving);
+        let message = draft.error.as_deref().unwrap();
+        for text in [
+            "集合「kept_after_index_error」已创建并保留",
+            "索引创建失败",
+            "unsupportedIndexType",
+        ] {
+            assert!(message.contains(text), "{message}");
+        }
+        assert!(window.find(("mongo-draft-index", 0usize)).visible());
+        assert!(
+            Node::find(
+                &browse.nodes,
+                &Object::Table(TableRef {
+                    database: "test".into(),
+                    schema: None,
+                    name: "kept_after_index_error".into(),
+                })
+            )
+            .is_some()
+        );
+    });
+    assert_eq!(command_count("create"), 3);
+    assert_eq!(command_count("createIndexes"), 3);
+    assert_eq!(command_count("renameCollection"), 0);
+    assert_eq!(command_count("drop"), 0);
 }
 
 #[gpui_kit::test]
@@ -283,7 +552,7 @@ fn protected_mongo_collection_keeps_disabled_actions_in_tree_and_list(cx: &mut T
         "重命名集合",
         "清空集合",
         "删除集合",
-        "管理索引",
+        "设计集合",
         "导入数据…",
     ] {
         check_disabled_item(&h, cx, entry.clone(), label);
@@ -402,9 +671,18 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         ) && node.children.len() == 1));
         root.children[0].element_id()
     });
-    choose_tree_menu(&h, cx, folder_id, "新建集合…");
+    choose_tree_menu(&h, cx, folder_id, "新建集合");
+    h.update(cx, |view, window, _| {
+        assert!(matches!(
+            view.database.connections[0].browse.page,
+            DatabasePage::NewCollection(_)
+        ));
+        assert!(window.try_find("mongo-collection-name").is_none());
+    });
+    h.click(cx, "mongo-design-save");
     enter(&h, cx, "mongo-collection-name", "second");
     h.click(cx, "ok");
+    h.click(cx, "database-objects-page");
     let fixture = tempfile::tempdir().unwrap();
     let input = fixture.path().join("input.json");
     std::fs::write(
@@ -419,7 +697,15 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     finish_transfer(&h, cx);
     h.settle(cx);
     choose_tree_menu(&h, cx, row, "打开集合");
-    h.update(cx, |view, _, cx| {
+    let collection_title = format!(
+        "second @workbench_menu (127.0.0.1 {}) - 集合",
+        server.server.port
+    );
+    h.update(cx, |view, window, cx| {
+        assert_eq!(
+            window.find(("database-table-page", 0usize)).label(),
+            Some(collection_title.as_str())
+        );
         let table = &view.database.connections[0].browse.tables[0];
         assert_eq!(table.grid.read(cx).delegate().data.columns, ["_id", "name"]);
         table
@@ -476,14 +762,184 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     });
 
     h.click(cx, "database-objects-page");
-    choose_tree_menu(&h, cx, row, "管理索引");
+    let command_count = |command: &str| {
+        server
+            .server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| name.eq_ignore_ascii_case(command))
+            .count()
+    };
+    let writes = command_count("collMod");
+    let index_writes = command_count("createIndexes");
+    cx.update_window(h.window.into(), |_, window, cx| window.right_click(row, cx))
+        .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let menu = window.within("popup-menu");
+        assert!(menu.try_find_by_label("管理索引").is_none());
+        let mut last = None;
+        for label in [
+            "打开集合",
+            "设计集合",
+            "新建集合",
+            "删除集合",
+            "清空集合",
+            "复制集合",
+            "重命名集合",
+            "导入数据…",
+            "导出数据…",
+            "刷新",
+        ] {
+            let current = menu.find_by_label(label).bounds().top();
+            assert!(last.is_none_or(|last| last < current), "{label} order");
+            last = Some(current);
+        }
+        window.press("escape", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    choose_tree_menu(&h, cx, row, "设计集合");
+    h.update(cx, |view, window, _| {
+        assert_eq!(
+            window.find(("database-table-page", 0usize)).label(),
+            Some(collection_title.as_str())
+        );
+        let table = view.active_database_table_mut().unwrap();
+        assert_eq!(table.object.name, "second");
+        assert_eq!(table.structure_index, 0);
+        assert!(table.mongo_options.as_ref().unwrap().is_ok());
+        assert!(window.find("mongo-collection-designer").visible());
+        let toolbar = window.find("designer-toolbar").bounds();
+        let tabs = window.find("designer-tabs").bounds();
+        assert!(window.try_find("mongo-refresh-design").is_none());
+        assert!(toolbar.bottom() <= tabs.top());
+        assert!(tabs.bottom() <= window.find("mongo-design-indexes").bounds().top());
+        for id in [
+            "mongo-design-save",
+            "mongo-create-index",
+            "mongo-drop-index",
+        ] {
+            assert!(window.within("designer-toolbar").find(id).visible());
+        }
+    });
     h.click(cx, "mongo-create-index");
-    enter(&h, cx, "mongo-index-name", "by_name");
-    enter(&h, cx, "mongo-index-keys", r#"{"name":1}"#);
-    h.click(cx, "ok");
+    enter(&h, cx, ("mongo-index-name", 0usize), "discarded");
+    let reads = command_count("listCollections");
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("mongo-discard-design").is_none())
+    });
+    let close = ("database-close-table", 0usize);
+    h.click_with_button(
+        cx,
+        ("database-table-page", 0usize),
+        gpui_kit::MouseButton::Middle,
+    );
+    assert_eq!(h.confirmation(cx).unwrap().1, "是否保存对集合的更改？");
+    cx.update_window(h.window.into(), |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, window, _| {
+        assert!(view.active_database_table_mut().unwrap().design_dirty());
+        assert!(window.find(("mongo-draft-index", 0usize)).visible());
+    });
+    h.click(cx, close);
+    h.click(cx, "save-changes-discard");
     h.update(cx, |view, _, _| {
+        assert!(view.database.connections[0].browse.tables.is_empty())
+    });
+    assert_eq!(command_count("listCollections"), reads);
+    choose_tree_menu(&h, cx, row, "设计集合");
+    assert!(command_count("listCollections") > reads);
+    assert_eq!(command_count("createIndexes"), index_writes);
+    for (part, id) in [
+        "mongo-design-indexes",
+        "mongo-design-validation",
+        "mongo-design-storage",
+        "mongo-design-index-options",
+        "mongo-design-collection-options",
+        "mongo-design-collation",
+        "mongo-design-script",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.click(cx, ("database-structure-part", part));
+        h.update(cx, |_, window, _| {
+            assert!(window.find(id).visible(), "{id}")
+        });
+    }
+    assert_eq!(command_count("collMod"), writes);
+    h.click(cx, ("database-structure-part", 1usize));
+    let choose_validation = |cx: &mut TestAppContext, id: &'static str, label: &str| {
+        h.click(cx, id);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let mut menu = window.within("popup-menu");
+            let entry = menu.find_by_label(label);
+            menu.click(entry.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    choose_validation(cx, "mongo-validation-level", "moderate");
+    choose_validation(cx, "mongo-validation-action", "warn");
+    h.click(cx, "mongo-validation-text");
+    enter(
+        &h,
+        cx,
+        "mongo-validation-rule",
+        r#"{"$jsonSchema":{"bsonType":"object"}}"#,
+    );
+    h.click(cx, ("database-structure-part", 0usize));
+    h.click(cx, "mongo-create-index");
+    enter(&h, cx, ("mongo-index-name", 0usize), "by_name");
+    h.click(cx, close);
+    h.click(cx, "save-changes-save");
+    h.update(cx, |view, _, _| {
+        assert!(
+            view.active_database_table_mut()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("索引键")
+        );
+    });
+    assert_eq!(command_count("collMod"), writes);
+    assert_eq!(command_count("createIndexes"), index_writes);
+    enter(&h, cx, ("mongo-index-keys", 0usize), r#"{"name":1}"#);
+    h.click(cx, "mongo-create-index");
+    enter(&h, cx, ("mongo-index-name", 1usize), "temporary_index");
+    enter(&h, cx, ("mongo-index-keys", 1usize), r#"{"temporary":1}"#);
+    h.click(cx, ("database-structure-part", 6usize));
+    h.click(cx, "mongo-copy-design-script");
+    cx.update(|cx| {
+        let clipboard = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(
+            clipboard.contains("collMod")
+                && clipboard.contains("createIndexes")
+                && clipboard.contains("by_name")
+        );
+    });
+    assert_eq!(command_count("collMod"), writes);
+    assert_eq!(command_count("createIndexes"), index_writes);
+    h.click(cx, "mongo-design-save");
+    h.update(cx, |view, _, _| {
+        let table = view.active_database_table_mut().unwrap();
+        assert!(table.error.is_none(), "{:?}", table.error);
+        let options = table.mongo_options.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(options["validationLevel"], "moderate");
+        assert_eq!(options["validationAction"], "warn");
+        assert_eq!(options["validator"]["$jsonSchema"]["bsonType"], "object");
+    });
+    assert_eq!(command_count("collMod"), writes + 1);
+    assert_eq!(command_count("createIndexes"), index_writes + 1);
+    h.click(cx, ("database-structure-part", 0usize));
+    let temporary = h.update(cx, |view, _, _| {
         let table = &view.database.connections[0].browse.tables[0];
-        assert_eq!(table.structure_index, 1);
+        assert_eq!(table.structure_index, 0);
         assert!(
             table
                 .structure
@@ -493,6 +949,41 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
                 .tsv()
                 .contains("by_name")
         );
+        let indexes = &table.structure.as_ref().unwrap().1;
+        let name = indexes
+            .columns
+            .iter()
+            .position(|name| name == "name")
+            .unwrap();
+        indexes
+            .rows
+            .iter()
+            .position(|row| row[name].text() == "temporary_index")
+            .unwrap()
+    });
+    let drops = command_count("dropIndexes");
+    h.click(cx, ("mongo-saved-index", temporary));
+    h.click(cx, "mongo-drop-index");
+    assert_eq!(command_count("dropIndexes"), drops);
+    h.click(cx, close);
+    h.click(cx, "save-changes-save");
+    assert!(h.confirmation(cx).unwrap().1.contains("temporary_index"));
+    h.answer_confirmation(cx, "保存并删除");
+    h.settle(cx);
+    assert_eq!(command_count("dropIndexes"), drops + 1);
+    h.update(cx, |view, _, _| {
+        assert!(view.database.connections[0].browse.tables.is_empty())
+    });
+    choose_tree_menu(&h, cx, row, "设计集合");
+    h.update(cx, |view, _, _| {
+        let indexes = &view
+            .active_database_table_mut()
+            .unwrap()
+            .structure
+            .as_ref()
+            .unwrap()
+            .1;
+        assert!(!indexes.tsv().contains("temporary_index"));
     });
     h.click(cx, "database-objects-page");
     choose_tree_menu(&h, cx, row, "导出数据…");
@@ -530,6 +1021,14 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     if let Some(disclosure) = disclosure {
         h.click(cx, disclosure);
     }
+    choose_tree_menu(&h, cx, source.clone(), "设计集合");
+    h.update(cx, |view, window, _| {
+        let table = view.active_database_table_mut().unwrap();
+        assert_eq!(table.object.name, "second");
+        assert_eq!(table.structure_index, 0);
+        assert!(window.find("mongo-collection-designer").visible());
+    });
+    h.click(cx, "database-objects-page");
     choose_tree_menu(&h, cx, source, "导出数据…");
     choose_transfer_format(&h, cx, "mongo-transfer-csv");
     let output = fixture.path().join("output.csv");

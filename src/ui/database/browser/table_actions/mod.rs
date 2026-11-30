@@ -51,15 +51,7 @@ impl TableTarget {
     pub(super) fn can_change(&self, connection: &DatabaseConnection) -> bool {
         self.available(connection, false)
     }
-    fn available(&self, connection: &DatabaseConnection, saving_design: bool) -> bool {
-        !matches!(&connection.profile.config, ConnectionConfig::Sqlite(s) if s.read_only)
-            && self.read_available(connection, saving_design)
-    }
-    pub(super) fn read_available(
-        &self,
-        connection: &DatabaseConnection,
-        saving_design: bool,
-    ) -> bool {
+    pub(super) fn available(&self, connection: &DatabaseConnection, saving_design: bool) -> bool {
         connection.browse.changing_table.is_none()
             && !connection.browse.loading
             && !connection.browse.nodes.iter().any(Node::loading)
@@ -68,8 +60,7 @@ impl TableTarget {
                     && (t.busy
                         || t.data_pending()
                         || t.transaction.is_some()
-                        || (!saving_design
-                            && t.designer.as_ref().is_some_and(TableDesigner::dirty)))
+                        || (!saving_design && t.design_dirty()))
             })
     }
     pub(super) fn with_menu(
@@ -116,6 +107,10 @@ impl TableTarget {
             let writable = self.can_change(connection);
             let mongo = kind == DriverKind::Mongodb;
             let mongo_view = mongo && connection.mongo_is_view(&self.table);
+            if mongo && !mongo_view {
+                return self
+                    .mongo_regular_collection_menu(&view, &entity, surface, menu, window, cx);
+            }
             let open = match kind {
                 DriverKind::Mongodb if mongo_view => "打开视图",
                 DriverKind::Mongodb => "打开集合",
@@ -127,11 +122,7 @@ impl TableTarget {
             for (label, icon, mode) in [
                 (open, assets::IconName::FolderOpen, TableMode::Data),
                 (
-                    if kind.has_table_designer() {
-                        "设计表"
-                    } else {
-                        "查看结构"
-                    },
+                    if sql { "设计表" } else { "查看结构" },
                     assets::IconName::TableProperties,
                     TableMode::Structure,
                 ),
@@ -155,18 +146,13 @@ impl TableTarget {
                     },
                 ));
             }
-            if sql || (mongo && !mongo_view) {
-                let disabled = !self.can_change(connection)
-                    || (mongo && !connection.mongo_collection_can_change(&self.table));
+            if sql {
+                let disabled = !writable;
                 let target = self.clone();
                 menu = menu.separator().item(
                     tree_menu_item(
                         &view,
-                        if mongo {
-                            "重命名集合"
-                        } else {
-                            "重命名表"
-                        },
+                        "重命名表",
                         assets::IconName::SquarePen,
                         move |this, window, cx| {
                             this.start_table_rename(target.clone(), surface, window, cx)
@@ -175,27 +161,22 @@ impl TableTarget {
                     .action(Box::new(RenameDatabaseTable))
                     .disabled(disabled),
                 );
-                let mut changes = vec![
+                let changes = [
                     (
-                        TableChange::Copy(format!("{}_copy", self.table.name)),
-                        assets::IconName::Copy,
+                        sql.then_some(TableChange::DeleteRows),
+                        assets::IconName::Eraser,
                     ),
-                    (TableChange::Truncate, assets::IconName::Eraser),
-                    (TableChange::Drop, assets::IconName::Trash),
+                    (
+                        matches!(kind, DriverKind::Mysql | DriverKind::Postgres)
+                            .then_some(TableChange::Truncate),
+                        assets::IconName::Eraser,
+                    ),
+                    (Some(TableChange::Drop), assets::IconName::Trash),
                 ];
-                if matches!(kind, DriverKind::Mysql | DriverKind::Postgres) {
-                    changes[0] = (TableChange::DeleteRows, assets::IconName::Eraser);
-                }
-                if kind == DriverKind::Sqlite {
-                    changes = vec![
-                        (TableChange::DeleteRows, assets::IconName::Eraser),
-                        (TableChange::Drop, assets::IconName::Trash),
-                    ];
-                }
-                if mongo {
-                    changes.retain(|(change, _)| !matches!(change, TableChange::Copy(_)));
-                }
-                for (change, icon) in changes {
+                for (change, icon) in changes
+                    .into_iter()
+                    .filter_map(|(change, icon)| change.map(|change| (change, icon)))
+                {
                     let target = self.clone();
                     let delete = change == TableChange::Drop;
                     menu = menu.item(
@@ -218,16 +199,14 @@ impl TableTarget {
                 }
             }
             if mongo {
-                menu = self.mongo_collection_menu(&view, connection, menu);
+                menu = self.mongo_view_menu(&view, connection, menu);
+            }
+            if sql {
+                menu = self.transfer_menu(&view, connection, menu).separator();
             }
             if kind == DriverKind::Sqlite {
-                menu = menu
-                    .separator()
-                    .item(self.sqlite_definition_item(&view, SqliteObjectKind::Table));
-                menu = self.transfer_menu(&view, connection, menu);
                 menu = connection.sqlite_section_actions(&view, menu, &Section::Tables);
-            }
-            if kind.has_table_designer() {
+            } else if kind.has_table_designer() {
                 let folder = match &self.table.schema {
                     Some(schema) => Object::pg_tables(&self.table.database, schema),
                     None => Object::Folder {
@@ -237,9 +216,7 @@ impl TableTarget {
                 };
                 let target = self.clone();
                 let refresh_folder = folder.clone();
-                menu = self
-                    .transfer_menu(&view, connection, menu)
-                    .separator()
+                menu = menu
                     .item(DatabaseConnection::new_table_item(
                         &view,
                         self.connection.clone(),
@@ -306,8 +283,15 @@ impl TableTarget {
                         menu
                     },
                 );
-                if kind == DriverKind::Mysql {
-                    menu = menu.item(self.mysql_definition_item(&view, DefinitionKind::Table));
+                match kind {
+                    DriverKind::Mysql => {
+                        menu = menu.item(self.mysql_definition_item(&view, DefinitionKind::Table));
+                    }
+                    DriverKind::Sqlite => {
+                        menu =
+                            menu.item(self.sqlite_definition_item(&view, SqliteObjectKind::Table));
+                    }
+                    _ => {}
                 }
             }
             if sql {
@@ -354,9 +338,6 @@ fn action_label(kind: DriverKind, change: &TableChange) -> &'static str {
         TableChange::Copy(_) => "复制表",
         TableChange::CopyCollectionStructure(_) => "复制集合（仅结构）",
         TableChange::Rename(_) => "重命名表",
-        TableChange::AddColumn { .. } => "添加字段",
-        TableChange::RenameColumn { .. } => "重命名字段",
-        TableChange::DropColumn(_) => "删除字段",
     }
 }
 
@@ -424,7 +405,7 @@ impl Workbench {
         }
     }
 
-    fn start_table_rename(
+    pub(super) fn start_table_rename(
         &mut self,
         target: TableTarget,
         surface: TableSurface,
@@ -487,7 +468,7 @@ impl Workbench {
                         cx.notify();
                         return;
                     }
-                    this.run_table_change(target.clone(), change, None, window, cx);
+                    this.run_table_change(target.clone(), change, None, false, window, cx);
                 }
                 InputEvent::Blur => {
                     this.database.connections[index].browse.rename = None;
@@ -547,7 +528,7 @@ impl Workbench {
         )
     }
 
-    fn prompt_table_change(
+    pub(super) fn prompt_table_change(
         &mut self,
         target: TableTarget,
         change: TableChange,
@@ -595,7 +576,7 @@ impl Workbench {
                     let _ = view.update_in(cx, |this, window, cx| {
                         this.database.table_change_prompt = false;
                         if confirmed {
-                            this.run_table_change(target, change, None, window, cx)
+                            this.run_table_change(target, change, None, false, window, cx)
                         }
                     });
                 })
@@ -664,7 +645,7 @@ impl Workbench {
                         return false;
                     }
                     let _ = view.update(cx, |this, cx| {
-                        this.run_table_change(target.clone(), change, None, window, cx)
+                        this.run_table_change(target.clone(), change, None, false, window, cx)
                     });
                     true
                 })
@@ -676,6 +657,7 @@ impl Workbench {
         target: TableTarget,
         change: TableChange,
         design: Option<usize>,
+        close_after_save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -759,6 +741,8 @@ impl Workbench {
                 };
                 let browse = &mut this.database.connections[index].browse;
                 browse.changing_table = None;
+                let active_connection =
+                    this.database.active.as_deref() == Some(target.connection.as_str());
                 let tab = browse
                     .tables
                     .iter()
@@ -826,9 +810,10 @@ impl Workbench {
                     },
                 };
                 if let Some(key) = design {
-                    browse.designs.remove(&key);
+                    let tab_order = browse.designs.get(&key).map(|draft| draft.tab_order);
                     let previous = browse.page;
-                    if previous == DatabasePage::NewTable(key) {
+                    browse.remove_design(key);
+                    if !close_after_save && previous == DatabasePage::NewTable(key) {
                         browse.selected = Some(Object::Table(target.table.clone()));
                         browse.list_selection = browse.selected.clone();
                         for object in [
@@ -844,24 +829,32 @@ impl Workbench {
                         }
                     }
                     this.load_database_catalog(target.connection.clone(), Some(parent), window, cx);
-                    this.open_database_table_mode(
-                        target.connection,
-                        target.table,
-                        TableMode::Structure,
-                        window,
-                        cx,
-                    );
-                    if previous != DatabasePage::NewTable(key) {
-                        this.database.connections[index].browse.page = previous;
+                    if !close_after_save {
+                        this.open_database_table_at(
+                            target.connection,
+                            target.table,
+                            TableMode::Structure,
+                            tab_order,
+                            window,
+                            cx,
+                        );
+                        if previous != DatabasePage::NewTable(key) {
+                            this.database.connections[index].browse.page = previous;
+                        }
+                    } else if active_connection && previous == DatabasePage::NewTable(key) {
+                        this.database.focus(window, cx);
                     }
                     this.status = "已创建表".into();
                     this.status_error = false;
                     cx.notify();
                     return;
                 }
+                let closed_active_tab = close_after_save
+                    && active_connection
+                    && tab.is_some_and(|i| browse.page == DatabasePage::Table(i));
                 let mut reload = None;
                 if let Some(i) = tab {
-                    if change == TableChange::Drop {
+                    if change == TableChange::Drop || close_after_save {
                         browse.remove_table_tab(i);
                     } else if !matches!(
                         change,
@@ -924,6 +917,9 @@ impl Workbench {
                 this.load_database_catalog(target.connection.clone(), Some(parent), window, cx);
                 if let Some((table, mode)) = reload {
                     this.load_database_table(target.connection, table, mode, 0, window, cx);
+                }
+                if closed_active_tab {
+                    this.database.focus(window, cx);
                 }
                 cx.notify();
             });

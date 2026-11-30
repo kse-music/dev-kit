@@ -924,6 +924,10 @@ impl Workbench {
         if changes.is_empty() {
             return;
         }
+        let refresh_redis_count = draft.kind == DriverKind::Redis
+            && changes.iter().any(|change| {
+                matches!(change, RowChange::Insert { .. } | RowChange::Delete { .. })
+            });
         let Some(session) = &connection.browse.session else {
             return;
         };
@@ -985,6 +989,9 @@ impl Workbench {
                         table.data = None;
                         table.notice = Some(format!("已提交 {rows} 行改动"));
                         table.refresh_grid(cx);
+                        if refresh_redis_count {
+                            this.refresh_redis_database_key_count(&id, &object.database, window, cx);
+                        }
                         this.load_database_table(id, object, TableMode::Data, page, window, cx);
                     }
                     CommitOutcome::Rejected { message } => {

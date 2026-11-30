@@ -150,14 +150,15 @@ impl Workbench {
                     (Page::Environments, "环境管理"),
                     (Page::Import, "导入集合"),
                     (Page::Export, "导出集合"),
-                    (Page::Settings, "工作区设置"),
-                    (Page::Cookies, "Cookie 管理"),
                 ] {
                     menu = menu.item(menu_item(&view, label, move |this, window, cx| {
                         this.api_open_page(page, window, cx);
                     }));
                 }
-                menu
+                menu.item(menu_item(&view, "工作区设置", Workbench::open_api_settings))
+                    .item(menu_item(&view, "Cookie 管理", |this, window, cx| {
+                        this.api_open_page(Page::Cookies, window, cx);
+                    }))
             })
             .into_any_element()
     }
@@ -616,12 +617,10 @@ impl Workbench {
                     Page::Environments => "环境管理",
                     Page::Import => "导入集合",
                     Page::Export => "导出集合",
-                    Page::Settings => "工作区设置",
                     Page::Cookies => "Cookie 管理",
                     Page::Requests => unreachable!(),
                 },
                 match self.api.page {
-                    Page::Settings => None,
                     Page::Environments => Some(
                         (280.
                             + self.api.environment.as_ref().map_or(0, |e| e.rows.len()) as f32
@@ -633,7 +632,6 @@ impl Workbench {
                 },
                 match self.api.page {
                     Page::Environments | Page::Import => 800.,
-                    Page::Settings => 540.,
                     _ => 640.,
                 },
             )
@@ -647,7 +645,6 @@ impl Workbench {
                 Page::Environments => self.api_environments_view(cx),
                 Page::Import => self.api_import_view(cx),
                 Page::Export => self.api_export_view(cx),
-                Page::Settings => self.api_settings_view(cx),
                 Page::Cookies => self.api_cookies_view(cx),
                 Page::Requests => unreachable!(),
             }
@@ -3281,17 +3278,21 @@ impl Workbench {
         }
         body.child(list).into_any_element()
     }
-    fn api_settings_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn api_settings_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let mut body = panel()
+        let mut body = div()
             .id("api-settings-form")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(labeled(
                 "HTTP 方法（逗号分隔，可添加自定义方法）",
-                api_input(&self.api.setting_methods).small(),
+                api_input(&self.api.setting_methods).id("api-setting-methods"),
             ))
             .child(div().w(px(220.)).child(labeled(
                 "默认超时（毫秒）",
-                api_input(&self.api.setting_timeout).small(),
+                api_input(&self.api.setting_timeout).id("api-setting-timeout"),
             )))
             .child(
                 api_button("api-setting-redirects")
@@ -3302,11 +3303,11 @@ impl Workbench {
                         "默认禁止重定向"
                     })
                     .selected(self.api.saved.settings.follow_redirects)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.api.saved.settings.follow_redirects =
-                            !this.api.saved.settings.follow_redirects;
-                        this.persist(cx);
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let mut settings = this.api.saved.settings.clone();
+                        settings.follow_redirects = !settings.follow_redirects;
+                        let result = this.save_api_settings(settings, window, cx);
+                        this.api_settings_result(result, cx);
                     })),
             );
         body = body.child(section_title("默认响应视图", p));
@@ -3316,10 +3317,11 @@ impl Workbench {
                 api_button(("api-setting-view", i))
                     .label(view)
                     .selected(self.api.saved.settings.response_view == view)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.api.saved.settings.response_view = view.into();
-                        this.persist(cx);
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let mut settings = this.api.saved.settings.clone();
+                        settings.response_view = view.into();
+                        let result = this.save_api_settings(settings, window, cx);
+                        this.api_settings_result(result, cx);
                     })),
             );
         }
@@ -3332,48 +3334,61 @@ impl Workbench {
                 .child(hint("Cookie、密码、Token 和完整响应仅在当前会话保留。", p)),
         );
         body.child(
-            div().flex().justify_end().child(
-                api_button("api-setting-save")
-                    .label("保存设置")
-                    .primary()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let result = (|| -> Result<()> {
-                            let methods: Vec<String> = this
-                                .api
-                                .setting_methods
-                                .read(cx)
-                                .value()
-                                .split(',')
-                                .map(|m| m.trim().to_uppercase())
-                                .filter(|m| !m.is_empty())
-                                .collect();
-                            ensure!(!methods.is_empty(), "至少保留一个 HTTP 方法");
-                            for method in &methods {
-                                reqwest::Method::from_bytes(method.as_bytes())
-                                    .context("HTTP 方法名称无效")?;
-                            }
-                            let timeout = this
-                                .api
-                                .setting_timeout
-                                .read(cx)
-                                .value()
-                                .parse::<u64>()
-                                .context("超时应为毫秒数")?;
-                            ensure!(timeout > 0, "超时必须大于零");
-                            this.api.saved.settings.methods = methods;
-                            this.api.saved.settings.timeout_ms = timeout;
-                            if let Some(id) = this.api.saved.active_request.clone() {
-                                this.api_open_request(&id, window, cx);
-                            }
-                            this.persist(cx);
-                            this.api.message = "API 设置已保存".into();
-                            this.api.error = false;
-                            Ok(())
-                        })();
-                        this.api.result(result);
-                        cx.notify();
-                    })),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .children(self.settings_feedback.as_ref().map(|(message, error)| {
+                            div()
+                                .id("api-settings-feedback")
+                                .aria_label(message.clone())
+                                .test_support()
+                                .text_size(px(12.))
+                                .text_color(if *error { p.text } else { p.accent })
+                                .child(message.clone())
+                        })),
+                )
+                .child(
+                    api_button("api-setting-save")
+                        .label("保存方法和超时")
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let result = (|| -> Result<()> {
+                                let methods: Vec<String> = this
+                                    .api
+                                    .setting_methods
+                                    .read(cx)
+                                    .value()
+                                    .split(',')
+                                    .map(|m| m.trim().to_uppercase())
+                                    .filter(|m| !m.is_empty())
+                                    .collect();
+                                ensure!(!methods.is_empty(), "至少保留一个 HTTP 方法");
+                                for method in &methods {
+                                    reqwest::Method::from_bytes(method.as_bytes())
+                                        .context("HTTP 方法名称无效")?;
+                                }
+                                let timeout = this
+                                    .api
+                                    .setting_timeout
+                                    .read(cx)
+                                    .value()
+                                    .parse::<u64>()
+                                    .context("超时应为毫秒数")?;
+                                ensure!(timeout > 0, "超时必须大于零");
+                                let mut settings = this.api.saved.settings.clone();
+                                settings.methods = methods;
+                                settings.timeout_ms = timeout;
+                                this.save_api_settings(settings, window, cx)
+                            })();
+                            this.api_settings_result(result, cx);
+                        })),
+                ),
         )
         .into_any_element()
     }

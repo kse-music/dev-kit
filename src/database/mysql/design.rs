@@ -147,6 +147,7 @@ impl MysqlDriver {
                 },
                 primary_name: "PRIMARY".into(),
                 mysql_fields: raw,
+                sqlite_definition: None,
                 trigger_context,
             },
         })

@@ -13,6 +13,7 @@ enum Panel {
 }
 
 pub(in crate::ui::database::browser) struct CatalogEditor {
+    pub(in crate::ui::database::browser) tab_order: u64,
     pub(in crate::ui::database::browser) table: TableRef,
     class: CatalogClass,
     driver: DriverKind,
@@ -219,6 +220,7 @@ impl Workbench {
             c.browse.catalog_editors.insert(
                 key,
                 CatalogEditor {
+                    tab_order: self.database.tab_orders.allocate(),
                     table,
                     class,
                     driver,
@@ -500,11 +502,12 @@ impl Workbench {
 
     pub(in crate::ui::database::browser) fn close_catalog_editor(
         &mut self,
+        id: &str,
         key: usize,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(i) = self.database.index() else {
+        let Some(i) = self.database.connection_index(id) else {
             return;
         };
         let c = &self.database.connections[i];

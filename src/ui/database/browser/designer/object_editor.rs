@@ -7,6 +7,9 @@ pub(super) enum ItemCell {
     Definition,
     Method,
     IndexComment,
+    IndexCondition,
+    TriggerCondition,
+    TriggerFields,
     Schema,
     Table,
     DeleteAction,
@@ -23,6 +26,8 @@ impl ItemCell {
             Self::Definition => &item.definition,
             Self::Method => &item.index_method,
             Self::IndexComment => &item.index_comment,
+            Self::IndexCondition | Self::TriggerCondition => &item.rules,
+            Self::TriggerFields => &item.sqlite_trigger_columns,
             Self::Schema => &item.referenced_schema,
             Self::Table => &item.referenced_table,
             Self::DeleteAction => &item.on_delete,
@@ -45,6 +50,8 @@ impl ItemCell {
             Self::Definition => item.definition = value,
             Self::Method => item.index_method = value,
             Self::IndexComment => item.index_comment = value,
+            Self::IndexCondition | Self::TriggerCondition => item.rules = value,
+            Self::TriggerFields => item.sqlite_trigger_columns = value,
             Self::Schema => item.referenced_schema = value,
             Self::Table => item.referenced_table = value,
             Self::DeleteAction => item.on_delete = value,
@@ -60,6 +67,9 @@ impl ItemCell {
             Self::Definition => "design-object-definition",
             Self::Method => "index-method",
             Self::IndexComment => "index-comment",
+            Self::IndexCondition => "index-condition",
+            Self::TriggerCondition => "trigger-condition",
+            Self::TriggerFields => "trigger-fields",
             Self::Schema => "reference-schema",
             Self::Table => "reference-table",
             Self::DeleteAction => "foreign-delete",
@@ -71,15 +81,29 @@ impl ItemCell {
     }
 }
 
-fn columns(group: ItemGroup) -> &'static [(ItemCell, &'static str, f32)] {
+fn columns(group: ItemGroup, driver: DriverKind) -> &'static [(ItemCell, &'static str, f32)] {
     use ItemCell::*;
     match group {
+        ItemGroup::Index if driver == DriverKind::Sqlite => &[
+            (Name, "名称", 150.),
+            (Definition, "字段", 300.),
+            (Qualifier, "索引类型", 125.),
+            (IndexCondition, "WHERE 条件", 300.),
+        ],
         ItemGroup::Index => &[
             (Name, "名称", 150.),
             (Definition, "字段", 300.),
             (Qualifier, "索引类型", 100.),
             (Method, "索引方法", 100.),
             (IndexComment, "注释", 300.),
+        ],
+        ItemGroup::ForeignKey if driver == DriverKind::Sqlite => &[
+            (Name, "名称", 135.),
+            (Qualifier, "字段", 155.),
+            (Table, "被引用的表", 155.),
+            (Definition, "被引用的字段", 175.),
+            (DeleteAction, "删除时", 105.),
+            (UpdateAction, "更新时", 105.),
         ],
         ItemGroup::ForeignKey => &[
             (Name, "名称", 115.),
@@ -90,10 +114,23 @@ fn columns(group: ItemGroup) -> &'static [(ItemCell, &'static str, f32)] {
             (DeleteAction, "删除时", 95.),
             (UpdateAction, "更新时", 95.),
         ],
+        ItemGroup::Unique => &[(Name, "名称", 155.), (Definition, "字段", 460.)],
+        ItemGroup::Check if driver == DriverKind::Sqlite => {
+            &[(Name, "名称", 155.), (Definition, "检查表达式", 540.)]
+        }
         ItemGroup::Check => &[
             (Name, "名称", 150.),
             (Definition, "检查", 400.),
             (NotEnforced, "不强制实施", 90.),
+        ],
+        ItemGroup::Trigger if driver == DriverKind::Sqlite => &[
+            (Name, "名称", 145.),
+            (Timing, "触发", 85.),
+            (Event("INSERT"), "插入", 60.),
+            (Event("UPDATE"), "更新", 60.),
+            (Event("DELETE"), "删除", 60.),
+            (TriggerFields, "更新字段", 170.),
+            (TriggerCondition, "WHEN 条件", 315.),
         ],
         ItemGroup::Trigger => &[
             (Name, "名称", 140.),
@@ -163,14 +200,14 @@ impl OptionCell {
 
 pub(super) fn choices(kind: CellKind, driver: DriverKind) -> Option<&'static [&'static str]> {
     match kind {
+        CellKind::SqliteCollation => Some(&["", "BINARY", "NOCASE", "RTRIM"]),
+        CellKind::Type if driver == DriverKind::Sqlite => Some(SQLITE_FIELD_TYPES),
         CellKind::Type => Some(FIELD_TYPES),
-        CellKind::Object(ItemGroup::Index, ItemCell::Qualifier) => {
-            Some(if driver == DriverKind::Mysql {
-                &["INDEX", "UNIQUE", "FULLTEXT", "SPATIAL"]
-            } else {
-                &["INDEX", "UNIQUE", "UNIQUE CONSTRAINT", "EXCLUDE CONSTRAINT"]
-            })
-        }
+        CellKind::Object(ItemGroup::Index, ItemCell::Qualifier) => Some(match driver {
+            DriverKind::Sqlite => &["INDEX", "UNIQUE"],
+            DriverKind::Mysql => &["INDEX", "UNIQUE", "FULLTEXT", "SPATIAL"],
+            _ => &["INDEX", "UNIQUE", "UNIQUE CONSTRAINT", "EXCLUDE CONSTRAINT"],
+        }),
         CellKind::Object(ItemGroup::Index, ItemCell::Method) => {
             Some(if driver == DriverKind::Mysql {
                 &["", "BTREE", "HASH"]
@@ -195,10 +232,11 @@ pub(super) fn choices(kind: CellKind, driver: DriverKind) -> Option<&'static [&'
 }
 impl TableDesigner {
     pub(super) fn item_group(&self) -> Option<ItemGroup> {
-        self.part
-            .checked_sub(1)
-            .and_then(|i| ItemGroup::ALL.get(i))
-            .copied()
+        match self.part {
+            1..=4 => Some(ItemGroup::ALL[self.part - 1]),
+            8 if self.driver == DriverKind::Sqlite => Some(ItemGroup::Unique),
+            _ => None,
+        }
     }
 }
 
@@ -233,7 +271,12 @@ impl Workbench {
                 .label(format!("删除{}", g.title()))
                 .disabled(
                     busy || !s.item_selection[g as usize]
-                        .is_some_and(|i| i < s.draft.objects.items(g).len()),
+                        .and_then(|i| s.draft.objects.items(g).get(i))
+                        .is_some_and(|item| {
+                            g != ItemGroup::Index
+                                || s.driver != DriverKind::Sqlite
+                                || item.sqlite_index_editable()
+                        }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(s) = this.active_sheet() else { return };
@@ -257,6 +300,47 @@ impl Workbench {
         cx: &Context<Self>,
     ) -> AnyElement {
         use OptionCell::*;
+        if kind == DriverKind::Sqlite {
+            let options = &s.draft.objects.options;
+            let checkbox = |id, label, checked, option: fn(&mut TableOptions) -> &mut bool| {
+                Checkbox::new(id)
+                    .label(label)
+                    .checked(checked)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, value, _, cx| {
+                        if let Some(s) = this.active_sheet() {
+                            *option(&mut s.draft.objects.options) = *value;
+                            cx.notify();
+                        }
+                    }))
+            };
+            return div()
+                .id("design-metadata")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_3()
+                .child(checkbox(
+                    "sqlite-option-strict",
+                    "STRICT 类型检查",
+                    options.sqlite_strict,
+                    |o| &mut o.sqlite_strict,
+                ))
+                .child(checkbox(
+                    "sqlite-option-without-rowid",
+                    "WITHOUT ROWID",
+                    options.sqlite_without_rowid,
+                    |o| &mut o.sqlite_without_rowid,
+                ))
+                .child(checkbox(
+                    "sqlite-option-autoincrement",
+                    "AUTOINCREMENT（不复用已使用的主键值）",
+                    options.sqlite_autoincrement,
+                    |o| &mut o.sqlite_autoincrement,
+                ))
+                .into_any_element();
+        }
         let options = if kind == DriverKind::Mysql {
             [
                 (Engine, "存储引擎", "InnoDB"),
@@ -322,7 +406,7 @@ impl Workbench {
     ) -> AnyElement {
         use ItemCell::*;
         let p = Palette::new(self.workspace.dark);
-        let cols = columns(g);
+        let cols = columns(g, driver);
         let items = s.draft.objects.items(g);
         let selected = s.item_selection[g as usize].unwrap_or(0);
         let active = s
@@ -357,6 +441,10 @@ impl Workbench {
                 }));
         let rows = (0..items.len().max(1)).map(|i| {
             let item = items.get(i);
+            let busy = busy
+                || (g == ItemGroup::Index
+                    && driver == DriverKind::Sqlite
+                    && item.is_some_and(|index| !index.sqlite_index_editable()));
             div()
                 .flex()
                 .h(px(24.))
@@ -424,6 +512,12 @@ impl Workbench {
                                                 ),
                                                 _ => unreachable!(),
                                             }
+                                            if driver == DriverKind::Sqlite
+                                                && g == ItemGroup::Trigger
+                                                && !rows[i].trigger_has_event("UPDATE")
+                                            {
+                                                rows[i].sqlite_trigger_columns.clear();
+                                            }
                                             cx.notify();
                                         }
                                     })),
@@ -443,7 +537,9 @@ impl Workbench {
                         CellKind::Object(g, attr),
                         (attr.id(), i),
                         w,
-                        busy || fixed_method,
+                        busy || fixed_method
+                            || (attr == TriggerFields
+                                && !item.is_some_and(|item| item.trigger_has_event("UPDATE"))),
                         cx,
                     )
                 }))
@@ -463,7 +559,7 @@ impl Workbench {
                     .overflow_scroll()
                     .child(div().w(px(width)).child(head).children(rows)),
             );
-        if g == ItemGroup::Check && !check_supported {
+        if g == ItemGroup::Check && driver != DriverKind::Sqlite && !check_supported {
             grid = grid.child(
                 div()
                     .px_2()

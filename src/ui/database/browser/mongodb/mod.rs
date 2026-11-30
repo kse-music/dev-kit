@@ -1,3 +1,5 @@
+mod designer;
+pub(super) use designer::{CollectionDesigner, NewCollectionDraft, SAMPLE_PART};
 #[cfg(test)]
 mod tests;
 
@@ -237,7 +239,12 @@ impl DatabaseConnection {
                             .browse
                             .tables
                             .iter()
-                            .any(|table| table.object.database == database && table.pending()),
+                            .any(|table| table.object.database == database && table.pending())
+                        || self
+                            .browse
+                            .new_collections
+                            .values()
+                            .any(|draft| draft.database == database),
                 ),
             )
             .item(self.mongo_query_item(view, database.to_owned()))
@@ -258,7 +265,7 @@ impl DatabaseConnection {
                 "新建数据库…",
                 assets::IconName::Database,
                 move |this, window, cx| {
-                    this.prompt_mongo_create(target.clone(), true, window, cx);
+                    this.prompt_mongo_create_database(target.clone(), window, cx);
                 },
             )
             .disabled(!self.main.connected || self.browse.working()),
@@ -290,10 +297,10 @@ impl DatabaseConnection {
         let target = TableTarget::new(self, &mongo_target(database, ""));
         tree_menu_item(
             view,
-            "新建集合…",
+            "新建集合",
             assets::IconName::FilePlus,
             move |this, window, cx| {
-                this.prompt_mongo_create(target.clone(), false, window, cx);
+                this.open_new_collection_design(&target, window, cx);
             },
         )
         .disabled(!self.catalog_scope_ready(Some(database)))
@@ -321,57 +328,132 @@ impl DatabaseConnection {
 }
 
 impl TableTarget {
-    pub(super) fn mongo_collection_menu(
+    pub(super) fn mongo_view_menu(
         &self,
         view: &WeakEntity<Workbench>,
         connection: &DatabaseConnection,
         menu: PopupMenu,
     ) -> PopupMenu {
-        if connection.mongo_is_view(&self.table) {
-            let object = Object::Table(self.table.clone());
-            return connection
-                .mongo_catalog_actions(view, menu.separator(), &object)
-                .item(self.mongo_file_item(view, connection, false))
-                .item(connection.mongo_refresh_item(view, &self.table.database));
+        let object = Object::Table(self.table.clone());
+        connection
+            .mongo_catalog_actions(view, menu.separator(), &object)
+            .item(self.mongo_file_item(view, connection, false))
+            .item(connection.mongo_refresh_item(view, &self.table.database))
+    }
+
+    pub(super) fn mongo_regular_collection_menu(
+        &self,
+        view: &WeakEntity<Workbench>,
+        entity: &Entity<Workbench>,
+        surface: TableSurface,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        use assets::IconName as I;
+        use devkit::database::catalog::TableChange;
+        let Some(connection) = self.connection(entity.read(cx)) else {
+            return menu;
+        };
+        let import = self.mongo_file_item(view, connection, true);
+        let export = self.mongo_file_item(view, connection, false);
+        let sample = self.mongo_structure_item(
+            view,
+            connection,
+            SAMPLE_PART,
+            "查看样本字段",
+            I::TableProperties,
+        );
+        let refresh = connection.mongo_refresh_item(view, &self.table.database);
+        let ready =
+            connection.catalog_scope_ready(Some(&self.table.database)) && connection.can_manage(cx);
+        let writable = self.can_change(connection);
+        let mutable = writable && connection.mongo_collection_can_change(&self.table);
+        let open = self.clone();
+        let rename = self.clone();
+        let copy = self.clone();
+        let copy_view = view.clone();
+        let name = self.table.name.clone();
+        let mut menu = menu
+            .item(tree_menu_item(
+                view,
+                "打开集合",
+                I::FolderOpen,
+                move |this, window, cx| {
+                    if open.connection(this).is_some() {
+                        this.database.active = Some(open.connection.clone());
+                        this.open_database_table_mode(
+                            open.connection.clone(),
+                            open.table.clone(),
+                            TableMode::Data,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ))
+            .item(self.mongo_structure_item(view, connection, 0, "设计集合", I::SquarePen))
+            .item(connection.mongo_create_collection_item(view, &self.table.database));
+        for (label, icon, change) in [
+            ("删除集合", I::Trash, TableChange::Drop),
+            ("清空集合", I::Eraser, TableChange::Truncate),
+        ] {
+            let target = self.clone();
+            let deleting = change == TableChange::Drop;
+            menu = menu.item(
+                tree_menu_item(view, label, icon, move |this, window, cx| {
+                    this.prompt_table_change(target.clone(), change.clone(), window, cx);
+                })
+                .when(deleting, |item| item.action(Box::new(DeleteDatabaseTable)))
+                .disabled(!mutable),
+            );
         }
-        let mutable = connection.mongo_collection_can_change(&self.table);
-        let target = self.clone();
-        menu.separator()
-            .item(connection.mongo_create_collection_item(view, &self.table.database))
+        let menu = menu
+            .submenu("复制集合", window, cx, move |mut menu, _, _| {
+                for (label, only_structure) in [("结构和数据", false), ("仅结构", true)] {
+                    let target = copy.clone();
+                    menu = menu.item(
+                        tree_menu_item(&copy_view, label, I::Copy, move |this, window, cx| {
+                            let name = format!("{}_copy", target.table.name);
+                            let change = if only_structure {
+                                TableChange::CopyCollectionStructure(name)
+                            } else {
+                                TableChange::Copy(name)
+                            };
+                            this.prompt_table_change(target.clone(), change, window, cx);
+                        })
+                        .disabled(!mutable),
+                    );
+                }
+                menu
+            })
             .item(
                 tree_menu_item(
                     view,
-                    "管理索引",
-                    assets::IconName::TableProperties,
+                    "重命名集合",
+                    I::SquarePen,
                     move |this, window, cx| {
-                        if target.connection(this).is_some()
-                            && let Some(index) = this.database.connection_index(&target.connection)
-                        {
-                            this.database.active = Some(target.connection.clone());
-                            this.database.selected_group = None;
-                            this.open_database_table_mode(
-                                target.connection.clone(),
-                                target.table.clone(),
-                                TableMode::Structure,
-                                window,
-                                cx,
-                            );
-                            let connection = &mut this.database.connections[index];
-                            if let Some(index) = connection.browse.active_table()
-                                && connection.browse.tables[index].object == target.table
-                            {
-                                connection.browse.tables[index].structure_index = 1;
-                                connection.browse.tables[index].refresh_grid(cx);
-                                cx.notify();
-                            }
-                        }
+                        this.start_table_rename(rename.clone(), surface, window, cx);
                     },
                 )
+                .action(Box::new(RenameDatabaseTable))
                 .disabled(!mutable),
             )
-            .item(self.mongo_file_item(view, connection, true))
-            .item(self.mongo_file_item(view, connection, false))
-            .item(connection.mongo_refresh_item(view, &self.table.database))
+            .separator()
+            .item(import)
+            .item(export)
+            .item(sample);
+        self.maintenance_menu(view, DriverKind::Mongodb, menu, ready, writable, window, cx)
+            .separator()
+            .item(tree_menu_item(
+                view,
+                "复制名称",
+                I::Copy,
+                move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                },
+            ))
+            .item(refresh)
     }
 
     fn mongo_file_item(
@@ -404,7 +486,7 @@ impl TableTarget {
     }
 }
 
-fn mongo_target(database: &str, name: &str) -> TableRef {
+pub(super) fn mongo_target(database: &str, name: &str) -> TableRef {
     TableRef {
         database: database.into(),
         schema: None,
@@ -412,7 +494,48 @@ fn mongo_target(database: &str, name: &str) -> TableRef {
     }
 }
 
+enum MongoOperationCompletion {
+    Default,
+    CloseDesign,
+    Transfer(WeakEntity<transfer::TransferWizard>),
+}
+
 impl Workbench {
+    pub(super) fn mongo_create_collection_toolbar(
+        &self,
+        connection: &DatabaseConnection,
+        object: &Object,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if connection.profile.config.kind() != DriverKind::Mongodb {
+            return None;
+        }
+        let database = match object {
+            Object::Database(database)
+            | Object::Folder {
+                database,
+                section: Section::Collections,
+            } => database,
+            _ => return None,
+        };
+        let target = TableTarget::new(connection, &mongo_target(database, ""));
+        Some(
+            super::designer::designer_toolbar(Palette::new(self.workspace.dark))
+                .child(
+                    Button::new("mongo-new-collection")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(assets::IconName::CirclePlus))
+                        .label("新建集合")
+                        .disabled(!connection.catalog_scope_ready(Some(database)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_new_collection_design(&target, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn mongo_function_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,
@@ -588,62 +711,39 @@ impl Workbench {
         .into_any_element()
     }
 
-    fn prompt_mongo_create(
+    fn prompt_mongo_create_database(
         &mut self,
         target: TableTarget,
-        new_database: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(connection) = target.connection(self) else {
             return;
         };
-        let mut fields = Vec::new();
-        if new_database {
-            fields.push(("mongo-database-name", "数据库名", String::new()));
-        }
-        fields.push((
-            "mongo-collection-name",
-            if new_database {
-                "首个集合名"
-            } else {
-                "集合名"
-            },
-            String::new(),
-        ));
-        let (label, detail) = if new_database {
-            (
-                "新建数据库",
-                format!(
-                    "{} · 创建首个集合后，数据库会显示在目录中。",
-                    connection.profile.name
-                ),
-            )
-        } else {
-            (
-                "新建集合",
-                format!("{} · {}", connection.profile.name, target.table.database),
-            )
-        };
         object_form(
-            label,
-            detail,
-            fields,
+            "新建数据库",
+            format!(
+                "{} · 创建首个集合后，数据库会显示在目录中。",
+                connection.profile.name
+            ),
+            vec![
+                ("mongo-database-name", "数据库名", String::new()),
+                ("mongo-collection-name", "首个集合名", String::new()),
+            ],
             false,
             move |this, mut values, _, window, cx| {
                 let name = values.pop().unwrap();
-                let database = values
-                    .pop()
-                    .unwrap_or_else(|| target.table.database.clone());
+                let database = values.pop().unwrap();
                 mongo::database_name(&database)?;
                 mongo::collection_name(&name)?;
                 let table = mongo_target(&database, &name);
-                let operation = if new_database {
-                    Operation::CreateDatabase(table)
-                } else {
-                    Operation::Create(table)
-                };
-                this.run_mongo_operation(target.clone(), operation, label, window, cx)
+                this.run_mongo_operation(
+                    target.clone(),
+                    Operation::CreateDatabase(table),
+                    "新建数据库",
+                    window,
+                    cx,
+                )
             },
             window,
             cx,
@@ -743,7 +843,14 @@ impl Workbench {
                 "导出 CSV",
             ),
         };
-        self.run_mongo_operation_with_status(target, operation, label, Some(wizard), window, cx)
+        self.run_mongo_operation_with_status(
+            target,
+            operation,
+            label,
+            MongoOperationCompletion::Transfer(wizard),
+            window,
+            cx,
+        )
     }
 
     fn run_mongo_operation(
@@ -754,7 +861,31 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        self.run_mongo_operation_with_status(target, operation, label, None, window, cx)
+        self.run_mongo_operation_with_status(
+            target,
+            operation,
+            label,
+            MongoOperationCompletion::Default,
+            window,
+            cx,
+        )
+    }
+
+    fn run_mongo_design_save(
+        &mut self,
+        target: TableTarget,
+        operation: Operation,
+        label: &'static str,
+        close_after_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let completion = if close_after_save {
+            MongoOperationCompletion::CloseDesign
+        } else {
+            MongoOperationCompletion::Default
+        };
+        self.run_mongo_operation_with_status(target, operation, label, completion, window, cx)
     }
 
     fn run_mongo_operation_with_status(
@@ -762,7 +893,7 @@ impl Workbench {
         target: TableTarget,
         operation: Operation,
         label: &'static str,
-        wizard: Option<WeakEntity<transfer::TransferWizard>>,
+        completion: MongoOperationCompletion,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -770,9 +901,29 @@ impl Workbench {
             .connection(self)
             .context("连接已关闭或已重新打开，请重新选择目标")?;
         anyhow::ensure!(
-            target.can_change(connection),
+            target.available(
+                connection,
+                matches!(&operation, Operation::SaveCollectionDesign { .. })
+            ),
             "请等待操作完成，并先提交或撤销暂存改动"
         );
+        let creation_key = if let Operation::CreateCollectionDesign { table, .. } = &operation {
+            let DatabasePage::NewCollection(key) = connection.browse.page else {
+                anyhow::bail!("请重新打开集合设计页");
+            };
+            anyhow::ensure!(
+                connection
+                    .browse
+                    .new_collections
+                    .get(&key)
+                    .is_some_and(|draft| !draft.saving && draft.database == table.database)
+                    && table.database == target.table.database,
+                "集合设计的目标数据库已变更"
+            );
+            Some(key)
+        } else {
+            None
+        };
         match &operation {
             Operation::DropDatabase(database) => anyhow::ensure!(
                 !connection.working()
@@ -785,11 +936,17 @@ impl Workbench {
                         .browse
                         .catalog_editors
                         .values()
-                        .any(|editor| editor.table.database == *database),
+                        .any(|editor| editor.table.database == *database)
+                    && !connection
+                        .browse
+                        .new_collections
+                        .values()
+                        .any(|draft| draft.database == *database),
                 "请等待操作完成、处理暂存改动并关闭数据库中的对象编辑器"
             ),
             Operation::CreateIndex { table, .. }
             | Operation::DropIndex { table, .. }
+            | Operation::SaveCollectionDesign { table, .. }
             | Operation::Import { table, .. } => anyhow::ensure!(
                 connection.mongo_collection_can_change(table),
                 "请重新选择可编辑的集合"
@@ -809,6 +966,11 @@ impl Workbench {
         let index = self.database.connection_index(&target.connection).unwrap();
         let browse = &mut self.database.connections[index].browse;
         browse.changing_table = Some(target.table.clone());
+        if let Some(key) = creation_key {
+            let draft = browse.new_collections.get_mut(&key).unwrap();
+            draft.saving = true;
+            draft.error = None;
+        }
         for table in &mut browse.tables {
             if table.object == target.table
                 || matches!(&operation, Operation::DropDatabase(database) if *database == table.object.database)
@@ -818,6 +980,11 @@ impl Workbench {
         }
         self.status = format!("正在{label}…");
         self.status_error = false;
+        let close_after_save = matches!(completion, MongoOperationCompletion::CloseDesign);
+        let wizard = match completion {
+            MongoOperationCompletion::Transfer(wizard) => Some(wizard),
+            _ => None,
+        };
         cx.spawn_in(window, async move |view, cx| {
             let reply = response.await.context("后台线程意外结束，请刷新核对结果").and_then(|reply| reply);
             let _ = view.update_in(cx, |this, window, cx| {
@@ -832,7 +999,17 @@ impl Workbench {
                 }
                 match reply {
                     Ok(BrowseReply::TableChanged) => this.status = format!("{label}完成"),
-                    Ok(BrowseReply::MongoTransferred(count)) => this.status = format!("{label}完成 · {count} 个文档"),
+                    Ok(BrowseReply::MongoTransferred(count)) if matches!(&operation, Operation::Import { .. } | Operation::Export { .. }) => this.status = format!("{label}完成 · {count} 个文档"),
+                    Ok(BrowseReply::MongoCollectionIndexFailed(message)) if creation_key.is_some() => {
+                        let draft = browse.new_collections.get_mut(&creation_key.unwrap()).unwrap();
+                        draft.saving = false;
+                        draft.error = Some(message.clone());
+                        this.status = message;
+                        this.status_error = true;
+                        this.refresh_mongo_database(&target.connection, &target.table.database, window, cx);
+                        cx.notify();
+                        return;
+                    }
                     other => {
                         let error = other.err().unwrap_or_else(|| anyhow::anyhow!("MongoDB 返回了不匹配的结果"));
                         this.status = if matches!(operation, Operation::Import { .. }) {
@@ -841,8 +1018,17 @@ impl Workbench {
                             format!("{label} · {error:#}")
                         };
                         this.status_error = true;
+                        if let Some(draft) = creation_key.and_then(|key| browse.new_collections.get_mut(&key)) {
+                            draft.saving = false;
+                            draft.error = Some(this.status.clone());
+                        }
                         if let Some(table) = browse.tables.iter_mut().find(|table| table.object == target.table) {
                             table.error = Some(this.status.clone());
+                            if matches!(&operation, Operation::SaveCollectionDesign { .. })
+                                && let Some(designer) = &mut table.mongo_designer {
+                                designer.needs_refresh = true;
+                                table.error = Some(format!("{}。请关闭并重新打开集合设计，核对服务端结果。", this.status));
+                            }
                         }
                         transfer::wizard_finished(wizard.as_ref(), true, &this.status, cx);
                         cx.notify();
@@ -877,6 +1063,39 @@ impl Workbench {
                     }
                     Operation::CreateDatabase(_) => this.load_database_catalog(target.connection, None, window, cx),
                     Operation::Create(table) => this.refresh_mongo_database(&target.connection, &table.database, window, cx),
+                    Operation::CreateCollectionDesign { table, .. } => {
+                        let key = creation_key.unwrap();
+                        let active = browse.page == DatabasePage::NewCollection(key)
+                            && this.database.active.as_deref() == Some(target.connection.as_str());
+                        let tab_order = browse.new_collections.get(&key).map(|draft| draft.tab_order);
+                        browse.remove_new_collection(key);
+                        if active {
+                            if close_after_save {
+                                this.database.focus(window, cx);
+                            } else {
+                                this.open_database_table_at(target.connection.clone(), table.clone(), TableMode::Structure, tab_order, window, cx);
+                            }
+                        }
+                        this.refresh_mongo_database(&target.connection, &table.database, window, cx);
+                    }
+                    Operation::SaveCollectionDesign { table, .. } => {
+                        if let Some(i) = browse.tables.iter().position(|page| page.object == table) {
+                            if close_after_save {
+                                let active = browse.page == DatabasePage::Table(i)
+                                    && this.database.active.as_deref() == Some(target.connection.as_str());
+                                browse.remove_table_tab(i);
+                                if active {
+                                    this.database.focus(window, cx);
+                                }
+                            } else {
+                                browse.tables[i].mongo_designer = None;
+                                browse.tables[i].mongo_options = None;
+                            }
+                        }
+                        if !close_after_save {
+                            this.load_database_table(target.connection, table, TableMode::Structure, 0, window, cx);
+                        }
+                    }
                     Operation::CreateIndex { table, .. } | Operation::DropIndex { table, .. } => {
                         this.load_database_table(target.connection, table, TableMode::Structure, 0, window, cx);
                     }
@@ -884,6 +1103,7 @@ impl Workbench {
                         this.load_database_table(target.connection, table, TableMode::Data, 0, window, cx);
                     }
                     Operation::Export { .. }
+                    | Operation::DesignCollection(_)
                     | Operation::ViewDefinition(_)
                     | Operation::SaveView { .. }
                     | Operation::PreviewView { .. }
@@ -897,109 +1117,6 @@ impl Workbench {
         }).detach();
         cx.notify();
         Ok(())
-    }
-
-    pub(super) fn mongo_index_toolbar(
-        &self,
-        connection: &DatabaseConnection,
-        table: &TablePage,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if !connection.mongo_collection_can_change(&table.object) {
-            return div().into_any_element();
-        }
-        let target = TableTarget::new(connection, &table.object);
-        let drop_target = target.clone();
-        let grid = table.grid.read(cx);
-        let data = &grid.delegate().data;
-        let selected = grid.selected_cell().and_then(|(row, _)| {
-            let column = data.columns.iter().position(|name| name == "name")?;
-            let Cell::Text(name) = data.rows.get(row)?.get(column)? else {
-                return None;
-            };
-            (!matches!(name.as_str(), "_id_" | "*")).then(|| name.clone())
-        });
-        let disabled = !target.can_change(connection) || table.structure.is_none();
-        div()
-            .flex()
-            .gap_2()
-            .px_3()
-            .pb_2()
-            .child(
-                Button::new("mongo-create-index")
-                    .label("新建索引…")
-                    .small()
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let target = target.clone();
-                        object_form(
-                            "新建索引",
-                            target.table.label(),
-                            vec![
-                                ("mongo-index-name", "索引名", String::new()),
-                                (
-                                    "mongo-index-keys",
-                                    "索引键（JSON，例如 {\"field\": 1}）",
-                                    String::new(),
-                                ),
-                            ],
-                            true,
-                            move |this, values, unique, window, cx| {
-                                let [name, keys] = values.try_into().unwrap();
-                                anyhow::ensure!(
-                                    !name.trim().is_empty() && !name.contains('\0') && name != "*",
-                                    "请输入有效的索引名"
-                                );
-                                anyhow::ensure!(
-                                    !mongo::document(&keys)?.is_empty(),
-                                    "请至少指定一个索引键"
-                                );
-                                let operation = Operation::CreateIndex {
-                                    table: target.table.clone(),
-                                    name,
-                                    keys,
-                                    unique,
-                                };
-                                this.run_mongo_operation(
-                                    target.clone(),
-                                    operation,
-                                    "新建索引",
-                                    window,
-                                    cx,
-                                )
-                            },
-                            window,
-                            cx,
-                        );
-                    })),
-            )
-            .child(
-                Button::new("mongo-drop-index")
-                    .label("删除所选索引…")
-                    .small()
-                    .disabled(disabled || selected.is_none())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(name) = &selected {
-                            let detail = format!(
-                                "{} · {name}\n将永久删除此索引。",
-                                drop_target.table.label()
-                            );
-                            let operation = Operation::DropIndex {
-                                table: drop_target.table.clone(),
-                                name: name.clone(),
-                            };
-                            this.confirm_mongo_operation(
-                                drop_target.clone(),
-                                operation,
-                                "删除索引",
-                                detail,
-                                window,
-                                cx,
-                            );
-                        }
-                    })),
-            )
-            .into_any_element()
     }
 
     pub(super) fn mongo_document_toolbar(

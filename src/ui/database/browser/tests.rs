@@ -390,8 +390,15 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
                 command: String::new(),
                 ..SqlDraft::default()
             });
-            let mut pane =
-                CommandPane::new(id, Some(0), kind.language(), String::new(), window, cx);
+            let mut pane = CommandPane::new(
+                id,
+                Some(0),
+                kind.language(),
+                String::new(),
+                Some(view.database.tab_orders.allocate()),
+                window,
+                cx,
+            );
             pane.connected = true;
             connection.query_tabs.insert(0, pane);
             view.database.connections.push(connection);
@@ -547,6 +554,7 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
                 Some(0),
                 "sql",
                 "SELECT 42".into(),
+                Some(view.database.tab_orders.allocate()),
                 window,
                 cx,
             ),
@@ -763,6 +771,24 @@ fn databases_open_on_demand_and_object_rows_open_structure_or_data(cx: &mut Test
         assert!(tables[0].data.is_some());
     });
     h.click(cx, "database-query-page");
+    h.click_with_button(cx, "database-query-page", gpui_kit::MouseButton::Middle);
+    h.update(cx, |view, window, _| {
+        assert!(view.database.connections[0].main.connected);
+        assert!(window.find("database-objects").visible());
+        assert!(window.try_find("database-query-page").is_none());
+        assert!(window.find(("database-table-page", 0usize)).visible());
+    });
+    choose_connection_menu(&h, cx, 0, "HTTP 请求");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("query-editor").visible());
+        assert_eq!(
+            window
+                .find(("database-table-page", 0usize))
+                .bounds()
+                .right(),
+            window.find("database-query-page").bounds().left()
+        );
+    });
     choose_connection_menu(&h, cx, 0, "关闭连接");
     h.update(cx, |_, window, _| {
         assert!(window.find("database-objects").visible());
@@ -1131,7 +1157,6 @@ fn connection_search_filters_groups_and_root_connections_without_changing_select
         config.user = "Analyst".into();
         connections[2].profile.config = ConnectionConfig::Sqlite(super::SqliteConfig {
             path: h.directory.path().join("sample.sqlite"),
-            read_only: true,
         });
         cx.notify();
     });
@@ -1239,13 +1264,27 @@ fn collapse_all_folds_filtered_groups_and_cached_descendants(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        ElementId, MouseButton, MouseExitEvent, PlatformInput, point, px, test::ClickOptions,
+    };
+
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     let database = ("module", 1usize);
     let sidebar = ("module-explorer", 1usize);
     let center = ("module-workspace", 1usize);
     let pin = "database-pin-sidebar";
+    let edge = "database-sidebar-edge";
+    let hover = |h: &Harness, cx: &mut TestAppContext, target: ElementId| {
+        cx.update_window(h.window.into(), |_, window, cx| window.hover(target, cx))
+            .unwrap();
+        h.settle(cx);
+    };
+    let reveal = |h: &Harness, cx: &mut TestAppContext| hover(h, cx, edge.into());
     h.click(cx, database);
-    let pinned_width = h.update(cx, |_, window, _| window.find(sidebar).bounds().size.width);
+    let pinned_width = h.update(cx, |_, window, _| {
+        assert!(window.try_find(edge).is_none());
+        window.find(sidebar).bounds().size.width
+    });
     h.click(cx, pin);
     let (full, saved) = h.update(cx, |view, window, _| {
         assert!(window.try_find(sidebar).is_none());
@@ -1255,18 +1294,73 @@ fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppCo
     });
     h.click(cx, database);
     h.update(cx, |_, window, _| {
+        assert!(window.try_find(sidebar).is_none());
+        let bounds = window.find(edge).bounds();
+        assert!(bounds.left() < full.left() && bounds.right() > full.left());
+        assert_eq!(bounds.top(), full.top());
+        assert_eq!(bounds.bottom(), full.bottom());
+    });
+    reveal(&h, cx);
+    h.update(cx, |_, window, _| {
         assert_eq!(window.find(sidebar).bounds().size.width, pinned_width);
         assert_eq!(window.find(center).bounds(), full);
     });
+    hover(&h, cx, "database-connection-search".into());
+    h.update(cx, |_, window, _| assert!(window.find(sidebar).visible()));
     h.click(cx, "database-connection-search");
     h.update(cx, |_, window, _| assert!(window.find(sidebar).visible()));
-    h.click(cx, "database-objects");
+    for target in [
+        "database-objects".into(),
+        database.into(),
+        "title-bar".into(),
+    ] {
+        hover(&h, cx, target);
+        h.update(cx, |_, window, _| {
+            assert!(window.try_find(sidebar).is_none())
+        });
+        reveal(&h, cx);
+    }
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let blank = window.find("database-tree-blank").bounds();
+        window.click_with_options(
+            "database-tree-blank",
+            ClickOptions::new()
+                .with_button(MouseButton::Right)
+                .with_offset(point(blank.size.width - px(8.), px(20.))),
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(
+            window.find("popup-menu").bounds().center().x > window.find(sidebar).bounds().right()
+        );
+    });
+    hover(&h, cx, "popup-menu".into());
+    h.update(cx, |_, window, _| {
+        assert!(window.find("popup-menu").visible());
+        assert!(window.find(sidebar).visible());
+    });
+    press(&h, cx, "escape");
+    hover(&h, cx, "database-connection-search".into());
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseExited(MouseExitEvent {
+                position: point(px(-1.), px(100.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
     h.update(cx, |_, window, _| {
         assert!(window.try_find(sidebar).is_none())
     });
-    h.click(cx, database);
+    reveal(&h, cx);
     h.click(cx, pin);
-    h.click(cx, "database-objects");
+    hover(&h, cx, "database-objects".into());
     h.update(cx, |view, window, _| {
         assert_eq!(window.find(sidebar).bounds().size.width, pinned_width);
         assert_eq!(
@@ -1280,7 +1374,7 @@ fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppCo
     reopened.update(cx, |_, window, _| {
         assert!(window.try_find(sidebar).is_none())
     });
-    reopened.click(cx, database);
+    reveal(&reopened, cx);
     reopened.update(cx, |_, window, _| assert!(window.find(pin).visible()));
 }
 

@@ -304,11 +304,9 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
             ("database-new-table-page", 0usize),
             gpui_kit::MouseButton::Middle,
         );
-        h.answer_confirmation(cx, "继续设计");
-        h.settle(cx);
+        h.click(cx, "save-changes-cancel");
         h.click(cx, ("database-close-design", 0usize));
-        h.answer_confirmation(cx, "放弃");
-        h.settle(cx);
+        h.click(cx, "save-changes-discard");
         double_click(&h, cx, folder);
         // On PostgreSQL the empty list belongs to the selected (non-default) schema.
         if postgres {

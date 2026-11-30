@@ -77,6 +77,73 @@ pub(super) fn confirm(
     answer
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SaveChanges {
+    Save,
+    Discard,
+    Cancel,
+}
+
+pub(super) fn save_changes(
+    message: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<SaveChanges> {
+    let (sender, answer) = oneshot::channel();
+    let sender = Rc::new(RefCell::new(Some(sender)));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let dismiss = sender.clone();
+        dialog
+            .centered()
+            .overlay_closable(false)
+            .title(
+                div()
+                    .id("confirm-title")
+                    .aria_label("确认")
+                    .test_support()
+                    .child("确认"),
+            )
+            .child(
+                div()
+                    .id("confirm-detail")
+                    .aria_label(message)
+                    .test_support()
+                    .child(message),
+            )
+            .on_ok(|_, _, _| false)
+            .on_close(move |_, _, _| {
+                if let Some(sender) = dismiss.borrow_mut().take() {
+                    let _ = sender.send(SaveChanges::Cancel);
+                }
+            })
+            .footer(
+                div().flex().justify_end().gap_2().children(
+                    [
+                        ("save-changes-save", "保存", SaveChanges::Save),
+                        ("save-changes-discard", "不保存", SaveChanges::Discard),
+                        ("save-changes-cancel", "取消", SaveChanges::Cancel),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, choice)| {
+                        let sender = sender.clone();
+                        Button::new(id)
+                            .label(label)
+                            .when(matches!(choice, SaveChanges::Save), |button| {
+                                button.primary()
+                            })
+                            .on_click(move |_, window, cx| {
+                                if let Some(sender) = sender.borrow_mut().take() {
+                                    let _ = sender.send(choice);
+                                }
+                                window.close_dialog(cx);
+                            })
+                    }),
+                ),
+            )
+    });
+    answer
+}
+
 pub(super) fn open_file(
     label: &'static str,
     cx: &App,

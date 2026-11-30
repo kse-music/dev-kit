@@ -5,9 +5,9 @@ use devkit::{
     workspace::{Draft, Module, Store, Workspace},
 };
 use futures::channel::oneshot;
-use gpui_kit::base::ResizeHandleState;
+use gpui_kit::base::{ElementExt, Placement, ResizeHandleState};
 use gpui_kit::component::{
-    Disableable, Icon, IndexPath, Sizable, Theme, ThemeMode,
+    Disableable, Icon, IndexPath, Selectable, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
     input::{
         Editor, EditorState, Input, InputEvent, InputState, RangeDecoration,
@@ -36,7 +36,9 @@ mod api;
 mod database;
 mod dialogs;
 mod home;
+mod settings;
 mod tools;
+use settings::SettingsCategory;
 use tools::Tab;
 #[cfg(test)]
 mod test_support;
@@ -81,6 +83,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", DeleteDatabaseGroup, folder),
         KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery")),
         KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery > Input")),
+        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("MongoCollectionDesigner")),
+        KeyBinding::new(
+            "ctrl-s",
+            SaveDatabaseQuery,
+            Some("MongoCollectionDesigner > Input"),
+        ),
         KeyBinding::new(
             "tab",
             NextDatabaseInlineCell,
@@ -95,6 +103,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 type ChoiceState = SelectState<Vec<SharedString>>;
+const DATABASE_SIDEBAR_EDGE_INSET: Pixels = px(4.);
+
 struct Job {
     request: Request,
     cancel: Arc<AtomicBool>,
@@ -112,6 +122,8 @@ pub struct Workbench {
     tabs: Vec<Tab>,
     database: database::DatabaseState,
     api: api::ApiState,
+    settings_category: SettingsCategory,
+    settings_feedback: Option<(String, bool)>,
     database_close_prompt: bool,
     worker: mpsc::Sender<Job>,
     document_worker: mpsc::Sender<DocumentJob>,
@@ -187,6 +199,9 @@ impl Workbench {
             ),
         };
         workspace.module = Module::Home;
+        if workspace.follow_system_theme {
+            workspace.dark = ThemeMode::from(window.appearance()).is_dark();
+        }
         apply_theme(workspace.dark, window, cx);
         let (worker, receiver) = mpsc::channel::<Job>();
         let (document_worker, document_receiver) = mpsc::channel::<DocumentJob>();
@@ -226,6 +241,9 @@ impl Workbench {
             InputState::new(window, cx).placeholder("搜索工具，例如 JSON、Base64、文本比较")
         });
         let subscriptions = vec![
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.system_appearance_changed(window.appearance(), window, cx);
+            }),
             cx.subscribe_in(
                 &search,
                 window,
@@ -264,6 +282,8 @@ impl Workbench {
             tabs: vec![],
             database,
             api,
+            settings_category: SettingsCategory::General,
+            settings_feedback: None,
             database_close_prompt: false,
             worker,
             document_worker,
@@ -379,10 +399,7 @@ impl Workbench {
         self.focus.focus(window, cx);
     }
     fn select_module(&mut self, module: Module, window: &mut Window, cx: &mut Context<Self>) {
-        self.database.sidebar_open = module == Module::Database
-            && self.workspace.module == module
-            && self.database.sidebar_auto_hide
-            && !self.database.sidebar_open;
+        self.database.sidebar_open = false;
         self.workspace.module = module;
         self.command_open = false;
         self.home_search
@@ -392,6 +409,14 @@ impl Workbench {
             self.restore_output(window, cx);
         }
         self.persist(cx);
+        cx.notify();
+    }
+    fn hide_temporary_database_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.database.sidebar_open = false;
+        if self.database.sidebar_focus.contains_focused(window, cx) {
+            window.blur(cx);
+            self.focus_current(window, cx);
+        }
         cx.notify();
     }
     fn run_current(&mut self, _: &RunTool, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,9 +442,51 @@ impl Workbench {
         }
     }
     fn theme(&mut self, _: &SwitchTheme, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace.dark = !self.workspace.dark;
-        apply_theme(self.workspace.dark, window, cx);
+        let mode = if self.workspace.dark {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.set_theme_preference(Some(mode), window, cx);
+    }
+    fn theme_preference(&self) -> Option<ThemeMode> {
+        (!self.workspace.follow_system_theme).then_some(if self.workspace.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        })
+    }
+    fn set_theme_preference(
+        &mut self,
+        preference: Option<ThemeMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if preference == self.theme_preference() {
+            return;
+        }
+        self.workspace.follow_system_theme = preference.is_none();
+        let mode = preference.unwrap_or_else(|| window.appearance().into());
+        self.set_dark_theme(mode.is_dark(), window, cx);
         self.persist(cx);
+        cx.notify();
+    }
+    fn system_appearance_changed(
+        &mut self,
+        appearance: WindowAppearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.follow_system_theme {
+            self.set_dark_theme(ThemeMode::from(appearance).is_dark(), window, cx);
+        }
+    }
+    fn set_dark_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if dark == self.workspace.dark {
+            return;
+        }
+        self.workspace.dark = dark;
+        apply_theme(dark, window, cx);
         for tab in &mut self.tabs {
             if tab.draft.tool == Tool::Mermaid {
                 tab.preview_ready = false;
@@ -466,7 +533,7 @@ impl Workbench {
             .child(label.into())
             .into_any_element()
     }
-    fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn titlebar(&self) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let content = div()
             .h(px(48.))
@@ -503,32 +570,6 @@ impl Workbench {
                     .text_size(px(12.))
                     .child(self.workspace.module.name()),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("titlebar-actions")
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_3()
-                    // Keep app actions out of native caption hit-testing and titlebar dragging.
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        Button::new("theme")
-                            .icon(Icon::new(if self.workspace.dark {
-                                assets::IconName::Sun
-                            } else {
-                                assets::IconName::Moon
-                            }))
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.theme(&SwitchTheme, window, cx)
-                            })),
-                    ),
-            )
             .into_any_element();
         gpui_kit::component::TitleBar::new()
             .h(px(48.))
@@ -539,13 +580,35 @@ impl Workbench {
     fn rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let entries = [
-            (Module::Home, "首页", assets::IconName::House),
-            (Module::Tools, "工具", assets::IconName::Blocks),
-            (Module::Database, "数据库", assets::IconName::Database),
-            (Module::Http, "API", assets::IconName::Send),
+            (Module::Home, assets::IconName::House),
+            (Module::Tools, assets::IconName::Blocks),
+            (Module::Database, assets::IconName::Database),
+            (Module::Http, assets::IconName::Send),
         ];
+        let mut module_button = |(module, icon): (Module, assets::IconName)| {
+            let label = module.name();
+            let active = self.workspace.module == module;
+            Button::new(("module", module as usize))
+                .ghost()
+                .size(px(36.))
+                .p_0()
+                .rounded_md()
+                .cursor_pointer()
+                .accessibility_label(label)
+                .tooltip(label)
+                .tooltip_placement(Placement::Right)
+                .selected(active)
+                .when(active, |button| button.bg(p.tint))
+                .text_color(if active { p.accent } else { p.muted })
+                .child(Icon::new(icon).size(px(19.)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_module(module, window, cx);
+                }))
+        };
         div()
-            .w(px(60.))
+            .id("activity-rail")
+            .test_support()
+            .w(px(48.))
             .flex_none()
             .h_full()
             .bg(p.soft)
@@ -553,32 +616,15 @@ impl Workbench {
             .border_color(p.border)
             .flex()
             .flex_col()
+            .items_center()
             .gap_2()
             .py_3()
-            .px_1()
-            .children(entries.into_iter().map(|(module, label, icon)| {
-                let active = self.workspace.module == module;
-                div()
-                    .id(("module", module as usize))
-                    .test_support()
-                    .h(px(54.))
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if active { p.tint } else { p.soft })
-                    .text_color(if active { p.accent } else { p.muted })
-                    .child(Icon::new(icon).size(px(19.)))
-                    .child(div().text_size(px(10.)).child(label))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_module(module, window, cx);
-                    }))
-                    .into_any_element()
-            }))
+            .children(entries.into_iter().map(&mut module_button))
+            .child(div().flex_1())
+            .child(module_button((
+                Module::Settings,
+                assets::IconName::Settings,
+            )))
             .into_any_element()
     }
     fn explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -710,25 +756,39 @@ impl Render for Workbench {
                     .into_any_element();
             }
         }
+        let sidebar_bounds = (self.workspace.module == Module::Database
+            && self.database.sidebar_auto_hide
+            && self.database.sidebar_open)
+            .then(|| Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default())));
         let workspace = if self.workspace.module == Module::Home {
             self.home(cx)
+        } else if self.workspace.module == Module::Settings {
+            self.settings(cx)
         } else if self.workspace.module == Module::Database && self.database.sidebar_auto_hide {
             let open = self.database.sidebar_open;
             div()
                 .relative()
                 .size_full()
-                .child(
-                    div()
-                        .size_full()
-                        .when(open, |center| {
-                            center.capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                                this.database.sidebar_open = false;
-                                cx.notify();
-                            }))
-                        })
-                        .child(self.database_center(cx)),
-                )
-                .when(open, |area| {
+                .child(div().size_full().child(self.database_center(cx)))
+                .when(!open, |area| {
+                    area.child(
+                        div()
+                            .id("database-sidebar-edge")
+                            .test_support()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(-DATABASE_SIDEBAR_EDGE_INSET)
+                            .w(DATABASE_SIDEBAR_EDGE_INSET * 2.)
+                            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                                if event.pressed_button.is_none() && !this.database.sidebar_open {
+                                    this.database.sidebar_open = true;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                })
+                .when_some(sidebar_bounds.clone(), |area, sidebar_bounds| {
                     let width = self
                         .database
                         .sidebar_layout
@@ -747,6 +807,13 @@ impl Render for Workbench {
                             .max_w_full()
                             .occlude()
                             .shadow_md()
+                            .track_focus(&self.database.sidebar_focus)
+                            .on_prepaint(move |mut bounds, _, _| {
+                                // Keep the rail-side half of the reveal strip inside the hover area.
+                                bounds.origin.x -= DATABASE_SIDEBAR_EDGE_INSET;
+                                bounds.size.width += DATABASE_SIDEBAR_EDGE_INSET;
+                                sidebar_bounds.set(bounds);
+                            })
                             .child(self.database_explorer(cx)),
                     )
                 })
@@ -791,7 +858,7 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::run_current))
             .on_action(cx.listener(Self::close_overlay))
             .on_action(cx.listener(Self::theme))
-            .child(self.titlebar(cx))
+            .child(self.titlebar())
             .child(
                 div()
                     .flex_1()
@@ -818,23 +885,39 @@ impl Render for Workbench {
                         p.muted
                     })
                     .child(if self.status.is_empty() {
-                        if self.workspace.module == Module::Home {
-                            "● 首页".into()
-                        } else {
-                            format!("● {}工作区", self.workspace.module.name())
+                        match self.workspace.module {
+                            Module::Home => "● 首页".into(),
+                            Module::Settings => "● 设置".into(),
+                            module => format!("● {}工作区", module.name()),
                         }
                     } else {
                         self.status.clone()
                     })
                     .child(div().flex_1())
                     .child(match self.workspace.module {
-                        Module::Home | Module::Tools => "本地优先",
+                        Module::Home | Module::Tools | Module::Settings => "本地优先",
                         Module::Database => {
                             "MySQL / MariaDB · PostgreSQL · SQLite · MongoDB · Redis · Elasticsearch"
                         }
                         Module::Http => "HTTP / HTTPS · 本地 API 工作区",
                     }),
             )
+            .when_some(sidebar_bounds, |workbench, sidebar_bounds| {
+                // Normal views sit below this listener and deferred context menus sit above it.
+                workbench.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                            if event.pressed_button.is_none() && !sidebar_bounds.get().contains(&event.position) {
+                                this.hide_temporary_database_sidebar(window, cx);
+                            }
+                        }))
+                        .on_mouse_exit(cx.listener(|this, _, window, cx| {
+                            this.hide_temporary_database_sidebar(window, cx);
+                        })),
+                )
+            })
             .when(self.api_modal_open(), |el| el.child(self.api_overlay(cx)))
             .when(self.database.form_open() || self.command_open, |el| {
                 el.child(if self.database.form_open() {

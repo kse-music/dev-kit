@@ -201,12 +201,14 @@ impl Workbench {
             return;
         }
         let new_tab = !connection.query_tabs.contains_key(&query);
+        let tab_orders = &mut self.database.tab_orders;
         let pane = connection.query_tabs.entry(query).or_insert_with(|| {
             CommandPane::new(
                 connection.profile.id.clone(),
                 Some(query),
                 connection.profile.config.kind().language(),
                 draft.command.clone(),
+                Some(tab_orders.allocate()),
                 window,
                 cx,
             )
@@ -470,12 +472,17 @@ impl Workbench {
         cx.notify();
     }
 
-    fn close_sql_query(&mut self, query: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.database.index() else {
+    pub(super) fn close_sql_query(
+        &mut self,
+        id: &str,
+        query: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.database.connection_index(id) else {
             return;
         };
         let connection = &self.database.connections[index];
-        let id = connection.profile.id.clone();
         if connection
             .query_tabs
             .get(&query)
@@ -484,9 +491,10 @@ impl Workbench {
             return;
         }
         if !connection.query_is_dirty(query, cx) {
-            self.finish_close_query(&id, query, cx);
+            self.finish_close_query(id, query, cx);
             return;
         }
+        let id = id.to_owned();
         let view = cx.entity().downgrade();
         let name = connection
             .saved_queries
@@ -557,13 +565,13 @@ impl Workbench {
 
     pub(super) fn sql_query_tab(
         &self,
+        connection: &DatabaseConnection,
         query: usize,
         pane: &CommandPane,
-        page: DatabasePage,
+        active_connection: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
-        let connection = &self.database.connections[self.database.index().unwrap()];
         let draft = &connection.drafts[&query];
         let name = if connection.saved_queries.contains_key(&query) {
             query_name(query, draft)
@@ -571,7 +579,11 @@ impl Workbench {
             "无标题查询".to_owned()
         };
         let dirty = connection.query_is_dirty(query, cx);
-        let connection_id = connection.profile.id.clone();
+        let connection_id = SharedString::from(connection.profile.id.clone());
+        let select = connection_id.clone();
+        let close = connection_id.clone();
+        let middle_close = connection_id.clone();
+        let tab = DatabasePage::Query(Some(query));
         let view = cx.entity().downgrade();
         let label = match (connection.profile.config.kind(), &draft.schema) {
             (DriverKind::Redis, _) => format!("{name} · 库 {}", draft.database),
@@ -589,7 +601,7 @@ impl Workbench {
             .gap_1()
             .border_r_1()
             .border_color(palette.border)
-            .bg(if page == DatabasePage::Query(Some(query)) {
+            .bg(if active_connection && connection.browse.page == tab {
                 palette.tint
             } else {
                 palette.background
@@ -608,19 +620,17 @@ impl Workbench {
                     .disabled(pane.working())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
-                        this.close_sql_query(query, w, cx);
+                        this.close_database_page(&close, tab, w, cx);
                     })),
             )
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if event.is_middle_click() {
                     cx.stop_propagation();
-                    this.close_sql_query(query, w, cx);
+                    this.close_database_page(&middle_close, tab, w, cx);
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(index) = this.database.index() {
-                    this.open_sql_query(index, query, window, cx);
-                }
+                this.activate_database_page(&select, tab, window, cx);
             }))
             .context_menu(move |menu, _, cx| {
                 let Some(entity) = view.upgrade() else {

@@ -19,7 +19,6 @@ enum Page {
     Environments,
     Import,
     Export,
-    Settings,
     Cookies,
 }
 #[derive(Clone, Copy)]
@@ -718,6 +717,51 @@ impl Drop for ApiState {
     }
 }
 impl Workbench {
+    fn save_api_settings(
+        &mut self,
+        settings: api::Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let previous = std::mem::replace(&mut self.api.saved.settings, settings);
+        if let Err(error) = self.save_workspace(self.database.snapshot()) {
+            self.api.saved.settings = previous.clone();
+            self.workspace.api.settings = previous;
+            return Err(error).context("保存 API 设置失败");
+        }
+        let settings = &self.api.saved.settings;
+        if settings.methods != previous.methods
+            && let Some(editor) = &self.api.editor
+        {
+            let mut methods: Vec<SharedString> =
+                settings.methods.iter().cloned().map(Into::into).collect();
+            if let Some(current) = editor
+                .method
+                .read(cx)
+                .selected_value()
+                .filter(|value| !methods.contains(value))
+            {
+                methods.push(current.clone());
+            }
+            editor
+                .method
+                .update(cx, |state, cx| state.set_items(methods, window, cx));
+        }
+        if settings.response_view != previous.response_view {
+            self.api.response_view = settings.response_view.clone();
+            self.api_refresh_output(window, cx);
+        }
+        Ok(())
+    }
+
+    fn api_settings_result(&mut self, result: Result<()>, cx: &mut Context<Self>) {
+        self.settings_feedback = Some(match result {
+            Ok(()) => ("API 设置已保存".into(), false),
+            Err(error) => (format!("{error:#}"), true),
+        });
+        cx.notify();
+    }
+
     pub(super) fn api_close_overlay(&mut self, cx: &mut Context<Self>) {
         if self.workspace.module == Module::Http {
             if self.api_modal_open() {

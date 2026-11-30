@@ -7,16 +7,24 @@ pub enum ItemGroup {
     ForeignKey,
     Check,
     Trigger,
+    Unique,
 }
 
 impl ItemGroup {
-    pub const ALL: [Self; 4] = [Self::Index, Self::ForeignKey, Self::Check, Self::Trigger];
+    pub const ALL: [Self; 5] = [
+        Self::Index,
+        Self::ForeignKey,
+        Self::Check,
+        Self::Trigger,
+        Self::Unique,
+    ];
     pub fn title(self) -> &'static str {
         match self {
             Self::Index => "索引",
             Self::ForeignKey => "外键",
             Self::Check => "检查",
             Self::Trigger => "触发器",
+            Self::Unique => "唯一键",
         }
     }
 }
@@ -39,11 +47,16 @@ pub struct DesignItem {
     pub on_delete: String,
     pub on_update: String,
     pub not_enforced: bool,
+    pub sqlite_trigger_columns: String,
     pub(super) trigger_context: Option<TriggerContext>,
     pub(in crate::database) inline_column: Option<usize>,
 }
 
 impl DesignItem {
+    pub fn sqlite_index_editable(&self) -> bool {
+        matches!(self.qualifier.as_str(), "INDEX" | "UNIQUE")
+    }
+
     pub fn supports_index_order(&self) -> bool {
         !matches!(
             self.qualifier.as_str(),
@@ -148,6 +161,9 @@ impl DesignItem {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableOptions {
+    pub sqlite_strict: bool,
+    pub sqlite_without_rowid: bool,
+    pub sqlite_autoincrement: bool,
     pub engine: String,
     pub collation: String,
     pub row_format: String,
@@ -157,7 +173,7 @@ pub struct TableOptions {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableObjects {
-    groups: [Vec<DesignItem>; 4],
+    groups: [Vec<DesignItem>; ItemGroup::ALL.len()],
     pub options: TableOptions,
 }
 impl TableObjects {
@@ -177,6 +193,7 @@ pub(in crate::database) struct TriggerContext {
     pub enabled: String,
 }
 
+#[derive(Default)]
 pub(super) struct ObjectPlan {
     pub trigger_steps: Vec<(usize, String)>,
     pub detached_checks: HashSet<usize>,
@@ -1196,6 +1213,7 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
                     }
                     trigger_creates.extend(sql);
                 }
+                ItemGroup::Unique => unreachable!("SQLite handles UNIQUE constraints separately"),
             }
         }
     }

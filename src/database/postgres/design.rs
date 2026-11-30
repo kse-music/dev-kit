@@ -56,6 +56,7 @@ impl PostgresDriver {
                 },
                 primary_name: cell(opt, 4),
                 mysql_fields: vec![],
+                sqlite_definition: None,
                 trigger_context,
             },
         })

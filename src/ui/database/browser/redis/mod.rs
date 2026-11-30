@@ -143,6 +143,60 @@ impl DatabaseConnection {
 }
 
 impl Workbench {
+    pub(super) fn refresh_redis_database_key_count(
+        &mut self,
+        id: &str,
+        database: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.database.connection_index(id) else {
+            return;
+        };
+        let connection = &self.database.connections[index];
+        let object = Object::Database(database.to_owned());
+        let Some(session) = &connection.browse.session else {
+            return;
+        };
+        let response = session.load(BrowseRequest::RedisDatabases {
+            only: Some(database.to_owned()),
+        });
+        let generation = connection.generation;
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |view, cx| {
+            let count = async {
+                let reply = response?.await.context("Redis 浏览线程意外退出")??;
+                if let BrowseReply::RedisDatabases(databases) = reply
+                    && let [(name, count)] = databases.as_slice()
+                    && name == object.name()
+                {
+                    return Ok(*count);
+                }
+                anyhow::bail!("Redis 键数返回了不匹配的结果")
+            }
+            .await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                let Some(connection) = this.database.connections.iter_mut().find(|connection| {
+                    connection.profile.id == id && connection.generation == generation
+                }) else {
+                    return;
+                };
+                let Some(node) = Node::find_mut(&mut connection.browse.nodes, &object) else {
+                    return;
+                };
+                node.redis_key_count = match count {
+                    Ok(count) => count,
+                    Err(error) => {
+                        log::warn!("无法刷新 Redis 键数：{error:#}");
+                        None
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn redis_keys_folder_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,

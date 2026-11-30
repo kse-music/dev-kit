@@ -186,7 +186,7 @@ impl PostgresDriver {
         match request {
             BrowseRequest::CreateSqlView { table, view, replace } => self.edit_view(table, view, None, *replace),
             BrowseRequest::PreviewSqlView { table, view, explain } => self.edit_view(table, view, Some(*explain), false),
-            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDump { .. } | BrowseRequest::SqliteTransfer { .. } => anyhow::bail!("此操作仅支持 SQLite"),
+            BrowseRequest::SqliteObjects(_) | BrowseRequest::SqliteFind { .. } | BrowseRequest::SqliteDefinition { .. } | BrowseRequest::SqliteDesignTables { .. } | BrowseRequest::SqliteDump { .. } | BrowseRequest::SqliteTransfer { .. } => anyhow::bail!("此操作仅支持 SQLite"),
             BrowseRequest::Mysql(_) => anyhow::bail!("此操作仅支持 MySQL"),
             BrowseRequest::PgDump {table,path,data}=>{self.dump_table(table,path,*data)?;Ok(BrowseReply::PgExported)}
             BrowseRequest::PgTransfer { table, transfer } => self.transfer_table(table, transfer),
@@ -202,7 +202,7 @@ impl PostgresDriver {
             BrowseRequest::Databases => Ok(BrowseReply::Names(self.names("SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate AND has_database_privilege(oid, 'CONNECT') ORDER BY datname", &[])?)),
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
             BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
-            BrowseRequest::RedisDatabases | BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
+            BrowseRequest::RedisDatabases { .. } | BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
             BrowseRequest::Schemas { .. } => Ok(BrowseReply::Names(self.names("SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname", &[])?)),
             BrowseRequest::PgObjects { database, schema, kind } => {
                 if *kind == PgObjectKind::Function {

@@ -2,6 +2,7 @@
 mod tests;
 
 use super::*;
+use gpui_kit::component::WindowExt;
 
 impl Section {
     pub(super) fn sqlite_kind(&self) -> Option<SqliteObjectKind> {
@@ -79,64 +80,227 @@ impl DatabaseConnection {
     pub(super) fn sqlite_section_actions(
         &self,
         view: &WeakEntity<Workbench>,
-        mut menu: PopupMenu,
+        menu: PopupMenu,
         section: &Section,
     ) -> PopupMenu {
         if *section == Section::Queries {
             return self.sqlite_database_menu(view, menu, Some("main"));
         }
-        let (label, sql) = match section {
-            Section::Tables => (
-                "新建表…",
-                "CREATE TABLE new_table (\n    id INTEGER PRIMARY KEY,\n    name TEXT\n);",
-            ),
-            Section::Indexes => (
-                "新建索引…",
-                "CREATE INDEX new_index ON table_name (column_name);",
-            ),
-            Section::Triggers => (
-                "新建触发器…",
-                "CREATE TRIGGER new_trigger AFTER INSERT ON table_name\nBEGIN\n    -- 填写触发时执行的语句\nEND;",
-            ),
-            _ => return menu,
-        };
-        let target = TableTarget::new(self, &object(""));
-        let read_only = matches!(&self.profile.config,ConnectionConfig::Sqlite(s) if s.read_only);
-        menu = menu.item(
-            tree_menu_item(
-                view,
-                label,
-                assets::IconName::FilePlus,
-                move |this, w, cx| {
-                    if target.connection(this).is_some() {
-                        this.new_database_query_with_text(
-                            &target.connection,
-                            "main",
-                            None,
-                            sql.to_owned(),
-                            w,
-                            cx,
-                        );
-                    }
-                },
-            )
-            .disabled(read_only),
-        );
         let id = self.profile.id.clone();
         let folder = Object::Folder {
             database: "main".into(),
             section: section.clone(),
         };
-        menu.item(tree_menu_item(
-            view,
-            "刷新",
-            assets::IconName::RefreshCw,
-            move |this, w, cx| this.load_database_catalog(id.clone(), Some(folder.clone()), w, cx),
-        ))
+        let target = TableTarget::new(self, &object(""));
+        let item = |label, kind| {
+            let target = target.clone();
+            tree_menu_item(
+                view,
+                label,
+                assets::IconName::FilePlus,
+                move |this, w, cx| {
+                    this.open_sqlite_object_designer(target.clone(), kind, false, w, cx);
+                },
+            )
+        };
+        let create = match section {
+            Section::Tables => {
+                Self::new_table_item(view, id.clone(), self.generation, folder.clone())
+            }
+            Section::Indexes => item("新建索引…", SqliteObjectKind::Index),
+            Section::Triggers => item("新建触发器…", SqliteObjectKind::Trigger),
+            _ => return menu,
+        };
+        menu.item(create).item(
+            tree_menu_item(
+                view,
+                "刷新",
+                assets::IconName::RefreshCw,
+                move |this, w, cx| {
+                    if target.connection(this).is_some() {
+                        this.load_database_catalog(id.clone(), Some(folder.clone()), w, cx);
+                    }
+                },
+            )
+            .disabled(self.browse.working()),
+        )
+    }
+}
+
+impl TablePage {
+    pub(super) fn apply_sqlite_design_object(&mut self) {
+        if let Some(designer) = &mut self.designer
+            && let Some((group, name)) = self.sqlite_design_object.take()
+            && self.sqlite_design_writable
+        {
+            designer.select_sqlite_object(group, name.as_deref());
+            self.structure_index = designer.part;
+        }
     }
 }
 
 impl Workbench {
+    fn open_sqlite_object_designer(
+        &mut self,
+        target: TableTarget,
+        kind: SqliteObjectKind,
+        existing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (group, title) = match kind {
+            SqliteObjectKind::Index => (ItemGroup::Index, "新建索引"),
+            SqliteObjectKind::Trigger => (ItemGroup::Trigger, "新建触发器"),
+            _ => return,
+        };
+        let Some(session) = target
+            .connection(self)
+            .and_then(|c| c.browse.session.as_ref())
+        else {
+            return;
+        };
+        let name = existing.then(|| target.table.name.clone());
+        let response = session.load(BrowseRequest::SqliteDesignTables {
+            object: name.clone().map(|name| (kind, name)),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = async {
+                let reply = response?
+                    .await
+                    .context("读取 SQLite 表时浏览会话已关闭")??;
+                let BrowseReply::Names(names) = reply else {
+                    anyhow::bail!("SQLite 返回了意外的目录类型");
+                };
+                anyhow::ensure!(
+                    !names.is_empty(),
+                    "{}",
+                    if existing {
+                        "只能设计普通表的索引和触发器"
+                    } else {
+                        "请先创建普通表"
+                    }
+                );
+                Ok::<_, anyhow::Error>(names)
+            }
+            .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                if target.connection(this).is_none()
+                    || this.database.index() != this.database.connection_index(&target.connection)
+                {
+                    return;
+                }
+                match result {
+                    Ok(tables) if existing => {
+                        this.open_sqlite_design_part(
+                            &target,
+                            &tables[0],
+                            (group, name),
+                            window,
+                            cx,
+                        );
+                    }
+                    Ok(tables) => {
+                        let tables: Vec<SharedString> =
+                            tables.into_iter().map(Into::into).collect();
+                        let picker = cx
+                            .new(|cx| SelectState::new(tables, None, window, cx).searchable(true));
+                        let owner = cx.entity().downgrade();
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            let state = picker.clone();
+                            let owner = owner.clone();
+                            let target = target.clone();
+                            dialog
+                                .centered()
+                                .width(px(380.))
+                                .title(title)
+                                .child(
+                                    div()
+                                        .id("sqlite-design-table-picker")
+                                        .test_support()
+                                        .child(Select::new(&picker).placeholder("选择所属表")),
+                                )
+                                .on_ok(|_, _, _| false)
+                                .footer(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("sqlite-design-table-cancel")
+                                                .label("取消")
+                                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                                        )
+                                        .child(
+                                            Button::new("sqlite-design-table-confirm")
+                                                .label("打开表设计")
+                                                .primary()
+                                                .on_click(move |_, window, cx| {
+                                                    let Some(name) = state
+                                                        .read(cx)
+                                                        .selected_value()
+                                                        .map(ToString::to_string)
+                                                    else {
+                                                        return;
+                                                    };
+                                                    window.close_dialog(cx);
+                                                    let _ = owner.update(cx, |this, cx| {
+                                                        this.open_sqlite_design_part(
+                                                            &target,
+                                                            &name,
+                                                            (group, None),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        ),
+                                )
+                        });
+                    }
+                    Err(error) => {
+                        this.status = format!("无法打开 SQLite 对象设计 · {error:#}");
+                        this.status_error = true;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_sqlite_design_part(
+        &mut self,
+        target: &TableTarget,
+        name: &str,
+        selection: (ItemGroup, Option<String>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target.connection(self).is_none()
+            || self.database.index() != self.database.connection_index(&target.connection)
+        {
+            return;
+        }
+        let table = object(name);
+        self.open_database_table_mode(
+            target.connection.clone(),
+            table.clone(),
+            TableMode::Structure,
+            window,
+            cx,
+        );
+        if let Some(page) = self.active_database_table_mut()
+            && page.object == table
+            && page.mode == TableMode::Structure
+            && (!page.busy || page.designer.is_none())
+        {
+            page.sqlite_design_object = Some(selection);
+            page.apply_sqlite_design_object();
+            page.refresh_grid(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn open_sqlite_item(
         &mut self,
         id: &str,
@@ -196,6 +360,22 @@ impl Workbench {
             };
             match &selection {
                 Object::CatalogItem { section, .. } => {
+                    if matches!(section, Section::Indexes | Section::Triggers) {
+                        let t = target.clone();
+                        let (label, kind) = if *section == Section::Indexes {
+                            ("设计索引", SqliteObjectKind::Index)
+                        } else {
+                            ("设计触发器", SqliteObjectKind::Trigger)
+                        };
+                        menu = menu.item(tree_menu_item(
+                            &view,
+                            label,
+                            assets::IconName::SquarePen,
+                            move |this, w, cx| {
+                                this.open_sqlite_object_designer(t.clone(), kind, true, w, cx)
+                            },
+                        ));
+                    }
                     if *section == Section::Views {
                         let t = target.clone();
                         menu = menu.item(tree_menu_item(
@@ -216,15 +396,31 @@ impl Workbench {
                         let t = target.clone();
                         let object = selection.clone();
                         menu = menu.item(tree_menu_item(
-                            &view, "设计视图", assets::IconName::SquarePen,
-                            move |wb, w, cx| wb.catalog_definition(&t.connection, object.clone(), true, w, cx),
-                        ).disabled(matches!(&connection.profile.config, ConnectionConfig::Sqlite(file) if file.read_only)));
+                            &view,
+                            "设计视图",
+                            assets::IconName::SquarePen,
+                            move |wb, w, cx| {
+                                wb.catalog_definition(&t.connection, object.clone(), true, w, cx)
+                            },
+                        ));
                         let t = target.clone();
                         let object = selection.clone();
-                        menu = menu.item(tree_menu_item(
-                            &view, "删除视图", assets::IconName::Trash,
-                            move |wb, w, cx| wb.confirm_drop_catalog_object(&t.connection, object.clone(), w, cx),
-                        ).disabled(!target.can_change(connection)));
+                        menu = menu.item(
+                            tree_menu_item(
+                                &view,
+                                "删除视图",
+                                assets::IconName::Trash,
+                                move |wb, w, cx| {
+                                    wb.confirm_drop_catalog_object(
+                                        &t.connection,
+                                        object.clone(),
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            )
+                            .disabled(!target.can_change(connection)),
+                        );
                     }
                     if let Some(kind) = section.sqlite_kind() {
                         menu = menu.item(target.sqlite_definition_item(&view, kind));
@@ -235,10 +431,26 @@ impl Workbench {
                     if *section == Section::Views {
                         let id = target.connection.clone();
                         let folder = selection.clone();
-                        return menu.item(connection.catalog_create_item(&view, "main", None, CatalogClass::View))
-                            .item(tree_menu_item(&view, "刷新", assets::IconName::RefreshCw, move |wb, w, cx| {
-                                wb.load_database_catalog(id.clone(), Some(folder.clone()), w, cx);
-                            }));
+                        return menu
+                            .item(connection.catalog_create_item(
+                                &view,
+                                "main",
+                                None,
+                                CatalogClass::View,
+                            ))
+                            .item(tree_menu_item(
+                                &view,
+                                "刷新",
+                                assets::IconName::RefreshCw,
+                                move |wb, w, cx| {
+                                    wb.load_database_catalog(
+                                        id.clone(),
+                                        Some(folder.clone()),
+                                        w,
+                                        cx,
+                                    );
+                                },
+                            ));
                     }
                     connection.sqlite_section_actions(&view, menu, section)
                 }

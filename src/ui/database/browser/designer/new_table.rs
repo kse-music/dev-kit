@@ -1,5 +1,6 @@
 use crate::ui::database::browser::*;
 pub(in crate::ui::database::browser) struct NewTableDesign {
+    pub(in crate::ui::database::browser) tab_order: u64,
     pub(in crate::ui::database::browser) database: String,
     pub(in crate::ui::database::browser) schema: Option<Entity<ChoiceState>>,
     initial_schema: Option<String>,
@@ -36,10 +37,11 @@ impl DatabaseConnection {
         &self,
         object: &Object,
     ) -> Option<Object> {
-        if !self.main.connected || !self.profile.config.kind().has_table_designer() {
+        let kind = self.profile.config.kind();
+        if !self.main.connected || !kind.has_table_designer() {
             return None;
         }
-        if self.profile.config.kind() == DriverKind::Postgres
+        if kind == DriverKind::Postgres
             && let Object::Database(_) = object
         {
             let node = Node::find(&self.browse.nodes, object)?;
@@ -161,7 +163,8 @@ impl Workbench {
             _ => return,
         };
         let connection = &mut self.database.connections[index];
-        let schema = (connection.profile.config.kind() == DriverKind::Postgres).then(|| {
+        let kind = connection.profile.config.kind();
+        let schema = (kind == DriverKind::Postgres).then(|| {
             let schemas: Vec<SharedString> = Node::find(
                 &connection.browse.nodes,
                 &Object::Database(database.clone()),
@@ -187,6 +190,7 @@ impl Workbench {
         connection.browse.designs.insert(
             key,
             NewTableDesign {
+                tab_order: self.database.tab_orders.allocate(),
                 database: database.clone(),
                 initial_schema: schema
                     .as_ref()
@@ -194,7 +198,7 @@ impl Workbench {
                     .map(ToString::to_string),
                 schema,
                 name,
-                sheet: TableDesigner::new(None),
+                sheet: TableDesigner::new(None, kind),
                 saving: false,
                 error: None,
             },
@@ -206,70 +210,13 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(in crate::ui::database::browser) fn close_table_page(
-        &mut self,
-        page: DatabasePage,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let DatabasePage::Table(i) = page {
-            self.close_database_table(i, cx);
-            return;
-        }
-        if let DatabasePage::CatalogEditor(key) = page {
-            self.close_catalog_editor(key, window, cx);
-            return;
-        }
-        let DatabasePage::NewTable(key) = page else {
-            return;
-        };
-        let Some(index) = self.database.index() else {
-            return;
-        };
-        let connection = &mut self.database.connections[index];
-        let Some(draft) = connection.browse.designs.get(&key).filter(|d| !d.saving) else {
-            return;
-        };
-        if !draft.edited(cx) {
-            connection.browse.remove_design(key);
-            cx.notify();
-            return;
-        }
-        let id = connection.profile.id.clone();
-        let generation = connection.generation;
-        let answer = dialogs::confirm(
-            "放弃未保存的表设计？",
-            "",
-            Some("继续设计"),
-            "放弃",
-            window,
-            cx,
-        );
-        cx.spawn_in(window, async move |view, cx| {
-            if answer.await.unwrap_or(false) {
-                let _ = view.update(cx, |this, cx| {
-                    if let Some(i) = this.database.connection_index(&id) {
-                        let c = &mut this.database.connections[i];
-                        if c.generation == generation
-                            && c.browse.designs.get(&key).is_some_and(|d| !d.saving)
-                        {
-                            c.browse.remove_design(key);
-                            cx.notify();
-                        }
-                    }
-                });
-            }
-        })
-        .detach();
-    }
-
     pub(in crate::ui) fn new_table_center(&self, key: usize, cx: &mut Context<Self>) -> AnyElement {
         self.table_designer_center(DatabasePage::NewTable(key), cx)
     }
 }
 
 impl ConnectionBrowser {
-    fn remove_design(&mut self, key: usize) {
+    pub(in crate::ui::database::browser) fn remove_design(&mut self, key: usize) {
         self.designs.remove(&key);
         if self.page == DatabasePage::NewTable(key) {
             self.page = DatabasePage::Objects;

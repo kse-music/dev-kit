@@ -95,11 +95,27 @@ fn mongo_catalog_command(
             if collections.contains_key(collection) {
                 return Some(mongo_error(48, "collection already exists"));
             }
-            let mut options = command
-                .get_document("validator")
-                .ok()
-                .map(|validator| doc! {"validator":validator})
-                .unwrap_or_default();
+            let mut options: Document = [
+                "validator",
+                "validationLevel",
+                "validationAction",
+                "storageEngine",
+                "indexOptionDefaults",
+                "capped",
+                "size",
+                "max",
+                "collation",
+                "clusteredIndex",
+                "expireAfterSeconds",
+                "changeStreamPreAndPostImages",
+            ]
+            .into_iter()
+            .filter_map(|field| {
+                command
+                    .get(field)
+                    .map(|value| (field.into(), value.clone()))
+            })
+            .collect();
             if let Ok(source) = command.get_str("viewOn") {
                 options.insert("viewOn", source);
                 options.insert("pipeline", command.get_array("pipeline").unwrap().clone());
@@ -116,14 +132,27 @@ fn mongo_catalog_command(
                 .get_mut(database)
                 .and_then(|db| db.get_mut(collection))
             else {
-                return Some(mongo_error(26, "view does not exist"));
+                return Some(mongo_error(26, "collection or view does not exist"));
             };
-            collection
-                .options
-                .insert("viewOn", command.get_str("viewOn").unwrap());
-            collection
-                .options
-                .insert("pipeline", command.get_array("pipeline").unwrap().clone());
+            if collection.options.contains_key("viewOn") {
+                collection
+                    .options
+                    .insert("viewOn", command.get_str("viewOn").unwrap());
+                collection
+                    .options
+                    .insert("pipeline", command.get_array("pipeline").unwrap().clone());
+            } else {
+                for field in [
+                    "validator",
+                    "validationLevel",
+                    "validationAction",
+                    "changeStreamPreAndPostImages",
+                ] {
+                    if let Some(value) = command.get(field) {
+                        collection.options.insert(field, value.clone());
+                    }
+                }
+            }
             doc! {"ok":1.0}
         }
         "dropdatabase" => {
@@ -210,10 +239,23 @@ fn mongo_catalog_command(
                 }
                 "listindexes" => mongo_cursor(database, collection, state.indexes.clone()),
                 "createindexes" => {
-                    state.indexes.extend(
-                        command
-                            .get_array("indexes")
+                    let indexes = command.get_array("indexes").unwrap();
+                    if indexes.iter().any(|index| {
+                        index
+                            .as_document()
                             .unwrap()
+                            .get_document("key")
+                            .unwrap()
+                            .values()
+                            .any(|key| key.as_str() == Some("unsupportedIndexType"))
+                    }) {
+                        return Some(mongo_error(
+                            67,
+                            "Unknown index plugin 'unsupportedIndexType'",
+                        ));
+                    }
+                    state.indexes.extend(
+                        indexes
                             .iter()
                             .map(|index| index.as_document().unwrap().clone()),
                     );

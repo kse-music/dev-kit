@@ -195,7 +195,7 @@ impl DatabaseDriver for RedisDriver {
         self.runtime.block_on(interruptible(&AtomicBool::new(false), async {
             match request {
                 BrowseRequest::Databases => Ok(BrowseReply::Names(self.connection.database_names(self.database).await?)),
-                BrowseRequest::RedisDatabases => Ok(BrowseReply::RedisDatabases(self.connection.databases_with_key_counts(self.database).await?)),
+                BrowseRequest::RedisDatabases { only } => Ok(BrowseReply::RedisDatabases(self.connection.databases_with_key_counts(self.database, only.as_deref()).await?)),
                 BrowseRequest::Tables { database, .. } => Ok(BrowseReply::Tables(vec![CatalogEntry::new(database, None, "keys".into(), vec![database.clone()])])),
                 BrowseRequest::Data { page, .. } | BrowseRequest::RedisScan { page, .. } => {
                     let offset = usize::try_from(*page).ok().and_then(|page| page.checked_mul(TABLE_PAGE_SIZE)).context("分页位置超出范围")?;

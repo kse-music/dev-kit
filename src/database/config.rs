@@ -43,7 +43,7 @@ impl DriverKind {
         }
     }
     pub fn has_table_designer(self) -> bool {
-        matches!(self, Self::Mysql | Self::Postgres)
+        matches!(self, Self::Mysql | Self::Postgres | Self::Sqlite)
     }
     pub fn has_cell_filters(self) -> bool {
         matches!(self, Self::Mysql | Self::Postgres | Self::Sqlite)
@@ -205,7 +205,6 @@ pub struct ElasticsearchConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SqliteConfig {
     pub path: std::path::PathBuf,
-    pub read_only: bool,
 }
 // Provider-specific tagged configurations allow file, URI and other non-SQL
 // connections to introduce their own fields without changing existing profiles.

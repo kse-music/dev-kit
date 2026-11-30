@@ -17,13 +17,21 @@ use futures::{StreamExt, TryStreamExt, stream};
 use mongodb::{
     Client,
     bson::{Bson, Document, doc},
+    options::ReadConcern,
 };
 use serde_json::Value;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, Weak, atomic::AtomicBool},
+};
 
 impl MongoDriver {
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
+        if let BrowseRequest::Mongo(operation @ Operation::CreateCollectionDesign { .. }) = request
+        {
+            return self.runtime.block_on(operate(&self.client, operation));
+        }
         if let BrowseRequest::ChangeTable {
             table,
             change: change @ (TableChange::Copy(_) | TableChange::CopyCollectionStructure(_)),
@@ -65,18 +73,35 @@ impl MongoDriver {
                     Ok(BrowseReply::TableChanged)
                 }
                 BrowseRequest::Structure { table } => {
-                    let sample = command(&self.client, &table.database, doc! { "find": &table.name, "limit": 1 }, 1).await?;
-                    let indexes = match command(&self.client, &table.database, doc! { "listIndexes": &table.name }, usize::MAX).await {
-                        Err(error) if error.downcast_ref::<mongodb::error::Error>().is_some_and(|error| matches!(error.kind.as_ref(), mongodb::error::ErrorKind::Command(command) if command.code == 166)) => Vec::new(),
-                        result => result?,
-                    };
-                    let fields: Vec<Value> = sample.first().and_then(Value::as_object).into_iter().flat_map(|object| object.iter()).map(|(name, value)| serde_json::json!({"字段": name, "样本值": value})).collect();
-                    Ok(BrowseReply::Structure { columns: json_rows(&fields), indexes: json_rows(&indexes) })
+                    let (columns, indexes) = collection_structure(&self.client, table).await?;
+                    Ok(BrowseReply::Structure { columns, indexes })
                 }
                 _ => anyhow::bail!("MongoDB 浏览视图不支持此操作，请使用 JSON 命令"),
             }
         }))
     }
+}
+
+async fn collection_structure(client: &Client, table: &TableRef) -> Result<(ResultSet, ResultSet)> {
+    let sample = command(
+        client,
+        &table.database,
+        doc! { "find": &table.name, "limit": 1 },
+        1,
+    )
+    .await?;
+    let indexes = match command(client, &table.database, doc! { "listIndexes": &table.name }, usize::MAX).await {
+        Err(error) if error.downcast_ref::<mongodb::error::Error>().is_some_and(|error| matches!(error.kind.as_ref(), mongodb::error::ErrorKind::Command(command) if command.code == 166)) => Vec::new(),
+        result => result?,
+    };
+    let fields: Vec<_> = sample
+        .first()
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|object| object.iter())
+        .map(|(name, value)| serde_json::json!({"字段": name, "样本值": value}))
+        .collect();
+    Ok((json_rows(&fields), json_rows(&indexes)))
 }
 
 async fn collection_entries(client: &Client, database: &str) -> Result<BrowseReply> {
@@ -404,8 +429,227 @@ async fn copy_collection(
     Ok(())
 }
 
+async fn create_designed_collection(
+    client: &Client,
+    table: &TableRef,
+    design: &catalog::NewCollectionDesign,
+) -> Result<BrowseReply> {
+    let mut commands = design.commands(table)?.into_iter();
+    let create = commands
+        .next()
+        .expect("collection design starts with create");
+    let name = &table.name;
+    let exists = || format!("同名集合或视图「{name}」已存在");
+    tokio::time::timeout(QUERY_TIMEOUT, async {
+        let transactional = can_create_in_transaction(client, table, &create).await?;
+        let _guard = if transactional {
+            None
+        } else {
+            Some(create_namespace_lock(table).lock_owned().await)
+        };
+        // The authorized name-only catalog is available to collection-scoped roles.
+        let existing = raw_command(
+            client,
+            &table.database,
+            doc! {
+                "listCollections": 1,
+                "filter": {"name": name},
+                "nameOnly": true,
+                "authorizedCollections": true,
+            },
+            1,
+        )
+        .await
+        .context("无法核对集合名称")?;
+        ensure!(existing.is_empty(), "{}", exists());
+        let result = if transactional {
+            create_in_transaction(client, &table.database, create).await
+        } else {
+            catalog_write(client, &table.database, create)
+                .await
+                .map(|_| ())
+        };
+        if let Err(error) = result {
+            return Err(match command_error(&error) {
+                Some(48) => error.context(exists()),
+                Some(24 | 112) if transactional => error.context(format!(
+                    "集合「{name}」的创建与其他操作冲突，请刷新目录核对"
+                )),
+                _ => error.context(format!("创建集合「{name}」失败")),
+            });
+        }
+        Ok(())
+    })
+    .await
+    .with_context(|| format!("创建集合「{name}」超时，请刷新核对是否已创建"))??;
+
+    // Collection creation is confirmed. Keep the collection if index creation fails.
+    if let Some(indexes) = commands.next() {
+        let failure = match tokio::time::timeout(
+            QUERY_TIMEOUT,
+            catalog_write(client, &table.database, indexes),
+        )
+        .await
+        {
+            Ok(Ok(_)) => return Ok(BrowseReply::TableChanged),
+            Ok(Err(error)) if command_error(&error).is_some() => {
+                format!("索引创建失败。请核对索引后再操作。\n{error:#}")
+            }
+            Ok(Err(error)) => format!("索引创建结果未确认。请刷新核对索引。\n{error:#}"),
+            Err(_) => "索引创建超时，结果未确认。请刷新核对索引。".into(),
+        };
+        return Ok(BrowseReply::MongoCollectionIndexFailed(format!(
+            "集合「{name}」已创建并保留。{failure}"
+        )));
+    }
+    Ok(BrowseReply::TableChanged)
+}
+
+type CreateLocks = HashMap<(String, String), Weak<tokio::sync::Mutex<()>>>;
+static CREATE_LOCKS: LazyLock<Mutex<CreateLocks>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn create_namespace_lock(table: &TableRef) -> Arc<tokio::sync::Mutex<()>> {
+    // Use the namespace alone so different connection addresses for one server share a lock.
+    let mut locks = CREATE_LOCKS
+        .lock()
+        .expect("MongoDB collection creation lock poisoned");
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (table.database.clone(), table.name.clone());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+async fn can_create_in_transaction(
+    client: &Client,
+    table: &TableRef,
+    create: &Document,
+) -> Result<bool> {
+    if create.get_bool("capped").unwrap_or(false)
+        || matches!(table.database.as_str(), "admin" | "config" | "local")
+    {
+        return Ok(false);
+    }
+    let hello = match client
+        .database("admin")
+        .run_command(doc! {"hello": 1})
+        .await
+    {
+        Ok(hello) => hello,
+        Err(error) if matches!(error.kind.as_ref(), mongodb::error::ErrorKind::Command(command) if command.code == 59) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error).context("无法确认 MongoDB 部署类型"),
+    };
+    let distributed =
+        hello.get_str("setName").is_ok() || hello.get_str("msg").ok() == Some("isdbgrid");
+    Ok(distributed
+        && hello
+            .get_i32("maxWireVersion")
+            .is_ok_and(|version| version >= 9))
+}
+
+async fn create_in_transaction(client: &Client, database: &str, create: Document) -> Result<()> {
+    let mut session = client.start_session().await?;
+    session
+        .start_transaction()
+        .read_concern(ReadConcern::local())
+        .await?;
+    let reply = client
+        .database(database)
+        .run_command(create)
+        .session(&mut session)
+        .await?;
+    check_write_reply(&reply)?;
+    session
+        .commit_transaction()
+        .await
+        .context("集合创建事务未确认，请刷新核对")?;
+    Ok(())
+}
+
+fn command_error(error: &anyhow::Error) -> Option<i32> {
+    match error.downcast_ref::<mongodb::error::Error>()?.kind.as_ref() {
+        mongodb::error::ErrorKind::Command(command) => Some(command.code),
+        _ => None,
+    }
+}
+
 async fn operate(client: &Client, operation: &Operation) -> Result<BrowseReply> {
     match operation {
+        Operation::CreateCollectionDesign { table, design } => {
+            return create_designed_collection(client, table, design).await;
+        }
+        Operation::DesignCollection(table) => {
+            let (options, structure, hello) = futures::join!(
+                collection_options(client, table),
+                collection_structure(client, table),
+                async { client.database("admin").run_command(doc! {"hello":1}).await },
+            );
+            let preimages_supported = hello
+                .ok()
+                .and_then(|reply| reply.get_i32("maxWireVersion").ok())
+                .is_some_and(|version| version >= 17);
+            return Ok(BrowseReply::MongoCollectionDesign {
+                preimages_supported,
+                options: options.map_err(|error| format!("{error:#}")),
+                structure: structure.map_err(|error| format!("{error:#}")),
+            });
+        }
+        Operation::SaveCollectionDesign { table, changes } => {
+            let commands = changes.commands(table)?;
+            let options = collection_options(client, table).await?;
+            if let Some((original, _)) = &changes.validation {
+                ensure!(
+                    catalog::CollectionValidation::from_options(&options) == *original,
+                    "验证规则已在其他会话中更改"
+                );
+            }
+            if let Some((original, _)) = changes.preimages {
+                ensure!(
+                    options["changeStreamPreAndPostImages"]["enabled"]
+                        .as_bool()
+                        .unwrap_or(false)
+                        == original,
+                    "变更流前后镜像已在其他会话中更改"
+                );
+            }
+            if !changes.add_indexes.is_empty() || !changes.drop_indexes.is_empty() {
+                let indexes = raw_command(
+                    client,
+                    &table.database,
+                    doc! {"listIndexes": &table.name},
+                    usize::MAX,
+                )
+                .await?;
+                let names: std::collections::BTreeSet<_> = indexes
+                    .iter()
+                    .filter_map(|index| index.as_document()?.get_str("name").ok())
+                    .collect();
+                ensure!(
+                    changes
+                        .add_indexes
+                        .iter()
+                        .all(|index| !names.contains(index.name.as_str()))
+                        && changes
+                            .drop_indexes
+                            .iter()
+                            .all(|name| names.contains(name.as_str())),
+                    "索引目录已更改"
+                );
+            }
+            for (index, command) in commands.into_iter().enumerate() {
+                catalog_write(client, &table.database, command)
+                    .await
+                    .with_context(|| {
+                        format!("第 {} 步未完成，已确认完成 {} 步", index + 1, index)
+                    })?;
+            }
+        }
         Operation::ViewDefinition(table) => {
             let options = view_options(client, table).await?;
             let source = options["viewOn"]
@@ -584,6 +828,26 @@ async fn operate(client: &Client, operation: &Operation) -> Result<BrowseReply> 
         }
     }
     Ok(BrowseReply::TableChanged)
+}
+
+async fn collection_options(client: &Client, table: &TableRef) -> Result<Value> {
+    let entries = raw_command(
+        client,
+        &table.database,
+        doc! { "listCollections": 1, "filter": { "name": &table.name } },
+        1,
+    )
+    .await?;
+    let entry = entries
+        .first()
+        .and_then(Bson::as_document)
+        .context("目标集合不存在或无权读取属性")?;
+    ensure!(
+        entry.get_str("type").ok() == Some("collection"),
+        "仅支持普通集合设计"
+    );
+    let options = entry.get_document("options").context("集合属性格式错误")?;
+    Ok(Bson::Document(options.clone()).into_canonical_extjson())
 }
 
 async fn view_options(client: &Client, table: &TableRef) -> Result<Value> {

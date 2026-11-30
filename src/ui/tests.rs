@@ -21,18 +21,86 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn titlebar_only_shows_theme_and_persists_it_without_changing_workspace(cx: &mut TestAppContext) {
+fn activity_rail_shows_menu_labels_only_on_hover(cx: &mut TestAppContext) {
+    use gpui_kit::{App, Window, base::TooltipDefaults, component::Theme};
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    let tooltip_is_visible = |window: &mut Window, cx: &mut App| {
+        let rail = window
+            .find("activity-rail")
+            .bounds()
+            .scale(window.scale_factor());
+        let background = cx.global::<Theme>().tokens.popover.into();
+        window.painted_quads().iter().any(|quad| {
+            quad.background == background
+                && quad.bounds.left() > rail.right()
+                && quad.bounds.size.height < px(36.).scale(window.scale_factor())
+        })
+    };
+    let timings = h.update(cx, |_, window, cx| {
+        assert_eq!(window.find("activity-rail").bounds().size.width, px(48.));
+        assert!(!tooltip_is_visible(window, cx));
+        TooltipDefaults::global(cx)
+    });
+
+    for module in [
+        Module::Home,
+        Module::Tools,
+        Module::Database,
+        Module::Http,
+        Module::Settings,
+    ] {
+        let id = ("module", module as usize);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let button = window.find(id);
+            assert_eq!(button.bounds().size, size(px(36.), px(36.)));
+            assert_eq!(button.label(), Some(module.name()));
+            window.hover(id, cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.executor().advance_clock(timings.show_delay());
+        h.settle(cx);
+        h.update(cx, |_, window, cx| assert!(tooltip_is_visible(window, cx)));
+
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.hover("activity-rail", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.executor().advance_clock(timings.grace_period());
+        h.settle(cx);
+        h.update(cx, |_, window, cx| assert!(!tooltip_is_visible(window, cx)));
+    }
+}
+
+#[gpui_kit::test]
+fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
+    cx: &mut TestAppContext,
+) {
     let h = Harness::with_workspace(cx, Workspace::default());
     for dimensions in [size(px(1440.), px(940.)), size(px(1050.), px(700.))] {
         cx.simulate_window_resize(h.window.into(), dimensions);
-        for module in [Module::Home, Module::Tools, Module::Database, Module::Http] {
+        for module in [
+            Module::Home,
+            Module::Tools,
+            Module::Database,
+            Module::Http,
+            Module::Settings,
+        ] {
             h.click(cx, ("module", module as usize));
             cx.update_window(h.window.into(), |_, window, _| {
                 assert!(window.try_find("tool-search").is_none());
+                assert!(window.try_find("theme").is_none());
+                assert!(window.try_find("titlebar-actions").is_none());
             })
             .unwrap();
             let was_dark = h.update(cx, |view, _, _| view.workspace.dark);
-            h.click(cx, "theme");
+            cx.update_window(h.window.into(), |_, window, cx| {
+                window.press("ctrl-shift-l", cx)
+            })
+            .unwrap();
+            h.settle(cx);
             h.update(cx, |view, _, _| {
                 assert_eq!(view.workspace.module, module);
                 assert_eq!(view.workspace.dark, !was_dark);
@@ -45,6 +113,158 @@ fn titlebar_only_shows_theme_and_persists_it_without_changing_workspace(cx: &mut
             assert_eq!(saved.dark, !was_dark);
         }
     }
+}
+
+#[gpui_kit::test]
+fn settings_follow_system_theme_and_can_switch_back_to_a_fixed_theme(cx: &mut TestAppContext) {
+    use gpui_kit::{WindowAppearance, component::Theme};
+
+    let workspace = Workspace {
+        follow_system_theme: true,
+        ..Workspace::default()
+    };
+    let h = Harness::with_workspace(cx, workspace);
+    h.update(cx, |view, window, cx| {
+        assert_eq!(window.appearance(), WindowAppearance::Light);
+        assert!(!view.workspace.dark);
+        assert!(!cx.global::<Theme>().mode.is_dark());
+    });
+    h.click(cx, ("module", Module::Settings as usize));
+    let follow_system = ("settings-theme", 2usize);
+    h.update(cx, |view, window, _| {
+        assert!(window.find(follow_system).visible());
+        assert_eq!(view.theme_preference(), None);
+    });
+
+    h.click(cx, ("settings-theme", 0usize));
+    h.update(cx, |view, window, cx| {
+        assert!(!view.store.load().unwrap().follow_system_theme);
+        view.system_appearance_changed(WindowAppearance::Dark, window, cx);
+        assert!(!view.workspace.dark);
+    });
+    h.click(cx, follow_system);
+    let saved = h.directory.path().join("workspace.json");
+    let selected_preference = std::fs::read(&saved).unwrap();
+    h.update(cx, |view, _, _| {
+        assert!(view.store.load().unwrap().follow_system_theme);
+    });
+    for (appearance, dark) in [
+        (WindowAppearance::Dark, true),
+        (WindowAppearance::Light, false),
+    ] {
+        h.update(cx, |view, window, cx| {
+            view.system_appearance_changed(appearance, window, cx);
+            assert_eq!(view.workspace.dark, dark);
+            assert_eq!(cx.global::<Theme>().mode.is_dark(), dark);
+            assert_eq!(view.theme_preference(), None);
+        });
+        h.settle(cx);
+        assert_eq!(std::fs::read(&saved).unwrap(), selected_preference);
+    }
+
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("ctrl-shift-l", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        let saved = view.store.load().unwrap();
+        assert!(!saved.follow_system_theme);
+        assert!(saved.dark);
+        view.system_appearance_changed(WindowAppearance::Light, window, cx);
+        assert!(view.workspace.dark);
+    });
+}
+
+#[gpui_kit::test]
+fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut TestAppContext) {
+    use super::SettingsCategory;
+
+    let h = Harness::new(cx, Tool::Base64, "existing draft");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    let settings = ("module", Module::Settings as usize);
+    h.click(cx, settings);
+    h.update(cx, |_, window, _| {
+        let settings = window.find(settings);
+        let nav = window.find("settings-navigation");
+        let content = window.find(("settings-content", SettingsCategory::General as usize));
+        assert!(
+            settings.bounds().top()
+                > window
+                    .find(("module", Module::Http as usize))
+                    .bounds()
+                    .bottom()
+        );
+        assert!(nav.visible() && content.visible());
+        assert!(nav.bounds().right() <= content.bounds().left());
+
+        let label_inset = window.rem_size() + px(16.);
+        for category in [
+            SettingsCategory::General,
+            SettingsCategory::Database,
+            SettingsCategory::Api,
+            SettingsCategory::Shortcuts,
+        ] {
+            let id = ("settings-category", category as usize);
+            let button = window.find(id);
+            let label = window.within(id).find("settings-category-label");
+            assert!(label.visible());
+            assert_eq!(label.bounds().left(), button.bounds().left() + label_inset);
+        }
+    });
+    h.click(cx, ("settings-theme", 0usize));
+    h.click(cx, "settings-copy-workspace-path");
+    h.update(cx, |view, _, cx| {
+        assert!(!view.workspace.dark);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(view.store.path().to_str().unwrap())
+        );
+    });
+    h.click(
+        cx,
+        ("settings-category", SettingsCategory::Database as usize),
+    );
+    h.click(cx, ("settings-database-sidebar", 1usize));
+    let saved = h.update(cx, |view, _, _| view.store.load().unwrap());
+    assert!(saved.database.sidebar_auto_hide);
+    assert!(!saved.dark);
+    assert_eq!(saved.module, Module::Home);
+    assert_eq!(saved.tabs[0].input, "existing draft");
+
+    let database = ("module", Module::Database as usize);
+    h.click(cx, database);
+    h.update(cx, |_, window, _| {
+        assert!(
+            window
+                .try_find(("module-explorer", Module::Database as usize))
+                .is_none()
+        );
+    });
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.hover("database-sidebar-edge", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(
+            window
+                .find(("module-explorer", Module::Database as usize))
+                .visible()
+        );
+    });
+    h.click(cx, settings);
+    h.click(
+        cx,
+        ("settings-category", SettingsCategory::Shortcuts as usize),
+    );
+    h.update(cx, |_, window, _| {
+        assert!(
+            window
+                .find(("settings-content", SettingsCategory::Shortcuts as usize))
+                .visible()
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -217,7 +437,7 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
         for index in 0..4usize {
             assert!(window.find(("module", index)).visible());
         }
-        assert!(window.try_find(("module", 4usize)).is_none());
+        assert!(window.find(("module", Module::Settings as usize)).visible());
     })
     .unwrap();
     let original = h.update(cx, |view, _, cx| {

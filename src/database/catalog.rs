@@ -91,6 +91,9 @@ pub enum BrowseRequest {
         kind: SqliteObjectKind,
         name: String,
     },
+    SqliteDesignTables {
+        object: Option<(SqliteObjectKind, String)>,
+    },
     SqliteFind {
         table: TableRef,
         page: u64,
@@ -102,7 +105,9 @@ pub enum BrowseRequest {
     },
     Mysql(mysql_catalog::Request),
     Databases,
-    RedisDatabases,
+    RedisDatabases {
+        only: Option<String>,
+    },
     Schemas {
         database: String,
     },
@@ -216,10 +221,11 @@ impl BrowseRequest {
     pub(super) fn database(&self) -> Option<&str> {
         match self {
             Self::Databases
-            | Self::RedisDatabases
+            | Self::RedisDatabases { .. }
             | Self::Mysql(_)
             | Self::SqliteObjects(_)
             | Self::SqliteDefinition { .. }
+            | Self::SqliteDesignTables { .. }
             | Self::SqliteDump { .. } => None,
             Self::SqliteFind { table, .. } | Self::SqliteTransfer { table, .. } => {
                 Some(&table.database)
@@ -329,6 +335,12 @@ pub enum BrowseReply {
         source: String,
         pipeline: String,
     },
+    MongoCollectionDesign {
+        preimages_supported: bool,
+        options: std::result::Result<serde_json::Value, String>,
+        structure: std::result::Result<(ResultSet, ResultSet), String>,
+    },
+    MongoCollectionIndexFailed(String),
     MysqlViews(Vec<(String, String)>),
     MysqlRoutines(Vec<(String, bool, String, String, String)>),
     Names(Vec<String>),
@@ -343,6 +355,12 @@ pub enum BrowseReply {
     Structure {
         columns: ResultSet,
         indexes: ResultSet,
+    },
+    SqliteDesign {
+        catalog: Box<design::DesignCatalog>,
+        columns: ResultSet,
+        indexes: ResultSet,
+        writable: bool,
     },
     Commit(CommitOutcome),
     TableChanged,

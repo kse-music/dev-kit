@@ -8,7 +8,7 @@ use devkit::database::catalog::{
     TableChange,
     design::{
         DesignCatalog, DesignEdit, DesignItem, FIELD_TYPES, FieldDesign, ItemGroup,
-        TableDefinition, TableOptions,
+        SQLITE_FIELD_TYPES, SQLITE_STRICT_FIELD_TYPES, TableDefinition, TableOptions,
     },
 };
 use gpui_kit::component::checkbox::Checkbox;
@@ -18,7 +18,7 @@ use object_editor::{ItemCell, OptionCell};
 mod picker;
 use picker::PickKind;
 
-const PARTS: [&str; 8] = [
+const PARTS: [&str; 9] = [
     "字段",
     "索引",
     "外键",
@@ -27,6 +27,7 @@ const PARTS: [&str; 8] = [
     "选项",
     "注释",
     "SQL 预览",
+    "唯一键",
 ];
 const HEADERS: [(&str, f32); 8] = [
     ("名称", 245.),
@@ -39,7 +40,53 @@ const HEADERS: [(&str, f32); 8] = [
     ("注释", 290.),
 ];
 
-fn designer_header(
+pub(super) fn designer_toolbar(p: Palette) -> impl ParentElement + IntoElement {
+    div()
+        .id("designer-toolbar")
+        .test_support()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .px_1()
+        .bg(p.soft)
+        .border_b_1()
+        .border_color(p.border)
+}
+
+pub(super) fn designer_tabs(p: Palette) -> impl ParentElement + IntoElement {
+    div()
+        .id("designer-tabs")
+        .test_support()
+        .flex()
+        .flex_none()
+        .overflow_x_scroll()
+        .bg(p.background)
+        .border_b_1()
+        .border_color(p.border)
+}
+
+pub(super) fn designer_tab(
+    p: Palette,
+    index: usize,
+    title: &'static str,
+    active: bool,
+) -> impl StatefulInteractiveElement + IntoElement {
+    div()
+        .id(("database-structure-part", index))
+        .test_support()
+        .flex_none()
+        .cursor_pointer()
+        .px_2()
+        .py_1()
+        .text_size(px(12.))
+        .border_r_1()
+        .border_color(p.border)
+        .when(active, |tab| tab.bg(p.panel).text_color(p.accent))
+        .child(title)
+}
+
+pub(super) fn designer_header(
     p: Palette,
     column: usize,
     label: &'static str,
@@ -75,6 +122,8 @@ enum CellKind {
     Length,
     Scale,
     Comment,
+    DefaultValue,
+    SqliteCollation,
     Expression,
     TableComment,
     Object(ItemGroup, ItemCell),
@@ -102,6 +151,8 @@ impl CellKind {
             Self::Length => &f.length,
             Self::Scale => &f.scale,
             Self::Comment => &f.comment,
+            Self::DefaultValue => &f.sqlite_default,
+            Self::SqliteCollation => &f.sqlite_collation,
             Self::Expression => f.generated.as_deref().unwrap_or(""),
             Self::TableComment | Self::Option(_) | Self::Object(..) => unreachable!(),
         }
@@ -144,6 +195,8 @@ impl CellKind {
             Self::Length => f.length = value,
             Self::Scale => f.scale = value,
             Self::Comment => f.comment = value,
+            Self::DefaultValue => f.sqlite_default = value.trim().to_owned(),
+            Self::SqliteCollation => f.sqlite_collation = value,
             Self::Expression => f.generated = Some(value),
             Self::TableComment | Self::Option(_) | Self::Object(..) => unreachable!(),
         }
@@ -162,21 +215,54 @@ struct InlineCell {
 }
 
 pub(super) struct TableDesigner {
+    driver: DriverKind,
     catalog: Option<DesignCatalog>,
     draft: TableDefinition,
     selected: Option<usize>,
     pub(super) part: usize,
-    item_selection: [Option<usize>; 4],
+    item_selection: [Option<usize>; ItemGroup::ALL.len()],
     cell: Option<InlineCell>,
     picker_id: Option<EntityId>,
 }
 impl TableDesigner {
+    pub(super) fn select_sqlite_object(&mut self, group: ItemGroup, name: Option<&str>) {
+        self.part = match group {
+            ItemGroup::Index => 1,
+            ItemGroup::Trigger => 4,
+            _ => unreachable!(),
+        };
+        self.cell = None;
+        let rows = self.draft.objects.items_mut(group);
+        self.item_selection[group as usize] = if let Some(name) = name {
+            rows.iter()
+                .position(|row| row.name == name || row.original.as_deref() == Some(name))
+        } else {
+            rows.push(DesignItem::new(group));
+            Some(rows.len() - 1)
+        };
+    }
+
     pub(super) fn saved_table(&self) -> bool {
         self.catalog.is_some()
     }
+    fn sqlite_existing(&self) -> bool {
+        self.driver == DriverKind::Sqlite && self.saved_table()
+    }
+    fn removable_field(&self) -> bool {
+        self.selected
+            .and_then(|i| self.draft.fields.get(i))
+            .is_some_and(|field| {
+                !self.sqlite_existing()
+                    || field.source.is_none_or(|source| {
+                        self.catalog.as_ref().unwrap().snapshot.definition.fields[source]
+                            .key
+                            .is_none()
+                    })
+            })
+    }
     pub(super) fn recover(&mut self, partial: &devkit::database::catalog::design::PartialDesign) {
         let part = self.part;
-        *self = Self::new(Some(partial.catalog.clone()));
+        *self = Self::new(Some(partial.catalog.clone()), self.driver);
         self.part = part;
         self.draft = partial.draft.clone();
         self.item_selection =
@@ -191,15 +277,16 @@ impl TableDesigner {
             }
         }
     }
-    pub(super) fn new(catalog: Option<DesignCatalog>) -> Self {
+    pub(super) fn new(catalog: Option<DesignCatalog>, driver: DriverKind) -> Self {
         let draft = catalog
             .as_ref()
             .map(|c| c.snapshot.definition.clone())
             .unwrap_or_else(|| TableDefinition {
-                fields: vec![FieldDesign::default()],
+                fields: vec![FieldDesign::for_driver(driver)],
                 ..Default::default()
             });
         Self {
+            driver,
             item_selection: ItemGroup::ALL
                 .map(|g| (!draft.objects.items(g).is_empty()).then_some(0)),
             selected: (!draft.fields.is_empty()).then_some(0),
@@ -216,7 +303,7 @@ impl TableDesigner {
             None => {
                 self.draft.objects != Default::default()
                     || !self.draft.comment.is_empty()
-                    || self.draft.fields.as_slice() != [FieldDesign::default()]
+                    || self.draft.fields.as_slice() != [FieldDesign::for_driver(self.driver)]
             }
         }
     }
@@ -279,6 +366,14 @@ impl Workbench {
             _ => s.selected = Some(row),
         }
         let value = kind.value(&s.draft, row).to_owned();
+        let choices = if driver == DriverKind::Sqlite
+            && kind == CellKind::Type
+            && s.draft.objects.options.sqlite_strict
+        {
+            Some(SQLITE_STRICT_FIELD_TYPES)
+        } else {
+            object_editor::choices(kind, driver)
+        };
         let (control, sub) = if kind == CellKind::Object(ItemGroup::Trigger, ItemCell::Definition) {
             let state = cx.new(|cx| {
                 EditorState::new(window, cx)
@@ -301,20 +396,30 @@ impl Workbench {
                 s.select_all(window, cx);
             });
             (Control::Sql(state), sub)
-        } else if let Some(choices) = object_editor::choices(kind, driver) {
+        } else if let Some(choices) = choices {
             let mut types: Vec<SharedString> = choices.iter().copied().map(Into::into).collect();
             if kind == CellKind::Type {
-                let extra: &[&str] = if driver == DriverKind::Mysql {
-                    &["datetime", "tinyint", "double", "blob"]
-                } else {
-                    &["uuid", "jsonb", "bytea"]
+                let extra: &[&str] = match driver {
+                    DriverKind::Mysql => &["datetime", "tinyint", "double", "blob"],
+                    DriverKind::Postgres => &["uuid", "jsonb", "bytea"],
+                    _ => &[],
                 };
                 types.extend(extra.iter().copied().map(SharedString::from));
             }
-            if !types.iter().any(|v| v.as_ref() == value) {
-                types.push(value.clone().into());
-            }
-            let pos = types.iter().position(|v| v.as_ref() == value).unwrap();
+            let sqlite_type = driver == DriverKind::Sqlite && kind == CellKind::Type;
+            let pos = types
+                .iter()
+                .position(|v| {
+                    if sqlite_type {
+                        v.eq_ignore_ascii_case(&value)
+                    } else {
+                        v.as_ref() == value
+                    }
+                })
+                .unwrap_or_else(|| {
+                    types.push(value.clone().into());
+                    types.len() - 1
+                });
             let state = cx.new(|cx| SelectState::new(types, Some(IndexPath::new(pos)), window, cx));
             let sub = cx.subscribe(
                 &state,
@@ -325,8 +430,16 @@ impl Workbench {
                             |c| matches!(&c.control,Control::Choice(active) if *active==state),
                         )
                     {
-                        if kind.value(&s.draft, row) != v.as_ref() {
+                        let current = kind.value(&s.draft, row);
+                        if current != v.as_ref()
+                            && !(sqlite_type && current.eq_ignore_ascii_case(v))
+                        {
                             kind.set(&mut s.draft, row, v.to_string());
+                            if sqlite_type {
+                                let field = &mut s.draft.fields[row];
+                                field.length.clear();
+                                field.scale.clear();
+                            }
                         }
                         s.cell = None;
                         cx.notify();
@@ -335,7 +448,14 @@ impl Workbench {
             );
             (Control::Choice(state), sub)
         } else {
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            let input = cx.new(|cx| {
+                let state = InputState::new(window, cx).default_value(value);
+                if kind == CellKind::DefaultValue {
+                    state.placeholder("如 0、'待处理' 或 CURRENT_TIMESTAMP")
+                } else {
+                    state
+                }
+            });
             let sub =
                 cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
                     let Some(s) = this.active_sheet() else { return };
@@ -372,7 +492,7 @@ impl Workbench {
     }
     fn design_action(&mut self, action: EditAction, window: &mut Window, cx: &mut Context<Self>) {
         if action == EditAction::Save {
-            self.save_design_page(window, cx);
+            self.save_design_page(false, window, cx);
             return;
         }
         let Some(s) = self.active_sheet() else { return };
@@ -385,11 +505,11 @@ impl Workbench {
                 } else {
                     i
                 };
-                s.draft.fields.insert(at, FieldDesign::default());
+                s.draft.fields.insert(at, FieldDesign::for_driver(s.driver));
                 self.edit_design_cell(at, CellKind::Name, window, cx);
             }
             EditAction::Remove => {
-                if i < s.draft.fields.len() {
+                if s.removable_field() {
                     s.remove_key(i);
                     s.draft.fields.remove(i);
                     s.selected =
@@ -405,7 +525,9 @@ impl Workbench {
                     .max()
                     .unwrap_or(0)
                     + 1;
-                if let Some(f) = s.draft.fields.get_mut(i) {
+                if let Some(f) = s.draft.fields.get_mut(i)
+                    && (s.driver != DriverKind::Sqlite || f.generated.is_none())
+                {
                     if f.key.is_some() {
                         s.remove_key(i);
                     } else {
@@ -429,7 +551,12 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn save_design_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_design_page(
+        &mut self,
+        close_after_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(i) = self.database.index() else {
             return;
         };
@@ -441,6 +568,9 @@ impl Workbench {
             }
             DatabasePage::Table(i) => {
                 let p = &c.browse.tables[i];
+                if c.profile.config.kind() == DriverKind::Sqlite && !p.sqlite_design_writable {
+                    return;
+                }
                 let Some(s) = &p.designer else { return };
                 (p.object.clone(), s, None)
             }
@@ -490,13 +620,13 @@ impl Workbench {
                 let _ = v.update_in(cx, |this, w, cx| {
                     this.database.table_change_prompt = false;
                     if yes {
-                        this.run_table_change(target, change, design, w, cx)
+                        this.run_table_change(target, change, design, close_after_save, w, cx)
                     }
                 });
             })
             .detach();
         } else {
-            self.run_table_change(target, change, design, window, cx);
+            self.run_table_change(target, change, design, close_after_save, window, cx);
         }
     }
 
@@ -592,12 +722,20 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let width = HEADERS.iter().map(|h| h.1).sum::<f32>() + 14.;
+        let sqlite = kind == DriverKind::Sqlite;
+        let headers = HEADERS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !sqlite || !matches!(i, 2 | 3 | 7));
+        let width = headers.clone().map(|(_, h)| h.1).sum::<f32>()
+            + 14.
+            + if sqlite { HEADERS[7].1 + 110. } else { 0. };
         let selected_column = match s.cell.as_ref().map(|cell| cell.kind) {
             Some(CellKind::Type) => 1,
             Some(CellKind::Length) => 2,
             Some(CellKind::Scale) => 3,
-            Some(CellKind::Comment) => 7,
+            Some(CellKind::Comment | CellKind::DefaultValue) => 7,
+            Some(CellKind::SqliteCollation) => 8,
             _ => 0,
         };
         let header = div()
@@ -608,8 +746,8 @@ impl Workbench {
             .border_b_1()
             .border_color(p.border)
             .child(div().w(px(14.)).border_r_1().border_color(p.border))
-            .children(HEADERS.iter().enumerate().map(|(j, (label, w))| {
-                let label = if j == 5 && kind == DriverKind::Postgres {
+            .children(headers.map(|(j, (label, w))| {
+                let label = if j == 5 && kind != DriverKind::Mysql {
                     "生成"
                 } else {
                     label
@@ -621,7 +759,24 @@ impl Workbench {
                     *w,
                     s.selected.is_some() && selected_column == j,
                 )
-            }));
+            }))
+            .when(sqlite, |header| {
+                header
+                    .child(designer_header(
+                        p,
+                        7,
+                        "默认值",
+                        HEADERS[7].1,
+                        selected_column == 7,
+                    ))
+                    .child(designer_header(
+                        p,
+                        8,
+                        "排序规则",
+                        110.,
+                        selected_column == 8,
+                    ))
+            });
         let rows = s.draft.fields.iter().enumerate().map(|(i, f)| {
             let selected = s.selected == Some(i);
             let checkbox = |j: usize, checked: bool, disabled: bool| {
@@ -705,26 +860,36 @@ impl Workbench {
                     busy,
                     cx,
                 ))
-                .child(self.field_input(
-                    s,
-                    i,
-                    CellKind::Length,
-                    ("field-length", i),
-                    HEADERS[2].1,
-                    busy,
-                    cx,
+                .when(!sqlite, |row| {
+                    row.child(self.field_input(
+                        s,
+                        i,
+                        CellKind::Length,
+                        ("field-length", i),
+                        HEADERS[2].1,
+                        busy,
+                        cx,
+                    ))
+                    .child(self.field_input(
+                        s,
+                        i,
+                        CellKind::Scale,
+                        ("field-scale", i),
+                        HEADERS[3].1,
+                        busy,
+                        cx,
+                    ))
+                })
+                .child(checkbox(
+                    4,
+                    f.not_null || (sqlite && f.key.is_some()),
+                    f.key.is_some(),
                 ))
-                .child(self.field_input(
-                    s,
-                    i,
-                    CellKind::Scale,
-                    ("field-scale", i),
-                    HEADERS[3].1,
-                    busy,
-                    cx,
+                .child(checkbox(
+                    5,
+                    f.generated.is_some(),
+                    f.source.is_some() || (sqlite && !f.sqlite_default.is_empty()),
                 ))
-                .child(checkbox(4, f.not_null, f.key.is_some()))
-                .child(checkbox(5, f.generated.is_some(), f.source.is_some()))
                 .child(
                     div()
                         .id(("new-column-primary", i))
@@ -744,7 +909,7 @@ impl Workbench {
                             )
                             .child(key.to_string())
                         })
-                        .when(!busy, |el| {
+                        .when(!busy && (!sqlite || f.generated.is_none()), |el| {
                             el.on_click(cx.listener(move |this, _, w, cx| {
                                 if let Some(s) = this.active_sheet() {
                                     s.selected = Some(i);
@@ -753,15 +918,37 @@ impl Workbench {
                             }))
                         }),
                 )
-                .child(self.field_input(
-                    s,
-                    i,
-                    CellKind::Comment,
-                    ("field-comment", i),
-                    HEADERS[7].1,
-                    busy,
-                    cx,
-                ))
+                .when(!sqlite, |row| {
+                    row.child(self.field_input(
+                        s,
+                        i,
+                        CellKind::Comment,
+                        ("field-comment", i),
+                        HEADERS[7].1,
+                        busy,
+                        cx,
+                    ))
+                })
+                .when(sqlite, |row| {
+                    row.child(self.field_input(
+                        s,
+                        i,
+                        CellKind::DefaultValue,
+                        ("sqlite-field-default", i),
+                        HEADERS[7].1,
+                        busy || f.generated.is_some(),
+                        cx,
+                    ))
+                    .child(self.field_input(
+                        s,
+                        i,
+                        CellKind::SqliteCollation,
+                        ("sqlite-field-collation", i),
+                        110.,
+                        busy,
+                        cx,
+                    ))
+                })
         });
         div()
             .id("designer-grid-scroll")
@@ -794,6 +981,10 @@ impl Workbench {
     ) -> AnyElement {
         let c = &self.database.connections[self.database.index().unwrap()];
         let kind = c.profile.config.kind();
+        let sqlite_table = match page {
+            DatabasePage::Table(i) if kind == DriverKind::Sqlite => Some(&c.browse.tables[i]),
+            _ => None,
+        };
         let p = Palette::new(self.workspace.dark);
         let root = div()
             .id(("module-workspace", Module::Database as usize))
@@ -844,18 +1035,9 @@ impl Workbench {
         };
         let selected = s.selected;
         let orderable = new.is_some() || kind == DriverKind::Mysql;
-        let using_fields = s.part == 0 && !busy;
-        let mut bar = div()
-            .id("designer-toolbar")
-            .test_support()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .px_1()
-            .bg(p.soft)
-            .border_b_1()
-            .border_color(p.border);
+        let read_only = sqlite_table.is_some_and(|table| !table.sqlite_design_writable);
+        let using_fields = s.part == 0 && !busy && !read_only;
+        let mut bar = designer_toolbar(p);
         use assets::IconName as I;
         for (id, label, icon, color, action, enabled) in [
             (
@@ -864,7 +1046,10 @@ impl Workbench {
                 I::Save,
                 0x377eb7,
                 EditAction::Save,
-                !busy && c.browse.changing_table.is_none() && (!s.saved_table() || s.dirty()),
+                !busy
+                    && !read_only
+                    && c.browse.changing_table.is_none()
+                    && (!s.saved_table() || s.dirty()),
             ),
             (
                 "new-table-add-column",
@@ -888,7 +1073,7 @@ impl Workbench {
                 I::CircleMinus,
                 0xd05b54,
                 EditAction::Remove,
-                using_fields && selected.is_some(),
+                using_fields && s.removable_field(),
             ),
             (
                 "design-key",
@@ -896,7 +1081,10 @@ impl Workbench {
                 I::KeyRound,
                 0xca982d,
                 EditAction::Key,
-                using_fields && selected.is_some(),
+                using_fields
+                    && selected.is_some_and(|i| {
+                        kind != DriverKind::Sqlite || s.draft.fields[i].generated.is_none()
+                    }),
             ),
             (
                 "design-up",
@@ -929,70 +1117,30 @@ impl Workbench {
             );
         }
         if let Some(group) = s.item_group() {
-            bar = bar.child(self.object_toolbar(group, s, busy, cx));
+            bar = bar.child(self.object_toolbar(group, s, busy || read_only, cx));
         }
-        if new.is_none() {
-            bar = bar
-                .child(div().flex_1())
-                .when(s.dirty(), |b| {
-                    b.child(
-                        Button::new("discard-design")
-                            .small()
-                            .ghost()
-                            .disabled(busy)
-                            .label("撤销改动")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(s) = this.active_sheet()
-                                    && let Some(c) = &s.catalog
-                                {
-                                    s.draft = c.snapshot.definition.clone();
-                                    s.item_selection = ItemGroup::ALL.map(|g| {
-                                        (!s.draft.objects.items(g).is_empty()).then_some(0)
-                                    });
-                                    s.selected = (!s.draft.fields.is_empty()).then_some(0);
-                                    s.cell = None;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                })
-                .child(
-                    Button::new("design-refresh")
-                        .ghost()
-                        .small()
-                        .label("刷新")
-                        .disabled(busy || s.dirty())
-                        .on_click(
-                            cx.listener(|this, _, w, cx| this.refresh_database_table(0, w, cx)),
-                        ),
-                );
-        }
-        let tabs = div()
-            .flex()
-            .flex_none()
-            .bg(p.background)
-            .border_b_1()
-            .border_color(p.border)
-            .children(PARTS.iter().enumerate().map(|(i, title)| {
-                div()
-                    .id(("database-structure-part", i))
-                    .test_support()
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.))
-                    .border_r_1()
-                    .border_color(p.border)
-                    .when(i == s.part, |v| v.bg(p.panel).text_color(p.accent))
-                    .child(*title)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.active_sheet() {
-                            s.part = i;
-                            s.cell = None;
-                            cx.notify();
+        let parts: &[usize] = if kind == DriverKind::Sqlite {
+            &[0, 1, 8, 2, 3, 4, 5, 7]
+        } else {
+            &[0, 1, 2, 3, 4, 5, 6, 7]
+        };
+        let tabs = designer_tabs(p).children(parts.iter().copied().map(|i| {
+            designer_tab(p, i, PARTS[i], i == s.part).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(s) = this.active_sheet() {
+                        s.part = i;
+                        s.cell = None;
+                        if s.sqlite_existing()
+                            && let Some(table) = this.active_database_table_mut()
+                        {
+                            table.structure_index = i;
+                            table.refresh_grid(cx);
                         }
-                    }))
-            }));
+                        cx.notify();
+                    }
+                },
+            ))
+        }));
         let root = root.child(bar).child(tabs).when_some(new, |root, d| {
             root.child(
                 div()
@@ -1025,7 +1173,7 @@ impl Workbench {
         });
         let content =
             match s.part {
-                0 => self.design_grid(s, kind, busy, cx),
+                0 => self.design_grid(s, kind, busy || read_only, cx),
                 6 => div()
                     .p_2()
                     .flex()
@@ -1076,10 +1224,19 @@ impl Workbench {
                         .child(div().font_family("Consolas").text_size(px(12.)).child(sql))
                         .into_any_element()
                 }
-                5 => self.table_options_editor(s, kind, busy, cx),
-                _ => self.object_grid(s, s.item_group().unwrap(), kind, busy, cx),
+                5 => self.table_options_editor(s, kind, busy || read_only, cx),
+                _ => self.object_grid(s, s.item_group().unwrap(), kind, busy || read_only, cx),
             };
-        root.when_some(error.as_ref(), |r, e| {
+        root.when(read_only, |r| {
+            r.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.))
+                    .child("此表结构为只读"),
+            )
+        })
+        .when_some(error.as_ref(), |r, e| {
             r.child(
                 div()
                     .px_2()
@@ -1109,10 +1266,29 @@ impl Workbench {
                                 i,
                                 CellKind::Expression,
                                 "design-expression",
-                                590.,
-                                busy || s.draft.fields[i].source.is_some(),
+                                if kind == DriverKind::Sqlite {
+                                    340.
+                                } else {
+                                    590.
+                                },
+                                busy || (kind != DriverKind::Sqlite
+                                    && s.draft.fields[i].source.is_some()),
                                 cx,
-                            )),
+                            ))
+                            .when(kind == DriverKind::Sqlite, |row| {
+                                row.child(
+                                    Checkbox::new("sqlite-generated-virtual")
+                                        .label("VIRTUAL（读取时计算）")
+                                        .checked(s.draft.fields[i].sqlite_virtual)
+                                        .disabled(busy)
+                                        .on_click(cx.listener(move |this, value, _, cx| {
+                                            if let Some(s) = this.active_sheet() {
+                                                s.draft.fields[i].sqlite_virtual = *value;
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                            }),
                     )
                 },
             )

@@ -97,7 +97,7 @@ impl TableTarget {
                 .disabled(if direction == Direction::Import {
                     !self.can_change(connection)
                 } else {
-                    !self.read_available(connection, false)
+                    !self.can_change(connection)
                 }),
             );
         }
@@ -162,7 +162,7 @@ impl TableTarget {
             if direction == Direction::Import {
                 self.can_change(connection)
             } else {
-                self.read_available(connection, false)
+                self.can_change(connection)
             },
             "请等待当前操作结束，并先提交或撤销表的暂存改动"
         );
@@ -200,7 +200,7 @@ impl Workbench {
                 || (mongo && connection.mongo_collection_can_change(&table.object)));
         let export_enabled = !busy
             && (sql_transfer || mongo || !table.grid.read(cx).delegate().data.columns.is_empty())
-            && target.read_available(connection, false);
+            && target.can_change(connection);
         let import = target.clone();
         let grid = table.grid.clone();
         div()

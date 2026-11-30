@@ -35,10 +35,6 @@ impl TableTransaction {
         if let ConnectionConfig::Postgres(server) = &mut config {
             server.database = table.database.clone();
         }
-        ensure!(
-            !matches!(&config, ConnectionConfig::Sqlite(sqlite) if sqlite.read_only),
-            "连接以只读方式打开"
-        );
         let (sender, jobs) = mpsc::channel();
         let (opened, ready) = oneshot::channel();
         let target = table.clone();

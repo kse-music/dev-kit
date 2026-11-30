@@ -166,14 +166,22 @@ impl RedisConnection {
     pub(super) async fn databases_with_key_counts(
         &mut self,
         selected: u32,
+        only: Option<&str>,
     ) -> Result<Vec<(String, Option<u64>)>> {
         if matches!(self, Self::Cluster(_)) {
+            ensure!(
+                only.is_none_or(|name| name == "0"),
+                "Redis 集群连接使用 0 号库"
+            );
             // The cluster client routes DBSIZE to each primary and sums the replies.
             let count = optional_key_stats(self.query(&redis::cmd("DBSIZE")).await)?;
             return Ok(vec![("0".into(), count)]);
         }
 
-        let names = self.database_names(selected).await?;
+        let names = match only {
+            Some(name) => vec![name.to_owned()],
+            None => self.database_names(selected).await?,
+        };
         let stats: Option<redis::InfoDict> =
             optional_key_stats(self.query(redis::cmd("INFO").arg("keyspace")).await)?;
         Ok(names

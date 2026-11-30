@@ -49,7 +49,6 @@ impl CatalogClass {
 impl DatabaseConnection {
     pub(in crate::ui::database::browser) fn can_create_catalog_object(&self) -> bool {
         self.main.connected
-            && !matches!(&self.profile.config, ConnectionConfig::Sqlite(file) if file.read_only)
     }
 
     pub(in crate::ui::database::browser) fn catalog_create_item(

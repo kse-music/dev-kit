@@ -20,9 +20,6 @@ pub enum TableChange {
     Rename(String),
     Copy(String),
     CopyCollectionStructure(String),
-    AddColumn { name: String, data_type: String },
-    RenameColumn { from: String, to: String },
-    DropColumn(String),
 }
 
 impl TableChange {
@@ -87,15 +84,7 @@ impl TableChange {
                 ensure!(kind == DriverKind::Mongodb, "此操作仅支持 MongoDB");
                 name
             }
-            Self::AddColumn { name, data_type } => {
-                ensure!(
-                    Self::COLUMN_TYPES.contains(&data_type.as_str()),
-                    "请选择字段类型"
-                );
-                name
-            }
-            Self::RenameColumn { to, .. } => to,
-            Self::Truncate | Self::Drop | Self::DropColumn(_) => return Ok(()),
+            Self::Truncate | Self::Drop => return Ok(()),
         };
         if kind == DriverKind::Mongodb {
             ensure!(name != &table.name, "目标集合名必须与源集合不同");
@@ -143,16 +132,6 @@ impl TableChange {
             Self::Truncate => format!("TRUNCATE TABLE {source}"),
             Self::Drop => format!("DROP TABLE {source}"),
             Self::Rename(name) => format!("ALTER TABLE {source} RENAME TO {}", quote(name)),
-            Self::AddColumn { name, data_type } => format!(
-                "ALTER TABLE {source} ADD COLUMN {} {data_type} NULL",
-                quote(name)
-            ),
-            Self::RenameColumn { from, to } => format!(
-                "ALTER TABLE {source} RENAME COLUMN {} TO {}",
-                quote(from),
-                quote(to)
-            ),
-            Self::DropColumn(name) => format!("ALTER TABLE {source} DROP COLUMN {}", quote(name)),
             Self::Copy(_) => anyhow::bail!("复制表需要同时复制结构和数据"),
             Self::CopyCollectionStructure(_) => anyhow::bail!("此操作仅支持 MongoDB"),
         })

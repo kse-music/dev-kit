@@ -15,6 +15,7 @@ pub enum Module {
     Http,
     #[default]
     Home,
+    Settings,
 }
 
 impl Module {
@@ -24,6 +25,7 @@ impl Module {
             Self::Tools => "工具",
             Self::Database => "数据库",
             Self::Http => "API",
+            Self::Settings => "设置",
         }
     }
 }
@@ -86,6 +88,8 @@ pub struct Workspace {
     #[serde(default = "default_dark")]
     pub dark: bool,
     #[serde(default)]
+    pub follow_system_theme: bool,
+    #[serde(default)]
     pub database: crate::database::SavedDatabase,
     #[serde(default)]
     pub api: crate::api::SavedApi,
@@ -117,6 +121,7 @@ impl Default for Workspace {
             tabs: vec![],
             module: Module::Home,
             dark: true,
+            follow_system_theme: false,
             database: Default::default(),
             api: Default::default(),
         }
@@ -125,6 +130,9 @@ impl Default for Workspace {
 impl Workspace {
     pub fn disk_snapshot(&self) -> Self {
         let mut snapshot = self.clone();
+        if snapshot.module == Module::Settings {
+            snapshot.module = Module::Home;
+        }
         snapshot.tabs.retain(|tab| !tab.tool.sensitive());
         snapshot.api = self.api.disk_snapshot();
         if !snapshot
@@ -270,6 +278,7 @@ mod tests {
         assert_eq!(loaded.tabs[1].option("indent"), "4");
         assert_eq!(loaded.module, Module::Database);
         assert!(!loaded.dark);
+        assert!(!loaded.follow_system_theme);
         assert_eq!(fs::read(store.path()).unwrap(), original);
         store.save(&loaded).unwrap();
         assert!(
