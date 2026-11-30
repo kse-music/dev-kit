@@ -73,6 +73,129 @@ fn tool_sidebar_groups_are_in_display_order(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn tool_actions_start_directly_below_the_tabs(cx: &mut TestAppContext) {
+    use super::{Module, TOOLS, Workspace};
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    h.click(cx, ("module", Module::Tools as usize));
+    for (index, tool) in TOOLS.iter().enumerate() {
+        h.click(cx, ("tool-nav", index));
+        h.update(cx, |_, window, _| {
+            let tabs = window.find("workspace-tabs");
+            let first_action = window.find(("tool-action", 0usize));
+            assert!(first_action.visible());
+            assert_eq!(
+                first_action.bounds().top() - tabs.bounds().bottom(),
+                window.rem_size() / 2.,
+                "{}",
+                tool.name()
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn json_workbench_formats_legacy_drafts_and_exports_only_the_current_result(
+    cx: &mut TestAppContext,
+) {
+    use super::{Module, Workspace};
+    use gpui_kit::test::TestQueryExt;
+    use std::time::Duration;
+
+    let mut draft = Draft::new(Tool::Json);
+    draft.input = r#"{"中文":1}"#.into();
+    draft.secondary = r#"{"type":"object"}"#.into();
+    draft.options.insert("mode".into(), "schema".into());
+    draft.options.insert("indent".into(), "4".into());
+    let h = Harness::with_workspace(
+        cx,
+        Workspace {
+            active_tab: Some(draft.id.clone()),
+            tabs: vec![draft],
+            ..Workspace::default()
+        },
+    );
+    h.click(cx, ("module", Module::Tools as usize));
+    h.update(cx, |view, window, cx| {
+        assert_eq!(window.find(("tool-action", 0usize)).label(), Some("格式化"));
+        assert!(window.try_find(("tool-action", 1usize)).is_none());
+        assert!(window.try_find_by_label("工作模式").is_none());
+        assert_eq!(view.tabs[0].controls.len(), 1);
+        assert_eq!(view.tabs[0].controls[0].field().key, "indent");
+        assert_eq!(
+            view.tabs[0].output.read(cx).value(),
+            "{\n    \"中文\": 1\n}"
+        );
+    });
+
+    let set_source = |cx: &mut TestAppContext, source: &'static str| {
+        h.update(cx, |view, window, cx| {
+            view.tabs[0]
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        });
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.press("ctrl-a", cx);
+            window.input(source, cx);
+        })
+        .unwrap();
+    };
+    set_source(cx, r#"{"auto":true}"#);
+    h.settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(180));
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            view.tabs[0].output.read(cx).value(),
+            "{\n    \"auto\": true\n}"
+        );
+    });
+
+    set_source(cx, r#"{"$schema":"example","ready":true}"#);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("ctrl-enter", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    let formatted = "{\n    \"$schema\": \"example\",\n    \"ready\": true\n}";
+    h.click(cx, ("common-action", 1usize));
+    h.update(cx, |_, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(formatted)
+        );
+    });
+    h.click(cx, ("common-action", 2usize));
+    let path = h.directory.path().join("formatted.json");
+    h.save_to(cx, &path);
+    assert_eq!(fs::read_to_string(path).unwrap(), formatted);
+
+    set_source(cx, "{\n  \"a\":\n}");
+    h.click(cx, ("tool-action", 0usize));
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(
+            tab.error && tab.message.contains("第 3 行，第 1 列"),
+            "{}",
+            tab.message
+        );
+        assert!(tab.output.read(cx).value().is_empty());
+    });
+    h.click(cx, ("common-action", 1usize));
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(formatted)
+        );
+        let saved = view.store.load().unwrap();
+        assert!(!saved.tabs[0].options.contains_key("mode"));
+        assert_eq!(saved.tabs[0].secondary, r#"{"type":"object"}"#);
+    });
+}
+
+#[gpui_kit::test]
 fn duplicate_tool_drafts_remain_individually_accessible(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "第一份草稿");
     h.update(cx, |view, window, cx| {

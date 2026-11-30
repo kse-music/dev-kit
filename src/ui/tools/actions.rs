@@ -73,20 +73,6 @@ impl Workbench {
         self.live = None;
         self.sync_tab(index, cx);
         let tool = self.tabs[index].draft.tool;
-        if tool == Tool::Json && matches!(action, "format" | "minify" | "schema" | "validate") {
-            self.set_option(
-                index,
-                "mode",
-                if matches!(action, "schema" | "validate") {
-                    "schema"
-                } else {
-                    "format"
-                }
-                .into(),
-                window,
-                cx,
-            );
-        }
         if action == "save-source" {
             self.sync_tab(index, cx);
         }
@@ -140,7 +126,9 @@ impl Workbench {
         }
         if action == "clear" {
             self.set_input(index, String::new(), window, cx);
-            self.set_secondary(index, String::new(), window, cx);
+            if tool != Tool::Json {
+                self.set_secondary(index, String::new(), window, cx);
+            }
             self.tabs[index]
                 .output
                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -155,12 +143,10 @@ impl Workbench {
             let source = matches!(tool, Tool::Markdown | Tool::Mermaid);
             let value = if source {
                 self.tabs[index].input.read(cx).value()
-            } else if tool == Tool::Json {
-                self.tabs[index].secondary.read(cx).value()
             } else {
                 self.tabs[index].output.read(cx).value()
             };
-            let value = if value.is_empty() {
+            let value = if value.is_empty() && tool != Tool::Json {
                 self.tabs[index].secondary.read(cx).value()
             } else {
                 value
@@ -185,8 +171,6 @@ impl Workbench {
         if action == "save-source" || action == "save" {
             let value = if action == "save-source" {
                 self.tabs[index].draft.input.clone()
-            } else if tool == Tool::Json {
-                self.tabs[index].secondary.read(cx).value().to_string()
             } else {
                 self.tabs[index].output.read(cx).value().to_string()
             };
@@ -468,7 +452,6 @@ impl Workbench {
                 }
             }
             Ok(output) => {
-                let tool = self.tabs[index].draft.tool;
                 self.tabs[index].error = false;
                 self.tabs[index].message = if output.message.is_empty() {
                     "处理完成".into()
@@ -478,9 +461,6 @@ impl Workbench {
                 if document_export {
                     cx.notify();
                     return;
-                }
-                if tool == Tool::Json {
-                    self.set_secondary(index, output.text.clone(), window, cx)
                 }
                 self.tabs[index]
                     .output

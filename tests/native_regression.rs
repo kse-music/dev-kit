@@ -108,6 +108,23 @@ fn captured_legacy_behaviors() {
     );
 }
 #[test]
+fn json_workbench_rejects_removed_actions() {
+    let mut draft = Draft::new(Tool::Json);
+    draft.input = "{}".into();
+    draft.secondary = r#"{"type":"object"}"#.into();
+    let mut engine = Engine::new();
+    for action in ["schema", "validate", "minify"] {
+        let error = engine
+            .execute(
+                &Request::from_draft(&draft, action),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), format!("不支持的 JSON 操作：{action}"));
+    }
+}
+
+#[test]
 fn diff_keeps_extended_latin_word_boundaries() {
     let mut d = Draft::new(Tool::Diff);
     d.input = "ḁold".into();

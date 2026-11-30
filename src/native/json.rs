@@ -1,7 +1,7 @@
 use crate::engine::{Output, Request};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 /// Preserve JSON.parse/JSON.stringify number and property-order semantics in Rust.
 pub fn parse(source: &str) -> Result<Value> {
@@ -105,6 +105,11 @@ pub fn js_string(v: &Value) -> String {
     }
 }
 pub fn execute(r: &Request) -> Result<Output> {
+    ensure!(
+        matches!(r.action.as_str(), "format" | "run"),
+        "不支持的 JSON 操作：{}",
+        r.action
+    );
     ensure!(!r.input.trim().is_empty(), "请先输入 JSON 内容");
     let value = parse(&r.input)?;
     let indent = match r.option("indent") {
@@ -112,99 +117,5 @@ pub fn execute(r: &Request) -> Result<Output> {
         "4" => "    ",
         _ => "  ",
     };
-    if r.action == "validate" {
-        let schema = parse(&r.secondary).context("Schema 格式无效")?;
-        let validator = jsonschema::draft202012::options()
-            .should_validate_formats(true)
-            .build(&schema)
-            .map_err(|e| anyhow::anyhow!("Schema 无效：{e}"))?;
-        let errors: Vec<_> = validator
-            .iter_errors(&value)
-            .map(|e| {
-                format!(
-                    "{} {}",
-                    if e.instance_path().as_str().is_empty() {
-                        "/"
-                    } else {
-                        e.instance_path().as_str()
-                    },
-                    e
-                )
-            })
-            .collect();
-        ensure!(errors.is_empty(), "{}", errors.join("；"));
-        return Ok(Output {
-            text: r.secondary.clone(),
-            message: "Schema 校验通过".into(),
-            ..Default::default()
-        });
-    }
-    let value = if r.action == "schema" {
-        let mut schema = json!({"$schema":"https://json-schema.org/draft/2020-12/schema"});
-        schema
-            .as_object_mut()
-            .unwrap()
-            .extend(infer(&value).as_object().unwrap().clone());
-        schema
-    } else {
-        value
-    };
-    Ok(Output::text(stringify(
-        &value,
-        if r.action == "minify" { "" } else { indent },
-    )))
-}
-fn is_match(pattern: &str, text: &str) -> bool {
-    regex::Regex::new(pattern).unwrap().is_match(text)
-}
-pub fn infer(v: &Value) -> Value {
-    match v {
-        Value::Null => json!({"type":"null"}),
-        Value::Bool(_) => json!({"type":"boolean"}),
-        Value::Number(_) => json!({"type":"number"}),
-        Value::String(s) => {
-            let mut schema = json!({"type":"string"});
-            let format = if is_match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", s) {
-                Some("email")
-            } else if s.starts_with("http://") || s.starts_with("https://") {
-                Some("uri")
-            } else if is_match(r"^\d{4}-\d{2}-\d{2}T", s) {
-                Some("date-time")
-            } else if is_match(r"^\d{4}-\d{2}-\d{2}$", s) {
-                Some("date")
-            } else if is_match(
-                r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                s,
-            ) {
-                Some("uuid")
-            } else {
-                None
-            };
-            if let Some(f) = format {
-                schema["format"] = f.into();
-            }
-            schema
-        }
-        Value::Object(o) => {
-            json!({"type":"object","properties":o.iter().map(|(k,v)|(k.clone(),infer(v))).collect::<Map<_,_>>(),"required":o.keys().collect::<Vec<_>>(),"additionalProperties":false})
-        }
-        Value::Array(a) => {
-            let mut unique = Vec::new();
-            for v in a {
-                let s = infer(v);
-                if !unique
-                    .iter()
-                    .any(|old| stringify(old, "") == stringify(&s, ""))
-                {
-                    unique.push(s);
-                }
-            }
-            let items = match unique.len() {
-                0 => json!({}),
-                1 => unique.remove(0),
-                _ => json!({"anyOf":unique}),
-            };
-            json!({"type":"array","items":items})
-        }
-    }
+    Ok(Output::text(stringify(&value, indent)))
 }

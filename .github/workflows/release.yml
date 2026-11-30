@@ -5,6 +5,23 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      notes:
+        description: Public release notes (optional; defaults to the version)
+        type: string
+        required: false
+      build_linux:
+        description: Build Linux package (x64)
+        type: boolean
+        default: false
+      build_macos:
+        description: Build macOS packages (Intel and Apple Silicon)
+        type: boolean
+        default: false
+      publish_release:
+        description: Publish the selected packages as a public Release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +41,8 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      source_commit: ${{ steps.version.outputs.source_commit }}
+      matrix: ${{ steps.platforms.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,15 +53,34 @@ jobs:
         shell: bash
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PUBLISH_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           version=$(cargo "+$RUST_VERSION" metadata --locked --no-deps --format-version 1 |
             jq -er '.packages[] | select(.name == "devkit").version')
           tag="v$version"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          source_commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF_TYPE" == tag || "$PUBLISH_REQUESTED" == true ]]; then
             stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-            if [[ "$GITHUB_REF_NAME" != "$tag" || ! "$version" =~ $stable ]]; then
-              echo "Expected a stable Cargo version and matching tag ($tag)." >&2
+            if [[ ! "$version" =~ $stable ]]; then
+              echo "Publishing requires a stable Cargo version." >&2
+              exit 1
+            fi
+          fi
+          if [[ "$PUBLISH_REQUESTED" == true ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+              echo "Run manual publication from $DEFAULT_BRANCH." >&2
+              exit 1
+            fi
+            if git show-ref --verify --quiet "refs/tags/$tag" &&
+              [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$source_commit" ]]; then
+              echo "Source tag $tag points to a different commit." >&2
+              exit 1
+            fi
+          fi
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
+              echo "Expected a tag matching the Cargo version ($tag)." >&2
               exit 1
             fi
             if ! git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"; then
@@ -50,7 +88,31 @@ jobs:
               exit 1
             fi
           fi
-          printf 'tag=%s\nversion=%s\n' "$tag" "$version" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nversion=%s\nsource_commit=%s\n' \
+            "$tag" "$version" "$source_commit" >> "$GITHUB_OUTPUT"
+      - name: Select build platforms
+        id: platforms
+        shell: bash
+        env:
+          BUILD_LINUX: ${{ github.event_name == 'workflow_dispatch' && inputs.build_linux }}
+          BUILD_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos }}
+        run: |
+          matrix=$(jq -cn --arg linux "$BUILD_LINUX" --arg macos "$BUILD_MACOS" '
+            {include: [
+              {runner: "windows-2025", target: "x86_64-pc-windows-msvc",
+                platform: "windows-x64", extension: "zip"},
+              (if $linux == "true" then
+                {runner: "ubuntu-24.04", target: "x86_64-unknown-linux-gnu",
+                  platform: "linux-x64", extension: "tar.gz"}
+              else empty end),
+              (if $macos == "true" then
+                {runner: "macos-15", target: "aarch64-apple-darwin",
+                  platform: "macos-arm64", arch: "arm64", extension: "zip"},
+                {runner: "macos-15-intel", target: "x86_64-apple-darwin",
+                  platform: "macos-x64", arch: "x86_64", extension: "zip"}
+              else empty end)
+            ]}')
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
@@ -58,26 +120,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            platform: windows-x64
-            extension: zip
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            platform: linux-x64
-            extension: tar.gz
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            platform: macos-arm64
-            arch: arm64
-            extension: zip
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            platform: macos-x64
-            arch: x86_64
-            extension: zip
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       RUST_TARGET: ${{ matrix.target }}
       PACKAGE_PLATFORM: ${{ matrix.platform }}
@@ -178,7 +221,10 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'kse-music/dev-kit'
+    if: >-
+      github.repository == 'kse-music/dev-kit' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     needs: [prepare, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -195,9 +241,12 @@ jobs:
           path: dist
           pattern: devkit-*
           merge-multiple: true
-      - name: Publish all packages to devkit-releases
+      - name: Publish selected packages to devkit-releases
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           GH_REPO: kse-music/devkit-releases
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+          RELEASE_MATRIX: ${{ needs.prepare.outputs.matrix }}
+          RELEASE_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.notes || '' }}
         run: bash .github/scripts/publish-release.sh dist

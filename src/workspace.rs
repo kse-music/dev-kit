@@ -114,7 +114,12 @@ where
         }) {
             continue;
         }
-        tabs.push(serde_json::from_value(tab).map_err(serde::de::Error::custom)?);
+        let mut draft: Draft = serde_json::from_value(tab).map_err(serde::de::Error::custom)?;
+        if draft.tool == Tool::Json {
+            // Drop the retired mode while preserving any text from the former editable result.
+            draft.options.remove("mode");
+        }
+        tabs.push(draft);
     }
     Ok(tabs)
 }

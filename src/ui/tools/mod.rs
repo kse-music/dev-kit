@@ -247,7 +247,7 @@ impl Workbench {
             || matches!(
                 tool,
                 Tool::Json | Tool::Base64 | Tool::Jwt | Tool::Markdown | Tool::Mermaid
-            ) && !(tool == Tool::Json && self.tabs[index].draft.option("mode") == "schema");
+            );
         if input_changed && automatic {
             let id = id.to_string();
             let timer =
@@ -317,9 +317,6 @@ impl Workbench {
             return;
         }
         let tool = tab.draft.tool;
-        if tool == Tool::Json && tab.draft.option("mode") == "schema" {
-            return;
-        }
         if matches!(
             tool,
             Tool::Json

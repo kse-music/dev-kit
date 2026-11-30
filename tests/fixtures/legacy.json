@@ -16,38 +16,6 @@
     "comparison": "exact"
   },
   {
-    "name": "json-2-minify",
-    "request": {
-      "tool": "json",
-      "action": "minify",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
-      "secondary": "",
-      "options": {
-        "indent": "2"
-      }
-    },
-    "expected": {
-      "text": "{\"1\":1,\"2\":\"index\",\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740992,\"n\":0,\"tiny\":1e-7,\"big\":1e+22}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "json-2-schema",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
-      "secondary": "",
-      "options": {
-        "indent": "2"
-      }
-    },
-    "expected": {
-      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"1\": {\n      \"type\": \"number\"\n    },\n    \"2\": {\n      \"type\": \"string\"\n    },\n    \"email\": {\n      \"type\": \"string\",\n      \"format\": \"email\"\n    },\n    \"arr\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"anyOf\": [\n          {\n            \"type\": \"number\"\n          },\n          {\n            \"type\": \"string\"\n          },\n          {\n            \"type\": \"null\"\n          },\n          {\n            \"type\": \"boolean\"\n          }\n        ]\n      }\n    },\n    \"nested\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"a\": {\n          \"type\": \"number\"\n        }\n      },\n      \"required\": [\n        \"a\"\n      ],\n      \"additionalProperties\": false\n    },\n    \"large\": {\n      \"type\": \"number\"\n    },\n    \"n\": {\n      \"type\": \"number\"\n    },\n    \"tiny\": {\n      \"type\": \"number\"\n    },\n    \"big\": {\n      \"type\": \"number\"\n    }\n  },\n  \"required\": [\n    \"1\",\n    \"2\",\n    \"email\",\n    \"arr\",\n    \"nested\",\n    \"large\",\n    \"n\",\n    \"tiny\",\n    \"big\"\n  ],\n  \"additionalProperties\": false\n}"
-    },
-    "comparison": "exact"
-  },
-  {
     "name": "json-4-format",
     "request": {
       "tool": "json",
@@ -64,38 +32,6 @@
     "comparison": "exact"
   },
   {
-    "name": "json-4-minify",
-    "request": {
-      "tool": "json",
-      "action": "minify",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
-      "secondary": "",
-      "options": {
-        "indent": "4"
-      }
-    },
-    "expected": {
-      "text": "{\"1\":1,\"2\":\"index\",\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740992,\"n\":0,\"tiny\":1e-7,\"big\":1e+22}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "json-4-schema",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
-      "secondary": "",
-      "options": {
-        "indent": "4"
-      }
-    },
-    "expected": {
-      "text": "{\n    \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n    \"type\": \"object\",\n    \"properties\": {\n        \"1\": {\n            \"type\": \"number\"\n        },\n        \"2\": {\n            \"type\": \"string\"\n        },\n        \"email\": {\n            \"type\": \"string\",\n            \"format\": \"email\"\n        },\n        \"arr\": {\n            \"type\": \"array\",\n            \"items\": {\n                \"anyOf\": [\n                    {\n                        \"type\": \"number\"\n                    },\n                    {\n                        \"type\": \"string\"\n                    },\n                    {\n                        \"type\": \"null\"\n                    },\n                    {\n                        \"type\": \"boolean\"\n                    }\n                ]\n            }\n        },\n        \"nested\": {\n            \"type\": \"object\",\n            \"properties\": {\n                \"a\": {\n                    \"type\": \"number\"\n                }\n            },\n            \"required\": [\n                \"a\"\n            ],\n            \"additionalProperties\": false\n        },\n        \"large\": {\n            \"type\": \"number\"\n        },\n        \"n\": {\n            \"type\": \"number\"\n        },\n        \"tiny\": {\n            \"type\": \"number\"\n        },\n        \"big\": {\n            \"type\": \"number\"\n        }\n    },\n    \"required\": [\n        \"1\",\n        \"2\",\n        \"email\",\n        \"arr\",\n        \"nested\",\n        \"large\",\n        \"n\",\n        \"tiny\",\n        \"big\"\n    ],\n    \"additionalProperties\": false\n}"
-    },
-    "comparison": "exact"
-  },
-  {
     "name": "json-tab-format",
     "request": {
       "tool": "json",
@@ -108,123 +44,6 @@
     },
     "expected": {
       "text": "{\n\t\"1\": 1,\n\t\"2\": \"index\",\n\t\"email\": \"a@example.com\",\n\t\"arr\": [\n\t\t1,\n\t\t\"x\",\n\t\tnull,\n\t\ttrue\n\t],\n\t\"nested\": {\n\t\t\"a\": 2\n\t},\n\t\"large\": 9007199254740992,\n\t\"n\": 0,\n\t\"tiny\": 1e-7,\n\t\"big\": 1e+22\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "json-tab-minify",
-    "request": {
-      "tool": "json",
-      "action": "minify",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
-      "secondary": "",
-      "options": {
-        "indent": "tab"
-      }
-    },
-    "expected": {
-      "text": "{\"1\":1,\"2\":\"index\",\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740992,\"n\":0,\"tiny\":1e-7,\"big\":1e+22}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "json-tab-schema",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
-      "secondary": "",
-      "options": {
-        "indent": "tab"
-      }
-    },
-    "expected": {
-      "text": "{\n\t\"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n\t\"type\": \"object\",\n\t\"properties\": {\n\t\t\"1\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"2\": {\n\t\t\t\"type\": \"string\"\n\t\t},\n\t\t\"email\": {\n\t\t\t\"type\": \"string\",\n\t\t\t\"format\": \"email\"\n\t\t},\n\t\t\"arr\": {\n\t\t\t\"type\": \"array\",\n\t\t\t\"items\": {\n\t\t\t\t\"anyOf\": [\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"number\"\n\t\t\t\t\t},\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"string\"\n\t\t\t\t\t},\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"null\"\n\t\t\t\t\t},\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"boolean\"\n\t\t\t\t\t}\n\t\t\t\t]\n\t\t\t}\n\t\t},\n\t\t\"nested\": {\n\t\t\t\"type\": \"object\",\n\t\t\t\"properties\": {\n\t\t\t\t\"a\": {\n\t\t\t\t\t\"type\": \"number\"\n\t\t\t\t}\n\t\t\t},\n\t\t\t\"required\": [\n\t\t\t\t\"a\"\n\t\t\t],\n\t\t\t\"additionalProperties\": false\n\t\t},\n\t\t\"large\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"n\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"tiny\": {\n\t\t\t\"type\": \"number\"\n\t\t},\n\t\t\"big\": {\n\t\t\t\"type\": \"number\"\n\t\t}\n\t},\n\t\"required\": [\n\t\t\"1\",\n\t\t\"2\",\n\t\t\"email\",\n\t\t\"arr\",\n\t\t\"nested\",\n\t\t\"large\",\n\t\t\"n\",\n\t\t\"tiny\",\n\t\t\"big\"\n\t],\n\t\"additionalProperties\": false\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "infer-null",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "null",
-      "secondary": "",
-      "options": {}
-    },
-    "expected": {
-      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"null\"\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "infer-[1,1.5,\"https://example.com\",\"2026-11-12\",\"2026-11-12T00:00:00Z\",\"123e4567-e89b-42d3-a456-426614174000\"]",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "[1,1.5,\"https://example.com\",\"2026-11-12\",\"2026-11-12T00:00:00Z\",\"123e4567-e89b-42d3-a456-426614174000\"]",
-      "secondary": "",
-      "options": {}
-    },
-    "expected": {
-      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"array\",\n  \"items\": {\n    \"anyOf\": [\n      {\n        \"type\": \"number\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"uri\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"date\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"date-time\"\n      },\n      {\n        \"type\": \"string\",\n        \"format\": \"uuid\"\n      }\n    ]\n  }\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "infer-[]",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "[]",
-      "secondary": "",
-      "options": {}
-    },
-    "expected": {
-      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"array\",\n  \"items\": {}\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "infer-{}",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "{}",
-      "secondary": "",
-      "options": {}
-    },
-    "expected": {
-      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {},\n  \"required\": [],\n  \"additionalProperties\": false\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "infer-1e400",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "1e400",
-      "secondary": "",
-      "options": {}
-    },
-    "expected": {
-      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"number\"\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "schema-valid",
-    "request": {
-      "tool": "json",
-      "action": "validate",
-      "input": "{\"n\":2}",
-      "secondary": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"n\"]}",
-      "options": {}
-    },
-    "expected": {
-      "text": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"n\"]}",
-      "message": "Schema 校验通过"
     },
     "comparison": "exact"
   },
@@ -870,33 +689,5 @@
       "text": "a:\n    b:\n        - n: 2\n        - a:b\n        - \"false\"\n        - |-\n          two\n          lines"
     },
     "comparison": "config"
-  },
-  {
-    "name": "schema-order",
-    "request": {
-      "tool": "json",
-      "action": "schema",
-      "input": "[{\"a\":1,\"b\":2},{\"b\":3,\"a\":4}]",
-      "secondary": "",
-      "options": {}
-    },
-    "expected": {
-      "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"array\",\n  \"items\": {\n    \"anyOf\": [\n      {\n        \"type\": \"object\",\n        \"properties\": {\n          \"a\": {\n            \"type\": \"number\"\n          },\n          \"b\": {\n            \"type\": \"number\"\n          }\n        },\n        \"required\": [\n          \"a\",\n          \"b\"\n        ],\n        \"additionalProperties\": false\n      },\n      {\n        \"type\": \"object\",\n        \"properties\": {\n          \"b\": {\n            \"type\": \"number\"\n          },\n          \"a\": {\n            \"type\": \"number\"\n          }\n        },\n        \"required\": [\n          \"b\",\n          \"a\"\n        ],\n        \"additionalProperties\": false\n      }\n    ]\n  }\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "schema-invalid-format",
-    "request": {
-      "tool": "json",
-      "action": "validate",
-      "input": "\"not-email\"",
-      "secondary": "{\"type\":\"string\",\"format\":\"email\"}",
-      "options": {}
-    },
-    "expected": {
-      "error": "/ must match format \"email\""
-    },
-    "comparison": "error"
   }
 ]

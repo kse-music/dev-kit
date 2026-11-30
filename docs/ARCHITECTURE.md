@@ -34,14 +34,14 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/database/catalog/edit.rs` 定义行编辑能力、主键元数据、改动校验和提交结果。各驱动的 `edit.rs` 根据这些信息执行原行冲突检查和写入。
 - `src/ui/database/browser/editing/mod.rs`：表标签暂存、单元格编辑、新增/删除/恢复、提交/撤销及退出保护。
 - `src/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
-- `src/native/`：Rust 实现的 JSON/Schema、配置、格式化和差异。JSON 保留 IEEE-754 数值、数字键排序与缩进规则。
+- `src/native/`：Rust 实现的 JSON 格式化、配置转换、代码格式化和文本比较。JSON 保留 IEEE-754 数值、数字键排序与缩进规则。
 - `src/documents.rs`：Rust Mermaid → SVG，resvg 图片栅格化、svg2pdf 矢量 PDF、pulldown-cmark / ironpress Markdown PDF；无需外部浏览器渲染进程。字体使用本机字体库，支持中文。
 - `assets/`：12 个内置 Mermaid 模板、工具示例和应用图标；没有可执行脚本。
 - `build.rs` / `assets/devkit.rc`：将 `assets/devkit.ico` 编译到 Windows EXE 的资源 1，供资源管理器和 GPUI 窗口使用；Debug、Release 均包含图标。
 - `vendor/accesskit_windows/`：固定版本的 Windows 无障碍适配器补丁，将已销毁窗口的坐标查询转换为 UI Automation 的元素失效错误，保留上游许可证和原生回归。
 - `vendor/gpui-pre-windows/`：固定版本的 Windows 平台生命周期补丁，在窗口销毁前释放原生资源，并避免重复销毁及退出后焦点回调。
 
-主要 Rust 库包括 jsonschema、serde_yaml_ng、toml、roxmltree、markup_fmt、malva、dprint-plugin-typescript 和 similar。嵌入 HTML 的脚本仅作为文本交给 Rust 解析器格式化。原 HTML 格式化器无法解析的嵌入语法会保留原文。
+主要 Rust 库包括 serde_json、serde_yaml_ng、toml、roxmltree、markup_fmt、malva、dprint-plugin-typescript 和 similar。嵌入 HTML 的脚本仅作为文本交给 Rust 解析器格式化。原 HTML 格式化器无法解析的嵌入语法会保留原文。
 
 数据库的连接配置按驱动使用带类型标签的数据，各驱动实现自己的会话、命令执行与取消操作。连接列表和任务回调复用通用生命周期，编辑器语言与连接字段由驱动决定。Redis 保存单机、集群或哨兵拓扑，旧配置按单机读取并保留原库号。集群客户端按槽路由，浏览按主节点维护扫描游标，Lua 编辑使用与目标键同槽的临时键。哨兵在建连时发现主节点。MongoDB 单独保存认证库，Elasticsearch 不保存数据库名。新驱动取消或网络故障后丢弃整个后台运行时/连接，服务端明确拒绝的命令允许修正后继续执行；不自动重放写入。
 

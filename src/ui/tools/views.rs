@@ -511,9 +511,7 @@ impl Workbench {
                 });
                 pane.into_any_element()
             }
-            Tool::Json | Tool::Diff => {
-                Self::editor_panel(tool.secondary_label(), &tab.secondary, false, p)
-            }
+            Tool::Diff => Self::editor_panel(tool.secondary_label(), &tab.secondary, false, p),
             _ => Self::editor_panel("处理结果", &tab.output, true, p),
         };
         if tool == Tool::Diff {
@@ -617,30 +615,6 @@ impl Workbench {
                 .into_any_element();
         };
         let tab = &self.tabs[index];
-        center = center.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(p.border)
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(tab.draft.tool.name()),
-                )
-                .child(div().flex_1())
-                .child(Self::badge(
-                    if tab.draft.tool.sensitive() {
-                        "仅当前会话"
-                    } else {
-                        "本地草稿"
-                    },
-                    p,
-                )),
-        );
         center = center.child(self.toolbar(index, cx));
         if !tab.controls.is_empty() {
             center = center.child(self.fields(index, cx));

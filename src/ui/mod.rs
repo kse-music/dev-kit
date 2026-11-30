@@ -492,12 +492,6 @@ impl Workbench {
             return;
         }
         if let Some(index) = self.index() {
-            if self.tabs[index].draft.tool == Tool::Json
-                && self.tabs[index].draft.option("mode") == "schema"
-            {
-                self.run_action("validate", window, cx);
-                return;
-            }
             self.run_action(self.tabs[index].draft.tool.actions()[0].0, window, cx)
         }
     }

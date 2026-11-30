@@ -70,7 +70,7 @@ const FORMATS: &[(&str, &str)] = &[
 impl Tool {
     pub fn matches(self, query: &str) -> bool {
         let aliases = match self {
-            Self::Json => "schema validate 校验",
+            Self::Json => "format beautify 格式化",
             Self::Config => "yaml toml properties xml cfg",
             Self::Html => "htm format beautify 网页",
             Self::Diff => "diff compare",
@@ -135,19 +135,13 @@ impl Tool {
     }
     pub fn secondary_label(self) -> &'static str {
         match self {
-            Self::Json => "输出 / 可编辑 Schema",
             Self::Diff => "修改后文本",
             _ => "输出",
         }
     }
     pub fn actions(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Json => &[
-                ("format", "格式化"),
-                ("minify", "压缩"),
-                ("schema", "推断 Schema"),
-                ("validate", "校验 Schema"),
-            ],
+            Self::Json => &[("format", "格式化")],
             Self::Config => &[("convert", "转换"), ("swap", "交换"), ("sample", "示例")],
             Self::Html => &[("format", "格式化"), ("sample", "示例")],
             Self::Base64 => &[("run", "转换"), ("swap", "交换")],
@@ -169,15 +163,7 @@ impl Tool {
     pub fn fields(self) -> Vec<Field> {
         use Field as F;
         match self {
-            Self::Json => vec![
-                F::choice(
-                    "mode",
-                    "工作模式",
-                    "format",
-                    &[("format", "格式处理"), ("schema", "JSON Schema")],
-                ),
-                F::choice("indent", "缩进", "2", INDENT),
-            ],
+            Self::Json => vec![F::choice("indent", "缩进", "2", INDENT)],
             Self::Config => vec![
                 F::choice("from", "源格式", "yaml", FORMATS),
                 F::choice("to", "目标格式", "json", FORMATS),

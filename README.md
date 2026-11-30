@@ -10,7 +10,7 @@
 
 | 模块 | 当前能力 |
 | --- | --- |
-| 开发 | JSON 格式化与 Schema 推断/校验、HTML 格式化、JWT 结构解析（不验签）、Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
+| 开发 | JSON 格式化、HTML 格式化、JWT 结构解析（不验签）、Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
 | 转化器 | YAML、TOML、Properties、JSON、XML 互转，Base64 / Base64URL 编解码 |
 | 文本 | 文本比较、Markdown 实时预览与 PDF 导出 |
 | 数据库 | MySQL / MariaDB、PostgreSQL、SQLite 本地文件、MongoDB、Redis、Elasticsearch 连接与命令执行；目录浏览、SQL 表设计与管理、MongoDB 集合与索引管理及 JSON 导入导出、分页、界面增删改与暂存提交、SQL 事务提交、连接分组 |
@@ -21,7 +21,7 @@ API 功能和兼容边界见 [API 使用说明](docs/API.md)，当前交互验�
 
 ## 快速开始
 
-发布工作流构建 Windows x64、Linux x64，以及 Intel 和 Apple Silicon 两种 macOS 包。源码构建和桌面交互验收以 Windows 为主。平台包和发布操作见[开发指南](docs/DEVELOPMENT.md#正式版本)。
+发布工作流默认构建 Windows x64，手动运行可选 Linux x64 及 Intel 和 Apple Silicon 两种 macOS 包。源码构建和桌面交互验收以 Windows 为主。平台包和发布操作见[开发指南](docs/DEVELOPMENT.md#正式版本)。
 
 ### 环境要求
 
