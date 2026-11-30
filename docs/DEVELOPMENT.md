@@ -4,7 +4,7 @@
 
 ## 开发环境
 
-使用支持 Rust 2024 edition 的 Rust MSVC 工具链，并安装 Visual Studio C++ 桌面开发工作负载及 Windows SDK。构建命令见[项目首页](../README.md#快速开始)。
+使用支持 Rust 2024 edition 的 Rust MSVC 工具链，并安装 Visual Studio C++ 桌面开发工作负载及 Windows SDK。构建命令见[快速开始](../README.zh-CN.md#快速开始)。
 
 `gpui-kit` 固定为 `0.9.1`，配套 GPUI 版本由 Kit 管理。`Cargo.lock` 必须提交；日常构建与验证使用 `--locked`，只有主动升级依赖时才更新锁文件。构建和运行不需要 npm 或 JavaScript 构建链。
 
@@ -157,7 +157,7 @@ cargo run --example acceptance_probe --locked -- tests/fixtures/legacy.json .wor
 
 ## 文档与临时产物
 
-- `README.md` 保留项目介绍、快速开始、目录和文档入口；详细说明放入 `docs/`。`AGENTS.md` 保留在根目录，使约定覆盖整个仓库。
+- `README.md` 为默认英文入口，`README.zh-CN.md` 为简体中文版。两版同步维护项目介绍、快速开始、目录和文档入口，详细说明放入 `docs/`。`AGENTS.md` 保留在根目录，使约定覆盖整个仓库。
 - 一次性验证脚本、截图、日志、导出文件、备份、临时数据库和调查报告统一放入 `.work/<任务名>/`。不要在根目录、`src/`、`tests/` 或 `examples/` 散放临时文件。
 - `.work/` 整体被 Git 忽略，不添加 `.gitkeep`，不强制提交其中的文件。新克隆的仓库可以按需创建此目录。
 - 需要长期维护的自动化回归和合成样本仍放在 `tests/`；可复用的 Rust 开发入口放在 `examples/`。经确认有长期价值的一次性脚本，整理后再纳入对应的正式目录并补充说明。
@@ -166,7 +166,7 @@ cargo run --example acceptance_probe --locked -- tests/fixtures/legacy.json .wor
 
 ## Git 提交范围
 
-应提交应用源码、`Cargo.toml`、`Cargo.lock`、`build.rs`、`assets/`、`tests/`、`examples/`、`docs/`、`README.md`、`AGENTS.md` 和 `.gitignore`。
+应提交应用源码、`Cargo.toml`、`Cargo.lock`、`build.rs`、`assets/`、`tests/`、`examples/`、`docs/`、`README.md`、`README.zh-CN.md`、`AGENTS.md` 和 `.gitignore`。
 
 `.gitignore` 排除 `target/`、`dist/`、`.work/`、依赖缓存、机器本地设置、环境变量文件、私钥、日志、备份和编辑器/系统临时文件。`.env.example` 及 `.env.*.example` 可作为无敏感值的配置样例提交；不要将真实账号或密码写入样例。
 
