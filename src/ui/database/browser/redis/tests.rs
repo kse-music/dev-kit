@@ -34,9 +34,23 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
                 .unwrap()
                 .element_id()
         };
-        (locate("0"), locate("15"))
+        let db0 = locate("0");
+        let db15 = locate("15");
+        let mut assert_count = |id: gpui_kit::SharedString, expected| {
+            let row = window.find(id.clone());
+            assert_eq!(row.label(), Some(expected));
+            let count = window.within(id).find("redis-database-key-count");
+            assert!(count.visible());
+            assert_eq!(
+                row.bounds().right() - count.bounds().right(),
+                gpui_kit::px(4.)
+            );
+        };
+        assert_count(db0.clone(), "0，1 个键");
+        assert_count(db15.clone(), "15，0 个键");
+        (db0, db15)
     });
-    choose_tree_menu(&h, cx, db15, "新建查询");
+    choose_tree_menu(&h, cx, db15.clone(), "新建查询");
     h.update(cx, |view, window, cx| {
         let connection = &view.database.connections[0];
         assert!(window.try_find("database-query-page").is_none());
@@ -106,7 +120,7 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
         "DBSIZE\nDBSIZE",
         "已返回 2 个结果",
     );
-    choose_tree_menu(&h, cx, db0, "打开键列表");
+    choose_tree_menu(&h, cx, db0.clone(), "打开键列表");
     let apply = |pattern: &str, cx: &mut TestAppContext| {
         h.update(cx, |view, window, cx| {
             let table = &view.database.connections[0].browse.tables[0];
@@ -191,5 +205,13 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
                 .unwrap()
                 .contains_key(b"greeting".as_slice())
         );
+    });
+
+    fixture.keys.lock().unwrap().clear();
+    choose_connection_menu(&h, cx, 0, "刷新");
+    h.update(cx, |_, window, _| {
+        for (db, label) in [(db0, "0，0 个键"), (db15, "15，0 个键")] {
+            assert_eq!(window.find(db).label(), Some(label));
+        }
     });
 }

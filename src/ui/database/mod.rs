@@ -5,9 +5,11 @@ use devkit::database::{
     Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology, ResultSet,
     SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig, TableColumnWidths,
 };
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::select::SearchableVec;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
+use std::collections::BTreeSet;
 
 mod browser;
 #[cfg(test)]
@@ -15,9 +17,13 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
+const SQL_DEFAULT_LABEL: &str = "(Default)";
+
 #[derive(Default)]
 struct ResultGrid {
     data: ResultSet,
+    default_cells: BTreeSet<(usize, usize)>,
+    inline_cell: Option<(usize, usize, Entity<TextareaState>)>,
     row_marks: Vec<u8>,
     compact_json: bool,
     table_data: bool,
@@ -50,6 +56,13 @@ impl ResultGrid {
         self.visible_columns
             .as_ref()
             .map_or(column, |visible| visible[column])
+    }
+
+    fn visible_column(&self, source: usize) -> Option<usize> {
+        match &self.visible_columns {
+            Some(visible) => visible.iter().position(|&column| column == source),
+            None => (source < self.data.columns.len()).then_some(source),
+        }
     }
 
     fn selected_cell(grid: &TableState<Self>) -> Option<(usize, usize)> {
@@ -168,7 +181,31 @@ impl TableDelegate for ResultGrid {
     ) -> impl IntoElement {
         let column = self.source_column(column);
         let cell = &self.data.rows[row][column];
+        let is_default = self.default_cells.contains(&(row, column));
         let palette = Palette::new(cx.global::<Theme>().mode.is_dark());
+        if let Some((edit_row, edit_column, input)) = &self.inline_cell
+            && (*edit_row, *edit_column) == (row, column)
+        {
+            return div()
+                .id("database-inline-cell")
+                .test_support()
+                .key_context("DatabaseInlineCell")
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .border_1()
+                .border_color(palette.accent)
+                .bg(palette.panel)
+                .child(
+                    Textarea::new(input)
+                        .small()
+                        .h(relative(1.))
+                        .w_full()
+                        .appearance(false)
+                        .aria_label(self.data.columns[column].clone()),
+                )
+                .into_any_element();
+        }
         let content = div()
             .w_full()
             .bg(match self.row_marks.get(row).copied().unwrap_or(0) {
@@ -179,12 +216,16 @@ impl TableDelegate for ResultGrid {
             })
             .text_ellipsis()
             .text_size(px(12.))
-            .text_color(if matches!(cell, Cell::Null) {
+            .text_color(if is_default || matches!(cell, Cell::Null) {
                 palette.muted
             } else {
                 palette.text
             })
-            .child(self.cell_preview(row, column));
+            .child(if is_default {
+                SQL_DEFAULT_LABEL.to_owned()
+            } else {
+                self.cell_preview(row, column)
+            });
         if let Some((_, _, kind)) = &self.data_menu
             && self.table_data
         {
@@ -232,11 +273,12 @@ impl TableDelegate for ResultGrid {
             })
     }
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(
-            self.data.rows[row][self.source_column(column)]
-                .text()
-                .into(),
-        )
+        let column = self.source_column(column);
+        Some(if self.default_cells.contains(&(row, column)) {
+            SQL_DEFAULT_LABEL.into()
+        } else {
+            self.data.rows[row][column].text().into()
+        })
     }
     fn render_empty(
         &mut self,
@@ -416,6 +458,12 @@ impl DatabaseConnection {
     }
 }
 pub(super) struct DatabaseState {
+    pub(super) sidebar_auto_hide: bool,
+    pub(super) sidebar_open: bool,
+    pub(super) sidebar_layout: Entity<ResizableState>,
+    search: Entity<InputState>,
+    _search_subscription: Subscription,
+    search_collapsed_groups: BTreeSet<String>,
     connections: Vec<DatabaseConnection>,
     active: Option<String>,
     form: Option<ConnectionForm>,
@@ -436,6 +484,15 @@ impl DatabaseState {
         cx: &mut Context<Workbench>,
     ) -> Self {
         let groups = saved.groups;
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索连接、分组、地址或用户…"));
+        let search_subscription = cx.subscribe(&search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.database.search_collapsed_groups.clear();
+                this.database.tree_scroll.set_offset(Point::default());
+                cx.notify();
+            }
+        });
         let connections: Vec<_> = saved
             .connections
             .into_iter()
@@ -481,6 +538,12 @@ impl DatabaseState {
                     .map(|connection| connection.profile.id.clone())
             });
         Self {
+            sidebar_auto_hide: saved.sidebar_auto_hide,
+            sidebar_open: false,
+            sidebar_layout: cx.new(|_| ResizableState::default()),
+            search,
+            _search_subscription: search_subscription,
+            search_collapsed_groups: BTreeSet::new(),
             connections,
             active,
             form: None,
@@ -497,6 +560,7 @@ impl DatabaseState {
     }
     pub(super) fn snapshot(&self) -> SavedDatabase {
         SavedDatabase {
+            sidebar_auto_hide: self.sidebar_auto_hide,
             connections: self
                 .connections
                 .iter()

@@ -13,7 +13,7 @@ use gpui_kit::component::{
         Editor, EditorState, Input, InputEvent, InputState, RangeDecoration,
         RangeDecorationCollection, RangeDecorationStyle,
     },
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     select::{Select, SelectEvent, SelectState},
     text::TextView,
 };
@@ -55,7 +55,9 @@ actions!(
         RefreshDatabaseGroup,
         DeleteDatabaseGroup,
         DeleteDatabaseTable,
-        SaveDatabaseQuery
+        SaveDatabaseQuery,
+        NextDatabaseInlineCell,
+        PreviousDatabaseInlineCell
     ]
 );
 
@@ -79,6 +81,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", DeleteDatabaseGroup, folder),
         KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery")),
         KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery > Input")),
+        KeyBinding::new(
+            "tab",
+            NextDatabaseInlineCell,
+            Some("DatabaseInlineCell > Input"),
+        ),
+        KeyBinding::new(
+            "shift-tab",
+            PreviousDatabaseInlineCell,
+            Some("DatabaseInlineCell > Input"),
+        ),
     ]);
 }
 
@@ -329,7 +341,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.workspace.module == Module::Database && self.cancel_database_cell() {
+        if self.workspace.module == Module::Database && self.cancel_database_cell(cx) {
             self.database.focus(window, cx);
             cx.notify();
             return;
@@ -367,6 +379,10 @@ impl Workbench {
         self.focus.focus(window, cx);
     }
     fn select_module(&mut self, module: Module, window: &mut Window, cx: &mut Context<Self>) {
+        self.database.sidebar_open = module == Module::Database
+            && self.workspace.module == module
+            && self.database.sidebar_auto_hide
+            && !self.database.sidebar_open;
         self.workspace.module = module;
         self.command_open = false;
         self.home_search
@@ -696,8 +712,50 @@ impl Render for Workbench {
         }
         let workspace = if self.workspace.module == Module::Home {
             self.home(cx)
+        } else if self.workspace.module == Module::Database && self.database.sidebar_auto_hide {
+            let open = self.database.sidebar_open;
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .size_full()
+                        .when(open, |center| {
+                            center.capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                this.database.sidebar_open = false;
+                                cx.notify();
+                            }))
+                        })
+                        .child(self.database_center(cx)),
+                )
+                .when(open, |area| {
+                    let width = self
+                        .database
+                        .sidebar_layout
+                        .read(cx)
+                        .sizes()
+                        .first()
+                        .copied()
+                        .unwrap_or(px(220.));
+                    area.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .w(width)
+                            .max_w_full()
+                            .occlude()
+                            .shadow_md()
+                            .child(self.database_explorer(cx)),
+                    )
+                })
+                .into_any_element()
         } else {
             h_resizable(("workspace-layout", self.workspace.module as usize))
+                .when(self.workspace.module == Module::Database, |layout| {
+                    layout.with_state(&self.database.sidebar_layout)
+                })
                 .child(
                     resizable_panel()
                         .size(px(if self.workspace.module == Module::Http {
@@ -707,6 +765,9 @@ impl Render for Workbench {
                         }))
                         .when(self.workspace.module == Module::Http, |panel| {
                             panel.size_range(px(228.)..px(380.)).fixed()
+                        })
+                        .when(self.workspace.module == Module::Database, |panel| {
+                            panel.size_range(px(160.)..Pixels::MAX)
                         })
                         .child(self.explorer(cx)),
                 )

@@ -6,6 +6,7 @@ use devkit::database::catalog::{
 };
 use gpui_kit::base::Selectable;
 use gpui_kit::component::Size as ComponentSize;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
@@ -41,6 +42,32 @@ use objects::{CatalogClass, CatalogEditor, object_form, object_icon};
 use queries::{query_object, query_parent};
 use redis::{RedisFilter, RedisFilterControls};
 use table_actions::{TableRename, TableSurface, TableTarget};
+
+const TREE_ROW_HEIGHT: Pixels = px(20.);
+
+fn database_group_icon() -> Img {
+    static FOLDER: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            include_bytes!("../../../../assets/database-group-folder.svg").to_vec(),
+        ))
+    });
+    img(FOLDER.clone()).size(px(16.)).flex_none()
+}
+
+fn table_icon_button(
+    id: &'static str,
+    icon: assets::IconName,
+    label: impl Into<SharedString>,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .small()
+        .ghost()
+        .icon(Icon::new(icon))
+        .tooltip(label.clone())
+        .accessibility_label(label)
+}
 
 fn tree_menu_item(
     view: &WeakEntity<Workbench>,
@@ -386,6 +413,7 @@ struct Node {
     error: Option<String>,
     children: Vec<Node>,
     details: Vec<String>,
+    redis_key_count: Option<u64>,
 }
 impl Node {
     fn query(index: usize, draft: &SqlDraft) -> Self {
@@ -410,6 +438,7 @@ impl Node {
             error: None,
             children: Vec::new(),
             details: Vec::new(),
+            redis_key_count: None,
         }
     }
     fn element_id(&self) -> SharedString {
@@ -438,6 +467,12 @@ impl Node {
     fn loading(&self) -> bool {
         self.loading || self.children.iter().any(Self::loading)
     }
+    fn collapse(&mut self) {
+        self.expanded = false;
+        for child in &mut self.children {
+            child.collapse();
+        }
+    }
     fn find_id_mut(nodes: &mut [Node], id: u64) -> Option<&mut Node> {
         for node in nodes {
             if node.id == id {
@@ -451,6 +486,18 @@ impl Node {
     }
 }
 impl DatabaseConnection {
+    fn matches_search(&self, query: &str) -> bool {
+        if query.is_empty() || self.profile.name.to_lowercase().contains(query) {
+            return true;
+        }
+        if let ConnectionConfig::Sqlite(config) = &self.profile.config {
+            return config.path.to_string_lossy().to_lowercase().contains(query);
+        }
+        let (host, port, user, _) = self.profile.config.endpoint();
+        format!("{}:{port}", host.to_lowercase()).contains(query)
+            || user.to_lowercase().contains(query)
+    }
+
     fn new_query_item(&self, view: &WeakEntity<Workbench>, database: &str) -> PopupMenuItem {
         let id = self.profile.id.clone();
         let disabled = self.main.working() || self.browse.changing_database(database);
@@ -640,10 +687,9 @@ struct TablePage {
     mysql_find: MysqlFind,
     sql_find_panel: find_panel::SqlFindPanel,
     mongo_find_inputs: Option<find_panel::FindEditors>,
-    mysql_view: bool,
+    sql_view: bool,
     mongo_find: Option<devkit::database::catalog::mongo::Find>,
     redis_filter: Option<RedisFilterControls>,
-    pg_relation: bool,
     mongo_fields: bool,
     mongo_view: bool,
     show_find: bool,
@@ -673,6 +719,26 @@ enum TableFind {
     Redis(RedisFilter),
 }
 impl TablePage {
+    fn tab_title(&self, profile: &ConnectionProfile) -> String {
+        let object = &self.object;
+        let connection = match &profile.config {
+            ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => {
+                format!("{} {}", server.host, server.port)
+            }
+            ConnectionConfig::Sqlite(_) => profile.name.clone(),
+            ConnectionConfig::Redis(_) => return object.label(),
+            ConnectionConfig::Mongodb(_) | ConnectionConfig::Elasticsearch(_) => {
+                return object.name.clone();
+            }
+        };
+        let database = match &object.schema {
+            Some(schema) => format!("{}.{schema}", object.database),
+            None => object.database.clone(),
+        };
+        let kind = if self.sql_view { "视图" } else { "表" };
+        format!("{} @{database} ({connection}) - {kind}", object.name)
+    }
+
     fn selected_data(&self) -> ResultSet {
         match self.mode {
             TableMode::Data => self
@@ -720,6 +786,14 @@ impl TablePage {
             grid.delegate_mut().visible_columns = visible;
             grid.delegate_mut().data = data;
             grid.delegate_mut().table_data = self.mode == TableMode::Data;
+            grid.delegate_mut().inline_cell =
+                self.editor.as_ref().and_then(CellEditor::inline_input);
+            grid.delegate_mut().default_cells = self
+                .draft
+                .as_ref()
+                .filter(|draft| self.mode == TableMode::Data && draft.kind.language() == "sql")
+                .map(TableDraft::default_cells)
+                .unwrap_or_default();
             grid.delegate_mut().compact_json = self.mode == TableMode::Data
                 && self
                     .draft
@@ -826,7 +900,7 @@ impl ConnectionBrowser {
         }
         if let Some(table) = self.active_table().and_then(|index| self.tables.get(index)) {
             if let Some(editor) = &table.editor {
-                editor.value.read(cx).focus_handle(cx).focus(window, cx);
+                editor.focus_handle(cx).focus(window, cx);
                 return true;
             }
             table.grid.read(cx).focus_handle(cx).focus(window, cx);
@@ -923,7 +997,12 @@ impl Workbench {
                 }
                 connection.browse.loading = true;
                 connection.browse.error = None;
-                (BrowseRequest::Databases, None)
+                let request = if connection.profile.config.kind() == DriverKind::Redis {
+                    BrowseRequest::RedisDatabases
+                } else {
+                    BrowseRequest::Databases
+                };
+                (request, None)
             }
             Some(object) => {
                 let Some(request) = object.request(connection.profile.config.kind()) else {
@@ -1025,6 +1104,14 @@ impl Workbench {
                             .map(|name| Node::new(Object::Database(name)))
                             .collect(),
                     }),
+                    Ok(BrowseReply::RedisDatabases(databases)) => Ok(databases
+                        .into_iter()
+                        .map(|(name, key_count)| {
+                            let mut node = Node::new(Object::Database(name));
+                            node.redis_key_count = key_count;
+                            node
+                        })
+                        .collect()),
                     Ok(BrowseReply::MysqlViews(views)) => match &request {
                         BrowseRequest::Mysql(MysqlRequest::Views(database)) => Ok(views
                             .into_iter()
@@ -1193,7 +1280,8 @@ impl Workbench {
                                     .map(|node| (node.object.name().to_owned(), node))
                                     .collect();
                                 for node in &mut nodes {
-                                    if let Some(old) = previous.remove(node.object.name()) {
+                                    if let Some(mut old) = previous.remove(node.object.name()) {
+                                        old.redis_key_count = node.redis_key_count;
                                         *node = old;
                                     }
                                 }
@@ -1385,10 +1473,10 @@ impl Workbench {
             return;
         }
         let token = rand::random();
-        let pg_relation = connection.is_pg_relation(&object);
         let kind = connection.profile.config.kind();
-        let mysql_view = connection.profile.config.kind() == DriverKind::Mysql
-            && Node::find(
+        let sql_view = match kind {
+            DriverKind::Postgres => connection.is_pg_relation(&object),
+            DriverKind::Mysql | DriverKind::Sqlite => Node::find(
                 &connection.browse.nodes,
                 &Object::CatalogItem {
                     database: object.database.clone(),
@@ -1397,7 +1485,9 @@ impl Workbench {
                     procedure: false,
                 },
             )
-            .is_some();
+            .is_some(),
+            _ => false,
+        };
         let redis = kind == DriverKind::Redis;
         let saved_widths = connection
             .table_widths
@@ -1423,8 +1513,28 @@ impl Workbench {
                     this.remember_table_widths(&connection_id, token, &grid, widths, cx);
                     return;
                 }
-                if let TableEvent::DoubleClickedCell(row, column) = event
-                    && let Some(table_object) = this
+                match event {
+                    TableEvent::SelectCell(row, column) => {
+                        let column = grid.read(cx).delegate().source_column(*column);
+                        this.finish_inline_cell_on_selection(
+                            token,
+                            Some((*row, column)),
+                            window,
+                            cx,
+                        );
+                    }
+                    TableEvent::SelectRow(_)
+                    | TableEvent::SelectColumn(_)
+                    | TableEvent::ClearSelection => {
+                        this.finish_inline_cell_on_selection(token, None, window, cx);
+                    }
+                    _ => {}
+                }
+                if let TableEvent::DoubleClickedCell(row, column) = event {
+                    let column = grid.read(cx).delegate().source_column(*column);
+                    if kind.language() == "sql" {
+                        this.open_inline_database_cell(token, *row, column, window, cx);
+                    } else if let Some(table_object) = this
                         .database
                         .connection_index(&connection_id)
                         .and_then(|i| {
@@ -1435,15 +1545,16 @@ impl Workbench {
                                 .find(|p| p.token == token)
                         })
                         .map(|p| p.object.clone())
-                {
-                    this.open_database_cell(
-                        &connection_id,
-                        &table_object,
-                        *row,
-                        grid.read(cx).delegate().source_column(*column),
-                        window,
-                        cx,
-                    );
+                    {
+                        this.open_database_cell(
+                            &connection_id,
+                            &table_object,
+                            *row,
+                            column,
+                            window,
+                            cx,
+                        );
+                    }
                 }
                 cx.notify();
             },
@@ -1454,10 +1565,9 @@ impl Workbench {
             sql_find_panel: Default::default(),
             mongo_find_inputs: (kind == DriverKind::Mongodb)
                 .then(|| find_panel::FindEditors::new("json", window, cx)),
-            mysql_view,
+            sql_view,
             mongo_find: None,
             redis_filter: redis.then(|| RedisFilterControls::new(window, cx)),
-            pg_relation,
             mongo_fields: connection.profile.config.kind() == DriverKind::Mongodb,
             mongo_view: connection.mongo_is_view(&object),
             show_find: redis,
@@ -1543,7 +1653,7 @@ impl Workbench {
                 table: object.clone(),
                 page,
                 find: find.clone(),
-                view: table.pg_relation,
+                view: table.sql_view,
             },
             _ => BrowseRequest::Mysql(MysqlRequest::Find {
                 table: object.clone(),
@@ -1563,7 +1673,9 @@ impl Workbench {
                 None => {
                     if table.mysql_find != MysqlFind::default() {
                         filter_request(&table.mysql_find)
-                    } else if table.pg_relation {
+                    } else if connection.profile.config.kind() == DriverKind::Postgres
+                        && table.sql_view
+                    {
                         BrowseRequest::PgRelation {
                             table: object.clone(),
                             page,
@@ -1647,7 +1759,7 @@ impl Workbench {
                         if mongo_view {
                             editing.read_only_reason = Some("MongoDB 视图为只读".into());
                         }
-                        if table.mysql_view {
+                        if connection.profile.config.kind() == DriverKind::Mysql && table.sql_view {
                             editing.read_only_reason = Some("MySQL 视图为只读".into());
                         }
                         match applied {
@@ -1723,6 +1835,9 @@ impl Workbench {
         if mode == TableMode::Data && table.designer.as_ref().is_some_and(TableDesigner::dirty) {
             table.error = Some("请先保存或撤销表设计改动".into());
             cx.notify();
+            return;
+        }
+        if mode != table.mode && !table.finish_inline_cell(cx) {
             return;
         }
         table.mode = mode;
@@ -2029,6 +2144,16 @@ impl Workbench {
         let id = connection.profile.id.clone();
         let object = node.object.clone();
         let kind = connection.profile.config.kind();
+        let redis_database = kind == DriverKind::Redis && matches!(object, Object::Database(_));
+        let name = node.object.name();
+        let label = if redis_database {
+            node.redis_key_count.map_or_else(
+                || format!("{name}，键数未知"),
+                |count| format!("{name}，{count} 个键"),
+            )
+        } else {
+            name.to_owned()
+        };
         let (icon, color) = match &object {
             Object::Database(_) => (
                 assets::IconName::Database,
@@ -2067,14 +2192,14 @@ impl Workbench {
             div()
                 .id(node.element_id())
                 .role(Role::TreeItem)
-                .aria_label(node.object.name().to_owned())
+                .aria_label(label)
                 .aria_selected(selected)
                 .when(has_arrow, |row| row.aria_expanded(node.expanded))
                 .test_support()
                 .flex()
                 .items_center()
                 .gap_1()
-                .py_1()
+                .min_h(TREE_ROW_HEIGHT)
                 .pl(px(4. + depth as f32 * 14.))
                 .pr_1()
                 .cursor_pointer()
@@ -2133,9 +2258,23 @@ impl Workbench {
                         .min_w_0()
                         .text_size(px(12.))
                         .text_ellipsis()
-                        .child(node.object.name().to_string())
+                        .child(name.to_owned())
                         .into_any_element()
                 }))
+                .when(redis_database, |row| {
+                    row.child(
+                        div()
+                            .id("redis-database-key-count")
+                            .test_support()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(palette.muted)
+                            .child(
+                                node.redis_key_count
+                                    .map_or_else(|| "—".into(), |count| count.to_string()),
+                            ),
+                    )
+                })
                 .when(!editing, |row| {
                     row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.database.tree_focus.focus(window, cx);
@@ -2433,7 +2572,7 @@ impl Workbench {
                 .items_center()
                 .gap_1()
                 .px_1()
-                .py_1()
+                .min_h(TREE_ROW_HEIGHT)
                 .rounded_md()
                 .cursor_pointer()
                 .bg(
@@ -2450,7 +2589,7 @@ impl Workbench {
                     row.child(
                         Button::new(("database-expand-connection", index))
                             .ghost()
-                            .small()
+                            .with_size(TREE_ROW_HEIGHT)
                             .icon(
                                 Icon::new(if connection.browse.expanded {
                                     assets::IconName::ChevronDown
@@ -2651,9 +2790,33 @@ impl Workbench {
         }
         body.into_any_element()
     }
-    fn database_group_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn database_group_row(
+        &self,
+        index: usize,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let palette = Palette::new(self.workspace.dark);
         let group = &self.database.groups[index];
+        let group_matches = query.is_empty() || group.name.to_lowercase().contains(query);
+        let mut members = self
+            .database
+            .connections
+            .iter()
+            .enumerate()
+            .filter(|(_, connection)| {
+                connection.profile.group.as_ref() == Some(&group.id)
+                    && (group_matches || connection.matches_search(query))
+            })
+            .peekable();
+        if !group_matches && members.peek().is_none() {
+            return None;
+        }
+        let collapsed = if query.is_empty() {
+            group.collapsed
+        } else {
+            self.database.search_collapsed_groups.contains(&group.id)
+        };
         let destination = group.id.clone();
         let header = if let Some(editor) = self
             .database
@@ -2663,7 +2826,7 @@ impl Workbench {
         {
             Self::database_group_input(editor)
         } else {
-            self.database_group_header(index, cx)
+            self.database_group_header(index, collapsed, cx)
         };
         let mut body = div()
             .id(("database-group", index))
@@ -2680,21 +2843,14 @@ impl Workbench {
                 this.move_database_connection(&payload.id, Some(destination.clone()), cx)
             }))
             .child(header);
-        if !group.collapsed {
+        if !collapsed {
             body = body.child(
-                div().pl_3().children(
-                    self.database
-                        .connections
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, connection)| {
-                            connection.profile.group.as_deref() == Some(&group.id)
-                        })
-                        .map(|(index, _)| self.database_connection_row(index, cx)),
-                ),
+                div()
+                    .pl_3()
+                    .children(members.map(|(index, _)| self.database_connection_row(index, cx))),
             );
         }
-        body.into_any_element()
+        Some(body.into_any_element())
     }
     fn select_database_group(
         &mut self,
@@ -2705,14 +2861,26 @@ impl Workbench {
     ) {
         self.database.selected_group = Some(id.to_owned());
         self.database.group_focus.focus(window, cx);
-        if toggle && let Some(group) = self.database.groups.iter_mut().find(|group| group.id == id)
-        {
-            group.collapsed = !group.collapsed;
-            self.persist(cx);
+        if toggle {
+            if !self.database.search.read(cx).value().trim().is_empty() {
+                let collapsed = &mut self.database.search_collapsed_groups;
+                if !collapsed.remove(id) {
+                    collapsed.insert(id.to_owned());
+                }
+            } else if let Some(group) = self.database.groups.iter_mut().find(|group| group.id == id)
+            {
+                group.collapsed = !group.collapsed;
+                self.persist(cx);
+            }
         }
         cx.notify();
     }
-    fn database_group_header(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn database_group_header(
+        &self,
+        index: usize,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
         let group = &self.database.groups[index];
         let click_id = group.id.clone();
@@ -2749,7 +2917,7 @@ impl Workbench {
             .items_center()
             .gap_1()
             .px_1()
-            .py_1()
+            .min_h(TREE_ROW_HEIGHT)
             .cursor_pointer()
             .bg(if selected {
                 palette.tint
@@ -2767,7 +2935,7 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .child(
-                        Icon::new(if group.collapsed {
+                        Icon::new(if collapsed {
                             assets::IconName::ChevronRight
                         } else {
                             assets::IconName::ChevronDown
@@ -2781,7 +2949,7 @@ impl Workbench {
                         }
                     })),
             )
-            .child(Icon::new(assets::IconName::FolderOpen).size(px(14.)))
+            .child(database_group_icon())
             .child(
                 div()
                     .flex_1()
@@ -2809,9 +2977,56 @@ impl Workbench {
             })
             .into_any_element()
     }
+    fn collapse_database_tree(&mut self, cx: &mut Context<Self>) {
+        let searching = !self.database.search.read(cx).value().trim().is_empty();
+        for group in &mut self.database.groups {
+            group.collapsed = true;
+            if searching {
+                self.database
+                    .search_collapsed_groups
+                    .insert(group.id.clone());
+            }
+        }
+        for connection in &mut self.database.connections {
+            connection.browse.expanded = false;
+            for node in &mut connection.browse.nodes {
+                node.collapse();
+            }
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
     pub(super) fn database_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
         let view = cx.entity().downgrade();
+        let query = self.database.search.read(cx).value().trim().to_lowercase();
+        let mut rows: Vec<_> = (0..self.database.groups.len())
+            .filter_map(|index| self.database_group_row(index, &query, cx))
+            .collect();
+        rows.extend(
+            self.database
+                .group_editor
+                .as_ref()
+                .filter(|e| e.id.is_none())
+                .map(Self::database_group_input),
+        );
+        rows.extend(
+            self.database
+                .connections
+                .iter()
+                .enumerate()
+                .filter(|(_, connection)| {
+                    connection.profile.group.is_none() && connection.matches_search(&query)
+                })
+                .map(|(index, _)| self.database_connection_row(index, cx)),
+        );
+        let no_matches = !query.is_empty() && rows.is_empty();
+        let (pin_icon, pin_label) = if self.database.sidebar_auto_hide {
+            (assets::IconName::PinOff, "固定左侧菜单")
+        } else {
+            (assets::IconName::Pin, "取消固定左侧菜单")
+        };
         div()
             .id(("module-explorer", Module::Database as usize))
             .test_support()
@@ -2823,10 +3038,46 @@ impl Workbench {
             .border_color(palette.border)
             .child(
                 div()
-                    .p_2()
+                    .px_2()
+                    .h(px(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .border_b_1()
                     .border_color(palette.border)
-                    .child("数据库连接"),
+                    .child(div().flex_1().min_w_0().text_ellipsis().child("数据库连接"))
+                    .child(
+                        table_icon_button(
+                            "database-collapse-all",
+                            assets::IconName::ChevronsDownUp,
+                            "收起全部",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.collapse_database_tree(cx))),
+                    )
+                    .child(
+                        table_icon_button("database-pin-sidebar", pin_icon, pin_label)
+                            .selected(!self.database.sidebar_auto_hide)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.database.sidebar_auto_hide = !this.database.sidebar_auto_hide;
+                                this.database.sidebar_open = false;
+                                if this.database.sidebar_auto_hide {
+                                    this.focus_current(window, cx);
+                                }
+                                this.persist(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div().px_2().py_1().flex_none().child(
+                    Input::new(&self.database.search)
+                        .id("database-connection-search")
+                        .small()
+                        .text_size(px(12.))
+                        .prefix(Icon::new(assets::IconName::Search).size(px(13.)))
+                        .cleanable(true),
+                ),
             )
             .child(
                 div()
@@ -2856,25 +3107,18 @@ impl Workbench {
                     .on_drop(cx.listener(|this, payload: &ConnectionDrag, _, cx| {
                         this.move_database_connection(&payload.id, None, cx)
                     }))
-                    .children(
-                        (0..self.database.groups.len())
-                            .map(|index| self.database_group_row(index, cx)),
-                    )
-                    .children(
-                        self.database
-                            .group_editor
-                            .as_ref()
-                            .filter(|e| e.id.is_none())
-                            .map(Self::database_group_input),
-                    )
-                    .children(
-                        self.database
-                            .connections
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, connection)| connection.profile.group.is_none())
-                            .map(|(index, _)| self.database_connection_row(index, cx)),
-                    )
+                    .children(rows)
+                    .when(no_matches, |tree| {
+                        tree.child(
+                            div()
+                                .id("database-search-empty")
+                                .test_support()
+                                .p_2()
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .child("没有匹配的连接或分组"),
+                        )
+                    })
                     .child(
                         div()
                             .id("database-tree-blank")
@@ -2957,24 +3201,19 @@ impl Workbench {
                 connection
                     .into_iter()
                     .flat_map(|c| {
+                        let icon = object_icon(c.profile.config.kind());
                         c.browse
                             .tables
                             .iter()
                             .enumerate()
                             .map(move |(i, table)| {
-                                let mut label = if c.profile.config.kind() == DriverKind::Redis {
-                                    table.object.label()
-                                } else {
-                                    table.object.name.clone()
-                                };
-                                if table.pending() {
-                                    label.push_str(" *");
-                                }
                                 (
                                     DatabasePage::Table(i),
                                     ("database-table-page", i),
                                     ("database-close-table", i),
-                                    label,
+                                    table.tab_title(&c.profile),
+                                    table.pending(),
+                                    Some(icon),
                                 )
                             })
                             .chain(c.browse.designs.keys().map(|&i| {
@@ -2983,6 +3222,8 @@ impl Workbench {
                                     ("database-new-table-page", i),
                                     ("database-close-design", i),
                                     format!("新建表 {}", i + 1),
+                                    false,
+                                    None,
                                 )
                             }))
                             .chain(c.browse.catalog_editors.iter().map(|(&i, editor)| {
@@ -2991,13 +3232,30 @@ impl Workbench {
                                     ("database-catalog-editor-page", i),
                                     ("database-close-catalog-editor", i),
                                     editor.tab_label(cx),
+                                    false,
+                                    None,
                                 )
                             }))
                     })
-                    .map(|(tab, tab_id, close_id, label)| {
+                    .map(|(tab, tab_id, close_id, label, pending, icon)| {
                         div()
                             .id(tab_id)
                             .test_support()
+                            .when_some(icon, |el, icon| {
+                                let title = if pending {
+                                    format!("{label} *")
+                                } else {
+                                    label.clone()
+                                };
+                                el.flex_none()
+                                    .max_w(px(256.))
+                                    .aria_label(title.clone())
+                                    .child(Icon::new(icon).size(px(14.)).text_color(palette.accent))
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(title.clone())
+                                            .build(window, cx)
+                                    })
+                            })
                             .flex()
                             .items_center()
                             .gap_1()
@@ -3011,7 +3269,15 @@ impl Workbench {
                             } else {
                                 palette.background
                             })
-                            .child(div().text_size(px(12.)).child(label))
+                            .child(
+                                Label::new(label)
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_ellipsis(),
+                            )
+                            .when(pending, |el| {
+                                el.child(div().flex_none().text_size(px(12.)).child("*"))
+                            })
                             .child(Button::new(close_id).label("×").ghost().small().on_click(
                                 cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -3051,7 +3317,6 @@ impl Workbench {
         let kind = connection.profile.config.kind();
         let has_filter_bar =
             kind.has_cell_filters() || matches!(kind, DriverKind::Mongodb | DriverKind::Redis);
-        let scope = format!("{} · {}", connection.profile.name, table.object.label());
         let mut body = div()
             .id(("module-workspace", Module::Database as usize))
             .test_support()
@@ -3074,7 +3339,11 @@ impl Workbench {
                                 .mt_1()
                                 .text_size(px(11.))
                                 .text_color(palette.muted)
-                                .child(scope.clone()),
+                                .child(format!(
+                                    "{} · {}",
+                                    connection.profile.name,
+                                    table.object.label()
+                                )),
                         ),
                 )
             })
@@ -3099,9 +3368,17 @@ impl Workbench {
                                     Button::new("database-table-find")
                                         .small()
                                         .ghost()
-                                        .label("筛选和排序")
+                                        .label("筛选 & 排序")
                                         .icon(Icon::new(assets::IconName::Search).size(px(14.)))
-                                        .when(show, |button| button.primary())
+                                        .when(show, |button| {
+                                            button.custom(
+                                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                                    .color(palette.tint)
+                                                    .foreground(palette.accent)
+                                                    .hover(palette.tint)
+                                                    .active(palette.tint),
+                                            )
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_table_find_visible(token, !show, cx);
                                         })),
@@ -3109,16 +3386,6 @@ impl Workbench {
                             })
                             .child(self.database_column_menu(table, cx))
                             .child(self.database_table_transfer_buttons(connection, table, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px_2()
-                                    .text_size(px(11.))
-                                    .text_color(palette.muted)
-                                    .text_ellipsis()
-                                    .child(scope),
-                            )
                     })
                     .when(!data_mode, |bar| {
                         bar.child(self.database_grid_quick_actions(connection, table, cx))
@@ -3223,6 +3490,14 @@ impl Workbench {
                 .min_h_0()
                 .min_w_0()
                 .overflow_hidden()
+                .on_action(cx.listener(|this, _: &NextDatabaseInlineCell, window, cx| {
+                    this.move_inline_database_cell(true, window, cx);
+                }))
+                .on_action(
+                    cx.listener(|this, _: &PreviousDatabaseInlineCell, window, cx| {
+                        this.move_inline_database_cell(false, window, cx);
+                    }),
+                )
                 .child(
                     div().flex_1().min_h_0().min_w_0().overflow_hidden().child(
                         DataTable::new(&table.grid)
@@ -3286,8 +3561,15 @@ impl Workbench {
                     .gap_1()
                     .border_t_1()
                     .border_color(palette.border)
-                    .child(self.database_edit_actions(cx))
-                    .child(self.database_grid_quick_actions(connection, table, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(self.database_edit_actions(cx))
+                            .child(div().w(px(1.)).h(px(16.)).flex_none().bg(palette.border))
+                            .child(self.database_grid_quick_actions(connection, table, cx)),
+                    )
                     .child(
                         div()
                             .id("database-table-pagination")
@@ -3306,40 +3588,43 @@ impl Workbench {
                                     )),
                             )
                             .child(
-                                Button::new("database-table-first")
-                                    .icon(Icon::new(assets::IconName::ChevronsLeft).size(px(16.)))
-                                    .small()
-                                    .ghost()
-                                    .tooltip("首页")
-                                    .accessibility_label("首页")
-                                    .disabled(table.busy || table.data_pending() || page == 0)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                table_icon_button(
+                                    "database-table-first",
+                                    assets::IconName::ChevronsLeft,
+                                    "首页",
+                                )
+                                .disabled(table.busy || table.data_pending() || page == 0)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.browse_database_table_page(None, window, cx)
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                Button::new("database-table-prev")
-                                    .icon(Icon::new(assets::IconName::ChevronLeft).size(px(16.)))
-                                    .small()
-                                    .ghost()
-                                    .tooltip("上一页")
-                                    .accessibility_label("上一页")
-                                    .disabled(table.busy || table.data_pending() || page == 0)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                table_icon_button(
+                                    "database-table-prev",
+                                    assets::IconName::ChevronLeft,
+                                    "上一页",
+                                )
+                                .disabled(table.busy || table.data_pending() || page == 0)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.refresh_database_table(-1, window, cx)
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                Button::new("database-table-next")
-                                    .icon(Icon::new(assets::IconName::ChevronRight).size(px(16.)))
-                                    .small()
-                                    .ghost()
-                                    .tooltip("下一页")
-                                    .accessibility_label("下一页")
-                                    .disabled(table.busy || table.data_pending() || !more)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                table_icon_button(
+                                    "database-table-next",
+                                    assets::IconName::ChevronRight,
+                                    "下一页",
+                                )
+                                .disabled(table.busy || table.data_pending() || !more)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.refresh_database_table(1, window, cx)
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             );
@@ -3356,61 +3641,67 @@ impl Workbench {
         let grid = table.grid.clone();
         let copy_grid = grid.clone();
         let data_mode = table.mode == TableMode::Data;
+        let copy_button = |id, icon, label| {
+            if data_mode {
+                table_icon_button(id, icon, label)
+            } else {
+                Button::new(id).small().ghost().label(label)
+            }
+        };
         div()
             .flex()
             .items_center()
             .gap_1()
             .child(
-                Button::new("database-table-refresh")
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(assets::IconName::RefreshCw).size(px(14.)))
-                    .tooltip("刷新")
-                    .accessibility_label("刷新")
-                    .disabled(
-                        table.busy
-                            || !connection.main.connected
-                            || (data_mode && table.data_pending()),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.refresh_database_table(0, window, cx);
-                    })),
+                table_icon_button(
+                    "database-table-refresh",
+                    assets::IconName::RefreshCw,
+                    "刷新",
+                )
+                .disabled(
+                    table.busy || !connection.main.connected || (data_mode && table.data_pending()),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.refresh_database_table(0, window, cx);
+                })),
             )
             .child(
-                Button::new("database-table-copy-cell")
-                    .small()
-                    .ghost()
-                    .label("复制单元格")
-                    .disabled(ResultGrid::selected_cell(grid.read(cx)).is_none())
-                    .on_click(move |_, _, cx| {
-                        let grid = copy_grid.read(cx);
-                        if let Some((row, column)) = ResultGrid::selected_cell(grid)
-                            && let Some(cell) = grid
-                                .delegate()
-                                .data
-                                .rows
-                                .get(row)
-                                .and_then(|row| row.get(column))
-                        {
-                            cx.write_to_clipboard(ClipboardItem::new_string(cell.text()));
-                        }
-                    }),
+                copy_button(
+                    "database-table-copy-cell",
+                    assets::IconName::Copy,
+                    "复制单元格",
+                )
+                .disabled(ResultGrid::selected_cell(grid.read(cx)).is_none())
+                .on_click(move |_, _, cx| {
+                    let grid = copy_grid.read(cx);
+                    if let Some((row, column)) = ResultGrid::selected_cell(grid)
+                        && let Some(cell) = grid
+                            .delegate()
+                            .data
+                            .rows
+                            .get(row)
+                            .and_then(|row| row.get(column))
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cell.text()));
+                    }
+                }),
             )
             .child(
-                Button::new("database-table-copy")
-                    .small()
-                    .ghost()
-                    .label(if data_mode {
+                copy_button(
+                    "database-table-copy",
+                    assets::IconName::ClipboardList,
+                    if data_mode {
                         "复制本页"
                     } else {
                         "复制结构"
-                    })
-                    .disabled(grid.read(cx).delegate().data.columns.is_empty())
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            grid.read(cx).delegate().data.tsv(),
-                        ));
-                    }),
+                    },
+                )
+                .disabled(grid.read(cx).delegate().data.columns.is_empty())
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        grid.read(cx).delegate().data.tsv(),
+                    ));
+                }),
             )
     }
 
@@ -3558,6 +3849,9 @@ impl Workbench {
         else {
             return;
         };
+        if !table.finish_inline_cell(cx) {
+            return;
+        }
         if let Some(name) = name {
             if !table.hidden_columns.remove(name) {
                 let columns = &table.grid.read(cx).delegate().data.columns;
@@ -3588,7 +3882,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(Icon::new(assets::IconName::FolderPen).size(px(14.)))
+                    .child(database_group_icon())
                     .child(
                         div()
                             .flex_1()

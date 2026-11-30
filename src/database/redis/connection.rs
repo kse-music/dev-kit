@@ -163,6 +163,40 @@ impl RedisConnection {
         Ok((0..=last).map(|db| db.to_string()).collect())
     }
 
+    pub(super) async fn databases_with_key_counts(
+        &mut self,
+        selected: u32,
+    ) -> Result<Vec<(String, Option<u64>)>> {
+        if matches!(self, Self::Cluster(_)) {
+            // The cluster client routes DBSIZE to each primary and sums the replies.
+            let count = optional_key_stats(self.query(&redis::cmd("DBSIZE")).await)?;
+            return Ok(vec![("0".into(), count)]);
+        }
+
+        let names = self.database_names(selected).await?;
+        let stats: Option<redis::InfoDict> =
+            optional_key_stats(self.query(redis::cmd("INFO").arg("keyspace")).await)?;
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let count = stats.as_ref().and_then(|stats| {
+                    let Some(fields) = stats.get::<String>(&format!("db{name}")) else {
+                        return Some(0);
+                    };
+                    let count = fields
+                        .split(',')
+                        .find_map(|field| field.strip_prefix("keys="))
+                        .and_then(|count| count.parse().ok());
+                    if count.is_none() {
+                        log::warn!("Redis {name} 号库返回的键数无效");
+                    }
+                    count
+                });
+                (name, count)
+            })
+            .collect())
+    }
+
     pub(super) async fn scan_keys(
         &mut self,
         end: usize,
@@ -231,6 +265,17 @@ impl RedisConnection {
             }
         }
         Ok(keys)
+    }
+}
+
+fn optional_key_stats<T>(result: redis::RedisResult<T>) -> Result<Option<T>> {
+    match result {
+        Ok(stats) => Ok(Some(stats)),
+        Err(error) if command_unavailable(&error) => {
+            log::warn!("Redis 无法读取键数：{error}");
+            Ok(None)
+        }
+        Err(error) => Err(error).context("无法获取 Redis 键数"),
     }
 }
 

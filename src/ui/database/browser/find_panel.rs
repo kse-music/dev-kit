@@ -1,8 +1,15 @@
 use super::*;
 use devkit::database::catalog::{mongo, mysql_catalog::Operator};
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::{
+    button::ButtonCustomVariant,
+    checkbox::Checkbox,
+    radio::{Radio, RadioGroup},
+};
 
 mod text;
+
+const CRITERIA_HEIGHT: Pixels = px(86.);
+const SORT_HEIGHT: Pixels = px(27.);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Compare {
@@ -19,6 +26,16 @@ impl Compare {
             Self::IsNotNull => "不为 NULL",
         }
     }
+
+    fn compact_label(self) -> &'static str {
+        match self {
+            Self::Value(Operator::Equal) => "=",
+            Self::Value(Operator::NotEqual) => "≠",
+            Self::Value(Operator::Less) => "<",
+            Self::Value(Operator::Greater) => ">",
+            _ => self.label(),
+        }
+    }
 }
 
 struct Condition {
@@ -27,10 +44,17 @@ struct Condition {
     compare: Compare,
     value: Entity<InputState>,
     original: Cell,
+    _input_changes: Subscription,
 }
 
 impl Condition {
-    fn new(field: String, op: Operator, value: Cell, window: &mut Window, cx: &mut App) -> Self {
+    fn new(
+        field: String,
+        op: Operator,
+        value: Cell,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Self {
         let compare = match (&value, op) {
             (Cell::Null, Operator::Equal) => Compare::IsNull,
             (Cell::Null, Operator::NotEqual) => Compare::IsNotNull,
@@ -38,12 +62,17 @@ impl Condition {
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("比较值")
+                .placeholder("输入值")
                 .default_value(if matches!(value, Cell::Null) {
                     String::new()
                 } else {
                     value.text()
                 })
+        });
+        let input_changes = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
         });
         Self {
             enabled: true,
@@ -51,6 +80,7 @@ impl Condition {
             compare,
             value: input,
             original: value,
+            _input_changes: input_changes,
         }
     }
 
@@ -77,6 +107,8 @@ pub(super) struct SqlFindPanel {
     order: Vec<(String, bool)>,
     match_any: bool,
     editors: Option<FindEditors>,
+    text_changes: Vec<Subscription>,
+    criteria_scroll: ScrollHandle,
 }
 
 impl SqlFindPanel {
@@ -94,7 +126,12 @@ impl SqlFindPanel {
         }
     }
 
-    pub(super) fn sync(&mut self, find: &MysqlFind, window: &mut Window, cx: &mut App) {
+    pub(super) fn sync(
+        &mut self,
+        find: &MysqlFind,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         if self.find(cx) == *find {
             return;
         }
@@ -205,6 +242,16 @@ impl Workbench {
             let editors = FindEditors::new("sql", window, cx);
             let (criteria, order) = text::write(&panel.find(cx));
             editors.set(&criteria, &order, window, cx);
+            panel.text_changes = [&editors.filter, &editors.sort]
+                .into_iter()
+                .map(|editor| {
+                    cx.subscribe(editor, |_, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    })
+                })
+                .collect();
             panel.editors = Some(editors);
             table.error = None;
         } else if let Some(editors) = &panel.editors {
@@ -212,6 +259,7 @@ impl Workbench {
             match text::read(&values.filter, &values.sort, &columns) {
                 Ok(find) => {
                     panel.editors = None;
+                    panel.text_changes.clear();
                     panel.sync(&find, window, cx);
                     table.error = None;
                 }
@@ -239,7 +287,40 @@ impl Workbench {
                 .cloned()
         };
         let disabled = table.busy || table.data_pending();
-        let mut filters = find_section("筛选条件", &palette);
+        let add_disabled = disabled || default_field.is_empty();
+        let mut add_rule = Some(
+            Button::new("mysql-add-filter")
+                .with_size(px(22.))
+                .ghost()
+                .border_1()
+                .border_color(palette.border)
+                .icon(
+                    Icon::new(assets::IconName::Plus)
+                        .size(px(13.))
+                        .text_color(palette.accent),
+                )
+                .tooltip("添加筛选条件")
+                .accessibility_label("添加筛选条件")
+                .disabled(add_disabled)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_sql_panel(token, cx, |panel, cx| {
+                        panel.rules.push(Condition::new(
+                            default_field.clone(),
+                            Operator::Equal,
+                            Cell::Text(String::new()),
+                            window,
+                            cx,
+                        ));
+                        panel.criteria_scroll.scroll_to_item(panel.rules.len() - 1);
+                    });
+                })),
+        );
+        let mut filters = div()
+            .id("table-filter-criteria")
+            .test_support()
+            .h(CRITERIA_HEIGHT)
+            .overflow_y_scroll()
+            .track_scroll(&panel.criteria_scroll);
         for (index, rule) in panel.rules.iter().enumerate() {
             let choices = columns.clone();
             let field_owner = view.clone();
@@ -248,11 +329,12 @@ impl Workbench {
                 div()
                     .w_full()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .min_h(px(25.))
                     .child(
                         Checkbox::new(("table-filter-enabled", index))
+                            .small()
                             .checked(rule.enabled)
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, enabled, _, cx| {
@@ -263,9 +345,12 @@ impl Workbench {
                     )
                     .child(
                         Button::new(("mysql-filter-column", index))
-                            .small()
-                            .min_w(px(115.))
+                            .with_size(px(23.))
+                            .ghost()
+                            .max_w(px(160.))
+                            .text_ellipsis()
                             .label(rule.field.clone())
+                            .tooltip(rule.field.clone())
                             .disabled(disabled || !rule.enabled)
                             .dropdown_menu(move |mut menu, _, _| {
                                 for column in &choices {
@@ -286,9 +371,10 @@ impl Workbench {
                     )
                     .child(
                         Button::new(("mysql-filter-op", index))
-                            .small()
-                            .min_w(px(94.))
-                            .label(rule.compare.label())
+                            .with_size(px(23.))
+                            .ghost()
+                            .label(rule.compare.compact_label())
+                            .accessibility_label(rule.compare.label())
                             .disabled(disabled || !rule.enabled)
                             .dropdown_menu(move |mut menu, _, _| {
                                 let operators = Operator::ALL
@@ -314,17 +400,50 @@ impl Workbench {
                         div()
                             .id(("mysql-filter-value", index))
                             .test_support()
-                            .w(px(222.))
-                            .child(Input::new(&rule.value).small().disabled(
-                                disabled
-                                    || !rule.enabled
-                                    || !matches!(rule.compare, Compare::Value(_)),
-                            )),
+                            .w(px(94.))
+                            .rounded_sm()
+                            .bg(palette.background)
+                            .child(
+                                Input::new(&rule.value)
+                                    .with_size(px(23.))
+                                    .appearance(false)
+                                    .disabled(
+                                        disabled
+                                            || !rule.enabled
+                                            || !matches!(rule.compare, Compare::Value(_)),
+                                    ),
+                            ),
+                    )
+                    .when(index + 1 == panel.rules.len(), |row| {
+                        row.children(add_rule.take())
+                    })
+                    .when(
+                        index + 1 == panel.rules.len() && panel.rules.len() > 1,
+                        |row| {
+                            row.child(
+                                Button::new("table-filter-join")
+                                    .with_size(px(22.))
+                                    .ghost()
+                                    .label(if panel.match_any { "OR" } else { "AND" })
+                                    .tooltip(if panel.match_any {
+                                        "满足任一条件 · 切换为 AND"
+                                    } else {
+                                        "满足全部条件 · 切换为 OR"
+                                    })
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.change_sql_panel(token, cx, |panel, _| {
+                                            panel.match_any = !panel.match_any
+                                        });
+                                    })),
+                            )
+                        },
                     )
                     .child(
                         Button::new(("table-filter-remove", index))
-                            .small()
+                            .with_size(px(22.))
                             .ghost()
+                            .ml_auto()
                             .icon(Icon::new(assets::IconName::X).size(px(14.)))
                             .tooltip("移除条件")
                             .disabled(disabled)
@@ -336,52 +455,24 @@ impl Workbench {
                     ),
             );
         }
-        filters = filters.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new("mysql-add-filter")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(assets::IconName::Plus).size(px(14.)))
-                        .label("添加条件")
-                        .disabled(disabled || default_field.is_empty())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.change_sql_panel(token, cx, |panel, cx| {
-                                panel.rules.push(Condition::new(
-                                    default_field.clone(),
-                                    Operator::Equal,
-                                    Cell::Text(String::new()),
-                                    window,
-                                    cx,
-                                ));
-                            });
-                        })),
-                )
-                .when(panel.rules.len() > 1, |row| {
-                    row.child(
-                        Button::new("table-filter-join")
-                            .small()
-                            .ghost()
-                            .label(if panel.match_any {
-                                "满足任一条件（OR）"
-                            } else {
-                                "满足全部条件（AND）"
-                            })
-                            .disabled(disabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_sql_panel(token, cx, |panel, _| {
-                                    panel.match_any = !panel.match_any
-                                });
-                            })),
-                    )
-                }),
-        );
+        if let Some(add) = add_rule {
+            filters = filters.child(
+                div().flex().items_center().gap_2().child(add).child(
+                    div()
+                        .text_color(palette.muted)
+                        .text_size(px(12.))
+                        .child("点击 + 添加筛选条件"),
+                ),
+            );
+        }
 
-        let mut sorting = find_section("排序规则", &palette);
-        let mut sorts = div().flex().flex_wrap().gap_2().items_center();
+        let mut sorts = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
+            .gap_1()
+            .items_center();
         for (index, (field, descending)) in panel.order.iter().enumerate() {
             let options: Vec<_> = columns
                 .iter()
@@ -405,7 +496,7 @@ impl Workbench {
                     .border_color(palette.border)
                     .child(
                         Button::new(("table-sort-column", index))
-                            .small()
+                            .with_size(px(23.))
                             .ghost()
                             .label(field.clone())
                             .disabled(disabled)
@@ -428,7 +519,7 @@ impl Workbench {
                     )
                     .child(
                         Button::new(("table-sort-direction", index))
-                            .small()
+                            .with_size(px(23.))
                             .ghost()
                             .label(if descending { "降序" } else { "升序" })
                             .disabled(disabled)
@@ -440,7 +531,7 @@ impl Workbench {
                     )
                     .child(
                         Button::new(("table-sort-remove", index))
-                            .small()
+                            .with_size(px(23.))
                             .ghost()
                             .icon(Icon::new(assets::IconName::X).size(px(14.)))
                             .tooltip("移除排序")
@@ -453,100 +544,185 @@ impl Workbench {
                     ),
             );
         }
-        sorting = sorting.child(
-            sorts.child(
-                Button::new("table-sort-add")
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(assets::IconName::Plus).size(px(14.)))
-                    .label("添加排序")
-                    .disabled(disabled || default_sort.is_none())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(field) = &default_sort {
-                            this.change_sql_panel(token, cx, |panel, _| {
-                                panel.order.push((field.clone(), false))
-                            });
-                        }
-                    })),
-            ),
-        );
         let text_mode = panel.editors.is_some();
-        let body = if let Some(editors) = &panel.editors {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    find_section("筛选条件", &palette).child(
-                        div()
-                            .id("table-sql-filter-text")
-                            .test_support()
-                            .h(px(72.))
-                            .border_1()
-                            .border_color(palette.border)
-                            .rounded_md()
-                            .child(Editor::new(&editors.filter).size_full().readonly(disabled)),
-                    ),
-                )
-                .child(
-                    find_section("排序规则", &palette).child(
-                        div()
-                            .id("table-sql-sort-text")
-                            .test_support()
-                            .h(px(40.))
-                            .border_1()
-                            .border_color(palette.border)
-                            .rounded_md()
-                            .child(Editor::new(&editors.sort).size_full().readonly(disabled)),
-                    ),
-                )
+        let dirty = if let Some(editors) = &panel.editors {
+            let values = editors.read(cx);
+            text::read(&values.filter, &values.sort, &columns)
+                .ok()
+                .as_ref()
+                != Some(&table.mysql_find)
         } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .id("table-filter-criteria")
-                        .test_support()
-                        .max_h(px(175.))
-                        .overflow_y_scroll()
-                        .child(filters),
-                )
-                .child(sorting)
+            panel.find(cx) != table.mysql_find
         };
-        let source_columns = columns.clone();
-        find_surface(&palette)
+        let criteria = if let Some(editors) = &panel.editors {
+            div()
+                .id("table-sql-filter-text")
+                .test_support()
+                .h(CRITERIA_HEIGHT)
+                .rounded_sm()
+                .border_1()
+                .border_color(palette.border)
+                .child(
+                    Editor::new(&editors.filter)
+                        .size_full()
+                        .appearance(false)
+                        .readonly(disabled),
+                )
+                .into_any_element()
+        } else {
+            filters.into_any_element()
+        };
+        let sorting = div()
+            .id("table-filter-sort-row")
+            .test_support()
+            .w_full()
+            .min_h(px(40.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(palette.border)
             .child(
-                div().flex().justify_end().items_center().gap_1().children(
-                    [
-                        (false, "table-filter-builder-mode", "条件构建"),
-                        (true, "table-filter-text-mode", "文本"),
-                    ]
-                    .map(|(enabled, id, label)| {
-                        Button::new(id)
-                            .small()
-                            .ghost()
-                            .label(label)
-                            .when(enabled == text_mode, |button| button.primary())
-                            .disabled(disabled)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_filter_text_mode(token, enabled, window, cx);
-                            }))
-                    }),
-                ),
+                div()
+                    .id("table-filter-sort-title")
+                    .test_support()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("排序方式"),
             )
-            .child(body)
+            .when_some(panel.editors.as_ref(), |row, editors| {
+                row.child(
+                    div()
+                        .id("table-sql-sort-text")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .h(SORT_HEIGHT)
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(palette.border)
+                        .child(
+                            Editor::new(&editors.sort)
+                                .size_full()
+                                .appearance(false)
+                                .readonly(disabled),
+                        ),
+                )
+            })
+            .when(!text_mode, |row| {
+                row.child(
+                    Button::new("table-sort-add")
+                        .with_size(px(22.))
+                        .ghost()
+                        .border_1()
+                        .border_color(palette.border)
+                        .icon(
+                            Icon::new(assets::IconName::Plus)
+                                .size(px(13.))
+                                .text_color(palette.accent),
+                        )
+                        .tooltip("添加排序规则")
+                        .accessibility_label("添加排序规则")
+                        .disabled(disabled || default_sort.is_none())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(field) = &default_sort {
+                                this.change_sql_panel(token, cx, |panel, _| {
+                                    panel.order.push((field.clone(), false))
+                                });
+                            }
+                        })),
+                )
+                .child(sorts.when(panel.order.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child("点击 + 添加排序规则"),
+                    )
+                }))
+            });
+        let source_columns = columns.clone();
+        let can_clear =
+            dirty || !panel.rules.is_empty() || table.mysql_find != MysqlFind::default();
+        let action_color = if self.workspace.dark {
+            palette.background
+        } else {
+            palette.panel
+        };
+        let apply_style = ButtonCustomVariant::new(cx)
+            .color(palette.accent)
+            .foreground(action_color)
+            .hover(palette.accent.opacity(0.90))
+            .active(palette.accent.opacity(0.82));
+        find_surface(&palette)
+            .p_0()
+            .gap_0()
+            .bg(palette.panel)
             .child(
                 div()
                     .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .child(
+                        div()
+                            .id("table-filter-heading")
+                            .test_support()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .h(px(24.))
+                            .child(
+                                div()
+                                    .id("table-filter-title")
+                                    .test_support()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text)
+                                    .child("筛选"),
+                            )
+                            .child(
+                                RadioGroup::horizontal("table-filter-mode")
+                                    .w_auto()
+                                    .flex_none()
+                                    .child(Radio::from("条件构建").small())
+                                    .child(Radio::from("文本").small())
+                                    .selected_index(Some(usize::from(text_mode)))
+                                    .disabled(disabled)
+                                    .on_change(cx.listener(move |this, selected, window, cx| {
+                                        this.set_filter_text_mode(
+                                            token,
+                                            *selected == 1,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .child(criteria),
+            )
+            .child(sorting)
+            .child(
+                div()
+                    .id("table-filter-actions")
+                    .test_support()
+                    .flex()
+                    .px_3()
+                    .pb_2()
+                    .pt_1()
                     .items_center()
                     .gap_2()
                     .child(
                         Button::new("table-filter-apply")
                             .small()
-                            .primary()
-                            .label("应用筛选和排序")
+                            .custom(apply_style)
+                            .label("应用筛选 & 排序")
                             .disabled(disabled || columns.is_empty())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some((_, table)) = this.mysql_active_page(token) {
@@ -569,30 +745,36 @@ impl Workbench {
                                 }
                             })),
                     )
-                    .child(
-                        Button::new("mysql-reset-find")
-                            .small()
-                            .ghost()
-                            .label("清除")
-                            .disabled(
-                                disabled
-                                    || (panel.rules.is_empty()
-                                        && panel.order.is_empty()
-                                        && !text_mode
-                                        && table.mysql_find == MysqlFind::default()),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.change_sql_panel(token, cx, |panel, cx| {
-                                    panel.rules.clear();
-                                    panel.order.clear();
-                                    panel.match_any = false;
-                                    if let Some(editors) = &panel.editors {
-                                        editors.set("", "", window, cx);
-                                    }
-                                });
-                                this.apply_mysql_find(token, MysqlFind::default(), window, cx);
-                            })),
-                    ),
+                    .when(dirty, |row| {
+                        row.child(
+                            div()
+                                .id("table-filter-edited")
+                                .test_support()
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .child("有未应用的更改"),
+                        )
+                    })
+                    .when(can_clear, |row| {
+                        row.child(
+                            Button::new("mysql-reset-find")
+                                .small()
+                                .ghost()
+                                .label("清除")
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.change_sql_panel(token, cx, |panel, cx| {
+                                        panel.rules.clear();
+                                        panel.order.clear();
+                                        panel.match_any = false;
+                                        if let Some(editors) = &panel.editors {
+                                            editors.set("", "", window, cx);
+                                        }
+                                    });
+                                    this.apply_mysql_find(token, MysqlFind::default(), window, cx);
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
     }

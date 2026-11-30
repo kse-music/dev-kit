@@ -524,9 +524,10 @@ fn elasticsearch_new_query_runs_in_its_own_tab_and_reopens_after_refresh(cx: &mu
 #[gpui_kit::test]
 fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
     use super::{CommandPane, DatabasePage, SqlDraft, TableRef};
-    use gpui_kit::{MouseButton, test::ClickOptions};
+    use gpui_kit::{MouseButton, px, test::ClickOptions};
 
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let archive = "archive_with_a_database_name_long_enough_to_truncate_the_table_tab";
     add_connection(&h, cx, "tabs");
     h.click(cx, ("module", 1usize));
     h.update(cx, |view, window, cx| {
@@ -550,13 +551,13 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
                 cx,
             ),
         );
-        for name in ["first_table", "second_table"] {
+        for database in ["test", archive] {
             view.open_database_table(
                 "tabs".into(),
                 TableRef {
-                    database: "test-only".into(),
+                    database: database.into(),
                     schema: None,
-                    name: name.into(),
+                    name: "bs_area".into(),
                 },
                 window,
                 cx,
@@ -564,11 +565,34 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
         }
         cx.notify();
     });
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        for (i, title) in [
+            "bs_area @test (127.0.0.1 3306) - 表".to_owned(),
+            format!("bs_area @{archive} (127.0.0.1 3306) - 表"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tab = window.find(("database-table-page", i));
+            assert_eq!(tab.label(), Some(title.as_str()));
+            let painted = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .find(|text| {
+                    text.path().contains(&("database-table-page", i).into()) && text.text() == title
+                })
+                .expect("table title");
+            let close = window.find(("database-close-table", i));
+            assert!(painted.bounds().left() >= tab.bounds().left() + px(26.));
+            assert!(painted.bounds().right() <= close.bounds().left());
+            assert!(close.visible() && close.bounds().right() <= tab.bounds().right());
+        }
+    });
     h.click_with_button(cx, ("database-table-page", 0usize), MouseButton::Middle);
     h.update(cx, |view, _, _| {
         let browse = &view.database.connections[0].browse;
         assert_eq!(browse.tables.len(), 1);
-        assert_eq!(browse.tables[0].object.name, "second_table");
+        assert_eq!(browse.tables[0].object.database, archive);
         assert!(browse.page == DatabasePage::Table(0));
     });
     h.click(cx, ("sql-query-tab", 0usize));
@@ -1082,6 +1106,185 @@ fn drag(h: &Harness, cx: &mut TestAppContext, target: impl Into<gpui_kit::Elemen
 }
 
 #[gpui_kit::test]
+fn connection_search_filters_groups_and_root_connections_without_changing_selection(
+    cx: &mut TestAppContext,
+) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    for name in ["Orders", "Warehouse", "Local"] {
+        add_connection(&h, cx, name);
+    }
+    h.click(cx, ("module", 1usize));
+    h.update(cx, |view, _, cx| {
+        view.database.groups.push(super::ConnectionGroup {
+            id: "team".into(),
+            name: "开发组".into(),
+            collapsed: true,
+        });
+        let connections = &mut view.database.connections;
+        for c in &mut connections[..2] {
+            c.profile.group = Some("team".into());
+        }
+        let ConnectionConfig::Mysql(config) = &mut connections[0].profile.config else {
+            unreachable!()
+        };
+        config.host = "Db.Example.test".into();
+        config.user = "Analyst".into();
+        connections[2].profile.config = ConnectionConfig::Sqlite(super::SqliteConfig {
+            path: h.directory.path().join("sample.sqlite"),
+            read_only: true,
+        });
+        cx.notify();
+    });
+    h.settle(cx);
+    let field = "database-connection-search";
+    for (query, rows, group_visible) in [
+        (" oRDeRs ", [true, false, false], true),
+        ("db.example.test:3306", [true, false, false], true),
+        ("anaLYSt", [true, false, false], true),
+        ("开发", [true, true, false], true),
+        ("sample.SQLITE", [false, false, true], false),
+        ("absent", [false; 3], false),
+    ] {
+        enter_name(&h, cx, field, query);
+        h.settle(cx);
+        h.update(cx, |view, window, _| {
+            assert_eq!(
+                window.try_find("database-group-header-0").is_some(),
+                group_visible,
+                "{query}"
+            );
+            for (i, visible) in rows.into_iter().enumerate() {
+                assert_eq!(
+                    window.try_find(("database-connection", i)).is_some(),
+                    visible,
+                    "{query}"
+                );
+            }
+            assert_eq!(
+                window.try_find("database-search-empty").is_some(),
+                !group_visible && !rows.contains(&true)
+            );
+            assert_eq!(view.database.active.as_deref(), Some("Local"));
+            assert!(view.database.groups[0].collapsed);
+        });
+    }
+    press(&h, cx, "ctrl-a");
+    press(&h, cx, "backspace");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-group-header-0").visible());
+        assert!(window.try_find(("database-connection", 0usize)).is_none());
+        assert!(window.find(("database-connection", 2usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn collapse_all_folds_filtered_groups_and_cached_descendants(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "member");
+    h.click(cx, ("module", 1usize));
+    let (root_id, folder_id) = h.update(cx, |view, _, cx| {
+        view.database.groups.push(super::ConnectionGroup {
+            id: "g".into(),
+            name: "Group".into(),
+            collapsed: false,
+        });
+        let c = &mut view.database.connections[0];
+        c.profile.group = Some("g".into());
+        c.main.connected = true;
+        c.browse.expanded = true;
+        let mut root = super::Node::new(super::Object::Database("sample".into()));
+        root.expanded = true;
+        root.loaded = true;
+        let mut folder = super::Node::new(super::Object::Folder {
+            database: "sample".into(),
+            section: super::Section::Tables,
+        });
+        folder.expanded = true;
+        folder.loaded = true;
+        let ids = (root.element_id(), folder.element_id());
+        c.browse.selected = Some(folder.object.clone());
+        root.children.push(folder);
+        c.browse.nodes.push(root);
+        cx.notify();
+        ids
+    });
+    enter_name(&h, cx, "database-connection-search", "member");
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.find(folder_id.clone()).visible())
+    });
+    h.click(cx, "database-collapse-all");
+    h.update(cx, |view, window, _| {
+        assert!(window.try_find(("database-connection", 0usize)).is_none());
+        assert!(view.store.load().unwrap().database.groups[0].collapsed);
+        let c = &view.database.connections[0];
+        assert!(c.main.connected);
+        assert_eq!(
+            c.browse.selected.as_ref(),
+            Some(&c.browse.nodes[0].children[0].object)
+        );
+        assert!(c.browse.nodes[0].loaded && c.browse.nodes[0].children[0].loaded);
+        assert!(!c.browse.nodes[0].children[0].expanded);
+    });
+    h.click(cx, ("database-group-disclosure", 0usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find(root_id.clone()).is_none())
+    });
+    h.click(cx, ("database-expand-connection", 0usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.find(root_id).visible());
+        assert!(window.try_find(folder_id).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let database = ("module", 1usize);
+    let sidebar = ("module-explorer", 1usize);
+    let center = ("module-workspace", 1usize);
+    let pin = "database-pin-sidebar";
+    h.click(cx, database);
+    let pinned_width = h.update(cx, |_, window, _| window.find(sidebar).bounds().size.width);
+    h.click(cx, pin);
+    let (full, saved) = h.update(cx, |view, window, _| {
+        assert!(window.try_find(sidebar).is_none());
+        let saved = view.store.load().unwrap();
+        assert!(saved.database.sidebar_auto_hide);
+        (window.find(center).bounds(), saved)
+    });
+    h.click(cx, database);
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find(sidebar).bounds().size.width, pinned_width);
+        assert_eq!(window.find(center).bounds(), full);
+    });
+    h.click(cx, "database-connection-search");
+    h.update(cx, |_, window, _| assert!(window.find(sidebar).visible()));
+    h.click(cx, "database-objects");
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find(sidebar).is_none())
+    });
+    h.click(cx, database);
+    h.click(cx, pin);
+    h.click(cx, "database-objects");
+    h.update(cx, |view, window, _| {
+        assert_eq!(window.find(sidebar).bounds().size.width, pinned_width);
+        assert_eq!(
+            window.find(center).bounds().left(),
+            full.left() + pinned_width
+        );
+        assert!(!view.store.load().unwrap().database.sidebar_auto_hide);
+    });
+    let reopened = Harness::with_workspace(cx, saved);
+    reopened.click(cx, database);
+    reopened.update(cx, |_, window, _| {
+        assert!(window.try_find(sidebar).is_none())
+    });
+    reopened.click(cx, database);
+    reopened.update(cx, |_, window, _| assert!(window.find(pin).visible()));
+}
+
+#[gpui_kit::test]
 fn group_arrow_single_click_and_header_double_click_toggle_the_member_row(cx: &mut TestAppContext) {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     add_connection(&h, cx, "member");
@@ -1101,7 +1304,9 @@ fn group_arrow_single_click_and_header_double_click_toggle_the_member_row(cx: &m
             let palette = super::super::Palette::new(view.workspace.dark);
             let quads = window.painted_quads();
             let row_color = |id: gpui_kit::ElementId| {
-                let bounds = window.find(id).bounds().scale(window.scale_factor());
+                let bounds = window.find(id).bounds();
+                assert_eq!(bounds.size.height, gpui_kit::px(20.));
+                let bounds = bounds.scale(window.scale_factor());
                 quads
                     .iter()
                     .find(|q| q.bounds == bounds)

@@ -102,6 +102,7 @@ pub enum BrowseRequest {
     },
     Mysql(mysql_catalog::Request),
     Databases,
+    RedisDatabases,
     Schemas {
         database: String,
     },
@@ -215,6 +216,7 @@ impl BrowseRequest {
     pub(super) fn database(&self) -> Option<&str> {
         match self {
             Self::Databases
+            | Self::RedisDatabases
             | Self::Mysql(_)
             | Self::SqliteObjects(_)
             | Self::SqliteDefinition { .. }
@@ -330,6 +332,7 @@ pub enum BrowseReply {
     MysqlViews(Vec<(String, String)>),
     MysqlRoutines(Vec<(String, bool, String, String, String)>),
     Names(Vec<String>),
+    RedisDatabases(Vec<(String, Option<u64>)>),
     Tables(Vec<CatalogEntry>),
     Data {
         result: ResultSet,

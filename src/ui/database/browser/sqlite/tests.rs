@@ -6,7 +6,7 @@ use crate::ui::{
     },
     test_support::Harness,
 };
-use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+use gpui_kit::{AppContext, TestAppContext, px, test::TestWindowExt};
 
 #[gpui_kit::test]
 fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut TestAppContext) {
@@ -74,7 +74,35 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
         h.settle(cx);
     };
     h.click(cx, "database-table-find");
+    h.update(cx, |_, w, _| {
+        let heading = w.find("table-filter-heading").bounds();
+        let title = w.find("table-filter-title").bounds();
+        let mode = w.within("table-filter-mode").find(1usize).bounds();
+        let criteria = w.find("table-filter-criteria").bounds();
+        let sort = w.find("table-filter-sort-row").bounds();
+        let sort_title = w.find("table-filter-sort-title").bounds();
+        let sort_add = w.find("table-sort-add").bounds();
+        let actions = w.find("table-filter-actions").bounds();
+        assert!(mode.left() > title.right());
+        assert!((mode.center().y - title.center().y).abs() <= px(2.));
+        assert!(heading.bottom() <= criteria.top());
+        assert!(criteria.bottom() <= sort.top() && sort.bottom() <= actions.top());
+        assert!(sort_add.left() >= sort_title.right());
+        assert!((sort_add.center().y - sort_title.center().y).abs() <= px(2.));
+        assert!(w.try_find("table-filter-edited").is_none());
+    });
     h.click(cx, "mysql-add-filter");
+    h.update(cx, |_, w, _| {
+        let field = w.find(("mysql-filter-column", 0usize)).bounds();
+        let operator = w.find(("mysql-filter-op", 0usize)).bounds();
+        let value = w.find(("mysql-filter-value", 0usize)).bounds();
+        let add = w.find("mysql-add-filter").bounds();
+        assert!(field.right() <= operator.left());
+        assert!(operator.right() <= value.left() && value.right() <= add.left());
+        assert!(value.size.width < px(120.));
+        assert!((field.center().y - add.center().y).abs() <= px(2.));
+        assert!(w.find("table-filter-edited").visible());
+    });
     h.click(cx, ("mysql-filter-value", 0usize));
     type_text(cx, "1");
     h.click(cx, "mysql-add-filter");
@@ -87,7 +115,20 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
     assert_eq!(ids(cx), ["1", "2", "3"]);
     h.click(cx, "table-filter-apply");
     assert_eq!(ids(cx), ["2", "1"]);
-    h.click(cx, "table-filter-text-mode");
+    h.update(cx, |_, w, _| {
+        assert!(w.try_find("table-filter-edited").is_none())
+    });
+    cx.update_window(h.window.into(), |_, w, cx| {
+        w.within("table-filter-mode").click(1usize, cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, w, _| {
+        let title = w.find("table-filter-sort-title").bounds();
+        let editor = w.find("table-sql-sort-text").bounds();
+        assert!(editor.left() >= title.right());
+        assert!((editor.center().y - title.center().y).abs() <= px(2.));
+    });
     h.click(cx, "table-sql-filter-text");
     type_text(cx, "label = 'beta'; DELETE FROM sample");
     h.click(cx, "table-filter-apply");
@@ -219,7 +260,53 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     choose_tree_menu(&h, cx, database, "打开数据库");
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
     h.update(cx, |_, w, _| {
-        assert!(w.try_find("mysql-add-filter").is_none())
+        assert!(w.try_find("mysql-add-filter").is_none());
+        let start = w.find("database-row-add").bounds();
+        let mut previous = start.left();
+        for (id, label, disabled) in [
+            ("database-row-add", "新增行", false),
+            ("database-row-delete", "删除行", true),
+            ("database-table-submit", "提交", true),
+            ("database-table-revert", "撤销暂存", true),
+            ("database-table-refresh", "刷新", false),
+            ("database-table-copy-cell", "复制单元格", true),
+            ("database-table-copy", "复制本页", false),
+        ] {
+            let button = w.find(id);
+            let bounds = button.bounds();
+            assert!(button.visible(), "{label}");
+            assert_eq!(button.label(), Some(label));
+            assert!(button.description().unwrap().starts_with(label));
+            assert_eq!(button.disabled().unwrap_or(false), disabled);
+            assert_eq!(bounds.size.width, start.size.height);
+            assert_eq!(bounds.center().y, start.center().y);
+            assert!(bounds.left() >= previous);
+            previous = bounds.right();
+        }
+    });
+    h.click(cx, "database-table-copy");
+    cx.update(|cx| {
+        let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(copied.starts_with("id\tlabel\tpayload"));
+        assert!(copied.contains("first") && copied.contains("O'Brien"));
+    });
+    h.click(cx, ("mysql-grid-cell", 4usize));
+    h.update(cx, |_, w, _| {
+        assert_ne!(w.find("database-row-delete").disabled(), Some(true));
+        assert_ne!(w.find("database-table-copy-cell").disabled(), Some(true));
+    });
+    h.click(cx, "database-row-delete");
+    h.click(cx, ("mysql-grid-cell", 4usize));
+    h.update(cx, |_, w, _| {
+        assert_eq!(w.find("database-row-delete").label(), Some("恢复行"));
+        assert_ne!(w.find("database-table-submit").disabled(), Some(true));
+        assert_ne!(w.find("database-table-revert").disabled(), Some(true));
+        assert_eq!(w.find("database-table-refresh").disabled(), Some(true));
+    });
+    h.click(cx, "database-row-delete");
+    h.update(cx, |_, w, _| {
+        assert_eq!(w.find("database-table-submit").disabled(), Some(true));
+        assert_ne!(w.find("database-table-refresh").disabled(), Some(true));
     });
     h.click(cx, "database-table-find");
     h.update(cx, |_, w, _| assert!(w.find("mysql-add-filter").visible()));

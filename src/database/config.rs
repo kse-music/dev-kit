@@ -313,6 +313,8 @@ pub struct ConnectionGroup {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SavedDatabase {
     #[serde(default)]
+    pub sidebar_auto_hide: bool,
+    #[serde(default)]
     pub connections: Vec<ConnectionProfile>,
     #[serde(default)]
     pub active_connection: Option<String>,

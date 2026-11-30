@@ -261,6 +261,14 @@ fn redis_catalog_discovers_empty_databases_without_config_access() {
                     b"CLIENT" => b"+OK\r\n".to_vec(),
                     b"PING" => b"+PONG\r\n".to_vec(),
                     b"CONFIG" => b"-NOPERM CONFIG is restricted\r\n".to_vec(),
+                    b"INFO" if args[1] == b"keyspace" => {
+                        if allow_select {
+                            let stats = "# Keyspace\r\ndb1:keys=23,expires=3,avg_ttl=144\r\n";
+                            format!("${}\r\n{stats}\r\n", stats.len()).into_bytes()
+                        } else {
+                            b"-NOPERM INFO is restricted\r\n".to_vec()
+                        }
+                    }
                     b"SELECT" if !allow_select => b"-NOPERM SELECT is restricted\r\n".to_vec(),
                     b"SELECT" => {
                         let db = std::str::from_utf8(&args[1])
@@ -297,6 +305,23 @@ fn redis_catalog_discovers_empty_databases_without_config_access() {
                 vec!["0", "1", "2"]
             } else {
                 vec!["0"]
+            }
+        );
+        let BrowseReply::RedisDatabases(databases) =
+            browse(&browser, BrowseRequest::RedisDatabases)
+        else {
+            panic!()
+        };
+        let counts: Vec<_> = databases
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect();
+        assert_eq!(
+            counts,
+            if allow_select {
+                vec![("0", Some(0)), ("1", Some(23)), ("2", Some(0))]
+            } else {
+                vec![("0", None)]
             }
         );
         let table = TableRef {
@@ -383,6 +408,8 @@ fn redis_cluster_routes_keys_scans_each_primary_and_never_replays_a_lost_write()
                     b"CLIENT" => b"+OK\r\n".to_vec(),
                     b"PING" => b"+PONG\r\n".to_vec(),
                     b"CLUSTER" if args[1] == b"SLOTS" => slots.get().unwrap().as_bytes().to_vec(),
+                    b"DBSIZE" if key == "bar" => b":12\r\n".to_vec(),
+                    b"DBSIZE" => b":30\r\n".to_vec(),
                     b"GET" => format!("+{key}\r\n").into_bytes(),
                     b"SCAN" if args[1] == b"0" => b"*2\r\n:17\r\n*0\r\n".to_vec(),
                     b"SCAN" if args[1] == b"17" => {
@@ -437,7 +464,7 @@ fn redis_cluster_routes_keys_scans_each_primary_and_never_replays_a_lost_write()
         name: "keys".into(),
     };
     assert!(
-        matches!(browse(&browser, BrowseRequest::Databases), BrowseReply::Names(names) if names == ["0"])
+        matches!(browse(&browser, BrowseRequest::RedisDatabases), BrowseReply::RedisDatabases(databases) if databases == [("0".into(), Some(42))])
     );
     let BrowseReply::Data { result, .. } = browse(
         &browser,

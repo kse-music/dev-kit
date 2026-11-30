@@ -72,7 +72,7 @@ impl MysqlDriver {
             )?)),
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
             BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
-            BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
+            BrowseRequest::RedisDatabases | BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
             BrowseRequest::PgObjects { .. } | BrowseRequest::PgRelation { .. } | BrowseRequest::PgFind { .. } | BrowseRequest::PgFunction { .. } | BrowseRequest::PgChange { .. } | BrowseRequest::PgViewDefinition { .. } | BrowseRequest::PgRoutineCall { .. } | BrowseRequest::PgDropFunction { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
             BrowseRequest::DropView { .. } => anyhow::bail!("请使用 MySQL 视图菜单"),
             BrowseRequest::Schemas { .. } => anyhow::bail!("MySQL 数据库下直接展示表"),

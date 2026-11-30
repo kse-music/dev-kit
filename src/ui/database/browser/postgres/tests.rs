@@ -97,7 +97,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
         h.update(cx, |view, window, cx| {
             let connection = &view.database.connections[0];
             let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
-            assert!(table.pg_relation);
+            assert!(table.sql_view);
             assert!(
                 table
                     .draft

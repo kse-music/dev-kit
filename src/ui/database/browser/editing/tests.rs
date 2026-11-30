@@ -253,7 +253,8 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
                     .editor
                     .as_ref()
                     .unwrap()
-                    .value
+                    .panel_input()
+                    .unwrap()
                     .update(cx, |state, cx| state.set_value("00ff", window, cx));
             });
             h.click(cx, "database-table-submit");
@@ -330,16 +331,302 @@ fn staging_distinguishes_defaults_null_empty_and_reverts_to_clean() {
     draft.rows[0].deleted = true;
     assert_eq!(draft.marks(), [3]);
 }
-fn double_click(h: &Harness, cx: &mut TestAppContext, row: usize, column: usize) {
+
+#[gpui_kit::test]
+fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
+    use devkit::database::SqliteConfig;
+    use gpui_kit::Focusable;
+
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let path = h.directory.path().join("append-row.sqlite");
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TABLE sample (id INTEGER PRIMARY KEY, extra BLOB, note TEXT DEFAULT 'db default',
+                              computed TEXT GENERATED ALWAYS AS (note || '!') STORED, label TEXT);
+             WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<100)
+             INSERT INTO sample(id, extra, note) SELECT n, X'0010', 'DEFAULT' FROM ids;",
+        )
+        .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "append-row".into(),
+                name: "新增数据验收".into(),
+                config: ConnectionConfig::Sqlite(SqliteConfig {
+                    path,
+                    read_only: false,
+                }),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    h.update(cx, |view, window, cx| {
+        view.open_database_table(
+            "append-row".into(),
+            TableRef {
+                database: "main".into(),
+                schema: None,
+                name: "sample".into(),
+            },
+            window,
+            cx,
+        )
+    });
+    h.settle(cx);
+    double_click_grid_cell(&h, cx, 0, 1);
+    type_inline(&h, cx, "bad hex", Some("tab"));
+    h.update(cx, |view, window, _| {
+        let table = view.active_database_table_mut().unwrap();
+        assert!(table.error.as_deref().unwrap().contains("十六进制"));
+        assert!(window.find("database-inline-cell").visible());
+    });
+    type_inline(&h, cx, "00ff", Some("enter"));
+    h.update(cx, |view, window, cx| {
+        assert_eq!(
+            window.find(("database-table-page", 0usize)).label(),
+            Some("sample @main (新增数据验收) - 表 *")
+        );
+        let table = view.active_database_table_mut().unwrap();
+        assert!(table.error.is_none());
+        assert!(window.try_find("database-inline-cell").is_none());
+        assert_eq!(
+            table.grid.read(cx).delegate().data.rows[0][1],
+            Cell::Binary(vec![0, 255])
+        );
+        assert_eq!(table.grid.read(cx).selected_cell(), Some((1, 1)));
+    });
+    h.click(cx, "database-table-revert");
+    h.update(cx, |view, _, cx| {
+        let table = view.active_database_table_mut().unwrap();
+        table.hidden_columns.insert("extra".into());
+        table.refresh_grid(cx);
+    });
+    h.settle(cx);
+    h.click(cx, ("mysql-grid-cell", 2usize));
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find("table-cell-0:1").label(), Some("DEFAULT"));
+        assert!(
+            !window
+                .try_find("table-cell-100:1")
+                .is_some_and(|cell| cell.visible())
+        );
+    });
+
+    double_click_grid_cell(&h, cx, 0, 1);
+    h.update(cx, |_, window, _| {
+        let cell = window.find("table-cell-0:1").bounds();
+        let input = window.find("database-inline-cell").bounds();
+        assert!(input.left() >= cell.left() && input.right() <= cell.right());
+        assert!(input.top() >= cell.top() && input.bottom() <= cell.bottom());
+        assert!(window.try_find("database-cell-apply").is_none());
+    });
+    type_inline(&h, cx, "丢弃这次输入", Some("escape"));
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("database-inline-cell").is_none());
+        assert_eq!(window.find("table-cell-0:1").label(), Some("DEFAULT"));
+    });
+
+    double_click_grid_cell(&h, cx, 0, 1);
+    type_inline(&h, cx, "第一行\n第二行", None);
+    h.click(cx, ("mysql-grid-cell", 0usize));
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find("database-inline-cell").is_none());
+        let table = view.active_database_table_mut().unwrap();
+        assert_eq!(
+            table.grid.read(cx).delegate().data.rows[0][2].text(),
+            "第一行\n第二行"
+        );
+    });
+    assert_eq!(
+        fixture
+            .query_row("SELECT note FROM sample WHERE id=1", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "DEFAULT"
+    );
+
+    let assert_editing = |cx: &mut TestAppContext, row, visible, source| {
+        h.update(cx, |view, window, cx| {
+            let table = view.active_database_table_mut().unwrap();
+            let editor = table.editor.as_ref().expect("导航后应继续原位编辑");
+            assert_eq!(
+                editor.inline_input().map(|(row, column, _)| (row, column)),
+                Some((row, source))
+            );
+            assert!(editor.focus_handle(cx).is_focused(window));
+            assert_eq!(table.grid.read(cx).selected_cell(), Some((row, visible)));
+        });
+    };
+    double_click_grid_cell(&h, cx, 0, 1);
+    type_inline(&h, cx, "已暂存的旧记录", Some("tab"));
+    assert_editing(cx, 0, 3, 4);
+    type_inline(&h, cx, "右侧的值", Some("shift-tab"));
+    assert_editing(cx, 0, 1, 2);
+    type_inline(&h, cx, "这次取消", Some("escape"));
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find("database-inline-cell").is_none());
+        let table = view.active_database_table_mut().unwrap();
+        let grid = table.grid.read(cx);
+        assert_eq!(grid.selected_cell(), Some((0, 1)));
+        assert_eq!(grid.delegate().data.rows[0][2].text(), "已暂存的旧记录");
+        assert_eq!(grid.delegate().data.rows[0][4].text(), "右侧的值");
+    });
+
+    double_click_grid_cell(&h, cx, 0, 3);
+    type_inline(&h, cx, "旧记录行尾", Some("tab"));
+    assert_editing(cx, 1, 0, 0);
+    type_inline(&h, cx, "102", Some("shift-tab"));
+    assert_editing(cx, 0, 3, 4);
+    type_inline(&h, cx, "取消跨行后的输入", Some("escape"));
+    h.update(cx, |view, _, cx| {
+        let grid = view.active_database_table_mut().unwrap().grid.read(cx);
+        assert_eq!(grid.delegate().data.rows[0][4].text(), "旧记录行尾");
+        assert_eq!(grid.delegate().data.rows[1][0].text(), "102");
+    });
+
+    let database_count = || {
+        fixture
+            .query_row("SELECT COUNT(*) FROM sample", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    h.click(cx, ("mysql-grid-cell", 2usize));
+    h.click(cx, "database-row-add");
+    h.update(cx, |view, window, cx| {
+        let table = view.active_database_table_mut().unwrap();
+        assert!(table.editor.is_none() && table.data_pending());
+        assert!(window.try_find("database-cell-apply").is_none());
+        let grid = table.grid.read(cx);
+        assert_eq!(grid.delegate().data.rows.len(), 101);
+        assert_eq!(grid.selected_cell(), Some((100, 1)));
+        assert!(grid.focus_handle(cx).is_focused(window));
+        let cell = window.find("table-cell-100:1");
+        assert!(cell.visible());
+        assert_eq!(cell.label(), Some("(Default)"));
+    });
+    assert_eq!(database_count(), 100);
+
+    double_click_grid_cell(&h, cx, 99, 3);
+    type_inline(&h, cx, "跳到新行", Some("tab"));
+    assert_editing(cx, 100, 0, 0);
+    type_inline(&h, cx, "101", Some("shift-tab"));
+    assert_editing(cx, 99, 3, 4);
+    cx.update_window(h.window.into(), |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    h.settle(cx);
+
+    double_click_grid_cell(&h, cx, 100, 1);
+    h.update(cx, |view, window, _| {
+        let editor = view
+            .active_database_table_mut()
+            .unwrap()
+            .editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.column, 2);
+        assert!(editor.mode == ValueMode::Default);
+        assert!(window.find("database-inline-cell").visible());
+        assert!(window.try_find("database-cell-apply").is_none());
+    });
+    type_inline(&h, cx, "DEFAULT", Some("shift-tab"));
+    assert_editing(cx, 100, 0, 0);
+    cx.update_window(h.window.into(), |_, window, cx| window.press("tab", cx))
+        .unwrap();
+    h.settle(cx);
+    assert_editing(cx, 100, 1, 2);
+    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("database-inline-cell").is_none());
+        assert_eq!(window.find("table-cell-100:1").label(), Some("DEFAULT"));
+        assert_eq!(window.find("table-cell-100:0").label(), Some("101"));
+    });
+    double_click_grid_cell(&h, cx, 100, 3);
+    type_inline(&h, cx, "行末暂存", Some("tab"));
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find("database-inline-cell").is_none());
+        let table = view.active_database_table_mut().unwrap();
+        let grid = table.grid.read(cx);
+        assert_eq!(grid.selected_cell(), Some((100, 3)));
+        assert_eq!(grid.delegate().data.rows[100][4].text(), "行末暂存");
+    });
+    h.click(cx, "table-cell-100:1");
+    h.click(cx, "database-cell-edit");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-cell-apply").visible());
+        assert!(window.try_find("database-inline-cell").is_none());
+    });
+    h.click(cx, "database-cell-cancel");
+    h.click(cx, "database-table-revert");
+    h.update(cx, |view, _, cx| {
+        let table = view.active_database_table_mut().unwrap();
+        assert!(!table.data_pending());
+        assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 100);
+        table.grid.update(cx, |grid, cx| grid.clear_selection(cx));
+    });
+    assert_eq!(database_count(), 100);
+
+    h.click(cx, "database-row-add");
+    h.update(cx, |view, _, cx| {
+        let table = view.active_database_table_mut().unwrap();
+        assert_eq!(table.grid.read(cx).selected_cell(), Some((100, 0)));
+    });
+    double_click_grid_cell(&h, cx, 100, 1);
+    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find("table-cell-100:1").label(), Some("(Default)"));
+    });
+    h.click(cx, "database-table-submit");
+    assert_eq!(database_count(), 101);
+    let inserted = fixture
+        .query_row("SELECT note FROM sample WHERE id=101", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap();
+    assert_eq!(inserted, "db default");
+}
+
+fn double_click_grid_cell(h: &Harness, cx: &mut TestAppContext, row: usize, column: usize) {
     cx.update_window(h.window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.double_click(SharedString::from(format!("table-cell-{row}:{column}")), cx);
     })
     .unwrap();
     h.settle(cx);
+}
+
+fn type_inline(h: &Harness, cx: &mut TestAppContext, value: &str, finish: Option<&str>) {
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.input(value, cx);
+        if let Some(key) = finish {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
+fn double_click(h: &Harness, cx: &mut TestAppContext, row: usize, column: usize) {
+    double_click_grid_cell(h, cx, row, column);
     h.update(cx, |view, _, _| {
         assert!(
-            view.active_database_table_mut().unwrap().editor.is_some(),
+            view.active_database_table_mut()
+                .unwrap()
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.panel_input())
+                .is_some(),
             "double-click should open editor"
         )
     });
@@ -354,7 +641,8 @@ fn input(h: &Harness, cx: &mut TestAppContext, value: &str) {
             .unwrap();
         editor.mode = ValueMode::Value;
         editor
-            .value
+            .panel_input()
+            .unwrap()
             .update(cx, |state, cx| state.set_value(value, window, cx));
     });
 }
@@ -481,9 +769,8 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
             view.open_database_table("editing".into(), table.clone(), window, cx)
         });
         h.settle(cx);
-        double_click(&h, cx, 0, 1);
-        input(&h, cx, "UI暂存'\n中文");
-        h.click(cx, "database-cell-apply");
+        double_click_grid_cell(&h, cx, 0, 1);
+        type_inline(&h, cx, "UI暂存'\n中文", Some("enter"));
         assert_eq!(
             query(&format!("SELECT note FROM {qualified} WHERE id=1")).results[0].rows[0][0].text(),
             "old"
@@ -500,11 +787,10 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         });
         h.click(cx, "database-row-delete");
         h.click(cx, "database-row-add");
-        input(&h, cx, "3");
-        h.click(cx, "database-cell-apply");
-        double_click(&h, cx, 2, 1);
-        input(&h, cx, "new");
-        h.click(cx, "database-cell-apply");
+        double_click_grid_cell(&h, cx, 2, 0);
+        type_inline(&h, cx, "3", Some("enter"));
+        double_click_grid_cell(&h, cx, 2, 1);
+        type_inline(&h, cx, "new", Some("enter"));
         assert_eq!(
             query(&format!("SELECT COUNT(*) FROM {qualified}")).results[0].rows[0][0].text(),
             "2"
@@ -556,7 +842,8 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         assert_eq!(rows[1][0].text(), "3");
         assert_eq!(rows[1][1].text(), "new");
         h.click(cx, "database-row-add");
-        input(&h, cx, "1");
+        double_click_grid_cell(&h, cx, 2, 0);
+        type_inline(&h, cx, "1", None);
         // Submit also stages unfinished cell input before sending the batch.
         h.click(cx, "database-table-submit");
         h.update(cx, |view, _, _| {

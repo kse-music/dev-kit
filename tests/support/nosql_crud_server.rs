@@ -578,8 +578,19 @@ impl RedisFixture {
         let server = Server::new(move |socket, trace| {
             let mut db = 0usize;
             redis_connection(socket, trace, |args| {
-                let mut keys = databases[db].lock().unwrap();
                 let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
+                if name == "INFO" && args.get(1).is_some_and(|section| section == b"keyspace") {
+                    use std::fmt::Write as _;
+                    let mut stats = String::from("# Keyspace\r\n");
+                    for (db, keys) in databases.iter().enumerate() {
+                        let count = keys.lock().unwrap().len();
+                        if count > 0 {
+                            write!(stats, "db{db}:keys={count},expires=0,avg_ttl=0\r\n").unwrap();
+                        }
+                    }
+                    return Some(encoded(bulk(stats)));
+                }
+                let mut keys = databases[db].lock().unwrap();
                 let reply = match name.as_str() {
                     "AUTH" | "CLIENT" => R::SimpleString("OK".into()),
                     "CONFIG" if args[1] == b"GET" && args[2] == b"databases" => {

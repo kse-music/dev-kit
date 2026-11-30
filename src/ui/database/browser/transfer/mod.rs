@@ -191,8 +191,7 @@ impl Workbench {
         let import_enabled = !busy
             && target.can_change(connection)
             && ((sql_transfer
-                && !table.mysql_view
-                && !table.pg_relation
+                && !table.sql_view
                 && (kind != DriverKind::Sqlite
                     || table
                         .draft

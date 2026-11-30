@@ -518,7 +518,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
         let c = &view.database.connections[0];
         let table = &c.browse.tables[c.browse.active_table().unwrap()];
         assert!(
-            table.mysql_view
+            table.sql_view
                 && table
                     .draft
                     .as_ref()
