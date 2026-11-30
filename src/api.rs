@@ -1,11 +1,11 @@
 //! Local API definitions. Network payloads and secrets stay in the session.
 use anyhow::{Context, Result, bail, ensure};
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
 
 pub mod assertions;
 pub mod exchange;
-pub mod expressions;
 pub mod preview;
 pub mod transport;
 
@@ -53,7 +53,12 @@ impl Field {
         }
     }
     pub fn sensitive(&self) -> bool {
-        self.secret || sensitive_name(&self.name)
+        self.secret
+            || sensitive_name(&self.name)
+            || self.name_encoded
+                && url::form_urlencoded::parse(self.name.as_bytes())
+                    .next()
+                    .is_some_and(|(name, _)| sensitive_name(&name))
     }
     fn scrub(&mut self) {
         if self.sensitive() || self.file {
@@ -83,6 +88,47 @@ pub fn sensitive_name(name: &str) -> bool {
                 | "secret"
                 | "clientsecret"
         )
+}
+
+fn variable_pattern() -> &'static Regex {
+    static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\$\{\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_][A-Za-z0-9_]*)\s*\}"#).unwrap()
+    });
+    &PATTERN
+}
+
+fn variable_name(captures: &Captures<'_>) -> String {
+    let reference = captures.get(0).unwrap().as_str();
+    let name = reference[2..reference.len() - 1].trim();
+    serde_json::from_str(name).unwrap_or_else(|_| name.to_string())
+}
+
+fn find_variable<'a>(variables: &'a [Field], name: &str) -> Option<&'a Field> {
+    variables
+        .iter()
+        .rfind(|field| field.enabled && field.name == name)
+}
+
+pub fn expand_variables(text: &str, variables: &[Field]) -> Result<String> {
+    let mut out = String::new();
+    let mut previous = 0;
+    for captures in variable_pattern().captures_iter(text) {
+        let reference = captures.get(0).unwrap();
+        let name = variable_name(&captures);
+        let variable = find_variable(variables, &name)
+            .with_context(|| format!("当前环境中没有启用变量“{name}”"))?;
+        out.push_str(&text[previous..reference.start()]);
+        out.push_str(&variable.value);
+        previous = reference.end();
+    }
+    out.push_str(&text[previous..]);
+    Ok(out)
+}
+
+fn references_sensitive_variable(text: &str, variables: &[Field]) -> bool {
+    variable_pattern().captures_iter(text).any(|captures| {
+        find_variable(variables, &variable_name(&captures)).is_some_and(Field::sensitive)
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +179,7 @@ impl BodyKind {
         }
     }
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Body {
     pub kind: BodyKind,
@@ -143,34 +189,12 @@ pub struct Body {
     #[serde(skip)]
     pub path: Option<PathBuf>,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AuthKind {
-    #[default]
-    None,
-    Basic,
-    Bearer,
-    ApiKey,
-}
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Auth {
-    pub kind: AuthKind,
-    pub username: String,
-    pub name: String,
-    pub in_query: bool,
-    #[serde(skip)]
-    pub password: String,
-    #[serde(skip)]
-    pub token: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Request {
     pub id: String,
     pub name: String,
     pub parent: Option<String>,
-    pub description: String,
     pub method: String,
     pub url: String,
     pub query: Vec<Field>,
@@ -178,11 +202,9 @@ pub struct Request {
     #[serde(skip)]
     pub raw_headers: Option<String>,
     pub body: Body,
-    pub auth: Auth,
     pub assertions: Vec<assertions::Assertion>,
-    pub private: bool,
-    pub follow_redirects: Option<bool>,
-    pub timeout_ms: Option<u64>,
+    /// Preserve explicit Cookie opt-outs from existing request definitions.
+    #[serde(skip_serializing_if = "cookie_jar_enabled")]
     pub cookies: bool,
 }
 impl Default for Request {
@@ -191,40 +213,23 @@ impl Default for Request {
             id: id(),
             name: "新建请求".into(),
             parent: None,
-            description: String::new(),
             method: "GET".into(),
             url: String::new(),
             query: vec![],
             headers: vec![],
             raw_headers: None,
             body: Body::default(),
-            auth: Auth::default(),
             assertions: vec![],
-            private: false,
-            follow_redirects: None,
-            timeout_ms: None,
             cookies: true,
         }
     }
 }
+fn cookie_jar_enabled(enabled: &bool) -> bool {
+    *enabled
+}
 impl Request {
     pub fn disk_snapshot(&self) -> Self {
         let mut out = self.clone();
-        if out.private {
-            let id = out.id.clone();
-            let name = out.name.clone();
-            let parent = out.parent.clone();
-            out = Self {
-                id,
-                name,
-                parent,
-                private: true,
-                ..Self::default()
-            };
-            return out;
-        }
-        out.auth.password.clear();
-        out.auth.token.clear();
         for field in out
             .query
             .iter_mut()
@@ -383,8 +388,25 @@ pub struct Settings {
     pub methods: Vec<String>,
     pub follow_redirects: bool,
     pub timeout_ms: u64,
+    #[serde(deserialize_with = "deserialize_response_view")]
     pub response_view: String,
 }
+impl Settings {
+    pub const RESPONSE_VIEWS: [&'static str; 3] = ["pretty", "raw", "preview"];
+}
+
+fn deserialize_response_view<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let view = String::deserialize(deserializer)?;
+    Ok(if Settings::RESPONSE_VIEWS.contains(&view.as_str()) {
+        view
+    } else {
+        Settings::RESPONSE_VIEWS[0].into()
+    })
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -393,7 +415,7 @@ impl Default for Settings {
                 .to_vec(),
             follow_redirects: false,
             timeout_ms: 30_000,
-            response_view: "pretty".into(),
+            response_view: Self::RESPONSE_VIEWS[0].into(),
         }
     }
 }
@@ -417,6 +439,10 @@ pub struct SavedApi {
     pub open_tabs: Vec<String>,
     pub history: Vec<History>,
     pub settings: Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_pane_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_headers_width: Option<f32>,
 }
 impl SavedApi {
     pub fn disk_snapshot(&self) -> Self {
@@ -442,18 +468,11 @@ impl SavedApi {
         }
         out
     }
-    pub fn environment_values(&self) -> BTreeMap<String, String> {
+    pub fn environment_variables(&self) -> &[Field] {
         self.environments
             .iter()
             .find(|e| Some(&e.id) == self.active_environment.as_ref())
-            .map(|e| {
-                e.variables
-                    .iter()
-                    .filter(|f| f.enabled)
-                    .map(|f| (f.name.clone(), f.value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map_or(&[], |e| e.variables.as_slice())
     }
     pub fn path(&self, request: &Request) -> Vec<String> {
         let mut path = vec![request.name.clone()];
@@ -500,7 +519,7 @@ impl SavedApi {
         }
         Ok(())
     }
-    /// Migrate older free-form trees without dropping requests or their references.
+    /// Migrate older free-form trees without dropping requests.
     pub fn normalize_hierarchy(&mut self) -> Result<bool> {
         self.validate_links()?;
         let previous = self.clone();
@@ -579,9 +598,6 @@ impl SavedApi {
                 .iter()
                 .zip(&previous.requests)
                 .any(|(a, b)| a.parent != b.parent);
-        if changed {
-            self.rewrite_reference_paths(&previous);
-        }
         Ok(changed)
     }
     pub fn validate(&self) -> Result<()> {
@@ -644,64 +660,8 @@ impl SavedApi {
             bail!("资源不存在");
         }
         next.validate()?;
-        next.rewrite_reference_paths(self);
         *self = next;
         Ok(())
-    }
-    pub fn rewrite_reference_paths(&mut self, previous: &Self) {
-        let mut changes = Vec::new();
-        for request in &self.requests {
-            if let Some(old) = previous.requests.iter().find(|r| r.id == request.id) {
-                let old_path = previous.path(old);
-                let new_path = self.path(request);
-                if old_path != new_path
-                    && previous
-                        .requests
-                        .iter()
-                        .filter(|r| previous.path(r) == old_path)
-                        .count()
-                        == 1
-                {
-                    changes.push((old_path, new_path));
-                }
-                if old.name != request.name
-                    && previous
-                        .requests
-                        .iter()
-                        .filter(|r| r.name == old.name)
-                        .count()
-                        == 1
-                {
-                    changes.push((vec![old.name.clone()], vec![request.name.clone()]));
-                }
-            }
-        }
-        if changes.is_empty() {
-            return;
-        }
-        for request in &mut self.requests {
-            request.url = expressions::rewrite_paths(&request.url, &changes);
-            request.body.text = expressions::rewrite_paths(&request.body.text, &changes);
-            request.raw_headers = request
-                .raw_headers
-                .as_ref()
-                .map(|source| expressions::rewrite_paths(source, &changes));
-            request.auth.username = expressions::rewrite_paths(&request.auth.username, &changes);
-            request.auth.password = expressions::rewrite_paths(&request.auth.password, &changes);
-            request.auth.token = expressions::rewrite_paths(&request.auth.token, &changes);
-            for field in request
-                .headers
-                .iter_mut()
-                .chain(&mut request.query)
-                .chain(&mut request.body.fields)
-            {
-                field.name = expressions::rewrite_paths(&field.name, &changes);
-                field.value = expressions::rewrite_paths(&field.value, &changes);
-            }
-            for a in &mut request.assertions {
-                a.expected = expressions::rewrite_paths(&a.expected, &changes);
-            }
-        }
     }
     pub fn duplicate_resource(&mut self, resource: &str) -> Result<String> {
         let mut ids = vec![resource.to_string()];
@@ -742,37 +702,22 @@ impl SavedApi {
             .map(|old| (old, id()))
             .collect();
         let new_root = remap[resource].clone();
-        let mut copy = Self::default();
-        copy.containers = self
-            .containers
-            .iter()
-            .filter(|c| !ids.contains(&c.id))
-            .cloned()
-            .collect();
         for mut c in containers {
+            if c.id == resource {
+                c.name.push_str(" 副本");
+            }
             c.id = remap[&c.id].clone();
             c.parent = c.parent.map(|p| remap.get(&p).cloned().unwrap_or(p));
-            copy.containers.push(c);
+            self.containers.push(c);
         }
         for mut r in requests {
+            if r.id == resource {
+                r.name.push_str(" 副本");
+            }
             r.id = remap[&r.id].clone();
             r.parent = r.parent.map(|p| remap.get(&p).cloned().unwrap_or(p));
-            copy.requests.push(r);
+            self.requests.push(r);
         }
-        let before = copy.clone();
-        if let Some(c) = copy.containers.iter_mut().find(|c| c.id == new_root) {
-            c.name.push_str(" 副本");
-        }
-        if let Some(r) = copy.requests.iter_mut().find(|r| r.id == new_root) {
-            r.name.push_str(" 副本");
-        }
-        copy.rewrite_reference_paths(&before);
-        self.containers.extend(
-            copy.containers
-                .into_iter()
-                .filter(|c| remap.values().any(|id| id == &c.id)),
-        );
-        self.requests.extend(copy.requests);
         Ok(new_root)
     }
     pub fn remove_resource(&mut self, resource: &str) {
@@ -811,18 +756,15 @@ fn preserve_references(
     saved: &mut Request,
     names: &std::collections::BTreeSet<String>,
 ) {
-    if original.private {
-        return;
-    }
-    let reference = regex::Regex::new(
-        r#"^(?:Basic |Bearer )?\$\{(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))(?:\.base64\(\))?\}$"#,
-    )
-    .unwrap();
     let safe = |value: &str| {
-        reference
-            .captures(value)
-            .and_then(|caps| caps.get(1).or_else(|| caps.get(2)))
-            .is_some_and(|name| names.contains(name.as_str()))
+        let reference = value
+            .strip_prefix("Basic ")
+            .or_else(|| value.strip_prefix("Bearer "))
+            .unwrap_or(value);
+        variable_pattern()
+            .captures(reference)
+            .filter(|captures| captures.get(0).unwrap().as_str() == reference)
+            .is_some_and(|captures| names.contains(&variable_name(&captures)))
     };
     for (from, to) in original
         .headers
@@ -837,10 +779,8 @@ fn preserve_references(
                 .chain(&mut saved.body.fields),
         )
     {
-        if from.sensitive() {
-            if safe(&from.value) {
-                to.value = from.value.clone();
-            }
+        if from.sensitive() && safe(&from.value) {
+            to.value = from.value.clone();
         }
     }
     if !original.body.secret && original.body.kind == BodyKind::Json {
@@ -887,11 +827,18 @@ pub struct Response {
     pub body: Vec<u8>,
     pub duration_ms: u64,
     pub url: String,
-    pub method: String,
-    pub sent_headers: Vec<(String, String)>,
-    pub sent_body: Option<String>,
+    pub sent_headers: Vec<Field>,
 }
 impl Response {
+    pub fn media_type(&self) -> &str {
+        self.headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .and_then(|(_, value)| value.split(';').next())
+            .unwrap_or_default()
+            .trim()
+    }
+
     pub fn header(&self, name: &str) -> String {
         self.headers
             .iter()
@@ -920,6 +867,23 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_response_view_defaults_fall_back_to_pretty() {
+        for (view, expected) in [
+            ("hex", "pretty"),
+            ("links", "pretty"),
+            ("raw", "raw"),
+            ("preview", "preview"),
+        ] {
+            let settings: Settings = serde_json::from_value(serde_json::json!({
+                "response_view": view
+            }))
+            .unwrap();
+            assert_eq!(settings.response_view, expected);
+        }
+    }
+
     #[test]
     fn hierarchy_requires_projects_and_limits_services_to_request_children() {
         let project = Container::default();
@@ -958,7 +922,7 @@ mod tests {
         assert!(api.validate().is_err());
     }
     #[test]
-    fn legacy_hierarchy_migration_preserves_requests_and_rewrites_references_once() {
+    fn legacy_hierarchy_migration_preserves_requests_and_open_tabs() {
         let mut api: SavedApi = serde_json::from_value(serde_json::json!({
             "containers": [
                 {"id":"project", "name":"P", "kind":"project"},
@@ -979,7 +943,7 @@ mod tests {
         assert_eq!(api.path(&api.requests[1]), ["历史请求", "Loose"]);
         assert_eq!(
             api.requests[1].url,
-            "${\"P\".\"A / B\".\"Get\".\"response\".\"body\"}"
+            "${\"P\".\"A\".\"B\".\"Get\".\"response\".\"body\"}"
         );
         assert_eq!(api.active_request.as_deref(), Some("get"));
         assert_eq!(api.open_tabs, ["get", "loose"]);
@@ -1005,17 +969,10 @@ mod tests {
             text: r#"{"password":"BODY_SECRET","x":12}"#.into(),
             ..Body::default()
         };
-        r.auth.password = "AUTH_PASSWORD".into();
         let request_id = r.id.clone();
         api.requests.push(r);
         let snapshot = serde_json::to_string(&api.disk_snapshot()).unwrap();
-        for secret in [
-            "PASSWORD",
-            "TOKEN",
-            "BEARER",
-            "BODY_SECRET",
-            "AUTH_PASSWORD",
-        ] {
+        for secret in ["PASSWORD", "TOKEN", "BEARER", "BODY_SECRET"] {
             assert!(!snapshot.contains(secret), "{secret}");
         }
         assert!(snapshot.contains("12"));
@@ -1034,7 +991,7 @@ mod tests {
         );
     }
     #[test]
-    fn references_survive_redaction_move_and_copy() {
+    fn variable_references_survive_redaction_move_and_copy() {
         let mut api = SavedApi::default();
         let project = Container {
             name: "Project".into(),
@@ -1047,20 +1004,19 @@ mod tests {
             name: "Local".into(),
             variables: vec![Field {
                 secret: true,
-                ..Field::new("credentials", "demo:PRIVATE_VALUE")
+                ..Field::new("credentials", "PRIVATE_VALUE")
             }],
         });
         let create = Request {
             name: "Create".into(),
             parent: Some(parent.clone()),
-            headers: vec![Field::new("Authorization", "Basic ${credentials.base64()}")],
+            headers: vec![Field::new("Authorization", "Bearer ${credentials}")],
             ..Request::default()
         };
         let get = Request {
             name: "Get".into(),
             parent: Some(parent.clone()),
-            url: "http://example.test/${\"Project\".\"Create\".\"response\".\"body\".\"id\"}"
-                .into(),
+            url: "http://example.test/${item}".into(),
             ..Request::default()
         };
         let get_id = get.id.clone();
@@ -1069,7 +1025,7 @@ mod tests {
         let snapshot = api.disk_snapshot();
         assert_eq!(
             snapshot.requests[0].headers[0].value,
-            "Basic ${credentials.base64()}"
+            "Bearer ${credentials}"
         );
         assert!(
             !serde_json::to_string(&snapshot)
@@ -1086,15 +1042,8 @@ mod tests {
         let service_id = service.id.clone();
         api.containers.push(service);
         api.move_resource(&create_id, Some(service_id)).unwrap();
-        assert_eq!(
-            api.requests[1].url,
-            "http://example.test/${\"Project\".\"Folder\".\"Create\".\"response\".\"body\".\"id\"}"
-        );
+        assert_eq!(api.requests[1].url, "http://example.test/${item}");
         api.move_resource(&create_id, Some(parent.clone())).unwrap();
-        let before = api.clone();
-        api.requests[0].name = "Renamed".into();
-        api.rewrite_reference_paths(&before);
-        assert!(api.requests[1].url.contains("Renamed"));
         let copy = api.duplicate_resource(&parent).unwrap();
         api.validate().unwrap();
         let copied = api
@@ -1103,7 +1052,43 @@ mod tests {
             .find(|r| r.parent.as_ref() == Some(&copy) && r.name == "Get")
             .unwrap();
         assert_ne!(copied.id, get_id);
-        assert!(copied.url.contains("Project 副本"));
+        assert_eq!(copied.url, api.requests[1].url);
+    }
+    #[test]
+    fn old_request_fields_drop_retired_options_but_keep_sensitive_values_protected() {
+        let mut request: Request = serde_json::from_value(serde_json::json!({
+            "id": "legacy",
+            "name": "Example",
+            "description": "Old notes",
+            "method": "POST",
+            "url": "https://example.test",
+            "auth": {"kind": "basic", "username": "example"},
+            "private": false,
+            "follow_redirects": true,
+            "timeout_ms": 10,
+            "cookies": false,
+            "query": [{"name":"%74oken","name_encoded":true,"value":"SYNTHETIC_TOKEN"}],
+            "headers": [{"name":"X-Internal","secret":true,"value":"SYNTHETIC_CUSTOM"}]
+        }))
+        .unwrap();
+        request.headers[0].value = "UPDATED_CUSTOM".into();
+        let saved = serde_json::to_value(request.disk_snapshot()).unwrap();
+        for key in [
+            "description",
+            "auth",
+            "private",
+            "follow_redirects",
+            "timeout_ms",
+        ] {
+            assert!(saved.get(key).is_none(), "{key}");
+        }
+        assert_eq!(saved["id"], "legacy");
+        assert_eq!(saved["method"], "POST");
+        assert_eq!(saved["url"], "https://example.test/");
+        assert_eq!(saved["cookies"], false);
+        assert_eq!(saved["query"][0]["value"], "");
+        assert_eq!(saved["headers"][0]["value"], "");
+        assert_eq!(saved["headers"][0]["secret"], true);
     }
     #[test]
     fn json_secret_templates_survive_but_unfinished_secret_bodies_never_persist() {

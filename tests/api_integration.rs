@@ -1,15 +1,13 @@
 //! Synthetic loopback services only. No business endpoints or user data.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use devkit::api::{
-    self, AuthKind, Body, BodyKind, Container, ContainerKind, Environment, Field, Request,
-    SavedApi, Settings,
+    self, Body, BodyKind, Container, ContainerKind, Environment, Field, Request, SavedApi,
+    Settings,
     assertions::{Assertion, Operator, Target},
-    expressions::Evaluation,
     transport::{Session, run},
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     net::TcpListener,
     sync::{
         Arc,
@@ -25,23 +23,23 @@ use support::Server;
 
 fn execute(session: &Session, request: &Request) -> api::Response {
     session
-        .execute(
-            request,
-            &Settings::default(),
-            &Evaluation::default(),
-            &AtomicBool::new(false),
-        )
+        .execute(request, &Settings::default(), &[], &AtomicBool::new(false))
         .unwrap_or_else(|e| panic!("{}: {e:#}", request.url))
 }
 #[test]
-fn request_bytes_bodies_authentication_redirects_and_cookies() {
+fn request_bytes_bodies_headers_global_redirects_and_cookies() {
     let server = Server::new();
     let session = Session::default();
     let mut request = Request {
         url: server.url("/echo"),
         method: "POST".into(),
         query: vec![Field::new("a", "one/two"), Field::new("a", "中文")],
-        headers: vec![Field::new("X-Test", "one"), Field::new("X-Test", "two")],
+        headers: vec![
+            Field::new("X-Test", "one"),
+            Field::new("X-Test", "two"),
+            Field::new("Authorization", "Basic ZGVtbzpzeW50aGV0aWM="),
+            Field::new("X-Internal", "${sessionValue}"),
+        ],
         body: Body {
             kind: BodyKind::Json,
             text: r#"{"id":42}"#.into(),
@@ -49,23 +47,41 @@ fn request_bytes_bodies_authentication_redirects_and_cookies() {
         },
         ..Request::default()
     };
-    request.auth.kind = AuthKind::Basic;
-    request.auth.username = "demo".into();
-    request.auth.password = "synthetic".into();
-    let response = execute(&session, &request);
+    let response = session
+        .execute(
+            &request,
+            &Settings::default(),
+            &[Field {
+                secret: true,
+                ..Field::new("sessionValue", "synthetic-private")
+            }],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
     let echo: Value = serde_json::from_slice(&response.body).unwrap();
     let bytes = echo["request"].as_str().unwrap();
     assert!(bytes.starts_with("POST /echo?a=one%2Ftwo&a=%E4%B8%AD%E6%96%87 HTTP/1.1"));
     assert!(bytes.contains("authorization: Basic ZGVtbzpzeW50aGV0aWM="));
+    assert!(bytes.contains("x-internal: synthetic-private"));
     assert!(bytes.ends_with(r#"{"id":42}"#));
     assert_eq!(bytes.matches("x-test:").count(), 2);
-    assert_eq!(response.sent_body.as_deref(), Some(r#"{"id":42}"#));
     assert!(
         response
             .sent_headers
             .iter()
-            .any(|(k, v)| k == "content-length" && v == "9")
+            .any(|field| field.name == "content-length" && field.value == "9")
     );
+    let header = response
+        .sent_headers
+        .into_iter()
+        .find(|field| field.name == "x-internal")
+        .unwrap();
+    let reused = Request {
+        headers: vec![header],
+        ..Request::default()
+    };
+    assert!(reused.disk_snapshot().headers[0].value.is_empty());
+    request.headers.retain(|header| header.name != "X-Internal");
     request.body = Body {
         kind: BodyKind::Urlencoded,
         fields: vec![Field::new("x", "a b"), Field::new("x", "&")],
@@ -109,13 +125,19 @@ fn request_bytes_bodies_authentication_redirects_and_cookies() {
     let sent = server.requests.lock().unwrap().last().unwrap().clone();
     assert!(sent.windows(4).any(|w| w == [0, 255, 1, 2]));
     assert!(String::from_utf8_lossy(&sent).contains("filename=\"sent.bin\""));
-    let mut redirect = Request {
+    let redirect = Request {
         url: server.url("/redirect"),
         ..Request::default()
     };
     assert_eq!(execute(&session, &redirect).status, 302);
-    redirect.follow_redirects = Some(true);
-    assert_eq!(execute(&session, &redirect).status, 200);
+    let settings = Settings {
+        follow_redirects: true,
+        ..Settings::default()
+    };
+    let response = session
+        .execute(&redirect, &settings, &[], &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(response.status, 200);
     execute(
         &session,
         &Request {
@@ -131,6 +153,15 @@ fn request_bytes_bodies_authentication_redirects_and_cookies() {
         execute(&session, &cookies)
             .text()
             .contains("cookie: sid=synthetic")
+    );
+    let legacy_opt_out = Request {
+        cookies: false,
+        ..cookies.clone()
+    };
+    assert!(
+        !execute(&session, &legacy_opt_out)
+            .text()
+            .contains("sid=synthetic")
     );
     cookies.headers.push(Field::new("Cookie", ""));
     assert!(!execute(&session, &cookies).text().contains("sid=synthetic"));
@@ -188,7 +219,7 @@ fn request_bytes_bodies_authentication_redirects_and_cookies() {
     );
 }
 #[test]
-fn batch_uses_current_run_responses_and_supports_stop_on_failure() {
+fn batch_substitutes_environment_variables_and_supports_stop_on_failure() {
     let server = Server::new();
     let session = Session::default();
     let mut api = SavedApi::default();
@@ -202,7 +233,11 @@ fn batch_uses_current_run_responses_and_supports_stop_on_failure() {
     api.environments.push(Environment {
         id: "local".into(),
         name: "Local".into(),
-        variables: vec![Field::new("base", server.url(""))],
+        variables: vec![
+            Field::new("base", server.url("")),
+            Field::new("id", "42"),
+            Field::new("created", "201"),
+        ],
     });
     api.active_environment = Some("local".into());
     let create = Request {
@@ -211,7 +246,7 @@ fn batch_uses_current_run_responses_and_supports_stop_on_failure() {
         method: "POST".into(),
         url: "${\"base\"}/create".into(),
         assertions: vec![Assertion {
-            expected: "201".into(),
+            expected: "${created}".into(),
             ..Assertion::default()
         }],
         ..Request::default()
@@ -219,7 +254,7 @@ fn batch_uses_current_run_responses_and_supports_stop_on_failure() {
     let verify = Request {
         name: "Verify".into(),
         parent: Some(parent.clone()),
-        url: "${\"base\"}/items/${\"Workflow\".\"Create\".\"response\".\"body\".\"id\"}".into(),
+        url: "${\"base\"}/items/${id}".into(),
         assertions: vec![Assertion {
             target: Target::JsonPath,
             selector: "$.verified".into(),
@@ -234,7 +269,6 @@ fn batch_uses_current_run_responses_and_supports_stop_on_failure() {
         &session,
         &api,
         api.run_order(&parent).unwrap(),
-        &BTreeMap::new(),
         true,
         &AtomicBool::new(false),
     );
@@ -254,25 +288,12 @@ fn batch_uses_current_run_responses_and_supports_stop_on_failure() {
         &session,
         &api,
         api.run_order(&parent).unwrap(),
-        &BTreeMap::new(),
         true,
         &AtomicBool::new(false),
     );
     assert_eq!(steps.len(), 1);
     assert!(!steps[0].passed());
     assert_eq!(server.requests.lock().unwrap().len(), before + 1);
-    // Reversing order cannot read the response from a previous successful run.
-    let mut reversed = api.run_order(&parent).unwrap();
-    reversed.reverse();
-    let steps = run(
-        &session,
-        &api,
-        reversed,
-        &BTreeMap::new(),
-        true,
-        &AtomicBool::new(false),
-    );
-    assert!(steps[0].error.is_some());
 }
 #[test]
 fn cancellation_closes_network_and_timeout_is_a_failure() {
@@ -281,16 +302,10 @@ fn cancellation_closes_network_and_timeout_is_a_failure() {
     let active = cancel.clone();
     let request = Request {
         url: server.url("/stall"),
-        timeout_ms: Some(5000),
         ..Request::default()
     };
     let worker = thread::spawn(move || {
-        Session::default().execute(
-            &request,
-            &Settings::default(),
-            &Evaluation::default(),
-            &active,
-        )
+        Session::default().execute(&request, &Settings::default(), &[], &active)
     });
     let deadline = Instant::now() + Duration::from_secs(2);
     while server.requests.lock().unwrap().is_empty() {
@@ -312,11 +327,13 @@ fn cancellation_closes_network_and_timeout_is_a_failure() {
     let result = Session::default().execute(
         &Request {
             url: server.url("/stall"),
-            timeout_ms: Some(30),
             ..Request::default()
         },
-        &Settings::default(),
-        &Evaluation::default(),
+        &Settings {
+            timeout_ms: 30,
+            ..Settings::default()
+        },
+        &[],
         &AtomicBool::new(false),
     );
     assert!(result.is_err());
@@ -343,11 +360,13 @@ fn https_rejects_an_untrusted_certificate_without_changing_system_trust() {
     let result = Session::default().execute(
         &Request {
             url: format!("https://{address}/"),
-            timeout_ms: Some(2500),
             ..Request::default()
         },
-        &Settings::default(),
-        &Evaluation::default(),
+        &Settings {
+            timeout_ms: 2500,
+            ..Settings::default()
+        },
+        &[],
         &AtomicBool::new(false),
     );
     let error = format!("{:#}", result.unwrap_err());

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tool {
     Json,
@@ -139,16 +139,20 @@ impl Tool {
             _ => "输出",
         }
     }
-    pub fn actions(self) -> &'static [(&'static str, &'static str)] {
+    pub fn primary_action(self) -> &'static str {
         match self {
-            Self::Json => &[("format", "格式化")],
-            Self::Config => &[("convert", "转换"), ("swap", "交换"), ("sample", "示例")],
-            Self::Html => &[("format", "格式化"), ("sample", "示例")],
-            Self::Base64 => &[("run", "转换"), ("swap", "交换")],
-            Self::Diff => &[("compare", "比较"), ("swap", "交换")],
-            Self::Markdown => &[("preview", "预览"), ("pdf", "导出 PDF"), ("sample", "示例")],
+            Self::Json | Self::Html => "format",
+            Self::Config => "convert",
+            Self::Base64 | Self::Jwt => "run",
+            Self::Diff => "compare",
+            Self::Markdown | Self::Mermaid => "preview",
+        }
+    }
+    pub fn toolbar_actions(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Json | Self::Html | Self::Jwt | Self::Markdown => &[],
+            Self::Config | Self::Base64 | Self::Diff => &[("swap", "交换")],
             Self::Mermaid => &[
-                ("preview", "渲染"),
                 ("format-source", "整理源码"),
                 ("reset-template", "重置模板"),
                 ("svg", "SVG"),
@@ -157,7 +161,6 @@ impl Tool {
                 ("pdf", "PDF"),
                 ("fullscreen", "全屏"),
             ],
-            Self::Jwt => &[("run", "解析")],
         }
     }
     pub fn fields(self) -> Vec<Field> {

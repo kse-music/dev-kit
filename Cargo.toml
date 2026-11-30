@@ -32,10 +32,7 @@ sxd-document = "0.3"
 sxd-xpath = "0.4"
 regress = "0.10"
 scraper = "0.24"
-hmac = "0.12"
 sha1 = "0.10"
-sha2 = "0.10"
-md-5 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }

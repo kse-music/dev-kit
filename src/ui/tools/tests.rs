@@ -5,12 +5,14 @@ use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 impl Harness {
-    fn import(&self, cx: &mut TestAppContext, path: &Path) {
-        self.click(cx, ("common-action", 0usize));
-        self.choose_path(cx, path);
+    fn settle_live(&self, cx: &mut TestAppContext) {
+        self.settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(280));
+        self.settle(cx);
     }
 
     fn preview(&self, cx: &mut TestAppContext) -> (String, Option<PathBuf>, Value) {
@@ -73,25 +75,411 @@ fn tool_sidebar_groups_are_in_display_order(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tool_actions_start_directly_below_the_tabs(cx: &mut TestAppContext) {
+fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestAppContext) {
     use super::{Module, TOOLS, Workspace};
 
     let h = Harness::with_workspace(cx, Workspace::default());
     h.click(cx, ("module", Module::Tools as usize));
     for (index, tool) in TOOLS.iter().enumerate() {
         h.click(cx, ("tool-nav", index));
-        h.update(cx, |_, window, _| {
-            let tabs = window.find("workspace-tabs");
-            let first_action = window.find(("tool-action", 0usize));
-            assert!(first_action.visible());
-            assert_eq!(
-                first_action.bounds().top() - tabs.bounds().bottom(),
-                window.rem_size() / 2.,
-                "{}",
-                tool.name()
-            );
+        h.update(cx, |view, _, cx| {
+            let tab = &view.tabs[view.index().unwrap()];
+            assert!(tab.input.read(cx).value().is_empty(), "{}", tool.name());
+            assert!(tab.secondary.read(cx).value().is_empty());
+            assert!(tab.output.read(cx).value().is_empty());
         });
     }
+    let mermaid = TOOLS
+        .iter()
+        .position(|tool| *tool == Tool::Mermaid)
+        .unwrap();
+    h.click(cx, ("tool-nav", mermaid));
+    h.click(cx, "tool-action-reset-template");
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        assert!(tab.preview_ready);
+        assert!(tab.input.read(cx).value().starts_with("flowchart TD"));
+    });
+    h.click(cx, "tool-clear-input");
+    let index = h.update(cx, |view, _, _| view.index().unwrap());
+    h.click(cx, ("close-tab", index));
+    h.click(cx, ("tool-nav", mermaid));
+    h.update(cx, |view, _, cx| {
+        assert!(
+            view.tabs[view.index().unwrap()]
+                .input
+                .read(cx)
+                .value()
+                .is_empty()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut TestAppContext) {
+    use super::{Control, Module, TOOLS};
+    use gpui_kit::{point, px};
+
+    let h = Harness::new(cx, Tool::Json, "");
+    let json = TOOLS.iter().position(|tool| *tool == Tool::Json).unwrap();
+    let diff = TOOLS.iter().position(|tool| *tool == Tool::Diff).unwrap();
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[0];
+        let Control::Choice(_, indent) = &tab.controls[0] else {
+            panic!("missing JSON indent")
+        };
+        indent.update(cx, |state, cx| {
+            state.set_selected_value(&"4 空格".into(), window, cx)
+        });
+        tab.input.update(cx, |state, cx| {
+            state.replace_all(r#"{"count":3}"#, window, cx)
+        });
+    });
+    let bounds = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |_, window, _| {
+            (
+                window.find("tool-input-header").bounds().size.width,
+                window.find("tool-result-header").bounds().top(),
+            )
+        })
+    };
+    let drag = |h: &Harness, cx: &mut TestAppContext, dx, dy| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let input = window.find("tool-input-header").bounds();
+            let result = window.find("tool-result-header").bounds();
+            let start = if dy == px(0.) {
+                point(input.right(), input.bottom() + px(60.))
+            } else {
+                point(result.left() + px(60.), result.top())
+            };
+            window.drag(start, start + point(dx, dy), cx);
+        })
+        .unwrap();
+        h.settle_live(cx);
+    };
+    let (json_default, _) = bounds(&h, cx);
+    drag(&h, cx, px(70.), px(0.));
+    let (json_width, _) = bounds(&h, cx);
+    assert!(json_width > json_default);
+
+    h.click(cx, ("tool-nav", diff));
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        tab.input
+            .update(cx, |state, cx| state.replace_all("before", window, cx));
+        tab.secondary
+            .update(cx, |state, cx| state.replace_all("after", window, cx));
+    });
+    let (diff_default, result_default) = bounds(&h, cx);
+    drag(&h, cx, px(-60.), px(0.));
+    drag(&h, cx, px(0.), px(-45.));
+    let (diff_width, result_top) = bounds(&h, cx);
+    assert!(diff_width < diff_default && result_top < result_default);
+    h.click(cx, ("tool-nav", json));
+    assert!((bounds(&h, cx).0 - json_width).abs() <= px(1.));
+    h.click(cx, ("close-tab", 0usize));
+    assert!((bounds(&h, cx).0 - diff_width).abs() <= px(1.));
+    h.click(cx, ("close-tab", 0usize));
+
+    let h = h.reopen(cx);
+    h.click(cx, ("module", Module::Tools as usize));
+    h.click(cx, ("tool-nav", diff));
+    let (width, top) = bounds(&h, cx);
+    assert!((width - diff_width).abs() <= px(1.));
+    assert!((top - result_top).abs() <= px(1.));
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        assert_eq!(tab.input.read(cx).value(), "before");
+        assert_eq!(tab.secondary.read(cx).value(), "after");
+        assert_eq!(tab.output.read(cx).value(), "- before\n+ after");
+    });
+    h.click(cx, ("tool-nav", json));
+    assert!((bounds(&h, cx).0 - json_width).abs() <= px(1.));
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        assert_eq!(tab.input.read(cx).value(), r#"{"count":3}"#);
+        assert_eq!(tab.draft.option("indent"), "4");
+        assert_eq!(tab.output.read(cx).value(), "{\n    \"count\": 3\n}");
+    });
+}
+
+#[gpui_kit::test]
+fn preview_editors_use_the_standard_draggable_divider(cx: &mut TestAppContext) {
+    use super::{Module, TOOLS, Theme, Workspace};
+    use gpui_kit::{point, px};
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    h.click(cx, ("module", Module::Tools as usize));
+    for tool in [Tool::Json, Tool::Markdown, Tool::Mermaid] {
+        let index = TOOLS
+            .iter()
+            .position(|candidate| *candidate == tool)
+            .unwrap();
+        h.click(cx, ("tool-nav", index));
+
+        let initial_width = cx
+            .update_window(h.window.into(), |_, window, cx| {
+                let header = window.find("tool-input-header").bounds();
+                let scale = window.scale_factor();
+                let border = cx.global::<Theme>().colors.border.into();
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        (quad.bounds.left() - header.right().scale(scale)).0.abs() <= scale
+                            && quad.bounds.top() == header.top().scale(scale)
+                            && quad.bounds.size.width == px(1.).scale(scale)
+                            && quad.bounds.size.height > px(100.).scale(scale)
+                            && quad.background == border
+                    }),
+                    "{} should paint the standard idle divider",
+                    tool.name()
+                );
+                let divider = point(header.right(), header.bottom() + px(60.));
+                window.drag(divider, divider + point(px(60.), px(0.)), cx);
+                header.size.width
+            })
+            .unwrap();
+        h.settle(cx);
+        h.update(cx, |_, window, _| {
+            let width = window.find("tool-input-header").bounds().size.width;
+            assert!(width > initial_width, "{} should resize", tool.name());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut TestAppContext) {
+    use super::{Module, TOOLS, Workspace};
+    use gpui_kit::{px, size};
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    h.click(cx, ("module", Module::Tools as usize));
+    for width in [1440., 1050.] {
+        cx.simulate_window_resize(h.window.into(), size(px(width), px(800.)));
+        for (index, tool) in TOOLS.iter().enumerate() {
+            h.click(cx, ("tool-nav", index));
+            h.update(cx, |_, window, _| {
+                let tabs = window.find("workspace-tabs").bounds();
+                let input_header = window.find("tool-input-header").bounds();
+                if matches!(tool, Tool::Jwt | Tool::Markdown) {
+                    assert!(window.try_find("tool-toolbar").is_none());
+                    assert_eq!(input_header.top(), tabs.bottom());
+                } else {
+                    let toolbar = window.find("tool-toolbar").bounds();
+                    assert_eq!(toolbar.top(), tabs.bottom(), "{}", tool.name());
+                    let items = window.within("tool-toolbar");
+                    let (primary, actions): (_, &[_]) = match tool {
+                        Tool::Json | Tool::Html => ("格式化", &[]),
+                        Tool::Config | Tool::Base64 => ("转换", &["swap"]),
+                        Tool::Diff => ("比较", &["swap"]),
+                        Tool::Mermaid => {
+                            ("渲染", &["format-source", "reset-template", "fullscreen"])
+                        }
+                        Tool::Jwt | Tool::Markdown => unreachable!(),
+                    };
+                    assert!(items.try_find_by_label(primary).is_none());
+                    for id in [
+                        "tool-clear",
+                        "tool-clear-input",
+                        "tool-clear-secondary",
+                        "tool-copy",
+                        "tool-save",
+                    ] {
+                        assert!(items.try_find(id).is_none());
+                    }
+                    assert!(items.try_find_by_label("导入").is_none());
+                    assert!(items.try_find_by_label("示例").is_none());
+                    let buttons = actions
+                        .iter()
+                        .map(|action| items.find(format!("tool-action-{action}")));
+                    let options =
+                        (0..tool.fields().len()).map(|index| items.find(("option", index)));
+                    let export = (*tool == Tool::Mermaid).then(|| items.find("mermaid-export"));
+                    let mut center_y = None;
+                    for item in buttons.chain(export).chain(options) {
+                        let bounds = item.bounds();
+                        assert!(
+                            item.visible()
+                                && bounds.left() >= toolbar.left()
+                                && bounds.right() <= toolbar.right()
+                                && bounds.top() >= toolbar.top()
+                                && bounds.bottom() <= toolbar.bottom(),
+                            "{} at {width}px: {:?}",
+                            tool.name(),
+                            item.path()
+                        );
+                        if width == 1440. || *tool == Tool::Json {
+                            assert_eq!(
+                                bounds.center().y,
+                                *center_y.get_or_insert(bounds.center().y),
+                                "{}",
+                                tool.name()
+                            );
+                        }
+                    }
+                    if *tool == Tool::Mermaid {
+                        let template = items.find(("option", 0usize)).bounds();
+                        let fullscreen = items.find("tool-action-fullscreen").bounds();
+                        let export = items.find("mermaid-export").bounds();
+                        assert!(template.right() < fullscreen.left());
+                        assert!(fullscreen.right() <= export.left());
+                        assert_eq!(fullscreen.center().y, export.center().y);
+                        assert!(
+                            (px(0.)..=window.rem_size())
+                                .contains(&(toolbar.right() - export.right()))
+                        );
+                    }
+                }
+
+                if *tool == Tool::Markdown {
+                    let header = window.find("markdown-preview-header").bounds();
+                    let export = window
+                        .within("markdown-preview-header")
+                        .find("tool-action-pdf");
+                    let bounds = export.bounds();
+                    let right_gap = header.right() - bounds.right();
+                    assert_eq!(header.top(), input_header.top());
+                    assert_eq!(export.label(), Some("导出 PDF"));
+                    assert!(export.visible());
+                    assert!(bounds.left() > header.center().x);
+                    assert!((px(0.)..=window.rem_size()).contains(&right_gap));
+                    assert!((bounds.center().y - header.center().y).abs() <= px(1.));
+                }
+
+                let clear = window.within("tool-input-header").find("tool-clear-input");
+                let clear_label = match tool {
+                    Tool::Markdown | Tool::Mermaid => "清空源码",
+                    Tool::Diff => "清空原始文本",
+                    _ => "清空输入",
+                };
+                assert_eq!(clear.label(), Some(clear_label));
+                assert!(
+                    clear.visible()
+                        && clear.bounds().left() >= input_header.center().x
+                        && clear.bounds().right() <= input_header.right()
+                        && clear.bounds().top() >= input_header.top()
+                        && clear.bounds().bottom() <= input_header.bottom(),
+                    "{} at {width}px: clear input",
+                    tool.name()
+                );
+                if *tool == Tool::Diff {
+                    let clear_right = window
+                        .within("tool-secondary-header")
+                        .find("tool-clear-secondary");
+                    assert!(clear_right.visible());
+                    assert_eq!(clear_right.label(), Some("清空修改后文本"));
+                }
+
+                let (header_id, copy_label, save_label) = match tool {
+                    Tool::Markdown | Tool::Mermaid => ("tool-input-header", "复制源码", "保存源码"),
+                    _ => ("tool-result-header", "复制结果", "保存结果"),
+                };
+                let header = window.find(header_id).bounds();
+                let header_items = window.within(header_id);
+                for (id, label) in [("tool-copy", copy_label), ("tool-save", save_label)] {
+                    let item = header_items.find(id);
+                    let bounds = item.bounds();
+                    assert_eq!(item.label(), Some(label));
+                    assert!(
+                        item.visible()
+                            && bounds.left() >= header.left()
+                            && bounds.right() <= header.right()
+                            && bounds.top() >= header.top()
+                            && bounds.bottom() <= header.bottom(),
+                        "{} at {width}px: {id}",
+                        tool.name()
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn unified_diff_actions_use_only_the_comparison_result(cx: &mut TestAppContext) {
+    use super::{Module, Workspace};
+    use gpui_kit::ClipboardItem;
+
+    let mut draft = Draft::new(Tool::Diff);
+    draft.secondary = "revised".into();
+    draft.options.insert("view".into(), "unified".into());
+    let h = Harness::with_workspace(
+        cx,
+        Workspace {
+            active_tab: Some(draft.id.clone()),
+            tabs: vec![draft],
+            ..Workspace::default()
+        },
+    );
+    h.click(cx, ("module", Module::Tools as usize));
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find("tool-clear-input").is_none());
+        assert!(window.try_find("tool-clear-secondary").is_none());
+        let result = window.within("tool-result-header");
+        assert!(result.find("tool-copy").visible());
+        assert!(result.find("tool-save").visible());
+        assert_eq!(view.tabs[0].output.read(cx).value(), "+ revised");
+        cx.write_to_clipboard(ClipboardItem::new_string("previous copy".into()));
+        view.tabs[0]
+            .input
+            .update(cx, |state, cx| state.replace_all("original", window, cx));
+    });
+    h.click(cx, "tool-copy");
+    h.update(cx, |_, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("previous copy")
+        );
+    });
+    h.settle_live(cx);
+    h.click(cx, "tool-copy");
+    h.update(cx, |view, _, cx| {
+        let output = view.tabs[0].output.read(cx).value();
+        assert!(output.contains("original") && output.contains("revised"));
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(output.as_ref())
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn split_diff_clear_preserves_the_other_input(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Diff, "original");
+    h.update(cx, |view, window, cx| {
+        view.tabs[0]
+            .secondary
+            .update(cx, |state, cx| state.replace_all("revised", window, cx));
+    });
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            view.tabs[0].output.read(cx).value(),
+            "- original\n+ revised"
+        );
+    });
+    h.click(cx, "tool-clear-input");
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.input.read(cx).value().is_empty());
+        assert_eq!(tab.secondary.read(cx).value(), "revised");
+        assert!(tab.output.read(cx).value().is_empty());
+        assert!(tab.details.is_null());
+    });
+
+    h.update(cx, |view, window, cx| {
+        view.tabs[0]
+            .input
+            .update(cx, |state, cx| state.replace_all("original", window, cx));
+    });
+    h.settle_live(cx);
+    h.click(cx, "tool-clear-secondary");
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.input.read(cx).value(), "original");
+        assert!(tab.secondary.read(cx).value().is_empty());
+        assert!(tab.output.read(cx).value().is_empty());
+        assert!(tab.details.is_null());
+    });
 }
 
 #[gpui_kit::test]
@@ -100,7 +488,6 @@ fn json_workbench_formats_legacy_drafts_and_exports_only_the_current_result(
 ) {
     use super::{Module, Workspace};
     use gpui_kit::test::TestQueryExt;
-    use std::time::Duration;
 
     let mut draft = Draft::new(Tool::Json);
     draft.input = r#"{"中文":1}"#.into();
@@ -117,8 +504,6 @@ fn json_workbench_formats_legacy_drafts_and_exports_only_the_current_result(
     );
     h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, window, cx| {
-        assert_eq!(window.find(("tool-action", 0usize)).label(), Some("格式化"));
-        assert!(window.try_find(("tool-action", 1usize)).is_none());
         assert!(window.try_find_by_label("工作模式").is_none());
         assert_eq!(view.tabs[0].controls.len(), 1);
         assert_eq!(view.tabs[0].controls[0].field().key, "indent");
@@ -160,20 +545,30 @@ fn json_workbench_formats_legacy_drafts_and_exports_only_the_current_result(
     .unwrap();
     h.settle(cx);
     let formatted = "{\n    \"$schema\": \"example\",\n    \"ready\": true\n}";
-    h.click(cx, ("common-action", 1usize));
+    h.click(cx, "tool-copy");
     h.update(cx, |_, _, cx| {
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
             Some(formatted)
         );
     });
-    h.click(cx, ("common-action", 2usize));
+    h.click(cx, "tool-save");
     let path = h.directory.path().join("formatted.json");
     h.save_to(cx, &path);
     assert_eq!(fs::read_to_string(path).unwrap(), formatted);
 
+    h.click(cx, "tool-clear-input");
+    cx.executor().advance_clock(Duration::from_millis(280));
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.input.read(cx).value().is_empty());
+        assert!(tab.output.read(cx).value().is_empty());
+        assert!(!tab.error && !tab.busy);
+    });
+
     set_source(cx, "{\n  \"a\":\n}");
-    h.click(cx, ("tool-action", 0usize));
+    h.settle_live(cx);
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
         assert!(
@@ -183,7 +578,7 @@ fn json_workbench_formats_legacy_drafts_and_exports_only_the_current_result(
         );
         assert!(tab.output.read(cx).value().is_empty());
     });
-    h.click(cx, ("common-action", 1usize));
+    h.click(cx, "tool-copy");
     h.update(cx, |view, _, cx| {
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
@@ -403,19 +798,24 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn html_saves_the_formatted_result_and_handles_cancel_and_write_failure(cx: &mut TestAppContext) {
     let source = "<!doctype html><html><body><h1>界面保存验收</h1><script>const n={a:1};</script></body></html>";
-    let h = Harness::new(cx, Tool::Html, source);
-    h.click(cx, ("tool-action", 0usize));
+    let h = Harness::new(cx, Tool::Html, "");
+    h.update(cx, |view, window, cx| {
+        view.tabs[0]
+            .input
+            .update(cx, |state, cx| state.replace_all(source, window, cx));
+    });
+    h.settle_live(cx);
     let formatted = h.update(cx, |view, _, cx| {
         assert!(!view.tabs[0].error, "{}", view.tabs[0].message);
         view.tabs[0].output.read(cx).value().to_string()
     });
     assert_ne!(formatted, source);
     assert!(formatted.contains("界面保存验收") && formatted.contains("const n ="));
-    h.click(cx, ("common-action", 2usize));
+    h.click(cx, "tool-save");
     cx.simulate_new_path_selection(|_| None);
     h.settle(cx);
     let saved = h.artifact("formatted.html");
-    h.click(cx, ("common-action", 2usize));
+    h.click(cx, "tool-save");
     h.save_to(cx, &saved);
     assert_eq!(fs::read_to_string(&saved).unwrap(), formatted);
     h.update(cx, |view, _, _| {
@@ -423,7 +823,7 @@ fn html_saves_the_formatted_result_and_handles_cancel_and_write_failure(cx: &mut
         assert!(view.tabs[0].message.starts_with("已保存 "));
         assert_eq!(view.tabs[0].draft.input, source);
     });
-    h.click(cx, ("common-action", 2usize));
+    h.click(cx, "tool-save");
     h.save_to(cx, h.directory.path());
     h.update(cx, |view, _, cx| {
         assert!(view.tabs[0].error);
@@ -433,56 +833,107 @@ fn html_saves_the_formatted_result_and_handles_cancel_and_write_failure(cx: &mut
 }
 
 #[gpui_kit::test]
-fn markdown_imports_bom_previews_saves_source_and_exports_pdf(cx: &mut TestAppContext) {
-    let h = Harness::new(cx, Tool::Markdown, "");
-    let source = "# Markdown 导入验收\r\n\r\n第一行\r\n第二行\r\n\r\n- [x] 已完成\r\n- [ ] 待完成\r\n\r\n| 项目 | 状态 |\r\n| --- | --- |\r\n| MD-IMPORT-OK | 通过 |\r\n\r\n```rust\r\nlet value = 42;\r\n```\r\n\r\n[验收链接](https://example.test/native-ui)\r\n";
-    let path = h.directory.path().join("中文 Markdown.md");
-    fs::write(&path, format!("\u{feff}{source}")).unwrap();
-    h.import(cx, &path);
-    let preview = h.preview(cx);
-    assert!(preview.0.contains("<h1>Markdown 导入验收</h1>"));
-    assert!(preview.0.contains("MD-IMPORT-OK") && preview.0.contains("☑"));
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs[0].draft.input, source)
+fn config_conversion_finishes_after_switching_tools_and_can_swap(cx: &mut TestAppContext) {
+    use super::TOOLS;
+
+    let h = Harness::new(cx, Tool::Config, "count: 1");
+    h.update(cx, |view, window, cx| {
+        view.tabs[0].input.update(cx, |state, cx| {
+            state.replace_all("count: 2", window, cx);
+            state.replace_all("count: 3", window, cx);
+        });
     });
-    let saved = h.artifact("markdown-source.md");
-    h.click(cx, ("common-action", 2usize));
-    h.save_to(cx, &saved);
-    assert_eq!(fs::read_to_string(saved).unwrap(), source);
-    h.click(cx, ("tool-action", 1usize));
-    cx.simulate_new_path_selection(|_| None);
-    h.settle(cx);
-    assert_eq!(h.preview(cx), preview);
-    let pdf = h.artifact("markdown.pdf");
-    h.click(cx, ("tool-action", 1usize));
-    h.save_to(cx, &pdf);
-    assert!(fs::read(pdf).unwrap().starts_with(b"%PDF-"));
-    assert_eq!(h.preview(cx), preview);
-    h.import(cx, &h.directory.path().join("missing.md"));
-    h.update(cx, |view, _, _| {
-        assert!(view.tabs[0].error);
-        assert!(view.tabs[0].message.starts_with("读取文件失败："));
-        assert_eq!(view.tabs[0].draft.input, source);
-        assert!(view.tabs[0].preview_ready);
+    let json = TOOLS.iter().position(|tool| *tool == Tool::Json).unwrap();
+    h.click(cx, ("tool-nav", json));
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        assert_ne!(view.index(), Some(0));
+        assert_eq!(view.tabs[0].output.read(cx).value(), "{\n  \"count\": 3\n}");
+    });
+    h.click(cx, ("tab", 0usize));
+    h.click(cx, "tool-action-swap");
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.draft.option("from"), "json");
+        assert_eq!(tab.draft.option("to"), "yaml");
+        assert_eq!(tab.output.read(cx).value(), "count: 3");
     });
 }
 
 #[gpui_kit::test]
-fn mermaid_imports_bom_and_exports_without_losing_preview(cx: &mut TestAppContext) {
-    let h = Harness::new(cx, Tool::Mermaid, "");
-    let source =
-        "---\r\ntitle: Mermaid 导入验收\r\n---\r\nflowchart LR\r\n  A[输入] --> B[输出]\r\n";
-    let path = h.directory.path().join("中文 Mermaid.mmd");
-    fs::write(&path, format!("\u{feff}{source}")).unwrap();
-    h.import(cx, &path);
+fn markdown_previews_saves_source_and_exports_pdf(cx: &mut TestAppContext) {
+    let source = "# Markdown 工具验收\r\n\r\n第一行\r\n第二行\r\n\r\n- [x] 已完成\r\n- [ ] 待完成\r\n\r\n| 项目 | 状态 |\r\n| --- | --- |\r\n| MD-PREVIEW-OK | 通过 |\r\n\r\n```rust\r\nlet value = 42;\r\n```\r\n\r\n[验收链接](https://example.test/native-ui)\r\n";
+    let h = Harness::new(cx, Tool::Markdown, "");
+    h.update(cx, |view, window, cx| {
+        view.tabs[0]
+            .input
+            .update(cx, |state, cx| state.replace_all(source, window, cx));
+    });
+    let saved = h.artifact("markdown-source.md");
+    h.click(cx, "tool-save");
+    h.settle_live(cx);
     let preview = h.preview(cx);
-    assert!(preview.0.contains("Mermaid 导入验收"));
+    assert!(preview.0.contains("<h1>Markdown 工具验收</h1>"));
+    assert!(preview.0.contains("MD-PREVIEW-OK") && preview.0.contains("☑"));
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.tabs[0].draft.input, source)
+    });
+    h.save_to(cx, &saved);
+    assert_eq!(fs::read_to_string(saved).unwrap(), source);
+    h.click(cx, "tool-action-pdf");
+    cx.simulate_new_path_selection(|_| None);
+    h.settle(cx);
+    assert_eq!(h.preview(cx), preview);
+    let pdf = h.artifact("markdown.pdf");
+    h.click(cx, "tool-action-pdf");
+    h.save_to(cx, &pdf);
+    assert!(fs::read(pdf).unwrap().starts_with(b"%PDF-"));
+    assert_eq!(h.preview(cx), preview);
+}
+
+#[gpui_kit::test]
+fn mermaid_export_menu_preserves_preview_and_offers_all_formats(cx: &mut TestAppContext) {
+    let source =
+        "---\r\ntitle: Mermaid 导出验收\r\n---\r\nflowchart LR\r\n  A[输入] --> B[输出]\r\n";
+    let h = Harness::new(cx, Tool::Mermaid, source);
+    let export = |cx: &mut TestAppContext, label| {
+        h.click(cx, "mermaid-export");
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let mut menu = window.within("popup-menu");
+            for format in ["SVG", "PNG", "JPG", "PDF"] {
+                assert!(menu.find_by_label(format).visible());
+            }
+            let item = menu.find_by_label(label);
+            menu.click(item.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    let preview = h.preview(cx);
+    assert!(preview.0.contains("Mermaid 导出验收"));
     assert!(preview.1.as_ref().unwrap().is_file());
     h.update(cx, |view, _, _| {
         assert_eq!(view.tabs[0].draft.input, source);
         assert_eq!(view.tabs[0].zoom, 1.);
     });
-    h.click(cx, ("tool-action", 6usize));
+    h.click(cx, "tool-action-fullscreen");
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("tool-input-header").is_none());
+        assert!(window.try_find("tool-clear-input").is_none());
+        let toolbar = window.within("tool-toolbar");
+        assert_eq!(toolbar.find("tool-copy").label(), Some("复制源码"));
+        assert_eq!(toolbar.find("tool-save").label(), Some("保存源码"));
+        let fullscreen = toolbar.find("tool-action-fullscreen");
+        let export = toolbar.find("mermaid-export").bounds();
+        assert_eq!(fullscreen.label(), Some("退出全屏"));
+        assert!(fullscreen.bounds().right() <= export.left());
+        assert!(export.right() >= window.find("tool-toolbar").bounds().right() - window.rem_size());
+    });
+    export(cx, "SVG");
+    cx.simulate_new_path_selection(|_| None);
+    h.settle(cx);
+    h.click(cx, "tool-action-fullscreen");
+    export(cx, "PDF");
     h.save_to(cx, h.directory.path());
     h.update(cx, |view, _, _| {
         assert!(view.tabs[0].error);
@@ -491,49 +942,45 @@ fn mermaid_imports_bom_and_exports_without_losing_preview(cx: &mut TestAppContex
         assert_eq!(view.tabs[0].details, preview.2);
     });
     let pdf = h.artifact("mermaid.pdf");
-    h.click(cx, ("tool-action", 6usize));
+    export(cx, "PDF");
     h.save_to(cx, &pdf);
     assert!(fs::read(pdf).unwrap().starts_with(b"%PDF-"));
     assert_eq!(h.preview(cx), preview);
     let svg = h.artifact("mermaid.svg");
-    h.click(cx, ("tool-action", 3usize));
+    export(cx, "SVG");
     h.save_to(cx, &svg);
     assert!(
         fs::read_to_string(svg)
             .unwrap()
-            .contains("Mermaid 导入验收")
+            .contains("Mermaid 导出验收")
     );
     assert_eq!(h.preview(cx), preview);
-    h.click(cx, ("common-action", 3usize));
-    h.click(cx, ("tool-action", 0usize));
+    h.click(cx, "tool-clear-input");
+    h.settle_live(cx);
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
         assert!(!tab.error, "{}", tab.message);
         assert!(!tab.preview_ready && tab.image.is_none());
         assert!(tab.output.read(cx).value().is_empty());
     });
-    h.click(cx, ("tool-action", 6usize));
+    h.click(cx, "mermaid-export");
     assert!(
-        !cx.did_prompt_for_new_path(),
-        "empty preview must disable PDF"
+        h.update(cx, |_, window, _| window.try_find("popup-menu").is_none()),
+        "empty preview must disable export"
     );
 }
 
 #[gpui_kit::test]
-fn import_cancellation_and_stale_dialog_do_not_replace_the_current_draft(cx: &mut TestAppContext) {
+fn stale_save_dialog_does_not_write_a_previous_draft(cx: &mut TestAppContext) {
     let source = "# 保留当前文档\n\nCURRENT-DRAFT";
     let h = Harness::new(cx, Tool::Markdown, source);
-    let preview = h.preview(cx);
-    h.click(cx, ("common-action", 0usize));
-    cx.simulate_path_prompt_response(|_| None);
-    h.settle(cx);
-    assert_eq!(h.preview(cx), preview);
     let path = h.directory.path().join("stale.md");
-    fs::write(&path, "# 不应覆盖新草稿").unwrap();
-    h.click(cx, ("common-action", 0usize));
-    h.click(cx, ("common-action", 3usize));
-    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    h.click(cx, "tool-save");
+    assert!(cx.did_prompt_for_new_path());
+    h.click(cx, "tool-clear-input");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
     h.settle(cx);
+    assert!(!path.exists());
     h.update(cx, |view, _, cx| {
         assert!(view.tabs[0].draft.input.is_empty());
         assert!(view.tabs[0].output.read(cx).value().is_empty());

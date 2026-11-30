@@ -1,7 +1,9 @@
 use super::Page;
 use crate::ui::Tool;
 use crate::ui::test_support::Harness;
-use gpui_kit::{AppContext, TestAppContext, px, size, test::TestWindowExt};
+use gpui_kit::{
+    AppContext, TestAppContext, base::test_support::texts, point, px, size, test::TestWindowExt,
+};
 #[allow(dead_code)]
 #[path = "../../../tests/support/api_server.rs"]
 mod api_server;
@@ -276,7 +278,7 @@ fn api_compact_repository_menus_enforce_project_and_folder_hierarchy(cx: &mut Te
     cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
     h.click(cx, ("module", 2usize));
     h.update(cx, |view, window, cx| {
-        view.api_new_request(window, cx);
+        view.api_new_request(None, window, cx);
         assert!(view.api.saved.requests.is_empty());
         assert!(view.api.resource.as_ref().unwrap().parents == vec![None]);
     });
@@ -322,12 +324,15 @@ fn api_compact_repository_menus_enforce_project_and_folder_hierarchy(cx: &mut Te
     });
     cx.update_window(h.window.into(), |_, window, _| {
         assert!(window.try_find("api-new-request").is_none());
-        assert_eq!(window.find("api-save-request").disabled(), Some(true));
+        assert_ne!(window.find("api-save-request").disabled(), Some(true));
         assert!(window.try_find("api-request-tabs").is_none());
         let workspace = window.find(("module-workspace", 2usize)).bounds();
         for id in [
             "api-send",
             "api-save-request",
+            "api-response-copy",
+            "api-response-download",
+            "api-response-to-body",
             "api-response-more",
             "api-repository-more",
         ] {
@@ -413,6 +418,7 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
     })
     .unwrap();
     h.click(cx, ("api-history-open", 1usize));
+    h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
         assert!(view.api.history_open);
         assert_eq!(view.api.selected_history.as_deref(), Some("history-1"));
@@ -478,7 +484,7 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
         assert_eq!(view.api.saved.requests.len(), 1);
     });
     cx.update_window(h.window.into(), |_, window, _| {
-        assert!(window.find("api-resource-description").visible());
+        assert!(window.try_find("api-resource-description").is_none());
     })
     .unwrap();
     h.click(cx, "api-resource-save");
@@ -536,10 +542,17 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
         view.api.project_parent().unwrap()
     });
     h.settle(cx);
+    h.click(cx, "api-save-request");
+    h.update(cx, |view, window, cx| {
+        let url = &view.api.editor.as_ref().unwrap().url;
+        url.update(cx, |s, cx| s.replace_all(server.url("/fail"), window, cx));
+    });
+    h.settle(cx);
     choose_menu(&h, cx, "api-request-more", "复制 cURL");
     h.update(cx, |view, _, cx| {
         assert!(view.api_modal_open());
         assert!(view.api.action_output.read(cx).value().contains("curl"));
+        assert!(view.api.action_output.read(cx).value().contains("/fail"));
         assert!(!view.api.error);
     });
     choose_menu(
@@ -553,11 +566,20 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
         assert!(!view.api.busy);
         assert!(view.api.saved.history.is_empty());
     });
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("api-response-view-results").is_none());
+    })
+    .unwrap();
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.saved.history.len(), 1);
         assert_eq!(view.api.saved.history[0].status, Some(200));
     });
+    h.click(cx, "api-response-view-results");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.find(("api-step-open", 0usize)).visible());
+    })
+    .unwrap();
     page(&h, cx, 1);
     choose_menu(&h, cx, ("api-history-more", 0usize), "删除记录");
     h.click(cx, "api-action-cancel");
@@ -568,10 +590,16 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
         assert!(view.api.saved.history.is_empty());
         assert_eq!(view.api.saved.requests.len(), 1);
     });
+    h.click(cx, "api-send");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("api-response-view-results").is_none());
+        assert!(window.find("api-response-content").visible());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
-fn moving_a_request_keeps_the_open_editors_reference_in_sync(cx: &mut TestAppContext) {
+fn moving_a_request_preserves_the_open_draft(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
     new_request(&h, cx);
@@ -607,13 +635,10 @@ fn moving_a_request_keeps_the_open_editors_reference_in_sync(cx: &mut TestAppCon
     h.click(cx, "api-resource-save");
     let folder = h.update(cx, |view, _, _| view.api.request_parent().unwrap());
     new_draft(&h, cx);
+    h.click(cx, "api-close-save");
     h.update(cx, |view, window, cx| {
         view.api.editor.as_ref().unwrap().url.update(cx, |s, cx| {
-            s.replace_all(
-                "${\"测试项目\".\"Create\".\"response\".\"body\"}",
-                window,
-                cx,
-            )
+            s.replace_all("https://example.test/draft", window, cx)
         });
     });
     h.settle(cx);
@@ -639,7 +664,7 @@ fn moving_a_request_keeps_the_open_editors_reference_in_sync(cx: &mut TestAppCon
             Some(folder.as_str())
         );
         let saved = &view.api.request().unwrap().url;
-        assert!(saved.contains("Folder"));
+        assert_eq!(saved, "https://example.test/draft");
         assert_eq!(
             view.api
                 .editor
@@ -796,7 +821,8 @@ fn environment_edits_save_atomically_and_deleting_the_last_hides_the_empty_tab(
         view.persist(cx);
         assert_eq!(view.api.saved.environments[0].name, "原环境");
         assert_eq!(
-            view.api.runtime().environment_values()["baseUrl"],
+            devkit::api::expand_variables("${baseUrl}", view.api.saved.environment_variables())
+                .unwrap(),
             "http://before.test"
         );
         assert_eq!(
@@ -823,7 +849,8 @@ fn environment_edits_save_atomically_and_deleting_the_last_hides_the_empty_tab(
         assert!(!view.api.error, "{}", view.api.message);
         assert_eq!(view.api.saved.environments[0].name, "修改后");
         assert_eq!(
-            view.api.runtime().environment_values()["baseUrl"],
+            devkit::api::expand_variables("${baseUrl}", view.api.saved.environment_variables())
+                .unwrap(),
             "http://after.test"
         );
         assert_eq!(
@@ -1028,12 +1055,13 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
         view.api_refresh_output(window, cx);
     });
     h.settle(cx);
-    choose_menu(&h, cx, "api-response-more", "下载");
+    h.click(cx, "api-response-download");
     h.click(cx, "api-action-confirm");
     let download = h.directory.path().join("response.bin");
     h.save_to(cx, &download);
     assert_eq!(std::fs::read(download).unwrap(), bytes);
-    choose_menu(&h, cx, "api-response-more", "转请求体");
+    h.click(cx, "api-modal-close");
+    h.click(cx, "api-response-to-body");
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
         let request = view.api.request().unwrap();
@@ -1051,6 +1079,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.request().unwrap().body.path.as_ref(), Some(&file));
     });
+    h.click(cx, "api-save-request");
     for i in 0..7usize {
         page(&h, cx, i);
     }
@@ -1075,9 +1104,11 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
         assert_eq!(view.api.responses.len(), 1);
         assert_eq!(view.api.saved.history.len(), 1);
         assert!(!view.api.error, "{}", view.api.message);
+        assert!(view.store.load().unwrap().api.requests[0].url.is_empty());
     });
-    h.click(cx, ("api-response-view", 3usize));
+    h.click(cx, "api-response-view-preview");
     h.click(cx, ("api-html-form", 0usize));
+    h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
         view.api.saved.validate().unwrap();
         let r = view.api.request().unwrap();
@@ -1137,36 +1168,6 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     h.update(cx, |view, _, _| {
         assert!(!view.api.busy);
         assert_eq!(view.api.saved.history.len(), 1);
-    });
-}
-#[gpui_kit::test]
-fn renaming_in_the_request_editor_updates_dependent_paths(cx: &mut TestAppContext) {
-    let h = Harness::new(cx, Tool::Json, "");
-    h.click(cx, ("module", 2usize));
-    h.update(cx, |view, window, cx| {
-        let first = devkit::api::Request {
-            name: "Create".into(),
-            url: "https://example.test/create".into(),
-            ..devkit::api::Request::default()
-        };
-        let dependent = devkit::api::Request {
-            name: "Get".into(),
-            url: "https://example.test/${\"Create\".\"response\".\"body\".\"id\"}".into(),
-            ..devkit::api::Request::default()
-        };
-        let id = first.id.clone();
-        view.api.saved.requests = vec![first, dependent];
-        view.api_open_request(&id, window, cx);
-        view.api
-            .editor
-            .as_ref()
-            .unwrap()
-            .name
-            .update(cx, |s, cx| s.replace_all("Renamed", window, cx));
-    });
-    h.settle(cx);
-    h.update(cx, |view, _, _| {
-        assert!(view.api.saved.requests[1].url.contains("\"Renamed\""))
     });
 }
 #[gpui_kit::test]
@@ -1234,6 +1235,691 @@ fn assert_dialog_controls(
 }
 
 #[gpui_kit::test]
+fn response_views_follow_media_type_and_hex_is_in_the_menu(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Json, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1440.), px(940.)));
+    h.click(cx, ("module", 2usize));
+    new_request(&h, cx);
+    let show = |cx: &mut TestAppContext, kind: &str, data: &[u8]| {
+        h.update(cx, |view, window, cx| {
+            let id = view.api.saved.active_request.clone().unwrap();
+            view.api.responses.insert(
+                id,
+                devkit::api::Response {
+                    url: "https://example.test/".into(),
+                    status: 200,
+                    headers: vec![
+                        ("Content-Type".into(), kind.into()),
+                        ("Cache-Control".into(), "no-cache".into()),
+                        ("Cache-Control".into(), "private".into()),
+                    ],
+                    sent_headers: vec![devkit::api::Field::new("Accept", "text/plain")],
+                    body: data.to_vec(),
+                    ..devkit::api::Response::default()
+                },
+            );
+            view.api_refresh_output(window, cx);
+        });
+        h.settle(cx);
+    };
+    show(cx, "text/event-stream", b"data: hello\n\n");
+    cx.update_window(h.window.into(), |_, window, _| {
+        let tabs = window.within("api-response-views");
+        for label in ["Pretty", "Raw"] {
+            assert!(tabs.find_by_label(label).visible());
+        }
+        for label in ["Hex", "Preview", "运行结果", "链接", "响应头", "发送头"] {
+            assert!(tabs.try_find_by_label(label).is_none());
+        }
+        let headers = window.find("api-response-headers-panel").bounds();
+        let body = window.find("api-response-body-panel").bounds();
+        let format = window.find("api-response-headers-format");
+        assert_eq!(headers.size.width, px(496.));
+        assert!(headers.right() <= body.left());
+        assert_eq!(headers.top(), body.top());
+        assert!(window.find("api-response-summary").bounds().bottom() <= body.top());
+        assert_eq!(format.label(), Some("Pretty"));
+        assert!(format.bounds().left() >= window.find("api-response-view-sent").bounds().right());
+        assert!(format.bounds().right() <= headers.right());
+        let pretty = window.find("api-received-headers-pretty");
+        let cells: Vec<_> = texts(window)
+            .into_iter()
+            .filter(|text| text.visible() && text.path().starts_with(pretty.path()))
+            .collect();
+        assert_eq!(
+            cells.iter().map(|cell| cell.text()).collect::<Vec<_>>(),
+            [
+                "Content-Type",
+                "text/event-stream",
+                "Cache-Control",
+                "no-cache",
+                "Cache-Control",
+                "private"
+            ]
+        );
+        for row in cells.chunks_exact(2) {
+            assert_eq!(row[0].bounds().top(), row[1].bounds().top());
+            assert_eq!(row[0].bounds().left(), cells[0].bounds().left());
+            assert_eq!(row[1].bounds().left(), cells[1].bounds().left());
+            assert!(row[0].bounds().right() <= row[1].bounds().left());
+        }
+        assert!(window.find("api-response-content").visible());
+        for (id, label) in [
+            ("api-response-copy", "复制正文"),
+            ("api-response-download", "下载"),
+            ("api-response-to-body", "转请求体"),
+        ] {
+            let button = window.find(id);
+            assert!(button.visible());
+            assert_eq!(button.label(), Some(label));
+            assert_ne!(button.disabled(), Some(true));
+            assert!(
+                button.bounds().left() >= body.left() && button.bounds().right() <= body.right()
+            );
+        }
+    })
+    .unwrap();
+    choose_menu(&h, cx, "api-response-headers-format", "Raw");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert_eq!(
+            window.find("api-response-headers-format").label(),
+            Some("Raw")
+        );
+        assert!(window.find("api-received-headers-raw").visible());
+        assert!(window.try_find("api-received-headers-pretty").is_none());
+    })
+    .unwrap();
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            view.api.response_headers.read(cx).value(),
+            "Content-Type: text/event-stream\nCache-Control: no-cache\nCache-Control: private"
+        );
+        assert_eq!(view.api.response_view, "pretty");
+        assert_eq!(view.api.output.read(cx).value(), "data: hello\n\n");
+    });
+    h.click(cx, "api-response-view-sent");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.find(("api-sent-reuse", 0usize)).visible());
+        assert!(window.try_find("api-response-headers-format").is_none());
+        assert!(window.find("api-response-content").visible());
+    })
+    .unwrap();
+    h.click(cx, "api-response-view-headers");
+    assert!(
+        cx.update_window(h.window.into(), |_, window, _| {
+            window.find("api-received-headers-raw").visible()
+        })
+        .unwrap()
+    );
+    choose_menu(&h, cx, "api-response-headers-format", "Pretty");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, _| {
+        let response = window.find("api-response-panel").bounds();
+        let headers = window.find("api-response-headers-panel").bounds();
+        let body = window.find("api-response-body-panel").bounds();
+        assert!(window.find("api-received-headers-pretty").visible());
+        assert!(headers.right() <= body.left());
+        assert!(body.right() <= response.right());
+        assert!(body.size.width >= px(250.));
+        assert!(window.find("api-response-more").bounds().right() <= body.right());
+    })
+    .unwrap();
+    choose_menu(&h, cx, "api-response-more", "查看 Hex");
+    h.update(cx, |view, _, cx| {
+        let text = view.api.output.read(cx).value();
+        assert!(text.starts_with("00000000  64 61 74 61"), "{text}");
+    });
+
+    show(cx, "Text/HTML; charset=UTF-8", b"<p>Hello</p>");
+    h.click(cx, "api-response-view-preview");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.find("api-html-preview").visible());
+    })
+    .unwrap();
+    let json = "{\"answer\":42}\n";
+    show(cx, "application/json", json.as_bytes());
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("api-response-view-preview").is_none());
+        assert!(window.find("api-response-content").visible());
+    })
+    .unwrap();
+    h.update(cx, |view, _, cx| {
+        assert!(view.api.output.read(cx).value().contains(r#""answer": 42"#));
+    });
+    h.click(cx, "api-response-copy");
+    h.update(cx, |view, _, cx| {
+        assert!(!view.api_modal_open());
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(json),
+        );
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(1, 1)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    show(cx, "IMAGE/PNG", png.get_ref());
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.find("api-response-view-preview").visible());
+        assert!(window.find("api-image-preview").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn headers_use_filtered_dropdowns_and_show_values_without_persisting_secrets(
+    cx: &mut TestAppContext,
+) {
+    let h = Harness::new(cx, Tool::Json, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.click(cx, ("module", 2usize));
+    new_request(&h, cx);
+    h.click(cx, ("api-request-section", 1usize));
+    h.click(cx, "api-add-headers");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("api-header-suggestions").is_none());
+        assert!(window.try_find("api-header-hint-0-0").is_none());
+    })
+    .unwrap();
+
+    h.click(cx, "api-row-name-headers-0");
+    cx.update_window(h.window.into(), |_, window, _| {
+        let input = window.find("api-row-name-headers-0").bounds();
+        let menu = window.find("api-header-suggestions").bounds();
+        assert_eq!(menu.left(), input.left());
+        assert!(menu.top() >= input.bottom());
+        assert_eq!(
+            window.find(("api-header-suggestion", 0usize)).label(),
+            Some("Accept")
+        );
+    })
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        let row = &view.api.editor.as_ref().unwrap().headers[0];
+        row.name.update(cx, |s, cx| s.replace_all("au", window, cx));
+    });
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert_eq!(
+            window.find(("api-header-suggestion", 0usize)).label(),
+            Some("Authorization")
+        );
+        assert!(window.try_find(("api-header-suggestion", 1usize)).is_none());
+        window.press("down", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("api-header-suggestions").is_none());
+    })
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        assert_eq!(view.api.request().unwrap().headers[0].name, "Authorization");
+        view.api.editor.as_ref().unwrap().headers[0]
+            .input
+            .update(cx, |s, cx| s.replace_all("Bearer synthetic", window, cx));
+    });
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        let header = &view.api.editor.as_ref().unwrap().headers[0];
+        assert_eq!(header.input.read(cx).value(), "Bearer synthetic");
+        assert!(!header.input.read(cx).presentation().is_masked());
+        view.persist(cx);
+        assert!(
+            view.store.load().unwrap().api.requests[0]
+                .headers
+                .is_empty()
+        );
+    });
+    h.click(cx, "api-save-request");
+    h.update(cx, |view, _, _| {
+        assert_eq!(
+            view.store.load().unwrap().api.requests[0].headers[0].value,
+            ""
+        );
+    });
+
+    h.click(cx, "api-add-headers");
+    h.click(cx, "api-row-name-headers-1");
+    h.update(cx, |view, window, cx| {
+        view.api.editor.as_ref().unwrap().headers[1]
+            .name
+            .update(cx, |s, cx| s.replace_all("content-", window, cx));
+    });
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        for key in ["down", "down", "down", "up", "down", "enter"] {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    h.settle(cx);
+    h.click(cx, "api-row-value-headers-1");
+    h.click(cx, ("api-header-suggestion", 0usize));
+    h.update(cx, |view, _, _| {
+        let header = &view.api.request().unwrap().headers[1];
+        assert_eq!(header.name, "Content-Type");
+        assert_eq!(header.value, "application/json");
+    });
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("api-value-hint-1-0").is_none());
+        assert!(window.try_find("api-header-suggestions").is_none());
+    })
+    .unwrap();
+
+    h.click(cx, "api-add-headers");
+    h.click(cx, "api-row-name-headers-2");
+    cx.update_window(h.window.into(), |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.try_find("api-header-suggestions").is_none());
+    })
+    .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.api.editor.as_ref().unwrap().headers[2]
+            .name
+            .update(cx, |s, cx| s.replace_all("X-DevKit-Custom", window, cx));
+    });
+    h.settle(cx);
+    h.click(cx, "api-toggle-raw-headers");
+    h.click(cx, "api-toggle-raw-headers");
+    h.update(cx, |view, _, cx| {
+        let editor = view.api.editor.as_ref().unwrap();
+        assert_eq!(editor.headers[2].name.read(cx).value(), "X-DevKit-Custom");
+        assert!(!editor.headers[0].input.read(cx).presentation().is_masked());
+    });
+}
+
+#[gpui_kit::test]
+fn saved_request_edits_require_explicit_save_and_guard_leaving(cx: &mut TestAppContext) {
+    use devkit::{api, workspace};
+    let project = api::Container::default();
+    let mut workspace = workspace::Workspace::default();
+    workspace.api.requests = ["first", "second"]
+        .map(|id| api::Request {
+            id: id.into(),
+            name: id.into(),
+            parent: Some(project.id.clone()),
+            url: format!("https://example.test/{id}"),
+            ..api::Request::default()
+        })
+        .into();
+    workspace.api.containers.push(project);
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", 2usize));
+    h.click(cx, "api-resource-first");
+    let edit = |cx: &mut TestAppContext, value: &str| {
+        h.update(cx, |view, window, cx| {
+            view.api.editor.as_ref().unwrap().url.update(cx, |s, cx| {
+                s.replace_all(format!("https://example.test/first?q={value}"), window, cx)
+            });
+        });
+        h.settle(cx);
+    };
+    edit(cx, "saved");
+    h.update(cx, |view, _, cx| {
+        view.persist(cx);
+        assert!(view.store.load().unwrap().api.requests[0].query.is_empty());
+    });
+    h.click(cx, "api-save-request");
+    h.update(cx, |view, _, _| {
+        let saved = view.store.load().unwrap();
+        assert_eq!(saved.api.requests.len(), 2);
+        assert_eq!(saved.api.requests[0].query[0].value, "saved");
+    });
+
+    edit(cx, "changed");
+    h.click(cx, "api-resource-second");
+    h.click(cx, "api-action-cancel");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().id, "first");
+        assert_eq!(view.api.request().unwrap().query[0].value, "changed");
+        assert_eq!(view.api.saved.requests[0].query[0].value, "saved");
+    });
+    h.click(cx, ("module", 0usize));
+    h.click(cx, "api-action-cancel");
+    h.update(cx, |view, window, cx| {
+        assert_eq!(view.workspace.module, workspace::Module::Http);
+        assert!(!view.guard_api_close(window, cx));
+    });
+    h.settle(cx);
+    h.click(cx, "api-action-cancel");
+    h.click(cx, "api-resource-second");
+    h.click(cx, "api-action-confirm");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().id, "second")
+    });
+    h.click(cx, "api-resource-first");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().query[0].value, "saved")
+    });
+
+    edit(cx, "reverted");
+    edit(cx, "saved");
+    h.click(cx, "api-resource-second");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().id, "second");
+        assert!(!view.api_modal_open());
+    });
+    h.click(cx, "api-resource-first");
+    edit(cx, "saved-on-leave");
+    h.click(cx, "api-resource-second");
+    let blocked = h.directory.path().join("blocked");
+    std::fs::write(&blocked, b"file blocks directory").unwrap();
+    h.update(cx, |view, _, _| {
+        view.store = workspace::Store::at(blocked.join("workspace.json"))
+    });
+    h.click(cx, "api-close-save");
+    h.update(cx, |view, _, _| {
+        assert!(view.api_modal_open());
+        assert!(view.api.error);
+        assert_eq!(view.api.request().unwrap().query[0].value, "saved-on-leave");
+        view.store = workspace::Store::at(h.directory.path().join("workspace.json"));
+    });
+    h.click(cx, "api-close-save");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().id, "second");
+        assert_eq!(
+            view.store.load().unwrap().api.requests[0].query[0].value,
+            "saved-on-leave"
+        );
+    });
+
+    h.click(cx, "api-resource-first");
+    edit(cx, "discard-on-close");
+    choose_menu(&h, cx, "api-request-more", "关闭请求");
+    h.click(cx, "api-action-confirm");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().id, "second");
+        assert_eq!(view.api.saved.requests[0].query[0].value, "saved-on-leave");
+    });
+}
+
+#[gpui_kit::test]
+fn api_split_positions_survive_reopening_the_workspace(cx: &mut TestAppContext) {
+    use devkit::{api, workspace::Workspace};
+
+    let project = api::Container::default();
+    let request = api::Request {
+        parent: Some(project.id.clone()),
+        url: "https://example.test/".into(),
+        ..api::Request::default()
+    };
+    let mut workspace = Workspace::default();
+    workspace.api.active_request = Some(request.id.clone());
+    workspace.api.open_tabs.push(request.id.clone());
+    workspace.api.containers.push(project);
+    workspace.api.requests.push(request);
+    let mut h = Harness::with_workspace(cx, workspace);
+    let large = size(px(1440.), px(940.));
+    let small = size(px(1050.), px(700.));
+    cx.simulate_window_resize(h.window.into(), large);
+    h.click(cx, ("module", 2usize));
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let split = window.find("api-request-response").bounds();
+        let response = window.find("api-response-panel").bounds();
+        let x = response.center().x;
+        assert_eq!(response.top() - split.top(), px(240.));
+        window.drag(
+            point(x, response.top()),
+            point(x, split.top() + px(480.)),
+            cx,
+        );
+        window.render_frame(cx);
+
+        let headers = window.find("api-response-headers-panel").bounds();
+        let y = headers.center().y;
+        assert_eq!(headers.size.width, px(496.));
+        window.drag(
+            point(headers.right(), y),
+            point(headers.left() + px(680.), y),
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
+    let saved = h.update(cx, |view, _, _| view.store.load().unwrap());
+    assert_eq!(saved.api.request_pane_height, Some(480.));
+    assert_eq!(saved.api.response_headers_width, Some(680.));
+
+    for dimensions in [large, small] {
+        h = h.reopen(cx);
+        cx.simulate_window_resize(h.window.into(), dimensions);
+        h.click(cx, ("module", 2usize));
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, _| {
+            let split = window.find("api-request-response").bounds();
+            let response = window.find("api-response-panel").bounds();
+            let headers = window.find("api-response-headers-panel").bounds();
+            let body = window.find("api-response-body-panel").bounds();
+            let height = px(480.).min(split.size.height - px(160.));
+            let width = px(680.).min(response.size.width - px(250.));
+            assert_eq!(response.top() - split.top(), height);
+            assert_eq!(headers.size.width, width);
+            assert!(response.bottom() <= split.bottom());
+            assert!(body.right() <= response.right());
+        })
+        .unwrap();
+        h.update(cx, |view, _, _| {
+            let restored = view.store.load().unwrap();
+            assert_eq!(
+                restored.api.request_pane_height,
+                saved.api.request_pane_height
+            );
+            assert_eq!(
+                restored.api.response_headers_width,
+                saved.api.response_headers_width
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn api_request_section_controls_align_across_modes(cx: &mut TestAppContext) {
+    use devkit::api::{BodyKind, Response};
+    use gpui_kit::ElementId;
+
+    let h = Harness::new(cx, Tool::Json, "");
+    h.click(cx, ("module", 2usize));
+    new_draft(&h, cx);
+    h.click(cx, ("api-request-section", 0usize));
+    h.click(cx, "api-add-query");
+    h.click(cx, ("api-name-encoded", 0usize));
+    h.click(cx, ("api-value-encoded", 0usize));
+    h.update(cx, |view, _, _| {
+        let query = &view.api.request().unwrap().query[0];
+        assert!(query.name_encoded && query.value_encoded);
+    });
+    h.click(cx, ("api-request-section", 1usize));
+    h.click(cx, "api-add-headers");
+    h.update(cx, |view, window, cx| {
+        let header = &view.api.editor.as_ref().unwrap().headers[0];
+        header
+            .name
+            .update(cx, |input, cx| input.set_value("Accept", window, cx));
+        header.input.update(cx, |input, cx| {
+            input.set_value("application/json", window, cx)
+        });
+    });
+    h.click(cx, ("api-request-section", 3usize));
+    h.click(cx, "api-add-assertion");
+    h.update(cx, |view, _, _| {
+        let id = view.api.request().unwrap().id.clone();
+        view.api.responses.insert(
+            id,
+            Response {
+                status: 200,
+                ..Response::default()
+            },
+        );
+        view.api_revalidate();
+    });
+
+    let check_row = |cx: &mut TestAppContext, ids: &[ElementId]| {
+        h.update(cx, |_, window, _| {
+            let cells = ids
+                .iter()
+                .map(|id| window.find(id.clone()))
+                .collect::<Vec<_>>();
+            assert!(cells.iter().all(|cell| cell.visible()));
+            let y = cells[0].bounds().center().y;
+            for pair in cells.windows(2) {
+                let left = pair[0].bounds();
+                let right = pair[1].bounds();
+                assert!(left.right() <= right.left(), "controls overlap: {ids:?}");
+                assert!(
+                    (right.center().y - y).abs() <= px(1.),
+                    "controls are misaligned: {ids:?}"
+                );
+            }
+        });
+    };
+    let check_toolbar = |cx: &mut TestAppContext, action: &str| {
+        h.update(cx, |_, window, _| {
+            let nav = window.find("api-request-sections").bounds();
+            let toolbar = window.find("api-request-section-toolbar").bounds();
+            let button = window
+                .within("api-request-section-toolbar")
+                .find(action.to_owned())
+                .bounds();
+            assert_eq!(toolbar.top(), nav.bottom(), "{action}");
+            assert_eq!(toolbar.size.height, px(44.));
+            assert!((button.center().y - toolbar.center().y).abs() <= px(1.));
+            assert!((toolbar.right() - button.right() - window.rem_size()).abs() <= px(1.));
+        });
+    };
+    let check_columns = |cx: &mut TestAppContext, name: &str, value: &str| {
+        h.update(cx, |_, window, _| {
+            for (index, input) in [name, value].into_iter().enumerate() {
+                assert_eq!(
+                    window.find(("api-field-column", index)).bounds().left(),
+                    window.find(input.to_owned()).bounds().left()
+                );
+            }
+        });
+    };
+
+    for dimensions in [size(px(1050.), px(700.)), size(px(1440.), px(940.))] {
+        cx.simulate_window_resize(h.window.into(), dimensions);
+        h.click(cx, ("api-request-section", 0usize));
+        check_toolbar(cx, "api-add-query");
+        check_columns(cx, "api-row-name-query-0", "api-row-value-query-0");
+        check_row(
+            cx,
+            &[
+                "api-query-enabled-0".into(),
+                "api-row-name-query-0".into(),
+                ("api-name-encoded", 0usize).into(),
+                "api-row-value-query-0".into(),
+                ("api-value-encoded", 0usize).into(),
+                "api-query-delete-0".into(),
+            ],
+        );
+
+        h.click(cx, ("api-request-section", 1usize));
+        check_toolbar(cx, "api-toggle-raw-headers");
+        check_columns(cx, "api-row-name-headers-0", "api-row-value-headers-0");
+        check_row(
+            cx,
+            &[
+                "api-headers-enabled-0".into(),
+                "api-row-name-headers-0".into(),
+                "api-row-value-headers-0".into(),
+                "api-headers-delete-0".into(),
+            ],
+        );
+        h.click(cx, "api-toggle-raw-headers");
+        check_toolbar(cx, "api-toggle-raw-headers");
+        h.update(cx, |_, window, _| {
+            assert!(window.find("api-raw-headers-editor").visible())
+        });
+        h.click(cx, "api-toggle-raw-headers");
+
+        h.click(cx, ("api-request-section", 2usize));
+        for (kind, content) in [
+            (BodyKind::None, "api-empty-body"),
+            (BodyKind::Json, "api-body-editor"),
+            (BodyKind::Urlencoded, "api-rows-form"),
+            (BodyKind::Multipart, "api-rows-form"),
+            (BodyKind::Binary, "api-binary-body"),
+        ] {
+            h.update(cx, |view, window, cx| {
+                let editor = view.api.editor.as_ref().unwrap();
+                let id = editor.id.clone();
+                editor.body_kind.update(cx, |state, cx| {
+                    state.set_selected_value(&kind.label().into(), window, cx)
+                });
+                view.api_changed(super::Change::Request(id, false), window, cx);
+            });
+            h.settle(cx);
+            let form = matches!(kind, BodyKind::Urlencoded | BodyKind::Multipart);
+            check_toolbar(
+                cx,
+                if form {
+                    "api-add-form"
+                } else {
+                    "api-body-private"
+                },
+            );
+            h.update(cx, |_, window, _| {
+                assert!(window.find(content).visible());
+                assert_eq!(
+                    window.try_find("api-format-body").is_some(),
+                    kind == BodyKind::Json
+                );
+            });
+            if kind == BodyKind::Multipart {
+                if h.update(cx, |view, _, _| {
+                    view.api.editor.as_ref().unwrap().form.is_empty()
+                }) {
+                    h.click(cx, "api-add-form");
+                    h.click(cx, ("api-form-file", 0usize));
+                }
+                check_columns(cx, "api-row-name-form-0", "api-row-value-form-0");
+                check_row(
+                    cx,
+                    &[
+                        ("api-form-pick", 0usize).into(),
+                        ("api-form-filename", 0usize).into(),
+                        ("api-form-content-type", 0usize).into(),
+                    ],
+                );
+            }
+        }
+
+        h.click(cx, ("api-request-section", 3usize));
+        check_toolbar(cx, "api-add-assertion");
+        check_row(
+            cx,
+            &[
+                ("api-assert-enabled", 0usize).into(),
+                ("api-assert-target", 0usize).into(),
+                ("api-assert-operator", 0usize).into(),
+                ("api-assert-selector", 0usize).into(),
+                ("api-assert-expected", 0usize).into(),
+                ("api-assert-delete", 0usize).into(),
+            ],
+        );
+        check_row(
+            cx,
+            &[
+                ("api-actual-copy", 0usize).into(),
+                ("api-actual-use", 0usize).into(),
+            ],
+        );
+    }
+    h.click(cx, ("api-actual-use", 0usize));
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().assertions[0].expected, "200")
+    });
+}
+
+#[gpui_kit::test]
 fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
     cx: &mut TestAppContext,
 ) {
@@ -1241,7 +1927,36 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
     h.click(cx, ("module", 2usize));
     new_draft(&h, cx);
     h.click(cx, ("api-request-section", 0usize));
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert!(window.find("api-rows-empty-query").visible());
+        assert!(window.find("api-add-query").visible());
+    })
+    .unwrap();
     h.click(cx, "api-add-query");
+    cx.update_window(h.window.into(), |_, window, _| {
+        let add = window.find("api-add-query").bounds();
+        let encoded = window.find(("api-value-encoded", 0usize)).bounds();
+        assert!(add.bottom() <= encoded.top());
+        assert!(add.right() > window.find("api-row-value-query-0").bounds().right());
+    })
+    .unwrap();
+    h.click(cx, ("api-request-section", 1usize));
+    h.click(cx, "api-add-headers");
+    cx.update_window(h.window.into(), |_, window, _| {
+        for (index, label) in ["Params", "Headers", "Body", "断言"]
+            .into_iter()
+            .enumerate()
+        {
+            let tab = window.find(("api-request-section", index));
+            assert_eq!(tab.label(), Some(label));
+        }
+        assert!(window.try_find(("api-request-section", 4usize)).is_none());
+        assert!(window.try_find("api-headers-expr-0").is_none());
+        assert!(window.try_find("api-headers-secret-0").is_none());
+        assert!(window.find("api-headers-delete-0").visible());
+    })
+    .unwrap();
+    h.click(cx, ("api-request-section", 0usize));
     let project = h.update(cx, |view, _, _| view.api.project_parent().unwrap());
     h.update(cx, |view, window, cx| {
         view.api
@@ -1311,15 +2026,7 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                 assert!(delete.right() <= fields.right());
             })
             .unwrap();
-            h.click(cx, ("api-request-section", 6usize));
-            cx.update_window(h.window.into(), |_, window, _| {
-                let editor = window.find("api-expression-editor").bounds();
-                let catalog = window.find("api-expression-scroll").bounds();
-                assert!(editor.right() <= catalog.left());
-                assert!(editor.size.width >= px(240.) && catalog.size.width >= px(300.));
-            })
-            .unwrap();
-            for section in [2usize, 6, 1, 3, 4, 5, 0] {
+            for section in [2usize, 1, 3, 0] {
                 h.click(cx, ("api-request-section", section));
                 cx.update_window(h.window.into(), |_, window, _| {
                     let response = window.find("api-response-panel").bounds();
@@ -1476,8 +2183,8 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
         assert_eq!(settings.timeout_ms, 1500);
         assert_eq!(settings.methods, ["POST", "REPORT"]);
         assert!(settings.follow_redirects);
-        assert_eq!(settings.response_view, "hex");
-        assert_eq!(view.api.response_view, "hex");
+        assert_eq!(settings.response_view, "preview");
+        assert_eq!(view.api.visible_response_view(None), "pretty");
         assert_eq!(view.workspace.module, Module::Settings);
         assert_eq!(
             window.find("api-settings-feedback").label(),

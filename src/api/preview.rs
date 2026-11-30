@@ -2,11 +2,29 @@ use super::{Body, BodyKind, Field, Request, Response};
 use anyhow::{Context, Result};
 use scraper::{Html, Selector};
 
-#[derive(Clone, Debug)]
-pub struct Link {
-    pub label: String,
-    pub url: String,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PreviewKind {
+    Image,
+    Html,
 }
+
+impl PreviewKind {
+    pub fn detect(response: &Response) -> Option<Self> {
+        let media_type = response.media_type();
+        if media_type.split_once('/').is_some_and(|(kind, subtype)| {
+            kind.eq_ignore_ascii_case("image") && !subtype.is_empty()
+        }) {
+            Some(Self::Image)
+        } else if media_type.eq_ignore_ascii_case("text/html")
+            || media_type.eq_ignore_ascii_case("application/xhtml+xml")
+        {
+            Some(Self::Html)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Form {
     pub label: String,
@@ -15,86 +33,7 @@ pub struct Form {
 #[derive(Clone, Debug, Default)]
 pub struct HtmlPreview {
     pub html: String,
-    pub links: Vec<Link>,
     pub forms: Vec<Form>,
-}
-pub fn links(response: &Response) -> Vec<Link> {
-    let Ok(base) = url::Url::parse(&response.url) else {
-        return vec![];
-    };
-    let mut candidates = Vec::new();
-    fn json_links(value: &serde_json::Value, candidates: &mut Vec<(String, String)>, label: &str) {
-        match value {
-            serde_json::Value::Object(map) => {
-                for (k, v) in map {
-                    json_links(v, candidates, k)
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for v in items {
-                    json_links(v, candidates, label)
-                }
-            }
-            serde_json::Value::String(s)
-                if s.starts_with("http://")
-                    || s.starts_with("https://")
-                    || s.starts_with('/')
-                    || s.starts_with("./")
-                    || s.starts_with("../") =>
-            {
-                candidates.push((label.into(), s.clone()))
-            }
-            _ => (),
-        }
-    }
-    let source = response.text();
-    if let Ok(value) = serde_json::from_str(&source) {
-        json_links(&value, &mut candidates, "");
-    }
-    if let Ok(doc) = roxmltree::Document::parse(&source) {
-        for node in doc.descendants().filter(|n| n.is_element()) {
-            for a in node.attributes() {
-                if matches!(a.name(), "href" | "src" | "url" | "uri") {
-                    candidates.push((a.name().into(), a.value().into()));
-                }
-            }
-        }
-    }
-    if response.header("content-type").contains("html") {
-        if let Ok(preview) = html(response) {
-            candidates.extend(preview.links.into_iter().map(|l| (l.label, l.url)));
-        }
-    }
-    for (name, value) in &response.headers {
-        if name.eq_ignore_ascii_case("location") || name.eq_ignore_ascii_case("content-location") {
-            candidates.push((name.clone(), value.clone()));
-        } else if name.eq_ignore_ascii_case("link") {
-            for caps in regex::Regex::new(r"<([^>]+)>")
-                .unwrap()
-                .captures_iter(value)
-            {
-                candidates.push(("Link".into(), caps[1].into()));
-            }
-        }
-    }
-    let matcher = regex::Regex::new(r#"https?://[^\s\"<>]+"#).unwrap();
-    for m in matcher.find_iter(&source) {
-        candidates.push(("URL".into(), m.as_str().trim_end_matches([',', ')']).into()));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    candidates
-        .into_iter()
-        .filter_map(|(label, value)| {
-            base.join(&value)
-                .ok()
-                .filter(|url| matches!(url.scheme(), "http" | "https"))
-                .map(|url| Link {
-                    label,
-                    url: url.into(),
-                })
-        })
-        .filter(|l| seen.insert(l.url.clone()))
-        .collect()
 }
 fn selector(value: &str) -> Selector {
     Selector::parse(value).expect("静态 HTML 选择器无效")
@@ -110,18 +49,6 @@ pub fn html(response: &Response) -> Result<HtmlPreview> {
             .to_string(),
         ..HtmlPreview::default()
     };
-    for a in document.select(&selector("a[href], area[href]")) {
-        if let Some(href) = a.value().attr("href") {
-            if let Ok(url) = base.join(href) {
-                if matches!(url.scheme(), "http" | "https") {
-                    result.links.push(Link {
-                        label: a.text().collect::<String>(),
-                        url: url.into(),
-                    });
-                }
-            }
-        }
-    }
     for (index, form) in document.select(&selector("form")).enumerate() {
         let action = base
             .join(form.value().attr("action").unwrap_or(""))
@@ -324,8 +251,7 @@ mod tests {
         let response=Response {url:"https://example.test/base/page".into(),body:br#"<script>bad()</script><a href="../next">Next</a><a href="javascript:bad()">Bad</a><form action="/login" method="POST"><input name="user" value="demo"><input type="password" name="password" value="secret"><input name="off" disabled><input name="check" type="checkbox" checked></form>"#.to_vec(),..Response::default()};
         let result = html(&response).unwrap();
         assert!(!result.html.contains("bad()"));
-        assert_eq!(result.links.len(), 1);
-        assert_eq!(result.links[0].url, "https://example.test/next");
+        assert!(result.html.contains("https://example.test/next"));
         assert_eq!(result.forms[0].request.body.fields.len(), 3);
         assert!(result.forms[0].request.body.fields[1].secret);
         assert_eq!(

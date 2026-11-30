@@ -162,7 +162,10 @@ fn main() -> anyhow::Result<()> {
         workspace.api.environments.push(api::Environment {
             id: "local".into(),
             name: "本地合成服务".into(),
-            variables: vec![api::Field::new("base", server.url(""))],
+            variables: vec![
+                api::Field::new("base", server.url("")),
+                api::Field::new("id", "42"),
+            ],
         });
         workspace.api.active_environment = Some("local".into());
         let project = api::Container {
@@ -199,7 +202,7 @@ fn main() -> anyhow::Result<()> {
         let verify = api::Request {
             name: "验证".into(),
             parent: Some(parent),
-            url: "${\"base\"}/items/${\"本地项目\".\"数据接口\".\"创建\".\"response\".\"body\".\"id\"}".into(),
+            url: "${\"base\"}/items/${id}".into(),
             assertions: vec![Assertion {
                 target: Target::JsonPath,
                 selector: "$.verified".into(),

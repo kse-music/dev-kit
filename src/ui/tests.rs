@@ -8,7 +8,7 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
         for id in [
             "tools-explorer",
             "workspace-tabs",
-            "tool-options",
+            "tool-toolbar",
             "home-search-results",
         ] {
             assert!(
@@ -490,6 +490,15 @@ fn home_search_only_opens_an_explicit_matching_selection(cx: &mut TestAppContext
             .update(cx, |input, cx| input.set_value(" Base64 ", window, cx));
     });
     h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, _| {
+        let search = window.find("home-search").bounds();
+        let results = window.find("home-search-results");
+        assert!(results.visible());
+        assert_eq!(results.bounds().left(), search.left());
+        assert!(results.bounds().top() >= search.bottom());
+        assert!(results.bounds().right() <= window.find("home-example").bounds().left());
+    })
+    .unwrap();
     h.click(cx, ("home-result", Tool::Base64 as usize));
     h.update(cx, |view, _, _| {
         assert_eq!(view.workspace.module, Module::Tools);
@@ -533,12 +542,41 @@ fn home_entries_fit_minimum_window_and_do_not_create_default_tool(cx: &mut TestA
         h.settle(cx);
         cx.update_window(h.window.into(), |_, window, _| {
             let home = window.find("home-workspace").bounds();
+            let overview = window.find("home-overview").bounds();
+            let search = window.find("home-search").bounds();
+            let example = window.find("home-example");
+            assert!(example.visible());
+            let example = example.bounds();
+            assert!(search.right() < example.left());
+            assert!(search.size.width > example.size.width);
+            assert!(example.right() < overview.right() && example.bottom() < overview.bottom());
+
+            let mut previous_right = home.left();
+            let mut cards_bottom = overview.bottom();
             for module in [Module::Tools, Module::Database, Module::Http] {
                 let card = window.find(("home-module", module as usize));
                 assert!(card.visible());
+                assert_eq!(card.label(), Some(module.name()));
                 let bounds = card.bounds();
-                assert!(bounds.left() >= home.left() && bounds.right() <= home.right());
-                assert!(bounds.top() >= home.top() && bounds.bottom() <= home.bottom());
+                assert!(bounds.left() >= previous_right && bounds.right() <= home.right());
+                assert!(bounds.top() >= overview.bottom() && bounds.bottom() <= home.bottom());
+                previous_right = bounds.right();
+                cards_bottom = cards_bottom.max(bounds.bottom());
+            }
+
+            let all_tools = window.find("home-all-tools");
+            assert!(all_tools.visible());
+            assert!(all_tools.bounds().top() >= cards_bottom);
+            let mut previous_right = home.left();
+            for tool in [Tool::Json, Tool::Diff, Tool::Base64, Tool::Markdown] {
+                let shortcut = window.find(("home-tool", tool as usize));
+                assert!(shortcut.visible());
+                assert_eq!(shortcut.label(), Some(tool.name()));
+                let bounds = shortcut.bounds();
+                assert!(bounds.left() >= previous_right && bounds.right() <= home.right());
+                assert!(bounds.top() >= all_tools.bounds().bottom());
+                assert!(bounds.bottom() <= home.bottom());
+                previous_right = bounds.right();
             }
         })
         .unwrap();
@@ -552,6 +590,11 @@ fn home_entries_fit_minimum_window_and_do_not_create_default_tool(cx: &mut TestA
         h.click(cx, ("module", Module::Home as usize));
         assert_home_visible(&h, cx);
     }
+    h.click(cx, "home-all-tools");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.workspace.module, Module::Tools);
+        assert!(view.tabs.is_empty());
+    });
 }
 
 #[gpui_kit::test]

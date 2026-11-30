@@ -1,6 +1,8 @@
 use super::*;
+use gpui_kit::base::Popup;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::button::DropdownButton;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
 fn menu_item(
@@ -16,6 +18,21 @@ fn menu_item(
 
 fn panel() -> Div {
     div().flex().flex_col().gap_3().p_4().min_w_0()
+}
+fn remember_api_split(
+    preference: fn(&mut SavedApi) -> &mut Option<f32>,
+    cx: &Context<Workbench>,
+) -> impl Fn(&Entity<ResizableState>, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, layout: &Entity<ResizableState>, _, cx| {
+        let Some(size) = layout.read(cx).sizes().first().map(|size| size.as_f32()) else {
+            return;
+        };
+        let saved = preference(&mut this.api.saved);
+        if *saved != Some(size) {
+            *saved = Some(size);
+            this.persist(cx);
+        }
+    })
 }
 fn api_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
@@ -76,6 +93,114 @@ fn labeled(label: &str, control: impl IntoElement) -> AnyElement {
         .child(div().text_size(px(11.)).child(label.to_string()))
         .child(control)
         .into_any_element()
+}
+fn request_section_toolbar(
+    leading: impl IntoElement,
+    actions: impl IntoElement,
+    p: Palette,
+) -> impl IntoElement {
+    div()
+        .id("api-request-section-toolbar")
+        .test_support()
+        .h(px(44.))
+        .px_4()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .border_b_1()
+        .border_color(p.border)
+        .child(div().flex_1().min_w_0().child(leading))
+        .child(actions)
+}
+fn request_section_list(id: impl Into<ElementId>) -> impl ParentElement + IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_y_scroll()
+        .px_4()
+        .py_2()
+}
+fn request_text_editor(
+    id: &'static str,
+    state: &Entity<EditorState>,
+    p: Palette,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .mx_4()
+        .my_2()
+        .overflow_hidden()
+        .rounded_md()
+        .border_1()
+        .border_color(p.border)
+        .child(Editor::new(state).size_full())
+}
+fn request_field_columns(
+    environment: bool,
+    enabled: impl IntoElement,
+    name: impl IntoElement,
+    value: impl IntoElement,
+    actions: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .child(div().w(px(28.)).flex_none().child(enabled))
+        .child(div().w(relative(0.3)).flex_none().min_w_0().child(name))
+        .child(div().flex_1().min_w_0().child(value))
+        .child(
+            div()
+                .w(px(if environment { 80. } else { 28. }))
+                .flex_none()
+                .child(actions),
+        )
+}
+fn assertion_columns(
+    enabled: impl IntoElement,
+    fields: [AnyElement; 4],
+    delete: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .child(div().w(px(28.)).flex_none().child(enabled))
+        .children(fields.map(|field| div().flex_1().min_w_0().child(field)))
+        .child(div().w(px(28.)).flex_none().child(delete))
+}
+fn request_row_toggle(id: impl Into<ElementId>, enabled: bool) -> Button {
+    let (label, icon) = if enabled {
+        ("停用", assets::IconName::SquareCheck)
+    } else {
+        ("启用", assets::IconName::Square)
+    };
+    api_button(id)
+        .w(px(28.))
+        .ghost()
+        .selected(enabled)
+        .icon(Icon::new(icon).size(px(14.)))
+        .accessibility_label(label)
+        .tooltip(label)
+}
+fn request_row_delete(id: impl Into<ElementId>) -> Button {
+    api_button(id)
+        .w(px(28.))
+        .ghost()
+        .icon(Icon::new(assets::IconName::Trash).size(px(14.)))
+        .accessibility_label("删除")
+        .tooltip("删除")
 }
 fn method_badge(method: &str, p: Palette, dark: bool) -> Div {
     let color: Hsla = match method {
@@ -225,8 +350,7 @@ impl Workbench {
             if kind.is_some() {
                 let parent = id.clone();
                 menu = menu.item(menu_item(&view, "新建请求", move |this, window, cx| {
-                    this.api.selected_container = Some(parent.clone());
-                    this.api_new_request(window, cx);
+                    this.api_new_request(Some(parent.clone()), window, cx);
                 }));
                 if kind == Some(ContainerKind::Project) {
                     let parent = id.clone();
@@ -535,23 +659,18 @@ impl Workbench {
                 let destination = id.clone();
                 item = item
                     .drag_over::<ApiDrag>(move |style, _, _, _| style.bg(p.tint))
-                    .on_drop(cx.listener(move |this, payload: &ApiDrag, window, cx| {
+                    .on_drop(cx.listener(move |this, payload: &ApiDrag, _, cx| {
                         cx.stop_propagation();
-                        let previous = this.api.saved.clone();
                         let result = this
                             .api
                             .saved
                             .move_resource(&payload.id, Some(destination.clone()));
                         if result.is_ok() {
                             this.api.cancel();
-                            this.api.rewrite_draft_references(&previous);
-                            if let Some(request) = this.api.request() {
-                                this.api.editor = Some(RequestEditor::new(
-                                    request,
-                                    &this.api.saved.settings.methods,
-                                    window,
-                                    cx,
-                                ));
+                            if let Some(edited) =
+                                this.api.edited.as_mut().filter(|r| r.id == payload.id)
+                            {
+                                edited.parent = Some(destination.clone());
                             }
                         }
                         this.api.result(result);
@@ -598,13 +717,13 @@ impl Workbench {
                     ResourceAction::Curl => "复制 cURL",
                     ResourceAction::DeleteHistory => "删除历史记录",
                     ResourceAction::ClearHistory => "清空请求历史",
-                    ResourceAction::CopyResponse => "复制响应正文",
                     ResourceAction::DownloadResponse => "下载响应",
                     ResourceAction::ResponseToBody => "转为请求体",
                     ResourceAction::CloseDraft => "请求尚未保存",
+                    ResourceAction::LeaveRequest => "保存请求修改",
                     ResourceAction::CloseWorkspace => "仍有未保存的新请求",
                 },
-                if matches!(action, ResourceAction::Curl | ResourceAction::CopyResponse) {
+                if matches!(action, ResourceAction::Curl) {
                     Some(380.)
                 } else {
                     None
@@ -706,7 +825,7 @@ impl Workbench {
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.api_close_overlay(cx);
+                                        this.api_close_overlay();
                                         this.api.focus(window, cx);
                                     })),
                             ),
@@ -774,6 +893,7 @@ impl Workbench {
             ResourceAction::CloseDraft => {
                 format!("“{name}”尚未保存。保存后加入请求库，或放弃这份草稿。")
             }
+            ResourceAction::LeaveRequest => format!("“{name}”有未保存的修改。离开前要保存吗？"),
             ResourceAction::CloseWorkspace => format!(
                 "还有 {} 份新请求草稿未保存，退出将丢失这些草稿。请继续编辑并手动保存，或放弃草稿后退出。",
                 self.api.drafts.len()
@@ -783,7 +903,6 @@ impl Workbench {
                 format!("确认删除“{name}”的这条执行记录？已保存的请求会保留。")
             }
             ResourceAction::ClearHistory => "确认清空全部执行记录？已保存的请求会保留。".into(),
-            ResourceAction::CopyResponse => "预览并复制当前响应正文。".into(),
             ResourceAction::DownloadResponse => {
                 "保存当前响应的原始字节，点击后选择文件保存位置。".into()
             }
@@ -792,16 +911,15 @@ impl Workbench {
             }
         };
         let mut body = div()
-            .when(
-                matches!(action, ResourceAction::Curl | ResourceAction::CopyResponse),
-                |body| body.size_full(),
-            )
+            .when(matches!(action, ResourceAction::Curl), |body| {
+                body.size_full()
+            })
             .p_4()
             .flex()
             .flex_col()
             .gap_4()
             .child(div().text_size(px(12.)).child(description));
-        if matches!(action, ResourceAction::Curl | ResourceAction::CopyResponse) {
+        if matches!(action, ResourceAction::Curl) {
             body = body.child(
                 div()
                     .flex_1()
@@ -815,25 +933,34 @@ impl Workbench {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .when(matches!(action, ResourceAction::CloseDraft), |row| {
-                    let id = id.clone();
-                    row.child(
-                        api_button("api-close-save")
-                            .label("保存并关闭")
-                            .primary()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.api_save_request(&id, window, cx) {
-                                    this.api_close_overlay(cx);
-                                    this.api_finish_close_tab(&id, window, cx);
-                                }
-                            })),
-                    )
-                })
+                .when(
+                    matches!(
+                        action,
+                        ResourceAction::CloseDraft | ResourceAction::LeaveRequest
+                    ),
+                    |row| {
+                        let id = id.clone();
+                        let leave = matches!(action, ResourceAction::LeaveRequest);
+                        row.child(
+                            api_button("api-close-save")
+                                .label(if leave { "保存" } else { "保存并关闭" })
+                                .primary()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if leave {
+                                        this.api_finish_navigation(true, window, cx);
+                                    } else if this.api_save_request(&id, window, cx) {
+                                        this.api_close_overlay();
+                                        this.api_finish_close_tab(&id, window, cx);
+                                    }
+                                })),
+                        )
+                    },
+                )
                 .child(
                     api_button("api-action-cancel")
                         .label("取消")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.api_close_overlay(cx);
+                            this.api_close_overlay();
                             this.api.focus(window, cx);
                         })),
                 )
@@ -843,13 +970,19 @@ impl Workbench {
                             ResourceAction::Delete | ResourceAction::DeleteHistory => "删除",
                             ResourceAction::ClearHistory => "清空",
                             ResourceAction::Run => "执行",
-                            ResourceAction::Curl | ResourceAction::CopyResponse => "复制",
+                            ResourceAction::Curl => "复制",
                             ResourceAction::DownloadResponse => "选择保存位置",
                             ResourceAction::ResponseToBody => "替换请求体",
-                            ResourceAction::CloseDraft => "不保存",
+                            ResourceAction::CloseDraft | ResourceAction::LeaveRequest => "不保存",
                             ResourceAction::CloseWorkspace => "放弃并退出",
                         })
-                        .primary()
+                        .when(
+                            !matches!(
+                                action,
+                                ResourceAction::CloseDraft | ResourceAction::LeaveRequest
+                            ),
+                            |button| button.primary(),
+                        )
                         .when(
                             matches!(
                                 action,
@@ -861,6 +994,12 @@ impl Workbench {
                         )
                         .disabled(
                             self.api.error
+                                && !matches!(
+                                    action,
+                                    ResourceAction::CloseDraft
+                                        | ResourceAction::LeaveRequest
+                                        | ResourceAction::CloseWorkspace
+                                )
                                 || matches!(action, ResourceAction::Run) && self.api.busy,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1070,17 +1209,9 @@ impl Workbench {
             .gap_2()
             .border_b_1()
             .border_color(p.border);
-        for (i, section) in [
-            "Params",
-            "Headers",
-            "Body",
-            "Auth",
-            "断言",
-            "说明 / 设置",
-            "表达式",
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, section) in ["Params", "Headers", "Body", "断言"]
+            .into_iter()
+            .enumerate()
         {
             nav = nav.child(
                 api_button(("api-request-section", i))
@@ -1124,11 +1255,10 @@ impl Workbench {
             .menu_accessibility_label("保存与请求操作")
             .button(
                 api_action_button("api-save-request", "保存", assets::IconName::Save)
-                    .disabled(!draft)
                     .tooltip(if draft {
                         "保存新请求到请求库"
                     } else {
-                        "已保存"
+                        "保存请求到请求库"
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.api_save_request(&id, window, cx);
@@ -1240,10 +1370,7 @@ impl Workbench {
         let content = match self.api.section {
             "Params" => self.api_rows_view("query", &e.query, cx),
             "Headers" => self.api_headers_view(cx),
-            "Auth" => self.api_auth_view(cx),
             "断言" => self.api_assertions_view(cx),
-            "说明 / 设置" => self.api_request_settings(cx),
-            "表达式" => self.api_expression_view(cx),
             _ => self.api_body_view(cx),
         };
         div()
@@ -1255,21 +1382,37 @@ impl Workbench {
             .overflow_hidden()
             .child(
                 v_resizable("api-request-response-split")
+                    .on_resize(remember_api_split(|api| &mut api.request_pane_height, cx))
                     .child(
                         resizable_panel()
-                            .size(px(240.))
+                            .flex_grow_0()
+                            .flex_basis(px(self.api.saved.request_pane_height.unwrap_or(240.)))
                             .size_range(px(120.)..Pixels::MAX)
                             .overflow_hidden()
                             .child(content),
                     )
                     .child(
                         resizable_panel()
+                            .flex_1()
                             .size_range(px(160.)..Pixels::MAX)
                             .overflow_hidden()
                             .child(self.api_response_view(cx)),
                     ),
             )
             .into_any_element()
+    }
+    fn api_add_field_button(&self, kind: &'static str, cx: &Context<Self>) -> Button {
+        let label = match kind {
+            "query" => "添加查询参数",
+            "headers" => "添加请求头",
+            "form" => "添加字段",
+            "assertion" => "添加断言",
+            _ => "添加",
+        };
+        api_button(format!("api-add-{kind}"))
+            .label(label)
+            .icon(Icon::new(assets::IconName::Plus).size(px(14.)))
+            .on_click(cx.listener(move |this, _, window, cx| this.api_add_row(kind, window, cx)))
     }
     fn api_rows_view(
         &self,
@@ -1284,74 +1427,60 @@ impl Workbench {
             "environment" => "环境变量",
             _ => "表单字段",
         };
-        let mut body = div()
-            .id(SharedString::from(format!("api-rows-{kind}")))
-            .test_support()
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col();
-        body = body.child(
-            div()
-                .px_3()
-                .py_2()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(section_title(&format!("{title} · {}", rows.len()), p))
-                .child(div().flex_1())
-                .when(kind == "headers", |toolbar| {
-                    toolbar.child(self.api_headers_toggle(cx))
-                })
-                .child(
-                    api_button(SharedString::from(format!("api-add-{kind}")))
-                        .label("＋ 添加")
-                        .small()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api_add_row(kind, window, cx)
-                        })),
-                ),
-        );
-        let mut list = div()
-            .id(SharedString::from(format!("api-row-scroll-{kind}")))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_3();
+        let mut list = request_section_list(format!("api-row-scroll-{kind}"));
         if rows.is_empty() {
             list = list.child(
-                div()
-                    .id(SharedString::from(format!("api-rows-empty-{kind}")))
-                    .p_4()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.background)
-                    .child(section_title(&format!("暂无{title}"), p))
-                    .child(hint(
-                        "点击右上角“添加”开始编辑，私密值仅保留在当前会话。",
-                        p,
-                    )),
+                hint(&format!("暂无{title}"), p)
+                    .id(format!("api-rows-empty-{kind}"))
+                    .test_support()
+                    .px_2()
+                    .py_3(),
             );
         } else {
             list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .pb_1()
-                    .child(div().w(px(28.)))
-                    .child(div().w(relative(0.3)).child(section_title("名称", p)))
-                    .child(div().flex_1().child(section_title("值", p)))
-                    .child(div().w(px(124.)).child(section_title("操作", p))),
+                request_field_columns(
+                    kind == "environment",
+                    div(),
+                    section_title("名称", p)
+                        .id(("api-field-column", 0usize))
+                        .test_support(),
+                    section_title("值", p)
+                        .id(("api-field-column", 1usize))
+                        .test_support(),
+                    div(),
+                )
+                .h(px(28.))
+                .flex_none()
+                .rounded_sm()
+                .bg(p.background),
             );
         }
         for (i, r) in rows.iter().enumerate() {
             list = list.child(self.api_row_view(kind, i, r, cx));
         }
-        body.child(list).into_any_element()
+        div()
+            .id(format!("api-rows-{kind}"))
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(kind != "form", |body| {
+                body.child(request_section_toolbar(
+                    section_title(&format!("{title} · {}", rows.len()), p),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.api_add_field_button(kind, cx))
+                        .when(kind == "headers", |actions| {
+                            actions.child(self.api_headers_toggle(cx))
+                        }),
+                    p,
+                ))
+            })
+            .child(list)
+            .into_any_element()
     }
     fn api_row_view(
         &self,
@@ -1361,202 +1490,267 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let target = r.input.clone();
         let field = r.read(cx);
-        let mut line = div()
-            .id(SharedString::from(format!("api-row-{kind}-{i}")))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .border_t_1()
-            .border_color(p.border)
-            .bg(if i % 2 == 0 { p.panel } else { p.background });
-        let mut inputs = div()
+        let name_id = SharedString::from(format!("api-row-name-{kind}-{i}"));
+        let value_id = SharedString::from(format!("api-row-value-{kind}-{i}"));
+        let (name, value) = if kind == "headers" {
+            (
+                self.api_header_input(name_id, &r.name, HEADER_NAMES, cx),
+                self.api_header_input(value_id, &r.input, header_values(&field.name), cx),
+            )
+        } else {
+            (
+                api_input(&r.name).id(name_id).into_any_element(),
+                api_input(&r.input).id(value_id).into_any_element(),
+            )
+        };
+        let encoding = |id, label, action, selected| {
+            api_button((id, i))
+                .w(px(28.))
+                .ghost()
+                .label("%")
+                .tooltip(label)
+                .accessibility_label(label)
+                .selected(selected)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.api_edit_row(kind, i, action, window, cx)
+                }))
+        };
+        let name = div()
             .flex()
             .items_center()
-            .gap_2()
-            .min_w_0()
-            .child(
-                api_button(SharedString::from(format!("api-{kind}-enabled-{i}")))
-                    .label(if field.enabled { "✓" } else { "○" })
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api_edit_row(kind, i, "enabled", window, cx)
-                    })),
-            )
-            .child(
-                div().w(relative(0.3)).min_w_0().child(
-                    api_input(&r.name)
-                        .id(SharedString::from(format!("api-row-name-{kind}-{i}")))
-                        .small(),
-                ),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    api_input(&r.input)
-                        .id(SharedString::from(format!("api-row-value-{kind}-{i}")))
-                        .small(),
-                ),
-            )
-            .child(
-                api_button(SharedString::from(format!("api-{kind}-expr-{i}")))
-                    .label("ƒ")
-                    .small()
-                    .ghost()
-                    .tooltip("插入表达式")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.api_expression(ExpressionTarget::Input(target.clone()), cx)
-                    })),
-            )
-            .child(
-                api_button(SharedString::from(format!("api-{kind}-secret-{i}")))
-                    .label(if field.sensitive() {
-                        "私密"
-                    } else {
-                        "普通"
-                    })
-                    .small()
-                    .ghost()
-                    .selected(field.sensitive())
-                    .tooltip("私密值仅在当前会话保留")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api_edit_row(kind, i, "secret", window, cx)
-                    })),
-            )
-            .child(
-                api_button(SharedString::from(format!("api-{kind}-delete-{i}")))
-                    .label("×")
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api_edit_row(kind, i, "delete", window, cx)
-                    })),
-            );
-        if kind == "query" {
-            line = line.child(inputs);
-            inputs = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pl(px(36.))
-                .child(hint("已编码", p))
-                .child(
-                    api_button(("api-name-encoded", i))
-                        .label("名称已编码")
-                        .small()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(name))
+            .when(kind == "query", |cell| {
+                cell.child(encoding(
+                    "api-name-encoded",
+                    "名称已编码",
+                    "encoded-name",
+                    field.name_encoded,
+                ))
+            });
+        let value = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(value))
+            .when(kind == "query", |cell| {
+                cell.child(encoding(
+                    "api-value-encoded",
+                    "值已编码",
+                    "encoded-value",
+                    field.value_encoded,
+                ))
+            })
+            .when(kind == "form", |cell| {
+                cell.child(
+                    api_button(("api-form-file", i))
+                        .label(if field.file { "文件" } else { "文本" })
                         .ghost()
-                        .selected(field.name_encoded)
+                        .selected(field.file)
+                        .tooltip("切换字段类型")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api_edit_row(kind, i, "encoded-name", window, cx)
+                            this.api_edit_row(kind, i, "file", window, cx)
                         })),
                 )
-                .child(
-                    api_button(("api-value-encoded", i))
-                        .label("值已编码")
+            });
+        let actions = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .when(kind == "environment", |inputs| {
+                inputs.child(
+                    api_button(SharedString::from(format!("api-environment-secret-{i}")))
+                        .label(if field.sensitive() {
+                            "私密"
+                        } else {
+                            "普通"
+                        })
                         .small()
                         .ghost()
-                        .selected(field.value_encoded)
+                        .selected(field.sensitive())
+                        .tooltip("私密值仅在当前会话保留")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api_edit_row(kind, i, "encoded-value", window, cx)
+                            this.api_edit_row(kind, i, "secret", window, cx)
                         })),
-                );
-        }
-        line = line.child(inputs);
-        if kind == "form" {
-            line = line.child(self.api_form_field_options(i, r, cx));
-        }
-        if kind == "headers" {
-            line = line.child(self.api_header_suggestions(i, r, cx));
-        }
-        line.into_any_element()
+                )
+            })
+            .child(
+                request_row_delete(format!("api-{kind}-delete-{i}")).on_click(cx.listener(
+                    move |this, _, window, cx| this.api_edit_row(kind, i, "delete", window, cx),
+                )),
+            );
+        div()
+            .id(format!("api-row-{kind}-{i}"))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .py_1()
+            .border_b_1()
+            .border_color(p.border)
+            .child(request_field_columns(
+                kind == "environment",
+                request_row_toggle(format!("api-{kind}-enabled-{i}"), field.enabled).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.api_edit_row(kind, i, "enabled", window, cx)
+                    }),
+                ),
+                name,
+                value,
+                actions,
+            ))
+            .when(kind == "form" && field.file, |line| {
+                line.child(self.api_form_field_options(i, r, &field, cx))
+            })
+            .into_any_element()
     }
-    fn api_form_field_options(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let kind = "form";
-        let field = r.read(cx);
-        let mut extra = div().pl(px(30.)).flex().items_center().gap_2().child(
-            api_button(("api-form-file", i))
-                .label(if field.file { "文件" } else { "文本" })
-                .small()
-                .selected(field.file)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.api_edit_row(kind, i, "file", window, cx)
-                })),
-        );
-        if field.file {
-            extra = extra
-                .child(
-                    api_button(("api-form-pick", i))
-                        .label(
-                            field
-                                .path
-                                .as_ref()
-                                .and_then(|p| p.file_name())
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "选择文件".into()),
-                        )
-                        .small()
+    fn api_form_field_options(
+        &self,
+        i: usize,
+        r: &Row,
+        field: &ApiField,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let filename = field
+            .path
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "选择文件".into());
+        div()
+            .pl(px(44.))
+            .pr(px(44.))
+            .pt_2()
+            .pb_1()
+            .flex()
+            .items_end()
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().child(labeled(
+                    "上传文件",
+                    api_list_button(("api-form-pick", i), filename)
+                        .w_full()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.api_pick_upload(Some(i), window, cx)
                         })),
-                )
-                .child(
-                    div()
-                        .w(px(160.))
-                        .child(labeled("发送文件名", api_input(&r.filename).small())),
-                )
-                .child(
-                    div()
-                        .w(px(170.))
-                        .child(labeled("媒体类型", api_input(&r.content_type).small())),
-                );
-        }
-        extra.into_any_element()
+                )),
+            )
+            .child(div().flex_1().min_w_0().child(labeled(
+                "发送文件名",
+                api_input(&r.filename).id(("api-form-filename", i)),
+            )))
+            .child(div().flex_1().min_w_0().child(labeled(
+                "媒体类型",
+                api_input(&r.content_type).id(("api-form-content-type", i)),
+            )))
     }
-    fn api_header_suggestions(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let name = r.name.read(cx).value().to_string();
-        let prefix = name.to_ascii_lowercase();
-        let mut hints = div().flex().flex_wrap().gap_1();
-        for (j, hint) in HEADER_NAMES
+    fn api_header_input(
+        &self,
+        id: SharedString,
+        input: &Entity<InputState>,
+        suggestions: &'static [&'static str],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let control = api_input(input).id(id);
+        if suggestions.is_empty() {
+            return control.into_any_element();
+        }
+        let input_id = input.entity_id();
+        let popup = Popup::new(("api-header-input", input_id), control)
+            .w_full()
+            .offset(px(3.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.api_show_header_suggestions(input_id);
+                    cx.notify();
+                }),
+            );
+        let Some(menu) = self
+            .api
+            .header_suggestions
+            .as_ref()
+            .filter(|menu| menu.input == input_id)
+        else {
+            return popup.into_any_element();
+        };
+        let value = input.read(cx).value();
+        let matches: Vec<_> = suggestions
             .iter()
             .copied()
             .filter(|hint| {
-                hint.to_ascii_lowercase().starts_with(&prefix) && !hint.eq_ignore_ascii_case(&name)
+                !hint.eq_ignore_ascii_case(&value)
+                    && hint
+                        .get(..value.len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&value))
             })
-            .take(if name.is_empty() {
-                6
-            } else {
-                HEADER_NAMES.len()
-            })
-            .enumerate()
-        {
-            let state = r.name.clone();
-            hints = hints.child(
-                api_button(SharedString::from(format!("api-header-hint-{i}-{j}")))
-                    .label(hint)
-                    .small()
+            .collect();
+        if matches.is_empty() {
+            return popup.into_any_element();
+        }
+
+        let p = Palette::new(self.workspace.dark);
+        let count = matches.len();
+        let keyboard_input = input.clone();
+        let mut list = div()
+            .id("api-header-suggestions")
+            .test_support()
+            .flex()
+            .flex_col()
+            .w(px(244.))
+            .max_h(px(196.))
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.panel)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.api.header_suggestions = None;
+                cx.notify();
+            }));
+        for (index, hint) in matches.iter().copied().enumerate() {
+            let input = input.clone();
+            list = list.child(
+                api_list_button(("api-header-suggestion", index), hint)
+                    .w_full()
+                    .tab_stop(false)
                     .ghost()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        state.update(cx, |s, cx| s.replace_all(hint, window, cx))
+                    .selected(menu.selected == Some(index))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.api_choose_header_suggestion(&input, hint, window, cx);
                     })),
             );
         }
-        let line = div().flex().flex_col().gap_1().child(hints);
-        let mut values = div().flex().flex_wrap().gap_1();
-        for (j, hint) in header_values(&name).iter().copied().enumerate() {
-            let state = r.input.clone();
-            values = values.child(
-                api_button(SharedString::from(format!("api-value-hint-{i}-{j}")))
-                    .label(hint)
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        state.update(cx, |s, cx| s.replace_all(hint, window, cx))
-                    })),
-            );
-        }
-        line.child(values).into_any_element()
+        popup
+            .key_context("ApiHeaderHints")
+            .on_action(cx.listener(move |this, _: &SelectDown, _, cx| {
+                if let Some(menu) = &mut this.api.header_suggestions {
+                    menu.move_selection(count, true);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SelectUp, _, cx| {
+                if let Some(menu) = &mut this.api.header_suggestions {
+                    menu.move_selection(count, false);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &Confirm, window, cx| {
+                if let Some(menu) = &this.api.header_suggestions {
+                    let candidate = matches[menu.selected.unwrap_or_default().min(count - 1)];
+                    this.api_choose_header_suggestion(&keyboard_input, candidate, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                this.api.header_suggestions = None;
+                cx.notify();
+            }))
+            .content(list)
+            .into_any_element()
     }
     fn api_headers_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = &self.api.editor else {
@@ -1565,29 +1759,26 @@ impl Workbench {
         if !e.raw {
             return self.api_rows_view("headers", &e.headers, cx);
         }
+        let p = Palette::new(self.workspace.dark);
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .child(self.api_headers_toggle(cx)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Editor::new(&e.raw_headers).size_full()),
-            )
+            .child(request_section_toolbar(
+                section_title("请求头 · Raw", p),
+                self.api_headers_toggle(cx),
+                p,
+            ))
+            .child(request_text_editor(
+                "api-raw-headers-editor",
+                &e.raw_headers,
+                p,
+            ))
             .into_any_element()
     }
     fn api_headers_toggle(&self, cx: &mut Context<Self>) -> Button {
         api_button("api-toggle-raw-headers")
+            .w(px(84.))
             .label(if self.api.editor.as_ref().is_some_and(|e| e.raw) {
                 "切换表格"
             } else {
@@ -1595,15 +1786,30 @@ impl Workbench {
             })
             .small()
             .on_click(cx.listener(|this, _, window, cx| {
+                let previous = this
+                    .api
+                    .request()
+                    .map(|r| r.headers.clone())
+                    .unwrap_or_default();
                 if let Some(e) = &mut this.api.editor {
                     if e.raw {
-                        match parse_raw_headers(e.raw_headers.read(cx).value().as_ref()) {
+                        match updated_raw_headers(
+                            e.raw_headers.read(cx).value().as_ref(),
+                            &previous,
+                        ) {
                             Ok(fields) => {
                                 let change = Change::Request(e.id.clone(), false);
                                 e.headers = fields
                                     .into_iter()
                                     .map(|f| {
-                                        row(f, change.clone(), &mut e._subscriptions, window, cx)
+                                        row(
+                                            "headers",
+                                            f,
+                                            change.clone(),
+                                            &mut e._subscriptions,
+                                            window,
+                                            cx,
+                                        )
                                     })
                                     .collect();
                                 e.raw = false;
@@ -1615,14 +1821,7 @@ impl Workbench {
                             }
                         }
                     } else {
-                        let text = e
-                            .headers
-                            .iter()
-                            .map(|f| f.read(cx))
-                            .filter(|f| f.enabled)
-                            .map(|f| format!("{}: {}", f.name, f.value))
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        let text = raw_header_text(&previous);
                         e.raw_headers
                             .update(cx, |s, cx| s.replace_all(text, window, cx));
                         e.raw = true;
@@ -1635,22 +1834,21 @@ impl Workbench {
         let (Some(e), Some(r)) = (&self.api.editor, self.api.request()) else {
             return div().into_any_element();
         };
-        let target = e.body.clone();
-        let mut body = div().size_full().flex().flex_col().child(
-            div()
-                .p_2()
-                .flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(180.))
-                        .child(Select::new(&e.body_kind).small().h_7()),
-                )
-                .child(
+        let p = Palette::new(self.workspace.dark);
+        let form = matches!(r.body.kind, BodyKind::Urlencoded | BodyKind::Multipart);
+        let text = matches!(
+            r.body.kind,
+            BodyKind::Text | BodyKind::Json | BodyKind::Xml | BodyKind::Html
+        );
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(text, |actions| {
+                actions.child(
                     api_button("api-format-body")
                         .label("格式化")
-                        .small()
+                        .ghost()
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(r) = this.api.request() {
                                 let response = api::Response {
@@ -1669,505 +1867,231 @@ impl Workbench {
                             cx.notify();
                         })),
                 )
-                .child(
-                    api_button("api-body-expression")
-                        .label("表达式")
-                        .small()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.api_expression(ExpressionTarget::Editor(target.clone()), cx)
-                        })),
-                )
-                .child(
-                    api_button("api-body-private")
-                        .label("正文私密")
-                        .small()
-                        .selected(r.body.secret)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(id) = this.api.saved.active_request.clone() {
-                                if let Some(r) = this.api.request_mut(&id) {
-                                    r.body.secret = !r.body.secret;
-                                }
-                            }
-                            this.persist(cx);
-                            cx.notify();
-                        })),
-                ),
-        );
-        body = body.child(
-            div().flex_1().min_h_0().child(match r.body.kind {
-                BodyKind::None => div().p_4().child("此请求没有正文").into_any_element(),
-                BodyKind::Urlencoded | BodyKind::Multipart => {
-                    self.api_rows_view("form", &e.form, cx)
-                }
-                BodyKind::Binary => panel()
-                    .child(
-                        api_button("api-binary-file")
-                            .self_start()
-                            .label(
-                                r.body
-                                    .path
-                                    .as_ref()
-                                    .and_then(|p| p.file_name())
-                                    .map(|p| p.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| "选择上传文件".into()),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.api_pick_upload(None, window, cx)
-                            })),
-                    )
-                    .child("文件仅在当前会话关联，重启后需重新选择")
-                    .into_any_element(),
-                _ => Editor::new(&e.body).size_full().into_any_element(),
-            }),
-        );
-        body.into_any_element()
-    }
-    fn api_auth_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (Some(e), Some(r)) = (&self.api.editor, self.api.request()) else {
-            return div().into_any_element();
-        };
-        let p = Palette::new(self.workspace.dark);
-        let mut body = panel()
-            .id("api-auth-scroll")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
+            })
             .child(
-                div()
-                    .w(px(220.))
-                    .child(labeled("认证方式", Select::new(&e.auth_kind).small().h_7())),
+                api_button("api-body-private")
+                    .label("正文私密")
+                    .ghost()
+                    .selected(r.body.secret)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(id) = this.api.saved.active_request.clone() {
+                            if let Some(r) = this.api.request_mut(&id) {
+                                r.body.secret = !r.body.secret;
+                            }
+                        }
+                        cx.notify();
+                    })),
             )
-            .child(hint(
-                "认证值仅在当前会话保留，显式 Authorization 请求头优先。",
-                p,
-            ));
-        if r.auth.kind == AuthKind::Basic {
-            body = body.child(
+            .when(form, |actions| {
+                actions.child(self.api_add_field_button("form", cx))
+            });
+        let content = match r.body.kind {
+            BodyKind::None => request_section_list("api-empty-body")
+                .child(hint("此请求没有正文", p).px_2().py_3())
+                .into_any_element(),
+            BodyKind::Urlencoded | BodyKind::Multipart => div()
+                .flex_1()
+                .min_h_0()
+                .child(self.api_rows_view("form", &e.form, cx))
+                .into_any_element(),
+            BodyKind::Binary => {
+                let filename = r
+                    .body
+                    .path
+                    .as_deref()
+                    .and_then(std::path::Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "选择上传文件".into());
+                request_section_list("api-binary-body")
+                    .child(
+                        div()
+                            .px_2()
+                            .pt_1()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                api_list_button("api-binary-file", filename)
+                                    .w_full()
+                                    .max_w(px(300.))
+                                    .self_start()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.api_pick_upload(None, window, cx)
+                                    })),
+                            )
+                            .child(hint("文件仅在当前会话关联，重启后需重新选择", p)),
+                    )
+                    .into_any_element()
+            }
+            _ => request_text_editor("api-body-editor", &e.body, p).into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(request_section_toolbar(
                 div()
                     .flex()
-                    .gap_3()
-                    .max_w(px(640.))
+                    .items_center()
+                    .gap_2()
+                    .child(section_title("正文类型", p).flex_none())
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(labeled("用户名", api_input(&e.username).small())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(labeled("密码", api_input(&e.password).small())),
+                        div().w(px(156.)).min_w_0().child(
+                            Select::new(&e.body_kind)
+                                .id("api-body-kind")
+                                .accessibility_label("正文类型")
+                                .small()
+                                .h_7(),
+                        ),
                     ),
-            );
-        }
-        if matches!(r.auth.kind, AuthKind::Bearer | AuthKind::ApiKey) {
-            body = body.child(
-                div()
-                    .max_w(px(640.))
-                    .child(labeled("Token / API Key", api_input(&e.token).small())),
-            );
-        }
-        if r.auth.kind == AuthKind::ApiKey {
-            body = body
-                .child(
-                    div()
-                        .max_w(px(320.))
-                        .child(labeled("参数名称", api_input(&e.key_name).small())),
-                )
-                .child(
-                    api_button("api-key-location")
-                        .self_start()
-                        .label(if r.auth.in_query {
-                            "位置：Query"
-                        } else {
-                            "位置：Header"
-                        })
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(id) = this.api.saved.active_request.clone() {
-                                if let Some(r) = this.api.request_mut(&id) {
-                                    r.auth.in_query = !r.auth.in_query;
-                                    this.api.cancel();
-                                }
-                            }
-                            this.persist(cx);
-                            cx.notify();
-                        })),
-                );
-        }
-        body.into_any_element()
+                actions,
+                p,
+            ))
+            .child(content)
+            .into_any_element()
     }
     fn api_assertions_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = &self.api.editor else {
             return div().into_any_element();
         };
-        let mut body =
-            panel()
-                .id("api-assertions-scroll")
-                .size_full()
-                .overflow_y_scroll()
-                .child(
-                    api_button("api-add-assertion")
-                        .self_start()
-                        .label("＋ 添加断言")
-                        .small()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.api_add_row("assertion", window, cx)
-                        })),
-                );
+        let p = Palette::new(self.workspace.dark);
+        let mut list = request_section_list("api-assertions-scroll");
+        if e.assertions.is_empty() {
+            list = list.child(hint("暂无断言", p).px_2().py_3());
+        } else {
+            list = list.child(
+                assertion_columns(
+                    div(),
+                    ["目标", "运算符", "选择器", "预期值"].map(|label| {
+                        section_title(label, p)
+                            .id((ElementId::from("api-assertion-column"), label))
+                            .test_support()
+                            .into_any_element()
+                    }),
+                    div(),
+                )
+                .h(px(28.))
+                .flex_none()
+                .rounded_sm()
+                .bg(p.background),
+            );
+        }
         for (i, a) in e.assertions.iter().enumerate() {
-            let target = a.expected.clone();
             let verdict =
                 self.api.verdicts.get(&e.id).and_then(|v| {
                     v.get(e.assertions[..i].iter().filter(|a| a.value.enabled).count())
                 });
             let mut row = div()
-                .p_3()
-                .rounded_md()
-                .bg(Palette::new(self.workspace.dark).background)
+                .flex_none()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            api_button(("api-assert-enabled", i))
-                                .label(if a.value.enabled { "✓" } else { "○" })
-                                .small()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(e) = &mut this.api.editor {
-                                        e.assertions[i].value.enabled =
-                                            !e.assertions[i].value.enabled;
-                                        let id = e.id.clone();
-                                        this.api_changed(Change::Request(id, false), window, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .child(Select::new(&a.target).small().h_7()),
-                        )
-                        .child(
-                            div()
-                                .w(px(150.))
-                                .child(Select::new(&a.operator).small().h_7()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(api_input(&a.selector).small()),
-                        )
-                        .child(
-                            api_button(("api-assert-delete", i))
-                                .label("×")
-                                .small()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(e) = &mut this.api.editor {
-                                        e.assertions.remove(i);
-                                        let id = e.id.clone();
-                                        this.api_changed(Change::Request(id, false), window, cx);
-                                    }
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(div().flex_1().child(labeled(
-                            "预期值（Header 名称或 JSONPath / XPath 填在上方）",
-                            api_input(&a.expected).small(),
-                        )))
-                        .child(
-                            api_button(("api-assert-expression", i))
-                                .label("ƒ")
-                                .small()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.api_expression(ExpressionTarget::Input(target.clone()), cx)
-                                })),
-                        ),
-                );
+                .py_1()
+                .border_b_1()
+                .border_color(p.border)
+                .child(assertion_columns(
+                    request_row_toggle(("api-assert-enabled", i), a.value.enabled).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            if let Some(e) = &mut this.api.editor {
+                                e.assertions[i].value.enabled = !e.assertions[i].value.enabled;
+                                let id = e.id.clone();
+                                this.api_changed(Change::Request(id, false), window, cx);
+                            }
+                        }),
+                    ),
+                    [
+                        Select::new(&a.target)
+                            .id(("api-assert-target", i))
+                            .accessibility_label("目标")
+                            .small()
+                            .h_7()
+                            .into_any_element(),
+                        Select::new(&a.operator)
+                            .id(("api-assert-operator", i))
+                            .accessibility_label("运算符")
+                            .small()
+                            .h_7()
+                            .into_any_element(),
+                        api_input(&a.selector)
+                            .id(("api-assert-selector", i))
+                            .aria_label("选择器（Header 名称、JSONPath 或 XPath）")
+                            .into_any_element(),
+                        api_input(&a.expected)
+                            .id(("api-assert-expected", i))
+                            .aria_label("预期值")
+                            .into_any_element(),
+                    ],
+                    request_row_delete(("api-assert-delete", i)).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if let Some(e) = &mut this.api.editor {
+                                e.assertions.remove(i);
+                                let id = e.id.clone();
+                                this.api_changed(Change::Request(id, false), window, cx);
+                            }
+                        },
+                    )),
+                ));
             if let Some(v) = verdict.filter(|_| a.value.enabled) {
-                let actual = api::expressions::display(&v.actual);
+                let actual = api::assertions::display(&v.actual);
                 let actual_copy = actual.clone();
                 let expected = a.expected.clone();
-                row = row
-                    .child(div().text_size(px(11.)).child(format!(
-                        "{} · 实际：{} · {}",
-                        if v.passed { "通过" } else { "失败" },
-                        actual,
-                        v.message
-                    )))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                api_button(("api-actual-copy", i))
-                                    .label("复制实际值")
-                                    .small()
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            actual_copy.clone(),
-                                        ))
-                                    })),
+                row = row.child(
+                    div()
+                        .ml(px(44.))
+                        .mr(px(44.))
+                        .mt_1()
+                        .px_2()
+                        .rounded_sm()
+                        .bg(p.background)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            hint(
+                                &format!(
+                                    "{} · 实际：{} · {}",
+                                    if v.passed { "通过" } else { "失败" },
+                                    actual,
+                                    v.message
+                                ),
+                                p,
                             )
-                            .child(
-                                api_button(("api-actual-use", i))
-                                    .label("用作预期值")
-                                    .small()
-                                    .on_click(cx.listener(move |_, _, window, cx| {
-                                        expected.update(cx, |s, cx| {
-                                            s.replace_all(actual.clone(), window, cx)
-                                        })
-                                    })),
-                            ),
-                    );
-            }
-            body = body.child(row);
-        }
-        body.into_any_element()
-    }
-    fn api_request_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (Some(e), Some(r)) = (&self.api.editor, self.api.request()) else {
-            return div().into_any_element();
-        };
-        panel()
-            .id("api-request-settings-scroll")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        api_button("api-private-request")
-                            .label("整请求仅当前会话")
-                            .small()
-                            .selected(r.private)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(id) = this.api.saved.active_request.clone() {
-                                    if let Some(r) = this.api.request_mut(&id) {
-                                        r.private = !r.private;
-                                    }
-                                }
-                                this.persist(cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        api_button("api-request-cookies")
-                            .label("使用 Cookie")
-                            .small()
-                            .selected(r.cookies)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(id) = this.api.saved.active_request.clone() {
-                                    if let Some(r) = this.api.request_mut(&id) {
-                                        r.cookies = !r.cookies;
-                                        this.api.cancel();
-                                    }
-                                }
-                                this.persist(cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        api_button("api-request-redirects")
-                            .label(match r.follow_redirects {
-                                None => "重定向：默认",
-                                Some(true) => "重定向：跟随",
-                                Some(false) => "重定向：禁止",
-                            })
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(id) = this.api.saved.active_request.clone() {
-                                    if let Some(r) = this.api.request_mut(&id) {
-                                        r.follow_redirects = match r.follow_redirects {
-                                            None => Some(true),
-                                            Some(true) => Some(false),
-                                            Some(false) => None,
-                                        };
-                                    }
-                                }
-                                this.persist(cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(div().max_w(px(280.)).child(labeled(
-                "超时（毫秒，留空使用全局值）",
-                api_input(&e.timeout).small(),
-            )))
-            .child(div().max_w(px(720.)).child(labeled(
-                "请求说明",
-                Editor::new(&e.description).small().h(px(80.)),
-            )))
-            .into_any_element()
-    }
-    fn api_expression_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let runtime = self.api.runtime();
-        let evaluation = Evaluation::new(&runtime, &self.api.responses);
-        let source = self.api.expression.read(cx).value();
-        let preview = if source.is_empty() {
-            "输入 ${…} 表达式，或选择变量和请求数据".into()
-        } else {
-            evaluation
-                .expand(source.as_ref())
-                .unwrap_or_else(|e| format!("{e:#}"))
-        };
-        let editor = panel()
-            .w(relative(0.42))
-            .flex_none()
-            .min_h_0()
-            .border_r_1()
-            .border_color(p.border)
-            .id("api-expression-editor")
-            .test_support()
-            .overflow_y_scroll()
-            .child(section_title("表达式编辑器", p))
-            .child(api_input(&self.api.expression).small())
-            .child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(p.background)
-                    .border_1()
-                    .border_color(p.border)
-                    .child(section_title("预览", p))
-                    .child(div().mt_1().text_size(px(12.)).child(preview)),
-            )
-            .child(
-                api_button("api-expression-insert")
-                    .self_start()
-                    .label("插入到原字段")
-                    .primary()
-                    .small()
-                    .disabled(self.api.expression_target.is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.api_insert_expression(window, cx)),
-                    ),
-            );
-        let mut catalog = panel()
-            .id("api-expression-scroll")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll();
-        let mut vars = div().flex().flex_wrap().gap_1();
-        for (i, name) in evaluation.variables.keys().enumerate() {
-            let value = format!("${{{}}}", serde_json::to_string(name).unwrap());
-            vars = vars.child(
-                api_button(("api-expr-variable", i))
-                    .label(name.clone())
-                    .small()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api
-                            .expression
-                            .update(cx, |s, cx| s.set_value(value.clone(), window, cx))
-                    })),
-            );
-        }
-        catalog = catalog.child(section_title("环境变量", p));
-        catalog = if evaluation.variables.is_empty() {
-            catalog.child(hint("当前环境暂无变量，可在环境管理中添加。", p))
-        } else {
-            catalog.child(vars)
-        };
-        if !evaluation.resources.is_empty() {
-            catalog = catalog.child(section_title("请求数据", p));
-        }
-        for (i, (path, data)) in evaluation.resources.iter().enumerate() {
-            let prefix = path
-                .iter()
-                .map(|s| serde_json::to_string(s).unwrap())
-                .collect::<Vec<_>>()
-                .join(".");
-            let mut line = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(hint(&path.join(" / "), p));
-            let mut references = div().flex().flex_wrap().gap_1();
-            for (j, (label, suffix)) in [
-                ("请求 URL", "\"request\".\"uri\""),
-                ("响应状态", "\"response\".\"status\".\"code\""),
-                ("响应正文", "\"response\".\"body\""),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let value = format!("${{{prefix}.{suffix}}}");
-                references = references.child(
-                    api_button(SharedString::from(format!("api-expr-reference-{i}-{j}")))
-                        .label(label)
-                        .small()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api
-                                .expression
-                                .update(cx, |s, cx| s.set_value(value.clone(), window, cx))
-                        })),
+                            .flex_1()
+                            .min_w_0(),
+                        )
+                        .child(
+                            api_button(("api-actual-copy", i))
+                                .label("复制实际值")
+                                .ghost()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        actual_copy.clone(),
+                                    ))
+                                })),
+                        )
+                        .child(
+                            api_button(("api-actual-use", i))
+                                .label("用作预期值")
+                                .ghost()
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    expected.update(cx, |s, cx| {
+                                        s.replace_all(actual.clone(), window, cx)
+                                    })
+                                })),
+                        ),
                 );
             }
-            if data.get("response").is_none() {
-                references = references.child("尚无响应");
-            }
-            line = line.child(references);
-            catalog = catalog.child(line);
+            list = list.child(row);
         }
-        let snippets = [
-            "${timestamp()}",
-            "${uuid()}",
-            "${random(50)}",
-            "${randomString(10, true, true, true)}",
-            "${\"text\".base64()}",
-            "${\"Text\".lower()}",
-            "${\"Text\".upper()}",
-            "${\"text\".length()}",
-            "${\"text\".substring(0, 2)}",
-            "${\"{}\".jsonPath(\"$\")}",
-            "${\"<r/>\".xPath(\"/r\")}",
-            "${\"text\".hmac(\"sha256\", \"secret\", \"Hex\")}",
-            "${\"text\".sha(\"sha256\", \"Hex\")}",
-            "${\"text\".md5()}",
-            "${\"text\".string()}",
-            "${\"1\".math(\"ADD\", \"2\")}",
-            "${timestamp().addTime(\"DAY\", \"1\")}",
-            "${timestamp().formatDate(\"TIMESTAMP\", \"ISO_8601\")}",
-        ];
-        let mut functions = div().flex().flex_wrap().gap_1();
-        for (i, (name, snippet)) in api::expressions::FUNCTIONS.iter().zip(snippets).enumerate() {
-            functions = functions.child(
-                api_button(("api-expr-function", i))
-                    .label(*name)
-                    .xsmall()
-                    .h(px(24.))
-                    .ghost()
-                    .bg(p.background)
-                    .tooltip(snippet)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api
-                            .expression
-                            .update(cx, |s, cx| s.set_value(snippet, window, cx))
-                    })),
-            );
-        }
-        catalog = catalog.child(section_title("函数模板", p)).child(functions);
         div()
             .size_full()
-            .min_h_0()
             .flex()
-            .child(editor)
-            .child(catalog)
+            .flex_col()
+            .child(request_section_toolbar(
+                section_title(&format!("断言规则 · {}", e.assertions.len()), p),
+                self.api_add_field_button("assertion", cx),
+                p,
+            ))
+            .child(list)
             .into_any_element()
     }
     fn api_response_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2178,7 +2102,9 @@ impl Workbench {
             .active_request
             .as_ref()
             .and_then(|id| self.api.responses.get(id));
-        let mut root = div()
+        let response_view = self.api.visible_response_view(response);
+        let preview = response.and_then(PreviewKind::detect);
+        let root = div()
             .id("api-response-panel")
             .test_support()
             .size_full()
@@ -2191,60 +2117,55 @@ impl Workbench {
         let mut views = div()
             .id("api-response-views")
             .test_support()
-            .px_4()
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .overflow_x_scroll()
             .items_center()
-            .gap_1()
-            .border_b_1()
-            .border_color(p.border);
-        for (i, (key, label)) in [
-            ("pretty", "Pretty"),
-            ("raw", "Raw"),
-            ("hex", "Hex"),
-            ("preview", "Preview"),
-            ("headers", "响应头"),
-            ("sent", "发送头"),
-            ("results", "运行结果"),
-            ("links", "链接"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            .gap_1();
+        for (key, label, visible) in [
+            ("pretty", "Pretty", true),
+            ("raw", "Raw", true),
+            ("preview", "Preview", preview.is_some()),
+            ("results", "运行结果", self.api.batch_run),
+        ] {
+            if !visible {
+                continue;
+            }
             views = views.child(
-                api_button(("api-response-view", i))
+                api_button(SharedString::from(format!("api-response-view-{key}")))
                     .label(label)
                     .small()
                     .ghost()
                     .rounded_none()
                     .h(px(30.))
                     .border_b_2()
-                    .border_color(if self.api.response_view == key {
+                    .border_color(if response_view == key {
                         p.accent
                     } else {
                         p.panel
                     })
-                    .text_color(if self.api.response_view == key {
+                    .text_color(if response_view == key {
                         p.accent
                     } else {
                         p.muted
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api.response_view = key.into();
-                        this.api_refresh_output(window, cx);
-                        cx.notify();
+                        this.api_select_response_view(key, window, cx);
                     })),
             );
         }
         let mut bar = div()
+            .id("api-response-summary")
+            .test_support()
             .px_4()
-            .py_2()
+            .py_1()
             .flex()
             .flex_none()
-            .flex_wrap()
             .items_center()
             .gap_2()
+            .border_b_1()
+            .border_color(p.border)
             .child(
                 div()
                     .text_size(px(12.))
@@ -2283,34 +2204,135 @@ impl Workbench {
                     r.body.len()
                 )));
         }
-        bar = bar.child(div().flex_1());
         let view = cx.entity().downgrade();
-        bar = bar.child(
-            api_button("api-response-more")
-                .accessibility_label("响应操作")
-                .icon(Icon::new(assets::IconName::EllipsisVertical))
-                .tooltip("响应操作")
-                .small()
-                .ghost()
-                .disabled(response.is_none())
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let mut menu = menu;
-                    for (label, action) in [
-                        ("复制正文", ResourceAction::CopyResponse),
-                        ("下载", ResourceAction::DownloadResponse),
-                        ("转请求体", ResourceAction::ResponseToBody),
-                    ] {
-                        menu = menu.item(menu_item(&view, label, move |this, window, cx| {
+        let disabled = response.is_none();
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                api_button("api-response-copy")
+                    .icon(Icon::new(assets::IconName::Copy))
+                    .w(px(28.))
+                    .accessibility_label("复制正文")
+                    .tooltip("复制正文")
+                    .ghost()
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, _, cx| this.api_copy_response_body(cx))),
+            )
+            .children(
+                [
+                    (
+                        "api-response-download",
+                        "下载",
+                        assets::IconName::Download,
+                        ResourceAction::DownloadResponse,
+                    ),
+                    (
+                        "api-response-to-body",
+                        "转请求体",
+                        assets::IconName::FileInput,
+                        ResourceAction::ResponseToBody,
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, label, icon, action)| {
+                    api_button(id)
+                        .icon(Icon::new(icon))
+                        .w(px(28.))
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .ghost()
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(id) = this.api.saved.active_request.clone() {
                                 this.api_resource_action(action, id, window, cx);
                             }
-                        }));
-                    }
-                    menu
+                        }))
                 }),
-        );
-        root = root.child(bar).child(views);
-        if response.is_none() && self.api.response_view != "results" {
+            )
+            .child(
+                api_button("api-response-more")
+                    .accessibility_label("响应操作")
+                    .icon(Icon::new(assets::IconName::EllipsisVertical))
+                    .tooltip("响应操作")
+                    .ghost()
+                    .disabled(disabled)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        menu.item(
+                            menu_item(&view, "查看 Hex", |this, window, cx| {
+                                this.api_select_response_view("hex", window, cx);
+                            })
+                            .checked(response_view == "hex"),
+                        )
+                    }),
+            );
+        let body = div()
+            .id("api-response-body-panel")
+            .test_support()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .px_2()
+                    .h(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(div().flex_none().child(section_title("正文", p)))
+                    .child(views)
+                    .child(actions),
+            )
+            .child(self.api_response_body_content(response, response_view, preview, cx));
+        root.child(bar)
+            .child(
+                div().flex_1().min_h_0().min_w_0().child(
+                    h_resizable("api-response-split")
+                        .on_resize(remember_api_split(
+                            |api| &mut api.response_headers_width,
+                            cx,
+                        ))
+                        .child(
+                            resizable_panel()
+                                .flex_grow_0()
+                                .flex_basis(px(self
+                                    .api
+                                    .saved
+                                    .response_headers_width
+                                    .unwrap_or(496.)))
+                                .size_range(px(200.)..Pixels::MAX)
+                                .overflow_hidden()
+                                .child(self.api_response_headers_view(response, cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .flex_1()
+                                .size_range(px(250.)..Pixels::MAX)
+                                .overflow_hidden()
+                                .child(body),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn api_response_body_content(
+        &self,
+        response: Option<&api::Response>,
+        response_view: &str,
+        preview: Option<PreviewKind>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = Palette::new(self.workspace.dark);
+        if response.is_none() && response_view != "results" {
             let message = self
                 .api
                 .steps
@@ -2323,94 +2345,28 @@ impl Workbench {
                 } else {
                     "等待发送请求"
                 });
-            return root
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .text_color(p.muted)
-                        .child(Icon::new(assets::IconName::Inbox).size(px(24.)))
-                        .child(div().text_size(px(12.)).child(message.to_string()))
-                        .when(!self.api.busy && message == "等待发送请求", |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(10.))
-                                    .child("点击发送或按 Ctrl Enter，在这里查看响应"),
-                            )
-                        }),
-                )
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_color(p.muted)
+                .child(Icon::new(assets::IconName::Inbox).size(px(24.)))
+                .child(div().text_size(px(12.)).child(message.to_string()))
+                .when(!self.api.busy && message == "等待发送请求", |el| {
+                    el.child(
+                        div()
+                            .text_size(px(10.))
+                            .child("点击发送或按 Ctrl Enter，在这里查看响应"),
+                    )
+                })
                 .into_any_element();
         }
-        if self.api.response_view == "links" {
-            let mut links = panel()
-                .id("api-response-links")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll();
-            if let Some(response) = response {
-                for (i, link) in api::preview::links(response).into_iter().enumerate() {
-                    let url = link.url.clone();
-                    links = links.child(
-                        api_list_button(
-                            ("api-link-open", i),
-                            format!("{} · {}", link.label, link.url),
-                        )
-                        .small()
-                        .ghost()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.api_follow_link(&url, window, cx),
-                        )),
-                    );
-                }
-            }
-            return root.child(links).into_any_element();
-        }
-        if self.api.response_view == "sent" {
-            let mut sent = panel()
-                .id("api-sent-headers")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll();
-            if let Some(response) = response {
-                for (i, (name, value)) in response.sent_headers.iter().enumerate() {
-                    let name = name.clone();
-                    let value = value.clone();
-                    let disabled = matches!(name.as_str(), "host" | "content-length");
-                    sent = sent.child(
-                        api_list_button(("api-sent-reuse", i), format!("{name}: {value}"))
-                            .small()
-                            .ghost()
-                            .disabled(disabled)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(e) = &mut this.api.editor {
-                                    e.raw = false;
-                                    e.headers.retain(|r| {
-                                        !r.name.read(cx).value().eq_ignore_ascii_case(&name)
-                                    });
-                                    let change = Change::Request(e.id.clone(), false);
-                                    e.headers.push(row(
-                                        ApiField::new(&name, &value),
-                                        change.clone(),
-                                        &mut e._subscriptions,
-                                        window,
-                                        cx,
-                                    ));
-                                    this.api_changed(change, window, cx);
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-            }
-            return root.child(sent).into_any_element();
-        }
-        if self.api.response_view == "results" {
+        if response_view == "results" {
             let mut list = panel()
                 .id("api-run-results")
                 .flex_1()
@@ -2438,33 +2394,32 @@ impl Workbench {
                     list = list.child(div().text_size(px(11.)).child(format!(
                         "{} · 实际 {} · 预期 {} · {}",
                         if verdict.passed { "✓" } else { "×" },
-                        api::expressions::display(&verdict.actual),
+                        api::assertions::display(&verdict.actual),
                         verdict.expected,
                         verdict.message
                     )));
                 }
             }
-            return root.child(list).into_any_element();
+            return list.into_any_element();
         }
-        if self.api.response_view == "preview" {
+        if response_view == "preview" {
             if let Some(path) = &self.api.image {
-                return root
-                    .child(
-                        div()
-                            .id("api-image-preview")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .child(img(path.clone()).w_full()),
-                    )
+                return div()
+                    .id("api-image-preview")
+                    .test_support()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(img(path.clone()).w_full())
                     .into_any_element();
             }
             if let Some(r) = response {
-                if r.header("content-type").contains("html") {
+                if preview == Some(PreviewKind::Html) {
                     match api::preview::html(r) {
                         Ok(preview) => {
                             let weak = cx.entity().downgrade();
                             let mut body = panel()
                                 .id("api-html-preview")
+                                .test_support()
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
@@ -2497,28 +2452,24 @@ impl Workbench {
                                                 );
                                                 return;
                                             }
-                                            let id = r.id.clone();
-                                            this.api.drafts.insert(id.clone(), r);
-                                            this.api_open_request(&id, window, cx);
+                                            this.api_open_draft(r, None, window, cx);
                                         })),
                                 )
                             }
-                            return root.child(body).into_any_element();
+                            return body.into_any_element();
                         }
                         Err(error) => {
-                            return root
-                                .child(div().p_3().child(format!("HTML 预览失败：{error:#}")))
+                            return div()
+                                .p_3()
+                                .child(format!("HTML 预览失败：{error:#}"))
                                 .into_any_element();
                         }
                     }
                 }
             }
-            return root
-                .child(
-                    div()
-                        .p_3()
-                        .child("此媒体类型不支持预览，可使用 Raw / Hex 或下载原始响应。"),
-                )
+            return div()
+                .p_3()
+                .child("图片预览不可用，可用正文栏的下载按钮保存原始响应。")
                 .into_any_element();
         }
         let mut content = div()
@@ -2530,7 +2481,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(Editor::new(&self.api.output).readonly(true).size_full());
-        if self.api.response_view == "pretty" {
+        if response_view == "pretty" {
             if let Some(r) = response {
                 let text = r.text();
                 let matcher = regex::Regex::new(r#"https?://[^\s\"<>]+"#).unwrap();
@@ -2551,8 +2502,155 @@ impl Workbench {
                 content = content.child(links);
             }
         }
+        content.into_any_element()
+    }
+    fn api_response_headers_view(
+        &self,
+        response: Option<&api::Response>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = Palette::new(self.workspace.dark);
+        let mut bar = div()
+            .px_2()
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(p.border);
+        for (id, label, sent) in [
+            ("api-response-view-headers", "响应头", false),
+            ("api-response-view-sent", "发送头", true),
+        ] {
+            bar = bar.child(
+                api_button(id)
+                    .label(label)
+                    .ghost()
+                    .selected(self.api.show_sent_headers == sent)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.api.show_sent_headers = sent;
+                        cx.notify();
+                    })),
+            );
+        }
+        let raw = self.api.response_headers_raw;
+        if !self.api.show_sent_headers {
+            let view = cx.weak_entity();
+            bar = bar.child(div().flex_1()).child(
+                api_button("api-response-headers-format")
+                    .label(if raw { "Raw" } else { "Pretty" })
+                    .w(px(72.))
+                    .dropdown_caret(true)
+                    .ghost()
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        [("Pretty", false), ("Raw", true)].into_iter().fold(
+                            menu,
+                            |menu, (label, mode)| {
+                                menu.item(
+                                    menu_item(&view, label, move |this, _, cx| {
+                                        this.api.response_headers_raw = mode;
+                                        cx.notify();
+                                    })
+                                    .checked(raw == mode),
+                                )
+                            },
+                        )
+                    }),
+            );
+        }
+        let root = div()
+            .id("api-response-headers-panel")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(bar);
+        let content = if self.api.show_sent_headers {
+            let mut sent = panel()
+                .id("api-sent-headers")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll();
+            if let Some(response) = response {
+                for (i, field) in response.sent_headers.iter().cloned().enumerate() {
+                    let disabled = matches!(field.name.as_str(), "host" | "content-length");
+                    sent = sent.child(
+                        api_list_button(
+                            ("api-sent-reuse", i),
+                            format!("{}: {}", field.name, field.value),
+                        )
+                        .small()
+                        .ghost()
+                        .disabled(disabled)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if let Some(e) = &mut this.api.editor {
+                                    e.raw = false;
+                                    e.headers.retain(|r| {
+                                        !r.name.read(cx).value().eq_ignore_ascii_case(&field.name)
+                                    });
+                                    let change = Change::Request(e.id.clone(), false);
+                                    e.headers.push(row(
+                                        "headers",
+                                        field.clone(),
+                                        change.clone(),
+                                        &mut e._subscriptions,
+                                        window,
+                                        cx,
+                                    ));
+                                    this.api_changed(change, window, cx);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    );
+                }
+            }
+            sent.into_any_element()
+        } else if raw {
+            div()
+                .id("api-received-headers-raw")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    Editor::new(&self.api.response_headers)
+                        .readonly(true)
+                        .size_full(),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("api-received-headers-pretty")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .px_3()
+                .py_2()
+                .overflow_y_scroll()
+                .font_family("Consolas")
+                .text_size(px(12.))
+                .children(response.into_iter().flat_map(|response| {
+                    response.headers.iter().map(|(name, value)| {
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(p.border)
+                            .child(Label::new(name.clone()).w(relative(0.38)).flex_none())
+                            .child(Label::new(value.clone()).flex_1().min_w_0())
+                    })
+                }))
+                .into_any_element()
+        };
         root.child(content).into_any_element()
     }
+
     pub(super) fn api_response_to_body(
         &mut self,
         id: &str,
@@ -2643,17 +2741,17 @@ impl Workbench {
                 form.parents.len() > 1 || form.parents.first().is_some_and(Option::is_some),
                 |body| body.child(labeled("所在目录", Select::new(&form.parent))),
             )
-            .when(!new_project, |body| {
-                body.child(
-                    div()
-                        .id("api-resource-description")
-                        .test_support()
-                        .child(labeled(
-                            "说明",
-                            Editor::new(&form.description).small().h(px(80.)),
-                        )),
-                )
-            });
+            .when_some(
+                form.description.as_ref().filter(|_| !new_project),
+                |body, description| {
+                    body.child(
+                        div()
+                            .id("api-resource-description")
+                            .test_support()
+                            .child(labeled("说明", Editor::new(description).small().h(px(80.)))),
+                    )
+                },
+            );
         let actions = div()
             .flex_none()
             .flex()
@@ -2663,7 +2761,7 @@ impl Workbench {
                 api_button("api-resource-dismiss")
                     .label("取消")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.api_close_overlay(cx);
+                        this.api_close_overlay();
                         this.api.focus(window, cx);
                         cx.notify();
                     })),
@@ -3171,7 +3269,11 @@ impl Workbench {
                             .primary()
                             .small()
                             .disabled(self.api.import.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.api_import_apply(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.api_import_apply(window, cx)
+                                }),
+                            ),
                     ),
             );
         root.into_any_element()
@@ -3312,10 +3414,14 @@ impl Workbench {
             );
         body = body.child(section_title("默认响应视图", p));
         let mut views = div().flex().gap_2();
-        for (i, view) in ["pretty", "raw", "hex", "preview"].into_iter().enumerate() {
+        for (i, view) in api::Settings::RESPONSE_VIEWS.into_iter().enumerate() {
             views = views.child(
                 api_button(("api-setting-view", i))
-                    .label(view)
+                    .label(if view == "preview" {
+                        "Preview（图片 / HTML）"
+                    } else {
+                        view
+                    })
                     .selected(self.api.saved.settings.response_view == view)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let mut settings = this.api.saved.settings.clone();

@@ -1,8 +1,6 @@
-use super::{
-    Response,
-    expressions::{self, Evaluation},
-};
+use super::{Field, Response, expand_variables};
 use anyhow::{Context, Result, bail, ensure};
+use jsonpath_rust::JsonPath;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -182,7 +180,7 @@ pub fn to_talend(value: &Assertion) -> Value {
     };
     json!({"subject":subject,"path":path,"comparison":value.operator.talend(),"value":value.expected,"enabled":value.enabled})
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Assertion {
     pub target: Target,
@@ -209,9 +207,9 @@ pub struct Verdict {
     pub expected: String,
     pub message: String,
 }
-pub fn evaluate(assertion: &Assertion, response: &Response, context: &Evaluation) -> Verdict {
+pub fn evaluate(assertion: &Assertion, response: &Response, variables: &[Field]) -> Verdict {
     let result = (|| -> Result<(bool, Value, String)> {
-        let expected = context.expand(&assertion.expected)?;
+        let expected = expand_variables(&assertion.expected, variables)?;
         let value = match assertion.target {
             Target::Status => Some(json!(response.status)),
             Target::StatusText => Some(response.status_text.clone().into()),
@@ -254,7 +252,7 @@ pub fn evaluate(assertion: &Assertion, response: &Response, context: &Evaluation
             Target::JsonPath => {
                 let body: Value =
                     serde_json::from_str(&response.text()).context("响应不是合法 JSON")?;
-                let mut values = expressions::select_json(&body, &assertion.selector)?;
+                let mut values = select_json(&body, &assertion.selector)?;
                 match values.len() {
                     0 => None,
                     1 => Some(values.remove(0)),
@@ -262,7 +260,7 @@ pub fn evaluate(assertion: &Assertion, response: &Response, context: &Evaluation
                 }
             }
             Target::XPath => {
-                let value = expressions::select_xml(&response.text(), &assertion.selector)?;
+                let value = select_xml(&response.text(), &assertion.selector)?;
                 if value.as_array().is_some_and(Vec::is_empty) {
                     None
                 } else {
@@ -281,7 +279,7 @@ pub fn evaluate(assertion: &Assertion, response: &Response, context: &Evaluation
                     | Operator::NotExists
                     | Operator::Matches
             ) {
-            expressions::xml_expected(&expected)?
+            xml_expected(&expected)?
         } else {
             expected.clone()
         };
@@ -310,12 +308,12 @@ pub fn evaluate(assertion: &Assertion, response: &Response, context: &Evaluation
 pub fn evaluate_all(
     assertions: &[Assertion],
     response: &Response,
-    context: &Evaluation,
+    variables: &[Field],
 ) -> Vec<Verdict> {
     assertions
         .iter()
         .filter(|a| a.enabled)
-        .map(|a| evaluate(a, response, context))
+        .map(|a| evaluate(a, response, variables))
         .collect()
 }
 fn len(value: &Value) -> Result<usize> {
@@ -420,7 +418,7 @@ pub fn compare(value: Option<&Value>, op: Operator, expected: &str) -> Result<bo
         return Ok(value.is_none());
     }
     let value = value.context("目标不存在")?;
-    let parsed = expressions::body_value(expected);
+    let parsed = serde_json::from_str(expected).unwrap_or_else(|_| Value::String(expected.into()));
     let expected_value = if value.is_string() {
         Value::String(expected.into())
     } else {
@@ -514,12 +512,161 @@ pub fn compare(value: Option<&Value>, op: Operator, expected: &str) -> Result<bo
             );
             regress::Regex::with_flags(pattern, flags)
                 .context("正则语法无效")?
-                .find(&expressions::display(value))
+                .find(&display(value))
                 .is_some()
         }
         Operator::Exists | Operator::NotExists => unreachable!(),
     };
     Ok(result)
+}
+
+pub fn display(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        _ => value.to_string(),
+    }
+}
+fn select_json(value: &Value, path: &str) -> Result<Vec<Value>> {
+    value
+        .query(path)
+        .map_err(|e| anyhow::anyhow!("JSONPath 无效：{e}"))
+        .map(|items| items.into_iter().cloned().collect())
+}
+fn select_xml(text: &str, path: &str) -> Result<Value> {
+    let package = sxd_document::parser::parse(text).context("XML 解析失败")?;
+    let document = package.as_document();
+    let xpath = sxd_xpath::Factory::new()
+        .build(path)
+        .context("XPath 语法无效")?
+        .context("XPath 不能为空")?;
+    let mut context = sxd_xpath::Context::new();
+    if let Some(root) = document.root().children().iter().find_map(|c| c.element()) {
+        for namespace in root.namespaces_in_scope() {
+            if !namespace.prefix().is_empty() {
+                context.set_namespace(namespace.prefix(), namespace.uri());
+            }
+        }
+    }
+    let value = xpath
+        .evaluate(&context, document.root())
+        .context("XPath 求值失败")?;
+    Ok(match value {
+        sxd_xpath::Value::Nodeset(nodes) => Value::Array(
+            nodes
+                .document_order()
+                .iter()
+                .map(|n| {
+                    Value::String(match n {
+                        sxd_xpath::nodeset::Node::Element(element) => xml_element(*element),
+                        _ => n.string_value(),
+                    })
+                })
+                .collect(),
+        ),
+        sxd_xpath::Value::Boolean(v) => json!(v),
+        sxd_xpath::Value::Number(v) => {
+            ensure!(v.is_finite(), "XPath 数值结果无效");
+            serde_json::from_str(ryu_js::Buffer::new().format(v))
+                .context("XPath 数值结果无法表示")?
+        }
+        sxd_xpath::Value::String(v) => v.into(),
+    })
+}
+fn xml_element(element: sxd_document::dom::Element<'_>) -> String {
+    fn escape(value: &str) -> String {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+    let name = element
+        .preferred_prefix()
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("{p}:{}", element.name().local_part()))
+        .unwrap_or_else(|| element.name().local_part().into());
+    let mut attrs: Vec<_> = element
+        .attributes()
+        .iter()
+        .map(|a| {
+            let name = a
+                .preferred_prefix()
+                .filter(|p| !p.is_empty())
+                .map(|p| format!("{p}:{}", a.name().local_part()))
+                .unwrap_or_else(|| a.name().local_part().into());
+            (name, a.value().to_string())
+        })
+        .collect();
+    for ns in element.namespaces_in_scope() {
+        if ns.prefix() != "xml" {
+            attrs.push((
+                if ns.prefix().is_empty() {
+                    "xmlns".into()
+                } else {
+                    format!("xmlns:{}", ns.prefix())
+                },
+                ns.uri().into(),
+            ));
+        }
+    }
+    attrs.sort();
+    let mut out = format!("<{name}");
+    for (name, value) in attrs {
+        out.push_str(&format!(" {name}=\"{}\"", escape(&value)));
+    }
+    let children = element.children();
+    if children.is_empty() {
+        out.push_str("/>");
+        return out;
+    }
+    out.push('>');
+    let has_elements = children.iter().any(|c| c.element().is_some());
+    for child in children {
+        if let Some(e) = child.element() {
+            out.push_str(&xml_element(e));
+        } else if let Some(text) = child.text() {
+            if !has_elements || !text.text().trim().is_empty() {
+                out.push_str(&escape(text.text()));
+            }
+        }
+    }
+    out.push_str(&format!("</{name}>"));
+    out
+}
+fn xml_expected(text: &str) -> Result<String> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('<')
+        || trimmed.starts_with('[') && trimmed.contains('<') && !trimmed.starts_with("[\"")
+    {
+        let body = if trimmed.starts_with('[') {
+            trimmed
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .context("XML 节点列表缺少结束括号")?
+        } else {
+            trimmed
+        };
+        return Ok(select_xml(&format!("<__devkit>{body}</__devkit>"), "/__devkit/*")?.to_string());
+    }
+    if let Ok(Value::Array(values)) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(Value::Array(
+            values
+                .into_iter()
+                .map(|value| {
+                    if let Some(s) = value.as_str().filter(|s| s.starts_with('<')) {
+                        select_xml(s, "/*")
+                            .ok()
+                            .and_then(|v| v.as_array().and_then(|a| a.first()).cloned())
+                            .unwrap_or(value)
+                    } else {
+                        value
+                    }
+                })
+                .collect(),
+        )
+        .to_string());
+    }
+    Ok(json!([text]).to_string())
 }
 
 #[cfg(test)]
@@ -544,11 +691,11 @@ mod tests {
             expected: "[1,2]".into(),
             ..Assertion::default()
         };
-        assert!(evaluate(&a, &response, &Evaluation::default()).passed);
+        assert!(evaluate(&a, &response, &[]).passed);
         a.selector = "invalid[".into();
-        assert!(!evaluate(&a, &response, &Evaluation::default()).passed);
+        assert!(!evaluate(&a, &response, &[]).passed);
         a.target = Target::XPath;
-        assert!(!evaluate(&a, &response, &Evaluation::default()).passed);
+        assert!(!evaluate(&a, &response, &[]).passed);
     }
     #[test]
     fn talend_wire_values_and_xml_nodes() {
@@ -578,14 +725,14 @@ mod tests {
             expected: "[<x a=\"2\">two</x>]".into(),
             ..Assertion::default()
         };
-        assert!(evaluate(&a, &response, &Evaluation::default()).passed);
+        assert!(evaluate(&a, &response, &[]).passed);
         a.expected = "[<x a=\"3\">two</x>]".into();
-        assert!(!evaluate(&a, &response, &Evaluation::default()).passed);
+        assert!(!evaluate(&a, &response, &[]).passed);
         a.target = Target::Header;
         a.selector = "x-values".into();
         a.operator = Operator::LengthEqual;
         a.expected = "2".into();
-        assert!(evaluate(&a, &response, &Evaluation::default()).passed);
+        assert!(evaluate(&a, &response, &[]).passed);
     }
     #[test]
     fn numeric_assertions_keep_large_values_distinct() {

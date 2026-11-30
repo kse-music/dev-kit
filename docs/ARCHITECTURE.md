@@ -8,9 +8,9 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/catalog.rs`：工具目录、选项与动作契约。
 - `src/workspace.rs`：工具草稿持久化、旧版数据兼容和敏感内容隔离。
-- `src/api.rs`：API 请求、资源树、环境、历史与 v3 持久化快照；敏感值隔离，以及项目层级迁移、资源移动、复制和表达式引用更新。
+- `src/api.rs`：API 请求、资源树、环境变量、历史与 v3 持久化快照，负责项目层级迁移、资源移动、复制及敏感值隔离。
 - `src/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
-- `src/api/expressions.rs` / `assertions.rs`：原生表达式、JSONPath/XPath、哈希/日期函数及类型化断言；数值断言避免大数经浮点转换后误判。
+- `src/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
 - `src/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
 - `src/ui/api/mod.rs` / `src/ui/api/views.rs`：API 独立原生状态与界面，文件导入、导出、上传和下载的交互回归在 `src/ui/api/tests.rs`。
 - `src/ui/dialogs.rs` 提供工作台内的业务确认与提示。工具与 API 的文件打开、保存入口通过 GPUI 异步调用系统文件选择框，覆盖确认由系统保存窗口处理。

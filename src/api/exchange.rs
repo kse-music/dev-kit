@@ -106,7 +106,7 @@ pub fn import(source: &str) -> Result<ImportReport> {
     if report.api.normalize_hierarchy()? {
         report
             .warnings
-            .push("已按项目 / 服务文件夹 / 请求整理资源层级，保留全部请求并更新路径引用".into());
+            .push("已按项目 / 服务文件夹 / 请求整理资源层级，保留全部请求".into());
     }
     Ok(report)
 }
@@ -116,7 +116,6 @@ fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Re
     if kind == "Request" {
         let mut request = Request {
             name: text(entity, "name"),
-            description: text(entity, "description"),
             parent,
             ..Request::default()
         };
@@ -194,6 +193,24 @@ fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Re
                 serde_json::from_value(native.clone()).context("DevKit 请求扩展损坏")?;
             restored.id = request.id.clone();
             restored.parent = request.parent.clone();
+            if native.get("private").and_then(Value::as_bool) == Some(true) {
+                // Older exports marked these requests as session-only.
+                restored = Request {
+                    id: restored.id,
+                    name: restored.name,
+                    parent: restored.parent,
+                    ..Request::default()
+                };
+            }
+            if !matches!(
+                native.pointer("/auth/kind").and_then(Value::as_str),
+                None | Some("none")
+            ) {
+                report.warnings.push(format!(
+                    "{}：认证配置需要在请求头或查询参数中手动填写",
+                    restored.name
+                ));
+            }
             request = restored;
         } else {
             for assertion in list(entity, "assertions") {
@@ -270,7 +287,7 @@ fn talend_node(api: &SavedApi, id: &str) -> Value {
             let decode=|value:&str|url::form_urlencoded::parse(format!("x={value}").as_bytes()).next().map(|(_,value)|value.into_owned()).unwrap_or_default();
             json!({"name":if mixed&&field.name_encoded{decode(&field.name)}else{field.name.clone()},"value":if mixed&&field.value_encoded{decode(&field.value)}else{field.value.clone()},"encoded":!mixed&&field.value_encoded,"enabled":field.enabled})
         }).collect();
-        json!({"entity":{"type":"Request","id":request.id,"name":request.name,"description":request.description,"method":{"name":request.method},"uri":{"scheme":{"name":scheme,"secure":scheme=="https","version":"V11"},"path":path,"query":{"delimiter":"&","items":query_items}},"headers":headers,"body":body,"assertions":request.assertions.iter().map(super::assertions::to_talend).collect::<Vec<_>>(),"devkit":request}})
+        json!({"entity":{"type":"Request","id":request.id,"name":request.name,"method":{"name":request.method},"uri":{"scheme":{"name":scheme,"secure":scheme=="https","version":"V11"},"path":path,"query":{"delimiter":"&","items":query_items}},"headers":headers,"body":body,"assertions":request.assertions.iter().map(super::assertions::to_talend).collect::<Vec<_>>(),"devkit":request}})
     } else {
         let container = api.containers.iter().find(|c| c.id == id).unwrap();
         let mut children: Vec<_> = api
@@ -350,7 +367,6 @@ pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Res
         r.id = ids[&r.id].clone();
         r.parent = r.parent.as_ref().and_then(|p| ids.get(p).cloned());
     }
-    let before_names = incoming.clone();
     for c in incoming
         .containers
         .iter_mut()
@@ -367,7 +383,6 @@ pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Res
             suffix += 1;
         }
     }
-    incoming.rewrite_reference_paths(&before_names);
     next.containers.extend(incoming.containers);
     next.requests.extend(incoming.requests);
     for mut env in incoming.environments {
@@ -433,38 +448,6 @@ fn postman_text(value: &str) -> String {
         })
         .into_owned()
 }
-fn postman_auth(auth: &Value) -> Auth {
-    let kind = text(auth, "type");
-    let values = list(auth, &kind);
-    let get = |key: &str| {
-        values
-            .iter()
-            .find(|v| v["key"] == key)
-            .map(|v| postman_text(&string(&v["value"])))
-            .unwrap_or_default()
-    };
-    match kind.as_str() {
-        "basic" => Auth {
-            kind: AuthKind::Basic,
-            username: get("username"),
-            password: get("password"),
-            ..Auth::default()
-        },
-        "bearer" => Auth {
-            kind: AuthKind::Bearer,
-            token: get("token"),
-            ..Auth::default()
-        },
-        "apikey" => Auth {
-            kind: AuthKind::ApiKey,
-            name: get("key"),
-            token: get("value"),
-            in_query: get("in") == "query",
-            ..Auth::default()
-        },
-        _ => Auth::default(),
-    }
-}
 fn postman(root: &Value, report: &mut ImportReport) -> Result<()> {
     let name = root
         .pointer("/info/name")
@@ -517,7 +500,6 @@ fn postman_items(
         let mut r = Request {
             name: text(item, "name"),
             parent: Some(parent.into()),
-            description: source.get("description").map(string).unwrap_or_default(),
             ..Request::default()
         };
         if let Some(url) = source.as_str() {
@@ -551,7 +533,6 @@ fn postman_items(
                 f.enabled = !header["disabled"].as_bool().unwrap_or(false);
                 r.headers.push(f);
             }
-            r.auth = postman_auth(source.get("auth").unwrap_or(auth));
             let body = &source["body"];
             r.body.kind = match text(body, "mode").as_str() {
                 "raw" => match body
@@ -586,14 +567,15 @@ fn postman_items(
                 f.content_type = text(value, "contentType");
                 r.body.fields.push(f);
             }
-            if !matches!(
-                text(&source["auth"], "type").as_str(),
-                "" | "noauth" | "basic" | "bearer" | "apikey"
-            ) {
-                report
-                    .warnings
-                    .push(format!("{}：认证方式需要手动配置", r.name));
-            }
+        }
+        if !matches!(
+            text(source.get("auth").unwrap_or(auth), "type").as_str(),
+            "" | "noauth"
+        ) {
+            report.warnings.push(format!(
+                "{}：认证配置需要在请求头或查询参数中手动填写",
+                r.name
+            ));
         }
         for event in list(item, "event") {
             let script = list(&event["script"], "exec")
@@ -842,7 +824,6 @@ fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("{} {path}", method.to_uppercase())),
-                description: text(operation, "description"),
                 parent: Some(service_id.clone()),
                 method: method.to_uppercase(),
                 url: format!("${{\"baseUrl\"}}{path}"),
@@ -959,38 +940,18 @@ fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
                 }
             }
             let security = operation.get("security").unwrap_or(&root["security"]);
-            if let Some(requirement) = security
-                .as_array()
-                .and_then(|a| a.first())
-                .and_then(Value::as_object)
-            {
-                if let Some((name, _)) = requirement.iter().next() {
-                    let scheme = root
-                        .pointer(&format!("/components/securitySchemes/{name}"))
-                        .or_else(|| root.pointer(&format!("/securityDefinitions/{name}")))
-                        .unwrap_or(&Value::Null);
-                    let scheme = deref(root, scheme)?;
-                    r.auth = match scheme["type"].as_str() {
-                        Some("apiKey") => Auth {
-                            kind: AuthKind::ApiKey,
-                            name: text(scheme, "name"),
-                            in_query: scheme["in"] == "query",
-                            ..Auth::default()
-                        },
-                        Some("basic") => Auth {
-                            kind: AuthKind::Basic,
-                            ..Auth::default()
-                        },
-                        Some("http") if scheme["scheme"] == "basic" => Auth {
-                            kind: AuthKind::Basic,
-                            ..Auth::default()
-                        },
-                        _ => Auth {
-                            kind: AuthKind::Bearer,
-                            ..Auth::default()
-                        },
-                    };
-                }
+            if security.as_array().is_some_and(|requirements| {
+                !requirements.is_empty()
+                    && !requirements.iter().any(|requirement| {
+                        requirement
+                            .as_object()
+                            .is_some_and(|requirement| requirement.is_empty())
+                    })
+            }) {
+                report.warnings.push(format!(
+                    "{}：认证配置需要在请求头或查询参数中手动填写",
+                    r.name
+                ));
             }
             report.api.requests.push(r);
         }
@@ -1002,6 +963,38 @@ fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_auth_configuration_warns_and_preserves_explicit_headers() {
+        let report = import(
+            r#"{
+                "info": {"name": "Example"},
+                "auth": {"type": "bearer", "bearer": [{"key":"token","value":"SYNTHETIC_AUTH"}]},
+                "item": [{"name":"Get","request":{
+                    "method":"GET",
+                    "url":"https://example.test",
+                    "header":[{"key":"Accept","value":"application/json"}]
+                }}]
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("认证配置"))
+        );
+        assert_eq!(
+            report.api.requests[0].headers,
+            [Field::new("Accept", "application/json")]
+        );
+        assert!(
+            !export(&report.api, None)
+                .unwrap()
+                .contains("SYNTHETIC_AUTH")
+        );
+    }
+
     #[test]
     fn nested_imports_and_partial_exports_always_keep_project_ancestry() {
         let report = import(r#"{"info":{"name":"P"},"item":[{"name":"A","item":[{"name":"B","item":[{"name":"Get","request":{"method":"GET","url":"https://example.test"}}]}]},{"name":"Other","request":{"method":"GET","url":"https://example.test/other"}}]}"#).unwrap();

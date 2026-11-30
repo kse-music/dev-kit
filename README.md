@@ -14,10 +14,10 @@
 | 转化器 | YAML、TOML、Properties、JSON、XML 互转，Base64 / Base64URL 编解码 |
 | 文本 | 文本比较、Markdown 实时预览与 PDF 导出 |
 | 数据库 | MySQL / MariaDB、PostgreSQL、SQLite 本地文件、MongoDB、Redis、Elasticsearch 连接与命令执行；目录浏览、SQL 表设计与管理、MongoDB 集合与索引管理及 JSON 导入导出、分页、界面增删改与暂存提交、SQL 事务提交、连接分组 |
-| API | HTTP/HTTPS 请求、认证、环境表达式、历史、JSONPath/XPath 断言、项目/服务文件夹及批量执行；Talend / Postman / OpenAPI / HAR 导入与 Talend 仓库导出 |
+| API | HTTP/HTTPS 请求、环境变量、历史、JSONPath/XPath 断言、项目/服务文件夹及批量执行；Talend / Postman / OpenAPI / HAR 导入与 Talend 仓库导出 |
 | 工作台 | 默认首页与工具搜索、独立模块工作区、多标签、草稿保留与手动恢复、深浅主题、后台任务与取消 |
 
-API 功能和兼容边界见 [API 使用说明](docs/API.md)，当前交互验收见 [API 历史与弹窗验收记录](docs/ACCEPTANCE.md#2026-11-15-api-侧栏历史与应用内弹窗)。
+API 功能和兼容边界见 [API 使用说明](docs/API.md)。
 
 ## 快速开始
 
@@ -49,7 +49,7 @@ cargo build --release --locked
 
 ## 数据与联网
 
-普通工具草稿、数据库连接配置、命令草稿、脱敏 API 定义与历史摘要及主题保存在系统用户配置目录的 `workspace.json`。Windows 版使用当前用户的系统密钥加密数据库连接密码，工作空间仅保存密文。JWT 输入与结果、数据库查询结果、API 认证值、Cookie、私密变量及完整响应仅保留在当前进程中。
+普通工具草稿、数据库连接配置、命令草稿、脱敏 API 定义与历史摘要及主题保存在系统用户配置目录的 `workspace.json`。Windows 版使用当前用户的系统密钥加密数据库连接密码，工作空间仅保存密文。JWT 输入与结果、数据库查询结果、API 敏感请求值、Cookie、私密变量值及完整响应仅保留在当前进程中。
 
 数据库操作访问用户配置的服务器。API 发送及 URL 导入仅在用户操作后访问所填地址。Markdown 和 HTML 预览明确引用的远程图片会按地址加载。「关于」页在手动检查更新时查询 GitHub Releases。其余工具转换和计算在本机执行。完整的数据保存、迁移和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
 

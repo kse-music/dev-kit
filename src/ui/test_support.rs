@@ -41,6 +41,24 @@ impl Harness {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::at(directory.path().join("workspace.json"));
         store.save(&workspace).unwrap();
+        Self::open(cx, directory)
+    }
+
+    pub(super) fn reopen(self, cx: &mut TestAppContext) -> Self {
+        self.update(cx, |view, window, cx| {
+            assert!(view.request_close(window, cx));
+            window.remove_window();
+        });
+        let Self {
+            directory, view, ..
+        } = self;
+        drop(view);
+        cx.run_until_parked();
+        Self::open(cx, directory)
+    }
+
+    fn open(cx: &mut TestAppContext, directory: tempfile::TempDir) -> Self {
+        let store = Store::at(directory.path().join("workspace.json"));
         let (window, view) = cx.update(|cx| Workbench::open(store, cx).unwrap());
         let result = Self {
             window: window.downcast::<Root>().unwrap(),

@@ -1,11 +1,3 @@
 {
-  "html": "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"UTF-8\"><title>DevKit 示例</title><style>body{font-family:system-ui;margin:24px}.card{padding:16px;border:1px solid #ddd}</style></head><body><main class=\"card\"><h1>你好，HTML</h1><p>使用 <strong>DevKit</strong> 整理网页代码。</p><ul><li>统一缩进</li><li>保留行内文本空格</li></ul><img src=\"logo.svg\" alt=\"DevKit\"><pre>这里的空格与换行会保留。\n  const message = \"Hello\";</pre></main><script>const items=[\"HTML\",\"CSS\",\"JavaScript\"];console.log(items.join(\", \"));</script></body></html>",
-  "markdown": "# 产品发布说明\n\n> DevKit Markdown 编辑器会在本机完成解析与 PDF 导出，文档内容无需上传。\n\n## 本次更新\n\n- [x] 左右双栏实时预览\n- [x] GitHub 风格 Markdown\n- [x] 安全过滤内嵌 HTML\n- [x] 一键导出 A4 PDF\n\n## 数据概览\n\n| 模块 | 状态 | 说明 |\n| :--- | :---: | ---: |\n| 编辑器 | Ready | 实时同步 |\n| PDF 导出 | Ready | 自动分页 |\n| 本地草稿 | Active | 自动保存 |\n\n## 代码示例\n\n```ts\nconst message = 'Write. Preview. Ship.'\nconsole.log(message)\n```\n\n支持 **粗体**、*斜体*、~~删除线~~、[链接](https://example.com) 与行内代码 `const ready = true`。\n\n---\n\n开始修改左侧源码，右侧内容会即时更新。\n",
-  "config": {
-    "yaml": "config:\n  \"@environment\": local\n  app:\n    name: DevKit\n    enabled: true\n  ports:\n    - 3000\n    - 4173",
-    "toml": "[config]\nenvironment = \"local\"\nports = [3000, 4173]\nreleased_at = 2026-08-12T09:30:00+08:00\n\n[config.app]\nname = \"DevKit\"\nenabled = true",
-    "properties": "config.@environment = local\nconfig.app.name = DevKit\nconfig.app.enabled = true\nconfig.ports[0] = 3000\nconfig.ports[1] = 4173",
-    "json": "{\n  \"config\": {\n    \"@environment\": \"local\",\n    \"app\": {\n      \"name\": \"DevKit\",\n      \"enabled\": true\n    },\n    \"ports\": [3000, 4173]\n  }\n}",
-    "xml": "<config environment=\"local\">\n  <app>\n    <name>DevKit</name>\n    <enabled>true</enabled>\n  </app>\n  <ports>3000</ports>\n  <ports>4173</ports>\n</config>"
-  }
+  "markdown": "# 产品发布说明\n\n> DevKit Markdown 编辑器会在本机完成解析与 PDF 导出，文档内容无需上传。\n\n## 本次更新\n\n- [x] 左右双栏实时预览\n- [x] GitHub 风格 Markdown\n- [x] 安全过滤内嵌 HTML\n- [x] 一键导出 A4 PDF\n\n## 数据概览\n\n| 模块 | 状态 | 说明 |\n| :--- | :---: | ---: |\n| 编辑器 | Ready | 实时同步 |\n| PDF 导出 | Ready | 自动分页 |\n| 本地草稿 | Active | 自动保存 |\n\n## 代码示例\n\n```ts\nconst message = 'Write. Preview. Ship.'\nconsole.log(message)\n```\n\n支持 **粗体**、*斜体*、~~删除线~~、[链接](https://example.com) 与行内代码 `const ready = true`。\n\n---\n\n开始修改左侧源码，右侧内容会即时更新。\n"
 }

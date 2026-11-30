@@ -46,23 +46,7 @@ impl Draft {
         Self {
             id: format!("tab-{:016x}", rand::random::<u64>()),
             tool,
-            input: match tool {
-                Tool::Markdown => serde_json::from_str::<serde_json::Value>(include_str!(
-                    "../assets/tool-samples.json"
-                ))
-                .unwrap()["markdown"]
-                    .as_str()
-                    .unwrap()
-                    .into(),
-                Tool::Mermaid => serde_json::from_str::<serde_json::Value>(include_str!(
-                    "../assets/mermaid-templates.json"
-                ))
-                .unwrap()[0]["source"]
-                    .as_str()
-                    .unwrap()
-                    .into(),
-                _ => String::new(),
-            },
+            input: String::new(),
             secondary: String::new(),
             options: tool
                 .fields()
@@ -74,6 +58,16 @@ impl Draft {
     pub fn option(&self, key: &str) -> &str {
         self.options.get(key).map(String::as_str).unwrap_or("")
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolMemory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_closed: Option<Draft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_sizes: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_sizes: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -89,6 +83,9 @@ pub struct Workspace {
     pub tabs: Vec<Draft>,
     #[serde(default)]
     pub active_tab: Option<String>,
+    // Missing in workspaces that could contain the old starter drafts.
+    #[serde(default)]
+    pub tool_memory: Option<BTreeMap<Tool, ToolMemory>>,
     #[serde(default)]
     pub module: Module,
     #[serde(default = "default_dark")]
@@ -131,6 +128,7 @@ impl Default for Workspace {
         Self {
             version: 3,
             active_tab: None,
+            tool_memory: Some(BTreeMap::new()),
             tabs: vec![],
             module: Module::Home,
             dark: true,
@@ -142,21 +140,74 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
+    pub fn tool_memory(&self, tool: Tool) -> Option<&ToolMemory> {
+        self.tool_memory.as_ref()?.get(&tool)
+    }
+
+    pub fn tool_memory_mut(&mut self, tool: Tool) -> &mut ToolMemory {
+        self.tool_memory
+            .get_or_insert_default()
+            .entry(tool)
+            .or_default()
+    }
+
     pub fn disk_snapshot(&self) -> Self {
         let mut snapshot = self.clone();
         if snapshot.module == Module::Settings {
             snapshot.module = Module::Home;
         }
-        snapshot.tabs.retain(|tab| !tab.tool.sensitive());
+        snapshot.remove_sensitive_tool_drafts();
         snapshot.api = self.api.disk_snapshot();
-        if !snapshot
+        snapshot
+    }
+
+    fn remove_sensitive_tool_drafts(&mut self) {
+        self.tabs.retain(|tab| !tab.tool.sensitive());
+        if let Some(memory) = &mut self.tool_memory {
+            for (&tool, entry) in memory {
+                if tool.sensitive()
+                    || entry
+                        .last_closed
+                        .as_ref()
+                        .is_some_and(|draft| draft.tool != tool)
+                {
+                    entry.last_closed = None;
+                }
+            }
+        }
+        if !self
             .tabs
             .iter()
-            .any(|tab| Some(&tab.id) == snapshot.active_tab.as_ref())
+            .any(|tab| Some(&tab.id) == self.active_tab.as_ref())
         {
-            snapshot.active_tab = snapshot.tabs.first().map(|t| t.id.clone());
+            self.active_tab = self.tabs.first().map(|t| t.id.clone());
         }
-        snapshot
+    }
+}
+
+fn clear_legacy_starter_drafts(tabs: &mut [Draft]) {
+    use serde_json::Value;
+
+    let samples: Value = serde_json::from_str(include_str!("../assets/tool-samples.json"))
+        .expect("内置示例格式无效");
+    let templates: Value = serde_json::from_str(include_str!("../assets/mermaid-templates.json"))
+        .expect("内置模板格式无效");
+    let flowchart = templates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "flowchart");
+    for tab in tabs {
+        let starter = match tab.tool {
+            Tool::Markdown => samples["markdown"].as_str(),
+            Tool::Mermaid if matches!(tab.option("template"), "" | "flowchart") => {
+                flowchart.and_then(|t| t["source"].as_str())
+            }
+            _ => None,
+        };
+        if tab.secondary.is_empty() && starter == Some(tab.input.as_str()) {
+            tab.input.clear();
+        }
     }
 }
 pub struct Store {
@@ -192,14 +243,11 @@ impl Store {
             .api
             .normalize_hierarchy()
             .context("API 工作空间资源关系无效")?;
-        workspace.tabs.retain(|tab| !tab.tool.sensitive());
-        if !workspace
-            .tabs
-            .iter()
-            .any(|tab| Some(&tab.id) == workspace.active_tab.as_ref())
-        {
-            workspace.active_tab = workspace.tabs.first().map(|tab| tab.id.clone());
+        if workspace.tool_memory.is_none() {
+            clear_legacy_starter_drafts(&mut workspace.tabs);
+            workspace.tool_memory = Some(BTreeMap::new());
         }
+        workspace.remove_sensitive_tool_drafts();
         Ok(workspace)
     }
     pub fn save(&self, workspace: &Workspace) -> Result<()> {
@@ -243,11 +291,58 @@ mod tests {
         draft
             .options
             .insert("key".into(), "PRIVATE_TOKEN_DO_NOT_PERSIST".into());
+        let memory = w.tool_memory_mut(Tool::Jwt);
+        memory.last_closed = Some(draft.clone());
+        memory.editor_sizes = Some([420., 380.]);
         w.tabs.push(draft);
         store.save(&w).unwrap();
         let bytes = fs::read_to_string(store.path()).unwrap();
         assert!(!bytes.contains("PRIVATE_TOKEN_DO_NOT_PERSIST"));
-        assert_eq!(store.load().unwrap().tabs.len(), 1);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.tabs.len(), 1);
+        let memory = loaded.tool_memory(Tool::Jwt).unwrap();
+        assert!(memory.last_closed.is_none());
+        assert_eq!(memory.editor_sizes, Some([420., 380.]));
+    }
+
+    #[test]
+    fn only_unchanged_legacy_starters_are_cleared_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.json"));
+        let markdown: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/tool-samples.json")).unwrap();
+        let mermaid: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/mermaid-templates.json")).unwrap();
+        let mut workspace = Workspace::default();
+        for (tool, source) in [
+            (Tool::Markdown, markdown["markdown"].as_str().unwrap()),
+            (Tool::Mermaid, mermaid[0]["source"].as_str().unwrap()),
+        ] {
+            let mut starter = Draft::new(tool);
+            starter.input = source.into();
+            let mut edited = Draft::new(tool);
+            edited.input = format!("{source}\n追加内容");
+            workspace.tabs.extend([starter, edited]);
+        }
+        let mut saved = serde_json::to_value(&workspace).unwrap();
+        saved.as_object_mut().unwrap().remove("tool_memory");
+        let original = serde_json::to_vec(&saved).unwrap();
+        fs::write(store.path(), &original).unwrap();
+
+        let mut loaded = store.load().unwrap();
+        for (index, (before, after)) in workspace.tabs.iter().zip(&loaded.tabs).enumerate() {
+            assert_eq!(after.id, before.id);
+            assert_eq!(after.input, if index % 2 == 0 { "" } else { &before.input });
+            assert_eq!(after.options, before.options);
+        }
+        assert_eq!(fs::read(store.path()).unwrap(), original);
+        loaded.tabs[0].input = workspace.tabs[0].input.clone();
+        loaded.tabs[2].input = workspace.tabs[2].input.clone();
+        store.save(&loaded).unwrap();
+        let reloaded = store.load().unwrap();
+        for (before, after) in workspace.tabs.iter().zip(&reloaded.tabs) {
+            assert_eq!(after.input, before.input);
+        }
     }
     fn legacy_workspace() -> serde_json::Value {
         serde_json::json!({
@@ -343,6 +438,7 @@ mod tests {
             });
             let mut expected: Workspace = serde_json::from_value(saved.clone()).unwrap();
             expected.version = 3;
+            expected.tool_memory = Some(BTreeMap::new());
             expected.module = Module::Tools;
             saved["module"] = "Elasticsearch".into();
             let original = serde_json::to_vec(&saved).unwrap();
@@ -382,6 +478,7 @@ mod tests {
             saved["active_tab"] = "personal-json".into();
             let mut expected: Workspace = serde_json::from_value(saved.clone()).unwrap();
             expected.version = 3;
+            expected.tool_memory = Some(BTreeMap::new());
             let removed = serde_json::json!({
                 "id": "removed-tab", "tool": "attendance",
                 "input": "OLD_REMOVED_TOOL_DRAFT", "options": {}

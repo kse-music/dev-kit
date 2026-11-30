@@ -6,6 +6,11 @@ set -euo pipefail
 : "${RELEASE_TAG:?Set the release tag}"
 : "${SOURCE_COMMIT:?Set the source revision}"
 : "${RELEASE_MATRIX:?Set the selected build matrix}"
+: "${RELEASE_MODE:?Set draft or public release mode}"
+if [[ "$RELEASE_MODE" != draft && "$RELEASE_MODE" != public ]]; then
+  echo "Invalid release mode: $RELEASE_MODE" >&2
+  exit 1
+fi
 
 cd "$1"
 package_names=$(jq -er --arg tag "$RELEASE_TAG" \
@@ -55,6 +60,14 @@ else
 fi
 
 gh release upload "$RELEASE_TAG" --clobber -- "${assets[@]}"
+
+if [[ "$RELEASE_MODE" == draft ]]; then
+  if [[ -n "$existing" ]]; then
+    gh release edit "$RELEASE_TAG" --notes "$notes"
+  fi
+  echo "Release $RELEASE_TAG is ready to review as a draft."
+  exit 0
+fi
 
 # Publishing an older tag must not move the application's update feed backward.
 highest_tag=$(

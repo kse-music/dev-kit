@@ -15,10 +15,10 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 [`DevKit release` 工作流](../.github/workflows/release.yml) 默认构建 Windows x64，手动运行可增选 Linux x64 和两种架构的 macOS 包。源码仓库的 Actions Secret `RELEASES_TOKEN` 使用仅授权 `kse-music/devkit-releases` 的细粒度令牌，为该仓库授予 `Contents: Read and write`。令牌只在发布步骤使用。 [GitHub 令牌权限说明](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token#granting-additional-permissions)
 
 1. 在源码仓库更新 `Cargo.toml` 和 `Cargo.lock` 中的应用版本，并将提交合并到默认分支。
-2. 在 Actions 的「DevKit release」中点 **Run workflow**。按需勾选 **Build Linux package**、**Build macOS packages**。候选包完成后可从 Artifacts 下载。
-3. 发布默认的 Windows 包时，推送与 Cargo 版本一致的标签，例如 `v0.1.0`。要发布其他平台或填写发布说明，可在版本首次公开前从默认分支手动运行，勾选 **Publish the selected packages** 和所需平台。发布说明留空时使用版本号。
+2. 在 Actions 的「DevKit release」中点 **Run workflow**，按需填写发布说明，并勾选 **Build Linux package**、**Build macOS packages**。发布说明留空时使用版本号。所有选中的包构建成功后，从默认分支运行的任务会把包和 `SHA256SUMS` 上传到 [devkit-releases](https://github.com/kse-music/devkit-releases/releases) 的 Release 草稿。在 Releases 页面确认附件后即可公开。其他分支的手动运行可以从 Artifacts 下载候选包。
+3. 也可以直接推送与 Cargo 版本一致的标签，例如 `v0.1.0`，自动公开默认的 Windows 包。
 
-所有选中的包构建成功后，工作流将它们和 `SHA256SUMS` 发布到 [devkit-releases](https://github.com/kse-music/devkit-releases/releases)。上传中断后，从同一提交以相同的平台选项重跑。已公开的同名版本保留原有附件。
+上传中断后，从同一提交以相同的平台选项重跑。已公开的同名版本保留原有附件。
 
 | 目标 | 附件 |
 | --- | --- |
@@ -61,7 +61,7 @@ cargo test --lib documents::tests::document_exports_and_all_templates --locked
 # GPUI 虚拟窗口验证按钮和应用内确认，测试平台模拟系统文件选择框返回路径或取消
 cargo test --bin devkit --locked
 
-# API 表达式、断言、导入导出及数据保护
+# API 断言、导入导出及数据保护
 cargo test --lib api:: --locked
 
 # API 回环 HTTP/HTTPS 服务：真实请求字节、文件、Cookie、取消与批量执行

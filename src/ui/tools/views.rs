@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 
 impl Workbench {
     pub(in crate::ui) fn tool_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -162,140 +162,219 @@ impl Workbench {
         }
         tabs.into_any_element()
     }
-    fn fields(&self, index: usize, _cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let tab = &self.tabs[index];
-        div()
-            .id("tool-options")
-            .flex()
-            .flex_wrap()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .bg(p.background)
-            .border_b_1()
-            .border_color(p.border)
-            .max_h(px(158.))
-            .overflow_y_scroll()
-            .children(
-                tab.controls
-                    .iter()
-                    .enumerate()
-                    .map(|(field_index, control)| {
-                        let mut field = div()
-                            .w(px(if control.field().choices.is_empty() {
-                                205.
-                            } else {
-                                160.
-                            }))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_color(p.muted)
-                                    .text_size(px(10.))
-                                    .child(control.field().label),
-                            );
-                        field = match control {
-                            Control::Text(_, state) => field.child(Input::new(state).small()),
-                            Control::Choice(_, state) => field.child(
-                                Select::new(state)
-                                    .small()
-                                    .w_full()
-                                    .accessibility_label(control.field().label),
-                            ),
-                        };
-                        field.id(("option", field_index)).into_any_element()
-                    }),
-            )
-            .into_any_element()
-    }
-    pub(in crate::ui) fn toolbar(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn toolbar(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let tab = &self.tabs[index];
         let p = Palette::new(self.workspace.dark);
         let tool = tab.draft.tool;
-        let mut bar = div()
+        let has_actions = !tool.toolbar_actions().is_empty() || tab.busy;
+        if !has_actions && tab.controls.is_empty() {
+            return None;
+        }
+        let export_format = |action: &str| matches!(action, "svg" | "png" | "jpeg" | "pdf");
+        let mut actions = div().flex().flex_none().items_center().gap_2();
+        let mut preview_actions = div()
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
             .gap_2()
-            .px_3()
-            .py_2()
-            .flex_none()
-            .border_b_1()
-            .border_color(p.border);
-        for (action_index, &(action, label)) in tool.actions().iter().enumerate() {
-            let button = Button::new(("tool-action", action_index))
+            .ml_auto()
+            .when(tool == Tool::Mermaid && self.preview_expanded, |group| {
+                group.child(Self::tool_transfer_buttons(true, true, cx))
+            });
+        for &(action, label) in tool.toolbar_actions() {
+            if tool == Tool::Mermaid && export_format(action) {
+                continue;
+            }
+            let button = Button::new(format!("tool-action-{action}"))
                 .label(if action == "fullscreen" && self.preview_expanded {
                     "退出全屏"
                 } else {
                     label
                 })
                 .small()
-                .disabled(
-                    tab.busy && action != "disconnect"
-                        || matches!(action, "svg" | "png" | "jpeg" | "pdf") && !tab.preview_ready,
-                )
+                .disabled(tab.busy)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)),
                 );
-            bar = bar.child(if action_index == 0 {
-                button.primary()
+            if action == "fullscreen" {
+                preview_actions = preview_actions.child(button);
             } else {
-                button
-            });
+                actions = actions.child(button);
+            }
+        }
+        if tool == Tool::Mermaid {
+            let view = cx.entity().downgrade();
+            preview_actions = preview_actions.child(
+                Button::new("mermaid-export")
+                    .small()
+                    .label("导出")
+                    .dropdown_caret(true)
+                    .disabled(tab.busy || !tab.preview_ready)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for &(action, label) in tool.toolbar_actions() {
+                            if export_format(action) {
+                                let view = view.clone();
+                                menu = menu.item(PopupMenuItem::new(label).on_click(
+                                    move |_, window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.run_action(action, window, cx);
+                                        });
+                                    },
+                                ));
+                            }
+                        }
+                        menu
+                    }),
+            );
         }
         if tab.busy {
-            bar = bar.child(Button::new("cancel-job").label("取消").small().on_click(
+            actions = actions.child(Button::new("cancel-job").label("取消").small().on_click(
                 cx.listener(|this, _, window, cx| this.run_action("cancel", window, cx)),
             ));
         }
-        bar = bar.child(div().flex_1());
-        for (action_index, (action, label, icon)) in [
-            ("import", "导入", assets::IconName::Upload),
-            (
-                "copy",
-                if matches!(tool, Tool::Markdown | Tool::Mermaid) {
-                    "复制源码"
-                } else {
-                    "复制"
-                },
-                assets::IconName::Copy,
-            ),
-            (
-                if matches!(tool, Tool::Markdown | Tool::Mermaid) {
-                    "save-source"
-                } else {
-                    "save"
-                },
-                if matches!(tool, Tool::Markdown | Tool::Mermaid) {
-                    "保存源码"
-                } else {
-                    "保存结果"
-                },
-                assets::IconName::Download,
-            ),
-            ("clear", "清空", assets::IconName::Eraser),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            bar = bar.child(
-                Button::new(("common-action", action_index))
-                    .label(label)
+        let bar = div()
+            .id("tool-toolbar")
+            .test_support()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_3()
+            .gap_y_2()
+            .px_3()
+            .py_2()
+            .flex_none()
+            .border_b_1()
+            .border_color(p.border)
+            .when(has_actions, |bar| bar.child(actions))
+            .when(!self.preview_expanded, |bar| {
+                bar.children(tab.controls.iter().enumerate().map(|(index, control)| {
+                    let label = control.field().label;
+                    let field = match control {
+                        Control::Text(_, state) => {
+                            div().w(px(64.)).child(Input::new(state).small())
+                        }
+                        Control::Choice(_, state) => div().w(px(112.)).child(
+                            Select::new(state)
+                                .small()
+                                .w_full()
+                                .accessibility_label(label),
+                        ),
+                    };
+                    div()
+                        .id(("option", index))
+                        .test_support()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_color(p.muted).text_size(px(11.)).child(label))
+                        .child(field)
+                }))
+            })
+            .when(tool == Tool::Mermaid, |bar| bar.child(preview_actions))
+            .into_any_element();
+        Some(bar)
+    }
+
+    fn tool_clear_button(
+        id: &'static str,
+        label: &'static str,
+        secondary: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .icon(Icon::new(assets::IconName::Eraser))
+            .tooltip(label)
+            .accessibility_label(label)
+            .small()
+            .ghost()
+            .on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.clear_tool_input(secondary, window, cx)
+                }),
+            )
+    }
+
+    fn tool_transfer_buttons(source: bool, show_labels: bool, cx: &mut Context<Self>) -> Div {
+        let (copy_label, save_label, save_action) = if source {
+            ("复制源码", "保存源码", "save-source")
+        } else {
+            ("复制结果", "保存结果", "save")
+        };
+        div().flex().flex_none().gap_1().children(
+            [
+                ("tool-copy", "copy", copy_label, assets::IconName::Copy),
+                (
+                    "tool-save",
+                    save_action,
+                    save_label,
+                    assets::IconName::Download,
+                ),
+            ]
+            .into_iter()
+            .map(|(id, action, label, icon)| {
+                Button::new(id)
                     .icon(Icon::new(icon))
+                    .accessibility_label(label)
+                    .when(show_labels, |button| button.label(label))
+                    .when(!show_labels, |button| button.tooltip(label))
                     .small()
                     .ghost()
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)),
-                    ),
-            );
-        }
-        bar.into_any_element()
+                    )
+            }),
+        )
     }
+
+    fn tool_panel_header(
+        id: &'static str,
+        label: &'static str,
+        actions: Option<Div>,
+        p: Palette,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .test_support()
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_size(px(11.))
+                    .text_color(p.muted)
+                    .child(label),
+            )
+            .children(actions)
+    }
+
+    fn tool_result_header(
+        label: &'static str,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Self::tool_panel_header(
+            "tool-result-header",
+            label,
+            Some(Self::tool_transfer_buttons(false, false, cx)),
+            p,
+        )
+    }
+
     fn editor_panel(
-        label: impl Into<SharedString>,
+        header: impl IntoElement,
         state: &Entity<EditorState>,
         readonly: bool,
         p: Palette,
@@ -306,19 +385,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .bg(p.panel)
-            .child(
-                div()
-                    .h(px(32.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .text_size(px(11.))
-                    .text_color(p.muted)
-                    .child(label.into()),
-            )
+            .child(header)
             .child(
                 div().flex_1().min_h_0().child(
                     Editor::new(state)
@@ -330,7 +397,7 @@ impl Workbench {
             )
             .into_any_element()
     }
-    fn unified_diff(&self, index: usize) -> AnyElement {
+    fn unified_diff(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let tab = &self.tabs[index];
         let mut elements = Vec::new();
@@ -378,38 +445,106 @@ impl Workbench {
             }
         }
         div()
-            .id("unified-diff")
             .size_full()
-            .overflow_y_scroll()
-            .font_family("Cascadia Code")
-            .text_size(px(12.))
-            .children(elements)
+            .flex()
+            .flex_col()
+            .child(Self::tool_result_header("差异结果", p, cx))
+            .child(
+                div()
+                    .id("unified-diff")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .font_family("Cascadia Code")
+                    .text_size(px(12.))
+                    .children(elements),
+            )
             .into_any_element()
     }
+    fn remember_tool_sizes(
+        &mut self,
+        tool: Tool,
+        axis: Axis,
+        state: &Entity<ResizableState>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let [first, second] = state.read(cx).sizes().as_slice() else {
+            return;
+        };
+        let sizes = Some([first.as_f32(), second.as_f32()]);
+        let memory = self.workspace.tool_memory_mut(tool);
+        let saved = match axis {
+            Axis::Horizontal => &mut memory.editor_sizes,
+            Axis::Vertical => &mut memory.diff_sizes,
+        };
+        if *saved != sizes {
+            *saved = sizes;
+            self.schedule_save(window, cx);
+        }
+    }
+
     pub(in crate::ui) fn editors(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.tabs[index];
         let p = Palette::new(self.workspace.dark);
         let tool = tab.draft.tool;
         if tool == Tool::Diff && tab.draft.option("view") == "unified" {
-            return self.unified_diff(index);
+            return self.unified_diff(index, cx);
         }
-        let mut left = Self::editor_panel(tool.input_label(), &tab.input, false, p);
+        let source_tool = matches!(tool, Tool::Markdown | Tool::Mermaid);
+        let clear_label = match tool {
+            Tool::Markdown | Tool::Mermaid => "清空源码",
+            Tool::Diff => "清空原始文本",
+            _ => "清空输入",
+        };
+        let input_actions = div()
+            .flex()
+            .flex_none()
+            .gap_1()
+            .when(source_tool, |bar| {
+                bar.child(Self::tool_transfer_buttons(true, false, cx))
+            })
+            .child(Self::tool_clear_button(
+                "tool-clear-input",
+                clear_label,
+                false,
+                cx,
+            ));
+        let mut left = Self::editor_panel(
+            Self::tool_panel_header(
+                "tool-input-header",
+                tool.input_label(),
+                Some(input_actions),
+                p,
+            ),
+            &tab.input,
+            false,
+            p,
+        );
         let mut right = match tool {
             Tool::Markdown => div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .h(px(32.))
-                        .px_3()
-                        .py_1p5()
-                        .border_b_1()
-                        .border_color(p.border)
-                        .text_size(px(11.))
-                        .text_color(p.muted)
-                        .child("实时预览"),
-                )
+                .child(Self::tool_panel_header(
+                    "markdown-preview-header",
+                    "实时预览",
+                    Some(
+                        div().flex_none().child(
+                            Button::new("tool-action-pdf")
+                                .icon(Icon::new(assets::IconName::Download))
+                                .tooltip("导出 PDF")
+                                .accessibility_label("导出 PDF")
+                                .small()
+                                .ghost()
+                                .disabled(tab.busy || tab.live.is_some())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.run_action("pdf", window, cx)
+                                })),
+                        ),
+                    ),
+                    p,
+                ))
                 .child(
                     div()
                         .id("markdown-preview")
@@ -506,13 +641,33 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .text_color(p.muted)
-                        .child("输入 Mermaid 源码后点击渲染")
+                        .child("输入 Mermaid 源码查看预览")
                         .into_any_element()
                 });
                 pane.into_any_element()
             }
-            Tool::Diff => Self::editor_panel(tool.secondary_label(), &tab.secondary, false, p),
-            _ => Self::editor_panel("处理结果", &tab.output, true, p),
+            Tool::Diff => Self::editor_panel(
+                Self::tool_panel_header(
+                    "tool-secondary-header",
+                    tool.secondary_label(),
+                    Some(div().flex_none().child(Self::tool_clear_button(
+                        "tool-clear-secondary",
+                        "清空修改后文本",
+                        true,
+                        cx,
+                    ))),
+                    p,
+                ),
+                &tab.secondary,
+                false,
+                p,
+            ),
+            _ => Self::editor_panel(
+                Self::tool_result_header("处理结果", p, cx),
+                &tab.output,
+                true,
+                p,
+            ),
         };
         if tool == Tool::Diff {
             let source = tab.input.clone();
@@ -549,43 +704,44 @@ impl Workbench {
         if tool == Tool::Mermaid && self.preview_expanded {
             return right;
         }
-        let pair = h_resizable(("editors", index))
-            .when(matches!(tool, Tool::Markdown | Tool::Mermaid), |pair| {
-                pair.with_handle_appearance(Rc::new(move |handle, _, _| {
-                    let engaged = handle.state() != ResizeHandleState::Idle;
-                    Some(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .w(px(2.))
-                            .ml(px(-0.5))
-                            .h_full()
-                            .bg(if engaged { p.accent } else { p.divider })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(4.))
-                                    .h(px(if engaged { 48. } else { 32. }))
-                                    .ml(px(-1.))
-                                    .rounded_full()
-                                    .bg(if engaged { p.accent } else { p.muted }),
-                            )
-                            .into_any_element(),
-                    )
-                }))
-            })
-            .child(resizable_panel().child(left))
-            .child(resizable_panel().child(right));
+        let memory = self.workspace.tool_memory(tool);
+        let usable = |sizes: &[f32; 2]| sizes.iter().all(|&size| size.is_finite() && size > 0.);
+        let editor_sizes = memory.and_then(|memory| memory.editor_sizes).filter(usable);
+        let pair = h_resizable(("editors", tool as usize))
+            .on_resize(cx.listener(move |this, state, window, cx| {
+                this.remember_tool_sizes(tool, Axis::Horizontal, state, window, cx);
+            }))
+            .child(
+                resizable_panel()
+                    .when_some(editor_sizes, |panel, [left, _]| panel.size(px(left)))
+                    .child(left),
+            )
+            .child(
+                resizable_panel()
+                    .when_some(editor_sizes, |panel, [_, right]| panel.size(px(right)))
+                    .child(right),
+            );
         if tool == Tool::Diff {
-            v_resizable(("result-layout", index))
-                .child(resizable_panel().child(pair))
-                .child(resizable_panel().size(px(180.)).child(Self::editor_panel(
-                    "处理结果 / 差异文本",
-                    &tab.output,
-                    true,
-                    p,
-                )))
+            let diff_sizes = memory.and_then(|memory| memory.diff_sizes).filter(usable);
+            v_resizable("diff-result-layout")
+                .on_resize(cx.listener(move |this, state, window, cx| {
+                    this.remember_tool_sizes(tool, Axis::Vertical, state, window, cx);
+                }))
+                .child(
+                    resizable_panel()
+                        .when_some(diff_sizes, |panel, [top, _]| panel.size(px(top)))
+                        .child(pair),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(diff_sizes.map_or(180., |[_, bottom]| bottom)))
+                        .child(Self::editor_panel(
+                            Self::tool_result_header("处理结果 / 差异文本", p, cx),
+                            &tab.output,
+                            true,
+                            p,
+                        )),
+                )
                 .into_any_element()
         } else {
             pair.into_any_element()
@@ -615,10 +771,7 @@ impl Workbench {
                 .into_any_element();
         };
         let tab = &self.tabs[index];
-        center = center.child(self.toolbar(index, cx));
-        if !tab.controls.is_empty() {
-            center = center.child(self.fields(index, cx));
-        }
+        center = center.children(self.toolbar(index, cx));
         center = center
             .child(div().flex_1().min_h_0().child(self.editors(index, cx)))
             .child(

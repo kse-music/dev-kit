@@ -1,17 +1,15 @@
 use super::{
-    AuthKind, BodyKind, Request, Response, SavedApi, Settings,
+    BodyKind, Field, Request, Response, SavedApi, Settings,
     assertions::{self, Verdict},
-    expressions::Evaluation,
+    expand_variables, references_sensitive_variable,
 };
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{
     Client, Method,
     cookie::{CookieStore, Jar},
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 use std::{
-    collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -50,7 +48,7 @@ impl Session {
         &self,
         request: &Request,
         settings: &Settings,
-        evaluation: &Evaluation,
+        variables: &[Field],
         cancel: &AtomicBool,
     ) -> Result<Response> {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -58,7 +56,7 @@ impl Session {
             .build()
             .context("创建 HTTP 运行时失败")?;
         runtime.block_on(async {
-            let network=self.send(request,settings,evaluation,cancel);tokio::pin!(network);
+            let network=self.send(request,settings,variables,cancel);tokio::pin!(network);
             loop {ensure!(!cancel.load(Ordering::Relaxed),"请求已取消");tokio::select! {result=&mut network=>{ensure!(!cancel.load(Ordering::Relaxed),"请求已取消");return result},_=tokio::time::sleep(Duration::from_millis(15))=>{}}}
         })
     }
@@ -66,12 +64,12 @@ impl Session {
         &self,
         request: &Request,
         settings: &Settings,
-        evaluation: &Evaluation,
+        variables: &[Field],
         cancel: &AtomicBool,
     ) -> Result<Response> {
         let started = Instant::now();
-        let request = resolve(request, evaluation)?;
-        let timeout = request.timeout_ms.unwrap_or(settings.timeout_ms);
+        let request = resolve(request, variables)?;
+        let timeout = settings.timeout_ms;
         ensure!(timeout > 0, "超时必须大于 0");
         let jar = self.jar.lock().unwrap().clone();
         let mut url = reqwest::Url::parse(&request.url).context("请求地址无效")?;
@@ -97,7 +95,7 @@ impl Session {
         );
         ensure!(
             url.username().is_empty() && url.password().is_none(),
-            "请使用认证面板设置用户名和密码"
+            "请求地址不能包含用户名或密码，请使用请求头"
         );
         let query = super::query_string(&request.query);
         if !query.is_empty() {
@@ -107,10 +105,6 @@ impl Session {
             } else {
                 format!("{existing}&{query}")
             }));
-        }
-        if request.auth.kind == AuthKind::ApiKey && request.auth.in_query {
-            url.query_pairs_mut()
-                .append_pair(&request.auth.name, &request.auth.token);
         }
         url.set_fragment(None);
         let mut method = Method::from_bytes(request.method.as_bytes()).context("HTTP 方法无效")?;
@@ -125,34 +119,12 @@ impl Session {
                     && !field.name.eq_ignore_ascii_case("content-length"),
                 "Host 和 Content-Length 由客户端生成"
             );
+            let mut value =
+                HeaderValue::from_str(&field.value).context("请求头值不能包含换行或控制字符")?;
+            value.set_sensitive(field.sensitive());
             headers.append(
                 HeaderName::from_bytes(field.name.as_bytes()).context("请求头名称无效")?,
-                HeaderValue::from_str(&field.value).context("请求头值不能包含换行或控制字符")?,
-            );
-        }
-        if !headers.contains_key("authorization") {
-            let auth = match request.auth.kind {
-                AuthKind::Basic => Some(format!(
-                    "Basic {}",
-                    STANDARD.encode(format!(
-                        "{}:{}",
-                        request.auth.username, request.auth.password
-                    ))
-                )),
-                AuthKind::Bearer => Some(format!("Bearer {}", request.auth.token)),
-                _ => None,
-            };
-            if let Some(value) = auth {
-                headers.insert(
-                    "authorization",
-                    HeaderValue::from_str(&value).context("认证值无效")?,
-                );
-            }
-        }
-        if request.auth.kind == AuthKind::ApiKey && !request.auth.in_query {
-            headers.insert(
-                HeaderName::from_bytes(request.auth.name.as_bytes()).context("API Key 名称无效")?,
-                HeaderValue::from_str(&request.auth.token).context("API Key 值无效")?,
+                value,
             );
         }
         if !headers.contains_key("user-agent") {
@@ -168,9 +140,6 @@ impl Session {
             );
         }
         let explicit_cookie = headers.contains_key("cookie");
-        let follow = request
-            .follow_redirects
-            .unwrap_or(settings.follow_redirects);
         let mut use_body = request.body.kind != BodyKind::None && method != Method::HEAD;
         for hop in 0..=10 {
             ensure!(
@@ -194,7 +163,6 @@ impl Session {
                 .request(method.clone(), url.clone())
                 .headers(current)
                 .timeout(Duration::from_millis(timeout).saturating_sub(started.elapsed()));
-            let mut sent_body = None;
             if use_body {
                 if let Some(content_type) = request.body.kind.content_type() {
                     if !headers.contains_key("content-type") {
@@ -204,12 +172,10 @@ impl Session {
                 match request.body.kind {
                     BodyKind::None => (),
                     BodyKind::Text | BodyKind::Json | BodyKind::Xml | BodyKind::Html => {
-                        sent_body = Some(request.body.text.clone());
                         builder = builder.body(request.body.text.clone());
                     }
                     BodyKind::Urlencoded => {
                         let text = super::query_string(&request.body.fields);
-                        sent_body = Some(text.clone());
                         builder = builder.body(text);
                     }
                     BodyKind::Binary => {
@@ -257,11 +223,9 @@ impl Session {
             let sent_headers = built
                 .headers()
                 .iter()
-                .map(|(k, v)| {
-                    (
-                        k.as_str().into(),
-                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                    )
+                .map(|(name, value)| Field {
+                    secret: value.is_sensitive(),
+                    ..Field::new(name.as_str(), String::from_utf8_lossy(value.as_bytes()))
                 })
                 .collect();
             let mut response = client
@@ -287,7 +251,7 @@ impl Session {
                 }
             }
             let status = response.status();
-            if follow && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+            if settings.follow_redirects && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if let Some(location) = response.headers().get("location") {
                     ensure!(hop < 10, "重定向次数超过 10 次");
                     let next = url
@@ -303,9 +267,6 @@ impl Session {
                         headers.remove("cookie");
                         for field in request.headers.iter().filter(|field| field.sensitive()) {
                             headers.remove(field.name.as_str());
-                        }
-                        if request.auth.kind == AuthKind::ApiKey && !request.auth.in_query {
-                            headers.remove(request.auth.name.as_str());
                         }
                     }
                     if status.as_u16() == 303 && method != Method::HEAD
@@ -352,9 +313,7 @@ impl Session {
                 body,
                 duration_ms: started.elapsed().as_millis() as u64,
                 url: url.into(),
-                method: method.to_string(),
                 sent_headers,
-                sent_body,
             });
         }
         bail!("重定向未完成")
@@ -387,9 +346,9 @@ fn decode_content(mut body: Vec<u8>, encoding: &str, cancel: &AtomicBool) -> Res
     }
     Ok(body)
 }
-pub fn resolve(request: &Request, evaluation: &Evaluation) -> Result<Request> {
+fn resolve(request: &Request, variables: &[Field]) -> Result<Request> {
     let mut out = request.clone();
-    out.url = evaluation.expand(&request.url)?;
+    out.url = expand_variables(&request.url, variables)?;
     for field in out
         .query
         .iter_mut()
@@ -397,14 +356,13 @@ pub fn resolve(request: &Request, evaluation: &Evaluation) -> Result<Request> {
         .chain(&mut out.body.fields)
     {
         if field.enabled {
-            field.name = evaluation.expand(&field.name)?;
-            field.value = evaluation.expand(&field.value)?;
+            field.secret |= references_sensitive_variable(&field.name, variables)
+                || references_sensitive_variable(&field.value, variables);
+            field.name = expand_variables(&field.name, variables)?;
+            field.value = expand_variables(&field.value, variables)?;
         }
     }
-    out.body.text = evaluation.expand(&out.body.text)?;
-    out.auth.username = evaluation.expand(&out.auth.username)?;
-    out.auth.password = evaluation.expand(&out.auth.password)?;
-    out.auth.token = evaluation.expand(&out.auth.token)?;
+    out.body.text = expand_variables(&out.body.text, variables)?;
     Ok(out)
 }
 #[derive(Clone, Debug)]
@@ -431,45 +389,29 @@ pub fn run(
     session: &Session,
     api: &SavedApi,
     requests: Vec<Request>,
-    previous: &BTreeMap<String, Response>,
     stop_on_failure: bool,
     cancel: &AtomicBool,
 ) -> Vec<Step> {
-    run_with_progress(
-        session,
-        api,
-        requests,
-        previous,
-        stop_on_failure,
-        cancel,
-        |_| {},
-    )
+    run_with_progress(session, api, requests, stop_on_failure, cancel, |_| {})
 }
 pub fn run_with_progress(
     session: &Session,
     api: &SavedApi,
     requests: Vec<Request>,
-    previous: &BTreeMap<String, Response>,
     stop_on_failure: bool,
     cancel: &AtomicBool,
     mut progress: impl FnMut(&Step),
 ) -> Vec<Step> {
-    let mut evaluation = Evaluation::new(api, previous);
+    let variables = api.environment_variables();
     let mut steps = Vec::new();
-    // A new run cannot accidentally consume a response left over from an earlier run.
-    for request in &requests {
-        evaluation.insert(api.path(request), request, None);
-    }
     for request in requests {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let result = session.execute(&request, &api.settings, &evaluation, cancel);
+        let result = session.execute(&request, &api.settings, variables, cancel);
         let step = match result {
             Ok(response) => {
-                evaluation.insert(api.path(&request), &request, Some(&response));
-                let verdicts =
-                    assertions::evaluate_all(&request.assertions, &response, &evaluation);
+                let verdicts = assertions::evaluate_all(&request.assertions, &response, variables);
                 Step {
                     request,
                     response: Some(response),
@@ -493,8 +435,8 @@ pub fn run_with_progress(
     }
     steps
 }
-pub fn curl(request: &Request, evaluation: &Evaluation) -> Result<String> {
-    let request = resolve(request, evaluation)?;
+pub fn curl(request: &Request, variables: &[Field]) -> Result<String> {
+    let request = resolve(request, variables)?;
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let mut url = request.url.clone();
     let query = super::query_string(&request.query);
@@ -513,33 +455,6 @@ pub fn curl(request: &Request, evaluation: &Evaluation) -> Result<String> {
             "-H".into(),
             quote(&format!("{}: {}", field.name, field.value)),
         ]);
-    }
-    match request.auth.kind {
-        AuthKind::Basic => parts.extend([
-            "-u".into(),
-            quote(&format!(
-                "{}:{}",
-                request.auth.username, request.auth.password
-            )),
-        ]),
-        AuthKind::Bearer => parts.extend([
-            "-H".into(),
-            quote(&format!("Authorization: Bearer {}", request.auth.token)),
-        ]),
-        AuthKind::ApiKey => {
-            if request.auth.in_query {
-                parts.extend([
-                    "--url-query".into(),
-                    quote(&format!("{}={}", request.auth.name, request.auth.token)),
-                ]);
-            } else {
-                parts.extend([
-                    "-H".into(),
-                    quote(&format!("{}: {}", request.auth.name, request.auth.token)),
-                ]);
-            }
-        }
-        _ => (),
     }
     if let Some(content_type) = request.body.kind.content_type() {
         if !request
@@ -582,9 +497,6 @@ pub fn curl(request: &Request, evaluation: &Evaluation) -> Result<String> {
             )),
         ]),
         _ => parts.extend(["--data-raw".into(), quote(&request.body.text)]),
-    }
-    if request.follow_redirects.unwrap_or(false) {
-        parts.push("-L".into());
     }
     Ok(parts.join(" "))
 }

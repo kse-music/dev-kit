@@ -1,17 +1,28 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use devkit::api::{
-    self, AuthKind, BodyKind, ContainerKind, Field as ApiField, SavedApi,
+    self, BodyKind, ContainerKind, Field as ApiField, SavedApi,
     assertions::{Assertion, Operator, Target, Verdict},
     exchange::ImportReport,
-    expressions::Evaluation,
+    preview::PreviewKind,
     transport::{Session, Step},
 };
 use futures::StreamExt;
+use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 
 #[cfg(test)]
 mod tests;
 mod views;
+
+pub(super) fn bind_keys(cx: &mut App) {
+    let context = Some("ApiHeaderHints > Input");
+    cx.bind_keys([
+        KeyBinding::new("down", SelectDown, context),
+        KeyBinding::new("up", SelectUp, context),
+        KeyBinding::new("enter", Confirm { secondary: false }, context),
+        KeyBinding::new("escape", Cancel, context),
+    ]);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -28,11 +39,18 @@ enum ResourceAction {
     Curl,
     DeleteHistory,
     ClearHistory,
-    CopyResponse,
     DownloadResponse,
     ResponseToBody,
     CloseDraft,
+    LeaveRequest,
     CloseWorkspace,
+}
+enum RequestDestination {
+    Open(String),
+    Draft(Box<api::Request>, Option<String>),
+    Close(String),
+    Module(Module),
+    Exit,
 }
 #[derive(Clone)]
 enum Change {
@@ -47,6 +65,23 @@ struct Row {
     input: Entity<InputState>,
     filename: Entity<InputState>,
     content_type: Entity<InputState>,
+}
+struct HeaderSuggestions {
+    input: EntityId,
+    selected: Option<usize>,
+    scroll: ScrollHandle,
+}
+impl HeaderSuggestions {
+    fn move_selection(&mut self, count: usize, down: bool) {
+        let index = match (self.selected, down) {
+            (None, true) => 0,
+            (None, false) => count - 1,
+            (Some(index), true) => (index + 1).min(count - 1),
+            (Some(index), false) => index.saturating_sub(1).min(count - 1),
+        };
+        self.selected = Some(index);
+        self.scroll.scroll_to_item(index);
+    }
 }
 impl Row {
     fn read(&self, cx: &App) -> ApiField {
@@ -96,19 +131,12 @@ struct RequestEditor {
     method: Entity<ChoiceState>,
     body_kind: Entity<ChoiceState>,
     body: Entity<EditorState>,
-    description: Entity<EditorState>,
     raw_headers: Entity<EditorState>,
     raw: bool,
     query: Vec<Row>,
     headers: Vec<Row>,
     form: Vec<Row>,
     assertions: Vec<AssertionRow>,
-    auth_kind: Entity<ChoiceState>,
-    username: Entity<InputState>,
-    password: Entity<InputState>,
-    token: Entity<InputState>,
-    key_name: Entity<InputState>,
-    timeout: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 struct EnvironmentEditor {
@@ -134,6 +162,7 @@ impl EnvironmentEditor {
                 .iter()
                 .map(|f| {
                     row(
+                        "environment",
                         f.clone(),
                         Change::Environment,
                         &mut subscriptions,
@@ -151,14 +180,9 @@ struct ResourceEditor {
     copy_from: Option<String>,
     kind: ContainerKind,
     name: Entity<InputState>,
-    description: Entity<EditorState>,
+    description: Option<Entity<EditorState>>,
     parent: Entity<ChoiceState>,
     parents: Vec<Option<String>>,
-}
-#[derive(Clone)]
-enum ExpressionTarget {
-    Input(Entity<InputState>),
-    Editor(Entity<EditorState>),
 }
 #[derive(Clone)]
 struct ApiDrag {
@@ -177,7 +201,10 @@ impl Render for ApiDrag {
 pub(super) struct ApiState {
     pub(super) saved: SavedApi,
     drafts: BTreeMap<String, api::Request>,
+    edited: Option<api::Request>,
+    destination: Option<RequestDestination>,
     editor: Option<RequestEditor>,
+    header_suggestions: Option<HeaderSuggestions>,
     environment: Option<EnvironmentEditor>,
     resource: Option<ResourceEditor>,
     page: Page,
@@ -188,6 +215,8 @@ pub(super) struct ApiState {
     dialog_focus: FocusHandle,
     section: &'static str,
     response_view: String,
+    show_sent_headers: bool,
+    response_headers_raw: bool,
     selected_container: Option<String>,
     collapsed: Vec<String>,
     search: Entity<InputState>,
@@ -196,18 +225,17 @@ pub(super) struct ApiState {
     import: Option<ImportReport>,
     replace: bool,
     export_ids: Vec<String>,
-    expression: Entity<InputState>,
-    expression_target: Option<ExpressionTarget>,
-    expression_return: (Page, &'static str),
     setting_methods: Entity<InputState>,
     setting_timeout: Entity<InputState>,
     cookie_url: Entity<InputState>,
     cookie_value: Entity<InputState>,
     output: Entity<EditorState>,
+    response_headers: Entity<EditorState>,
     pub(super) responses: BTreeMap<String, api::Response>,
     history_responses: BTreeMap<String, api::Response>,
     verdicts: BTreeMap<String, Vec<Verdict>>,
     steps: Vec<Step>,
+    batch_run: bool,
     session: Arc<Session>,
     pub(super) busy: bool,
     cancel: Arc<AtomicBool>,
@@ -280,6 +308,7 @@ fn choice(
     state
 }
 fn row(
+    kind: &str,
     mut value: ApiField,
     change: Change,
     subscriptions: &mut Vec<Subscription>,
@@ -301,9 +330,37 @@ fn row(
         window,
         cx,
     );
-    value_input.update(cx, |state, cx| {
-        state.set_masked(value.sensitive(), window, cx)
-    });
+    if kind == "headers" {
+        for state in [&name, &value_input] {
+            subscriptions.push(cx.subscribe_in(
+                state,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    let id = input.entity_id();
+                    match event {
+                        InputEvent::Focus | InputEvent::Change
+                            if input.read(cx).focus_handle(cx).is_focused(window) =>
+                        {
+                            this.api_show_header_suggestions(id);
+                        }
+                        InputEvent::Blur
+                            if this
+                                .api
+                                .header_suggestions
+                                .as_ref()
+                                .is_some_and(|suggestions| suggestions.input == id) =>
+                        {
+                            this.api.header_suggestions = None;
+                        }
+                        _ => return,
+                    }
+                    cx.notify();
+                },
+            ));
+        }
+    } else if value.sensitive() {
+        value_input.update(cx, |state, cx| state.set_masked(true, window, cx));
+    }
     let filename = input(
         value.filename.clone(),
         change.clone(),
@@ -405,29 +462,6 @@ impl RequestEditor {
             window,
             cx,
         );
-        let username = input(
-            request.auth.username.clone(),
-            change.clone(),
-            &mut subscriptions,
-            window,
-            cx,
-        );
-        let password = input(
-            request.auth.password.clone(),
-            change.clone(),
-            &mut subscriptions,
-            window,
-            cx,
-        );
-        password.update(cx, |s, cx| s.set_masked(true, window, cx));
-        let token = input(
-            request.auth.token.clone(),
-            change.clone(),
-            &mut subscriptions,
-            window,
-            cx,
-        );
-        token.update(cx, |s, cx| s.set_masked(true, window, cx));
         Self {
             id: request.id.clone(),
             name: input(
@@ -466,24 +500,11 @@ impl RequestEditor {
                 window,
                 cx,
             ),
-            description: editor(
-                request.description.clone(),
-                "markdown",
-                change.clone(),
-                &mut subscriptions,
-                window,
-                cx,
-            ),
             raw_headers: editor(
-                request.raw_headers.clone().unwrap_or_else(|| {
-                    request
-                        .headers
-                        .iter()
-                        .filter(|f| f.enabled)
-                        .map(|f| format!("{}: {}", f.name, f.value))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                }),
+                request
+                    .raw_headers
+                    .clone()
+                    .unwrap_or_else(|| raw_header_text(&request.headers)),
                 "text",
                 change.clone(),
                 &mut subscriptions,
@@ -494,59 +515,51 @@ impl RequestEditor {
             query: request
                 .query
                 .iter()
-                .map(|f| row(f.clone(), change.clone(), &mut subscriptions, window, cx))
+                .map(|f| {
+                    row(
+                        "query",
+                        f.clone(),
+                        change.clone(),
+                        &mut subscriptions,
+                        window,
+                        cx,
+                    )
+                })
                 .collect(),
             headers: request
                 .headers
                 .iter()
-                .map(|f| row(f.clone(), change.clone(), &mut subscriptions, window, cx))
+                .map(|f| {
+                    row(
+                        "headers",
+                        f.clone(),
+                        change.clone(),
+                        &mut subscriptions,
+                        window,
+                        cx,
+                    )
+                })
                 .collect(),
             form: request
                 .body
                 .fields
                 .iter()
-                .map(|f| row(f.clone(), change.clone(), &mut subscriptions, window, cx))
+                .map(|f| {
+                    row(
+                        "form",
+                        f.clone(),
+                        change.clone(),
+                        &mut subscriptions,
+                        window,
+                        cx,
+                    )
+                })
                 .collect(),
             assertions: request
                 .assertions
                 .iter()
                 .map(|a| assertion(a.clone(), change.clone(), &mut subscriptions, window, cx))
                 .collect(),
-            auth_kind: choice(
-                ["无认证", "Basic", "Bearer Token", "API Key"]
-                    .map(SharedString::from)
-                    .to_vec(),
-                match request.auth.kind {
-                    AuthKind::None => 0,
-                    AuthKind::Basic => 1,
-                    AuthKind::Bearer => 2,
-                    AuthKind::ApiKey => 3,
-                },
-                change.clone(),
-                &mut subscriptions,
-                window,
-                cx,
-            ),
-            username,
-            password,
-            token,
-            key_name: input(
-                request.auth.name.clone(),
-                change.clone(),
-                &mut subscriptions,
-                window,
-                cx,
-            ),
-            timeout: input(
-                request
-                    .timeout_ms
-                    .map(|v| v.to_string())
-                    .unwrap_or_default(),
-                change,
-                &mut subscriptions,
-                window,
-                cx,
-            ),
             _subscriptions: subscriptions,
         }
     }
@@ -561,6 +574,8 @@ impl ApiState {
             .map(|r| RequestEditor::new(r, &saved.settings.methods, window, cx));
         Self {
             response_view: saved.settings.response_view.clone(),
+            show_sent_headers: false,
+            response_headers_raw: false,
             setting_methods: input(
                 saved.settings.methods.join(", "),
                 Change::General,
@@ -577,7 +592,10 @@ impl ApiState {
             ),
             saved,
             drafts: BTreeMap::new(),
+            edited: None,
+            destination: None,
             editor: active_editor,
+            header_suggestions: None,
             environment: None,
             resource: None,
             page: Page::Requests,
@@ -601,16 +619,19 @@ impl ApiState {
             import: None,
             replace: false,
             export_ids: vec![],
-            expression: input("", Change::General, &mut subscriptions, window, cx),
-            expression_target: None,
-            expression_return: (Page::Requests, "Body"),
             cookie_url: input("", Change::General, &mut subscriptions, window, cx),
             cookie_value: input("", Change::General, &mut subscriptions, window, cx),
             output: cx.new(|cx| EditorState::new(window, cx).language("json")),
+            response_headers: cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("text")
+                    .line_number(false)
+            }),
             responses: BTreeMap::new(),
             history_responses: BTreeMap::new(),
             verdicts: BTreeMap::new(),
             steps: vec![],
+            batch_run: false,
             session: Arc::new(Session::default()),
             busy: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -647,33 +668,51 @@ impl ApiState {
             .and_then(|id| self.request_by_id(id))
     }
     fn request_by_id(&self, id: &str) -> Option<&api::Request> {
-        self.drafts
-            .get(id)
+        self.edited
+            .as_ref()
+            .filter(|request| request.id == id)
+            .or_else(|| self.drafts.get(id))
             .or_else(|| self.saved.requests.iter().find(|r| r.id == id))
     }
     fn request_mut(&mut self, id: &str) -> Option<&mut api::Request> {
-        self.drafts
-            .get_mut(id)
-            .or_else(|| self.saved.requests.iter_mut().find(|r| r.id == id))
-    }
-    fn runtime(&self) -> SavedApi {
-        let mut api = self.saved.clone();
-        api.requests.extend(self.drafts.values().cloned());
-        api
-    }
-    fn rewrite_draft_references(&mut self, previous: &SavedApi) {
-        if self.drafts.is_empty() {
-            return;
+        if let Some(draft) = self.drafts.get_mut(id) {
+            return Some(draft);
         }
-        let mut before = previous.clone();
-        before.requests.extend(self.drafts.values().cloned());
-        let mut after = self.runtime();
-        after.rewrite_reference_paths(&before);
-        for request in after.requests {
-            if let Some(draft) = self.drafts.get_mut(&request.id) {
-                *draft = request;
+        if self.saved.active_request.as_deref() != Some(id) {
+            return None;
+        }
+        let saved = self.saved.requests.iter().find(|r| r.id == id)?;
+        Some(self.edited.get_or_insert_with(|| saved.clone()))
+    }
+    fn request_changed(&self) -> bool {
+        let Some(edited) = &self.edited else {
+            return false;
+        };
+        let Some(saved) = self.saved.requests.iter().find(|r| r.id == edited.id) else {
+            return false;
+        };
+        if edited == saved {
+            return false;
+        }
+        let comparable = |mut request: api::Request| {
+            if request
+                .raw_headers
+                .as_deref()
+                .is_some_and(|headers| parse_raw_headers(headers).is_ok())
+            {
+                request.raw_headers = None;
             }
-        }
+            for field in request
+                .query
+                .iter_mut()
+                .chain(&mut request.headers)
+                .chain(&mut request.body.fields)
+            {
+                field.secret = field.sensitive();
+            }
+            request
+        };
+        comparable(edited.clone()) != comparable(saved.clone())
     }
     fn request_parent(&self) -> Option<String> {
         self.selected_container
@@ -705,6 +744,15 @@ impl ApiState {
             self.error = true;
         }
     }
+    fn visible_response_view(&self, response: Option<&api::Response>) -> &'static str {
+        match self.response_view.as_str() {
+            "raw" => "raw",
+            "hex" if response.is_some() => "hex",
+            "preview" if response.and_then(PreviewKind::detect).is_some() => "preview",
+            "results" if self.batch_run => "results",
+            _ => "pretty",
+        }
+    }
     fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.generation += 1;
@@ -717,6 +765,37 @@ impl Drop for ApiState {
     }
 }
 impl Workbench {
+    fn api_show_header_suggestions(&mut self, input: EntityId) {
+        self.api.header_suggestions = Some(HeaderSuggestions {
+            input,
+            selected: None,
+            scroll: ScrollHandle::new(),
+        });
+    }
+
+    fn api_choose_header_suggestion(
+        &mut self,
+        input: &Entity<InputState>,
+        value: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        input.update(cx, |state, cx| state.replace_all(value, window, cx));
+        let input = input.entity_id();
+        // Hide the popup after the replacement's Change event refreshes the suggestions.
+        cx.defer_in(window, move |this, _, cx| {
+            if this
+                .api
+                .header_suggestions
+                .as_ref()
+                .is_some_and(|menu| menu.input == input)
+            {
+                this.api.header_suggestions = None;
+                cx.notify();
+            }
+        });
+    }
+
     fn save_api_settings(
         &mut self,
         settings: api::Settings,
@@ -762,7 +841,7 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn api_close_overlay(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn api_close_overlay(&mut self) {
         if self.workspace.module == Module::Http {
             if self.api_modal_open() {
                 self.api.message.clear();
@@ -770,13 +849,9 @@ impl Workbench {
             }
             self.api.resource = None;
             self.api.action = None;
+            self.api.destination = None;
             self.api.environment = None;
             self.api.page = Page::Requests;
-            self.api.expression_target = None;
-            if self.api.section == "表达式" {
-                self.api.section = "Body";
-            }
-            cx.notify();
         }
     }
     pub(super) fn api_modal_open(&self) -> bool {
@@ -789,6 +864,7 @@ impl Workbench {
         self.api.page = page;
         self.api.resource = None;
         self.api.action = None;
+        self.api.destination = None;
         self.api.message.clear();
         self.api.error = false;
         if page == Page::Environments && self.api.environment.is_none() {
@@ -820,7 +896,6 @@ impl Workbench {
                     self.api.generation += 1;
                 }
                 self.api_revalidate();
-                self.schedule_save(window, cx);
             }
             Change::Environment => {
                 self.api.message.clear();
@@ -854,32 +929,17 @@ impl Workbench {
                 }
             }
         }
-        let before_rename = self
-            .api
-            .editor
-            .as_ref()
-            .and_then(|e| {
-                self.api
-                    .saved
-                    .requests
-                    .iter()
-                    .find(|r| r.id == e.id)
-                    .filter(|r| r.name != e.name.read(cx).value().as_ref())
-            })
-            .map(|_| self.api.saved.clone());
         let Some(e) = &mut self.api.editor else {
             return Ok(());
         };
-        let Some(r) = self
-            .api
-            .drafts
-            .get_mut(&e.id)
-            .or_else(|| self.api.saved.requests.iter_mut().find(|r| r.id == e.id))
-        else {
+        let r = if let Some(draft) = self.api.drafts.get_mut(&e.id) {
+            draft
+        } else if let Some(saved) = self.api.saved.requests.iter().find(|r| r.id == e.id) {
+            self.api.edited.get_or_insert_with(|| saved.clone())
+        } else {
             return Ok(());
         };
         r.name = e.name.read(cx).value().into();
-        r.description = e.description.read(cx).value().into();
         r.method = e
             .method
             .read(cx)
@@ -893,11 +953,25 @@ impl Workbench {
             if api::query_string(&previous) == api::query_string(&r.query) {
                 r.query = previous;
             } else {
+                for field in &mut r.query {
+                    field.secret = previous
+                        .iter()
+                        .any(|old| old.secret && old.name == field.name);
+                }
                 let change = Change::Request(e.id.clone(), false);
                 e.query = r
                     .query
                     .iter()
-                    .map(|f| row(f.clone(), change.clone(), &mut e._subscriptions, window, cx))
+                    .map(|f| {
+                        row(
+                            "query",
+                            f.clone(),
+                            change.clone(),
+                            &mut e._subscriptions,
+                            window,
+                            cx,
+                        )
+                    })
                     .collect();
             }
         } else {
@@ -912,23 +986,13 @@ impl Workbench {
                 e.url.update(cx, |s, cx| s.set_value(url, window, cx));
             }
         }
-        r.headers = if e.raw {
+        let headers = if e.raw {
             let source = e.raw_headers.read(cx).value().to_string();
             r.raw_headers = Some(source.clone());
-            let mut headers = parse_raw_headers(&source)?;
-            for field in &mut headers {
-                if let Some(old) = r
-                    .headers
-                    .iter()
-                    .find(|h| h.name.eq_ignore_ascii_case(&field.name))
-                {
-                    field.secret = old.secret;
-                }
-            }
-            headers
+            updated_raw_headers(&source, &r.headers)
         } else {
             r.raw_headers = None;
-            e.headers.iter().map(|f| f.read(cx)).collect()
+            Ok(e.headers.iter().map(|f| f.read(cx)).collect())
         };
         r.body.kind = BodyKind::ALL[e
             .body_kind
@@ -947,93 +1011,44 @@ impl Workbench {
         }
         r.body.text = e.body.read(cx).value().into();
         r.body.fields = e.form.iter().map(|f| f.read(cx)).collect();
-        r.auth.kind = match e
-            .auth_kind
-            .read(cx)
-            .selected_index(cx)
-            .map(|i| i.row)
-            .unwrap_or(0)
-        {
-            1 => AuthKind::Basic,
-            2 => AuthKind::Bearer,
-            3 => AuthKind::ApiKey,
-            _ => AuthKind::None,
-        };
-        r.auth.username = e.username.read(cx).value().into();
-        r.auth.password = e.password.read(cx).value().into();
-        r.auth.token = e.token.read(cx).value().into();
-        r.auth.name = e.key_name.read(cx).value().into();
-        let timeout = e.timeout.read(cx).value();
-        r.timeout_ms = if timeout.trim().is_empty() {
-            None
-        } else {
-            let value = timeout.parse::<u64>().context("请求超时应为毫秒数")?;
-            ensure!(value > 0, "请求超时必须大于零");
-            Some(value)
-        };
         r.assertions = e.assertions.iter().map(|a| a.read(cx)).collect();
-        for row in e.headers.iter().chain(&e.query).chain(&e.form) {
+        for row in e.query.iter().chain(&e.form) {
             let secret = row.read(cx).sensitive();
             row.input
                 .update(cx, |s, cx| s.set_masked(secret, window, cx));
         }
-        if let Some(before) = before_rename {
-            self.api.saved.rewrite_reference_paths(&before);
-            self.api.rewrite_draft_references(&before);
-            if let Some(e) = &mut self.api.editor {
-                if let Some(r) = self.api.saved.requests.iter().find(|r| r.id == e.id) {
-                    let query = api::query_string(&r.query);
-                    let url = if query.is_empty() {
-                        r.url.clone()
-                    } else {
-                        format!("{}?{query}", r.url)
-                    };
-                    if e.url.read(cx).value().as_ref() != url {
-                        e.url.update(cx, |s, cx| s.set_value(url, window, cx));
-                    }
-                    if e.body.read(cx).value().as_ref() != r.body.text {
-                        e.body
-                            .update(cx, |s, cx| s.set_value(r.body.text.clone(), window, cx));
-                    }
-                    if let Some(source) = &r.raw_headers {
-                        e.raw_headers
-                            .update(cx, |s, cx| s.set_value(source.clone(), window, cx));
-                    }
-                    for (row, field) in e
-                        .headers
-                        .iter_mut()
-                        .zip(&r.headers)
-                        .chain(e.query.iter_mut().zip(&r.query))
-                        .chain(e.form.iter_mut().zip(&r.body.fields))
-                    {
-                        row.name
-                            .update(cx, |s, cx| s.set_value(field.name.clone(), window, cx));
-                        row.input
-                            .update(cx, |s, cx| s.set_value(field.value.clone(), window, cx));
-                    }
-                    for (row, assertion) in e.assertions.iter_mut().zip(&r.assertions) {
-                        row.expected.update(cx, |s, cx| {
-                            s.set_value(assertion.expected.clone(), window, cx)
-                        });
-                    }
-                }
-            }
-        }
+        r.headers = headers?;
         Ok(())
     }
     fn api_revalidate(&mut self) {
-        let runtime = self.api.runtime();
-        let evaluation = Evaluation::new(&runtime, &self.api.responses);
         if let Some(r) = self.api.request() {
             if let Some(response) = self.api.responses.get(&r.id) {
                 self.api.verdicts.insert(
                     r.id.clone(),
-                    api::assertions::evaluate_all(&r.assertions, response, &evaluation),
+                    api::assertions::evaluate_all(
+                        &r.assertions,
+                        response,
+                        self.api.saved.environment_variables(),
+                    ),
                 );
             }
         }
     }
     fn api_open_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.api.request_by_id(id).is_none() {
+            return;
+        }
+        if self.api.saved.active_request.as_deref() != Some(id)
+            && self.api_defer_navigation(RequestDestination::Open(id.into()), window, cx)
+        {
+            return;
+        }
+        self.api_show_request(id, window, cx);
+    }
+    fn api_show_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.api.saved.active_request.as_deref() != Some(id) {
+            self.api.edited = None;
+        }
         if let Some(r) = self.api.request_by_id(id).cloned() {
             self.api.selected_container = r.parent.clone();
             self.api.editor = Some(RequestEditor::new(
@@ -1048,8 +1063,8 @@ impl Workbench {
             }
             self.api.resource = None;
             self.api.action = None;
+            self.api.destination = None;
             self.api.selected_history = None;
-            self.api.expression_target = None;
             self.api.page = Page::Requests;
             self.api_refresh_output(window, cx);
             self.api.focus(window, cx);
@@ -1057,8 +1072,13 @@ impl Workbench {
             cx.notify();
         }
     }
-    fn api_new_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self.api.request_parent() else {
+    fn api_new_request(
+        &mut self,
+        parent: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(parent) = parent.or_else(|| self.api.request_parent()) else {
             self.api.message = "请先新建项目，再从项目菜单中新建请求".into();
             self.api.error = false;
             self.api_resource_form(None, ContainerKind::Project, window, cx);
@@ -1068,13 +1088,115 @@ impl Workbench {
             parent: Some(parent),
             ..api::Request::default()
         };
-        let id = r.id.clone();
-        self.api.drafts.insert(id.clone(), r);
-        self.api_open_request(&id, window, cx);
+        self.api_open_draft(r, None, window, cx);
+    }
+    fn api_open_draft(
+        &mut self,
+        request: api::Request,
+        history: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = RequestDestination::Draft(Box::new(request), history);
+        if self.api.request_changed() {
+            self.api_prompt_navigation(destination, window, cx);
+        } else {
+            self.api_complete_navigation(destination, window, cx);
+        }
+    }
+    fn api_defer_navigation(
+        &mut self,
+        destination: RequestDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.api.request_changed() {
+            return false;
+        }
+        self.api_prompt_navigation(destination, window, cx);
+        true
+    }
+    fn api_prompt_navigation(
+        &mut self,
+        destination: RequestDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.api.edited.as_ref().unwrap().id.clone();
+        self.api_resource_action(ResourceAction::LeaveRequest, id, window, cx);
+        self.api.destination = Some(destination);
+    }
+    fn api_complete_navigation(
+        &mut self,
+        destination: RequestDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match destination {
+            RequestDestination::Open(id) => self.api_show_request(&id, window, cx),
+            RequestDestination::Draft(request, history) => {
+                let id = request.id.clone();
+                self.api.drafts.insert(id.clone(), *request);
+                if let Some(response) = history
+                    .as_ref()
+                    .and_then(|id| self.api.history_responses.get(id))
+                    .cloned()
+                {
+                    self.api.responses.insert(id.clone(), response);
+                }
+                self.api_show_request(&id, window, cx);
+                self.api.selected_history = history;
+                cx.notify();
+            }
+            RequestDestination::Close(id) => self.api_finish_close_tab(&id, window, cx),
+            RequestDestination::Module(module) => self.select_module(module, window, cx),
+            RequestDestination::Exit => {
+                if self.request_close(window, cx) {
+                    window.remove_window();
+                }
+            }
+        }
+    }
+    pub(super) fn guard_api_module_change(
+        &mut self,
+        module: Module,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.workspace.module != Module::Http
+            || module == Module::Http
+            || !self.api_defer_navigation(RequestDestination::Module(module), window, cx)
+    }
+    fn api_finish_navigation(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.api.edited.as_ref().map(|request| request.id.clone()) else {
+            return;
+        };
+        if save && !self.api_save_request(&id, window, cx) {
+            return;
+        }
+        let Some(destination) = self.api.destination.take() else {
+            return;
+        };
+        self.api_close_overlay();
+        if !save {
+            self.api.edited = None;
+            if matches!(
+                destination,
+                RequestDestination::Module(_) | RequestDestination::Exit
+            ) {
+                self.api_show_request(&id, window, cx);
+            }
+        }
+        self.api_complete_navigation(destination, window, cx);
     }
     fn api_close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.api.drafts.contains_key(id) {
             self.api_resource_action(ResourceAction::CloseDraft, id.into(), window, cx);
+            return;
+        }
+        if self.api.saved.active_request.as_deref() == Some(id)
+            && self.api_defer_navigation(RequestDestination::Close(id.into()), window, cx)
+        {
             return;
         }
         self.api_finish_close_tab(id, window, cx);
@@ -1087,15 +1209,46 @@ impl Workbench {
         }
         self.api.saved.open_tabs.retain(|s| s != id);
         if self.api.saved.active_request.as_deref() == Some(id) {
+            self.api.edited = None;
             self.api.selected_history = None;
             self.api.saved.active_request = None;
             self.api.editor = None;
             if let Some(next) = self.api.saved.open_tabs.last().cloned() {
-                self.api_open_request(&next, window, cx);
+                self.api_show_request(&next, window, cx);
             }
         }
         self.persist(cx);
         cx.notify();
+    }
+    fn api_reconcile_requests(
+        &mut self,
+        active: Option<String>,
+        tabs: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.api.drafts.retain(|_, request| {
+            self.api
+                .saved
+                .containers
+                .iter()
+                .any(|c| Some(&c.id) == request.parent.as_ref())
+        });
+        let exists = |id: &str| {
+            self.api.drafts.contains_key(id) || self.api.saved.requests.iter().any(|r| r.id == id)
+        };
+        self.api.saved.open_tabs = tabs.into_iter().filter(|id| exists(id)).collect();
+        if active.as_deref().is_some_and(exists) {
+            self.api.saved.active_request = active;
+        } else {
+            self.api.edited = None;
+            self.api.editor = None;
+            self.api.selected_history = None;
+            self.api.saved.active_request = None;
+            if let Some(id) = self.api.saved.open_tabs.last().cloned() {
+                self.api_show_request(&id, window, cx);
+            }
+        }
     }
     fn api_save_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let result = (|| -> Result<()> {
@@ -1104,16 +1257,19 @@ impl Workbench {
             }
             let request = self
                 .api
-                .drafts
-                .get(id)
-                .context("没有待保存的新请求")?
+                .request_by_id(id)
+                .context("没有待保存的请求")?
                 .clone();
             ensure!(!request.name.trim().is_empty(), "请求名称不能为空");
             if let Some(headers) = &request.raw_headers {
                 parse_raw_headers(headers)?;
             }
             let mut saved = self.api.snapshot();
-            saved.requests.push(request.clone());
+            if let Some(existing) = saved.requests.iter_mut().find(|r| r.id == id) {
+                *existing = request;
+            } else {
+                saved.requests.push(request);
+            }
             saved.open_tabs = self
                 .api
                 .saved
@@ -1139,9 +1295,17 @@ impl Workbench {
             workspace.database = self.database.snapshot();
             workspace.api = saved;
             self.store.save(&workspace).context("保存请求失败")?;
+            self.api.saved.requests = workspace.api.requests.clone();
             self.workspace = workspace;
-            self.api.saved.requests.push(request);
             self.api.drafts.remove(id);
+            if self
+                .api
+                .edited
+                .as_ref()
+                .is_some_and(|request| request.id == id)
+            {
+                self.api.edited = None;
+            }
             self.api.message = "请求已保存".into();
             self.api.error = false;
             Ok(())
@@ -1152,12 +1316,41 @@ impl Workbench {
         success
     }
     pub(super) fn guard_api_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.api.request_changed() {
+            self.workspace.module = Module::Http;
+            self.api_prompt_navigation(RequestDestination::Exit, window, cx);
+            return false;
+        }
         if self.api.drafts.is_empty() {
             return true;
         }
         self.workspace.module = Module::Http;
         self.api_resource_action(ResourceAction::CloseWorkspace, String::new(), window, cx);
         false
+    }
+    fn api_select_response_view(
+        &mut self,
+        view: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.api.response_view = view.into();
+        self.api_refresh_output(window, cx);
+        cx.notify();
+    }
+    fn api_copy_response_body(&mut self, cx: &mut Context<Self>) {
+        if let Some(response) = self
+            .api
+            .saved
+            .active_request
+            .as_ref()
+            .and_then(|id| self.api.responses.get(id))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(response.text()));
+            self.api.message = "已复制响应正文".into();
+            self.api.error = false;
+            cx.notify();
+        }
     }
     fn api_refresh_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.api.image = None;
@@ -1167,57 +1360,56 @@ impl Workbench {
             .active_request
             .as_ref()
             .and_then(|id| self.api.responses.get(id));
+        let view = self.api.visible_response_view(response);
+        let preview = response.and_then(PreviewKind::detect);
+        let headers = response
+            .map(|r| {
+                r.headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        if self.api.response_headers.read(cx).value().as_ref() != headers {
+            self.api
+                .response_headers
+                .update(cx, |s, cx| s.set_value(headers, window, cx));
+        }
         let text = response
-            .map(|r| match self.api.response_view.as_str() {
+            .map(|r| match view {
                 "raw" => r.text(),
                 "hex" => api::preview::hex(&r.body),
-                "headers" => r
-                    .headers
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {v}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                "sent" => r
-                    .sent_headers
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {v}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+                "preview" | "results" => String::new(),
                 _ => api::preview::pretty(r),
             })
             .unwrap_or_default();
-        if self.api.response_view == "preview" {
-            if let Some(r) = response {
-                if r.header("content-type").starts_with("image/") {
-                    let path = self.preview_directory.path().join(format!(
-                        "api-image-{}.{}",
-                        api::id(),
-                        match r
-                            .header("content-type")
-                            .split(';')
-                            .next()
-                            .unwrap_or_default()
-                        {
-                            "image/svg+xml" => "svg",
-                            "image/jpeg" => "jpg",
-                            "image/gif" => "gif",
-                            "image/webp" => "webp",
-                            _ => "png",
-                        }
-                    ));
-                    match std::fs::write(&path, &r.body) {
-                        Ok(()) => self.api.image = Some(path),
-                        Err(e) => {
-                            self.api.message = format!("写入预览失败：{e}");
-                            self.api.error = true;
-                        }
-                    }
+        if view == "preview"
+            && preview == Some(PreviewKind::Image)
+            && let Some(r) = response
+        {
+            let path = self.preview_directory.path().join(format!(
+                "api-image-{}.{}",
+                api::id(),
+                match r.media_type().to_ascii_lowercase().as_str() {
+                    "image/svg+xml" => "svg",
+                    "image/jpeg" => "jpg",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    _ => "png",
+                }
+            ));
+            match std::fs::write(&path, &r.body) {
+                Ok(()) => self.api.image = Some(path),
+                Err(e) => {
+                    self.api.message = format!("写入预览失败：{e}");
+                    self.api.error = true;
                 }
             }
         }
-        let language = if matches!(self.api.response_view.as_str(), "headers" | "sent" | "hex") {
+        let language = if view == "hex" {
             "text"
-        } else if response.is_some_and(|r| r.header("content-type").contains("html")) {
+        } else if preview == Some(PreviewKind::Html) {
             "html"
         } else if response.is_some_and(|r| r.header("content-type").contains("xml")) {
             "xml"
@@ -1238,6 +1430,11 @@ impl Workbench {
         {
             return;
         }
+        if let Err(error) = self.api_sync_request(false, window, cx) {
+            self.api.result(Err(error));
+            cx.notify();
+            return;
+        }
         let Some(r) = self.api.request().cloned() else {
             return;
         };
@@ -1246,7 +1443,7 @@ impl Workbench {
     fn api_run_container(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.api.saved.run_order(id) {
             Ok(requests) => {
-                self.api_run(requests, false, window, cx);
+                self.api_run(requests, true, window, cx);
             }
             Err(error) => {
                 self.api.result(Err(error));
@@ -1257,22 +1454,18 @@ impl Workbench {
     fn api_run(
         &mut self,
         requests: Vec<api::Request>,
-        stop: bool,
+        batch: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.api.busy || requests.is_empty() {
             return;
         }
-        if let Err(e) = self.api_sync_request(false, window, cx) {
-            self.api.result(Err(e));
-            cx.notify();
-            return;
-        }
         for request in &requests {
             self.api.responses.remove(&request.id);
             self.api.verdicts.remove(&request.id);
         }
+        self.api.batch_run = batch;
         self.api_refresh_output(window, cx);
         self.api.cancel();
         self.api.cancel = Arc::new(AtomicBool::new(false));
@@ -1282,13 +1475,8 @@ impl Workbench {
         self.api.steps.clear();
         let generation = self.api.generation;
         let cancel = self.api.cancel.clone();
-        let api = self.api.runtime();
-        let responses = self.api.responses.clone();
+        let api = self.api.saved.clone();
         let session = self.api.session.clone();
-        let requests = requests
-            .into_iter()
-            .map(|r| self.api.request_by_id(&r.id).cloned().unwrap_or(r))
-            .collect();
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
         let spawned = std::thread::Builder::new()
             .name("devkit-api".into())
@@ -1297,8 +1485,7 @@ impl Workbench {
                     &session,
                     &api,
                     requests,
-                    &responses,
-                    stop,
+                    false,
                     &cancel,
                     |step| {
                         let _ = sender.unbounded_send(ApiEvent::Step(step.clone()));
@@ -1308,7 +1495,10 @@ impl Workbench {
             });
         if let Err(error) = spawned {
             self.api.busy = false;
+            self.api.batch_run = false;
+            self.api_refresh_output(window, cx);
             self.api.result(Err(error.into()));
+            cx.notify();
             return;
         }
         cx.spawn_in(window, async move |view, cx| {
@@ -1387,6 +1577,7 @@ impl Workbench {
         if kind == "environment" {
             if let Some(e) = &mut self.api.environment {
                 e.rows.push(row(
+                    "environment",
                     ApiField::default(),
                     Change::Environment,
                     &mut e._subscriptions,
@@ -1409,6 +1600,7 @@ impl Workbench {
                 ));
             } else {
                 let r = row(
+                    kind,
                     ApiField::default(),
                     change.clone(),
                     &mut e._subscriptions,
@@ -1452,7 +1644,7 @@ impl Workbench {
                 let r = &mut rows[index];
                 match action {
                     "enabled" => r.value.enabled = !r.value.enabled,
-                    "secret" => {
+                    "secret" if kind == "environment" => {
                         r.value.secret = !r.value.secret;
                         r.input
                             .update(cx, |s, cx| s.set_masked(r.value.sensitive(), window, cx));
@@ -1552,7 +1744,7 @@ impl Workbench {
             .iter()
             .find(|r| Some(&r.id) == id.as_ref())
         {
-            (r.name.clone(), r.description.clone(), r.parent.clone())
+            (r.name.clone(), String::new(), r.parent.clone())
         } else {
             (
                 match kind {
@@ -1602,12 +1794,14 @@ impl Workbench {
                     .placeholder("请输入名称")
                     .default_value(name)
             }),
-            description: cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language("markdown")
-                    .line_number(false)
-                    .placeholder("添加说明（可选）")
-                    .default_value(description)
+            description: (!is_request).then(|| {
+                cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language("markdown")
+                        .line_number(false)
+                        .placeholder("添加说明（可选）")
+                        .default_value(description)
+                })
             }),
             parent: cx
                 .new(|cx| SelectState::new(labels, Some(IndexPath::new(selected)), window, cx)),
@@ -1655,30 +1849,30 @@ impl Workbench {
             .unwrap_or(0)]
         .clone();
         let mut next = self.api.saved.clone();
-        let previous = next.clone();
-        let refresh_editor = form.id.is_some();
+        let description = form
+            .description
+            .as_ref()
+            .map(|editor| editor.read(cx).value().to_string())
+            .unwrap_or_default();
         let mut resource_id = form.id.clone().unwrap_or_else(api::id);
         let result = (|| -> Result<()> {
             if let Some(source) = &form.copy_from {
                 resource_id = next.duplicate_resource(source)?;
             }
-            let previous = next.clone();
             if form.id.is_some() || form.copy_from.is_some() {
                 if let Some(c) = next.containers.iter_mut().find(|c| c.id == resource_id) {
                     c.name = name;
-                    c.description = form.description.read(cx).value().into();
+                    c.description = description;
                 } else if let Some(r) = next.requests.iter_mut().find(|r| r.id == resource_id) {
                     r.name = name;
-                    r.description = form.description.read(cx).value().into();
                 }
                 next.move_resource(&resource_id, parent)?;
-                next.rewrite_reference_paths(&previous);
             } else {
                 next.containers.push(api::Container {
                     id: resource_id.clone(),
                     name,
                     parent,
-                    description: form.description.read(cx).value().into(),
+                    description,
                     kind: form.kind,
                     ..api::Container::default()
                 });
@@ -1687,9 +1881,30 @@ impl Workbench {
             Ok(())
         })();
         if result.is_ok() {
-            next.rewrite_reference_paths(&self.api.saved);
+            if let Some(updated) = next.requests.iter().find(|r| r.id == resource_id)
+                && self.api.saved.active_request.as_deref() == Some(&resource_id)
+            {
+                if let Some(edited) = &mut self.api.edited {
+                    if self
+                        .api
+                        .saved
+                        .requests
+                        .iter()
+                        .find(|r| r.id == resource_id)
+                        .is_some_and(|old| old.name == edited.name)
+                    {
+                        edited.name.clone_from(&updated.name);
+                    }
+                    edited.parent.clone_from(&updated.parent);
+                }
+                if let Some(editor) = &self.api.editor {
+                    let name = self.api.edited.as_ref().unwrap_or(updated).name.clone();
+                    editor
+                        .name
+                        .update(cx, |input, cx| input.set_value(name, window, cx));
+                }
+            }
             self.api.saved = next;
-            self.api.rewrite_draft_references(&previous);
             self.api.selected_container = self
                 .api
                 .saved
@@ -1705,14 +1920,6 @@ impl Workbench {
             self.api.cancel();
             self.api.message.clear();
             self.api.error = false;
-            if refresh_editor && let Some(request) = self.api.request() {
-                self.api.editor = Some(RequestEditor::new(
-                    request,
-                    &self.api.saved.settings.methods,
-                    window,
-                    cx,
-                ));
-            }
             self.persist(cx);
             self.api.focus(window, cx);
         }
@@ -1728,22 +1935,14 @@ impl Workbench {
     ) {
         self.api_open_page(Page::Requests, window, cx);
         self.api.action = Some((action, id.clone()));
-        if matches!(action, ResourceAction::Curl | ResourceAction::CopyResponse) {
-            let result = (|| -> Result<String> {
-                if matches!(action, ResourceAction::CopyResponse) {
-                    return self
-                        .api
-                        .responses
-                        .get(&id)
-                        .map(api::preview::pretty)
-                        .context("响应不存在");
-                }
-                let request = self.api.request_by_id(&id).context("请求不存在")?;
-                api::transport::curl(
-                    request,
-                    &Evaluation::new(&self.api.runtime(), &self.api.responses),
-                )
-            })();
+        if matches!(action, ResourceAction::Curl) {
+            let result = self
+                .api
+                .request_by_id(&id)
+                .context("请求不存在")
+                .and_then(|request| {
+                    api::transport::curl(request, self.api.saved.environment_variables())
+                });
             let source = match result {
                 Ok(source) => source,
                 Err(error) => {
@@ -1764,31 +1963,25 @@ impl Workbench {
         match action {
             ResourceAction::Delete => {
                 self.api.cancel();
+                let active = self.api.saved.active_request.clone();
+                let tabs = self.api.saved.open_tabs.clone();
                 self.api.saved.remove_resource(&id);
-                self.api_close_overlay(cx);
+                self.api_close_overlay();
                 self.api.selected_container = None;
-                self.api.editor = None;
-                if let Some(next) = self.api.saved.active_request.clone() {
-                    self.api_open_request(&next, window, cx);
-                }
+                self.api_reconcile_requests(active, tabs, window, cx);
                 self.persist(cx);
                 self.api.focus(window, cx);
             }
             ResourceAction::Run => {
-                self.api_close_overlay(cx);
+                self.api_close_overlay();
                 self.api.focus(window, cx);
                 self.api_run_container(&id, window, cx);
             }
-            ResourceAction::Curl | ResourceAction::CopyResponse => {
+            ResourceAction::Curl => {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     self.api.action_output.read(cx).value().into(),
                 ));
-                self.api.message = if matches!(action, ResourceAction::Curl) {
-                    "已复制 cURL（包含当前会话值）"
-                } else {
-                    "已复制响应正文"
-                }
-                .into();
+                self.api.message = "已复制 cURL（包含当前会话值）".into();
                 self.api.error = false;
             }
             ResourceAction::DeleteHistory | ResourceAction::ClearHistory => {
@@ -1803,7 +1996,7 @@ impl Workbench {
                         self.api.selected_history = None;
                     }
                 }
-                self.api_close_overlay(cx);
+                self.api_close_overlay();
                 self.persist(cx);
                 self.api.focus(window, cx);
             }
@@ -1816,19 +2009,21 @@ impl Workbench {
                 self.api_response_to_body(&id, window, cx);
             }
             ResourceAction::CloseDraft => {
-                self.api_close_overlay(cx);
+                self.api_close_overlay();
                 self.api_finish_close_tab(&id, window, cx);
             }
+            ResourceAction::LeaveRequest => self.api_finish_navigation(false, window, cx),
             ResourceAction::CloseWorkspace => {
                 self.api.cancel();
                 self.api.drafts.clear();
-                self.api_close_overlay(cx);
+                self.api_close_overlay();
                 let clean = self.api.snapshot();
                 self.api.saved.open_tabs = clean.open_tabs;
                 self.api.saved.active_request = clean.active_request;
+                self.api.edited = None;
                 self.api.editor = None;
                 if let Some(id) = self.api.saved.active_request.clone() {
-                    self.api_open_request(&id, window, cx);
+                    self.api_show_request(&id, window, cx);
                 }
                 if self.guard_database_close(window, cx) {
                     self.remember_window_size(window);
@@ -1852,40 +2047,7 @@ impl Workbench {
             self.api_resource_form(None, ContainerKind::Project, window, cx);
             return;
         }
-        let request_id = request.id.clone();
-        self.api.drafts.insert(request_id.clone(), request);
-        if let Some(response) = self.api.history_responses.get(id).cloned() {
-            self.api.responses.insert(request_id.clone(), response);
-        }
-        self.api_open_request(&request_id, window, cx);
-        self.api.selected_history = Some(id.into());
-        cx.notify();
-    }
-    fn api_expression(&mut self, target: ExpressionTarget, cx: &mut Context<Self>) {
-        self.api.expression_target = Some(target);
-        self.api.expression_return = (self.api.page, self.api.section);
-        self.api.page = Page::Requests;
-        self.api.resource = None;
-        self.api.section = "表达式";
-        cx.notify();
-    }
-    fn api_insert_expression(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let expression = self.api.expression.read(cx).value().to_string();
-        if let Some(target) = self.api.expression_target.clone() {
-            match target {
-                ExpressionTarget::Input(input) => input.update(cx, |s, cx| {
-                    s.insert(expression, window, cx);
-                    cx.emit(InputEvent::Change);
-                }),
-                ExpressionTarget::Editor(input) => input.update(cx, |s, cx| {
-                    s.insert(expression, window, cx);
-                    cx.emit(InputEvent::Change);
-                }),
-            }
-            self.api.page = self.api.expression_return.0;
-            self.api.section = self.api.expression_return.1;
-        }
-        cx.notify();
+        self.api_open_draft(request, Some(id.into()), window, cx);
     }
     fn api_import_preview(&mut self, cx: &mut Context<Self>) {
         match api::exchange::import(self.api.source.read(cx).value().as_ref()) {
@@ -1904,11 +2066,14 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn api_import_apply(&mut self, cx: &mut Context<Self>) {
+    fn api_import_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(report) = self.api.import.take() {
+            let active = self.api.saved.active_request.clone();
+            let tabs = self.api.saved.open_tabs.clone();
             let result = api::exchange::merge(&mut self.api.saved, &report, self.api.replace);
             if result.is_ok() {
                 self.api.cancel();
+                self.api_reconcile_requests(active, tabs, window, cx);
                 self.api.message = "导入完成，尚未发送任何请求".into();
                 self.api.error = false;
                 self.persist(cx);
@@ -1961,7 +2126,7 @@ impl Workbench {
             .name("devkit-api-import".into())
             .spawn(move || {
                 let result = Session::default()
-                    .execute(&request, &settings, &Evaluation::default(), &cancel)
+                    .execute(&request, &settings, &[], &cancel)
                     .and_then(|r| {
                         ensure!(
                             (200..300).contains(&r.status),
@@ -2058,13 +2223,7 @@ impl Workbench {
                             {
                                 row.value.path = Some(path);
                             }
-                        } else if let Some(r) = this
-                            .api
-                            .saved
-                            .requests
-                            .iter_mut()
-                            .find(|r| r.id == request_id)
-                        {
+                        } else if let Some(r) = this.api.request_mut(&request_id) {
                             r.body.path = Some(path);
                         }
                         this.api_changed(Change::Request(request_id.clone(), false), window, cx);
@@ -2088,6 +2247,29 @@ fn parse_raw_headers(source: &str) -> Result<Vec<ApiField>> {
             Ok(ApiField::new(name.trim(), value.trim()))
         })
         .collect()
+}
+fn updated_raw_headers(source: &str, previous: &[ApiField]) -> Result<Vec<ApiField>> {
+    let mut headers = parse_raw_headers(source)?;
+    if source == raw_header_text(previous) {
+        return Ok(previous.to_vec());
+    }
+    for field in &mut headers {
+        if let Some(old) = previous
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(&field.name))
+        {
+            field.secret = old.sensitive();
+        }
+    }
+    Ok(headers)
+}
+fn raw_header_text(headers: &[ApiField]) -> String {
+    headers
+        .iter()
+        .filter(|f| f.enabled)
+        .map(|f| format!("{}: {}", f.name, f.value))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 const HEADER_NAMES: &[&str] = &[
     "Accept",

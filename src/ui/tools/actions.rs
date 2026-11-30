@@ -1,7 +1,6 @@
 use super::*;
 
 enum FileAction {
-    Import,
     Save(String),
     Export(String),
 }
@@ -63,6 +62,27 @@ impl Workbench {
             }
         }
     }
+
+    pub(super) fn clear_tool_input(
+        &mut self,
+        secondary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.index() else { return };
+        self.tabs[index].sync_draft(cx);
+        if secondary {
+            self.set_secondary(index, String::new(), window, cx);
+        } else {
+            self.set_input(index, String::new(), window, cx);
+        }
+        let tab = &mut self.tabs[index];
+        tab.clear_result(window, cx);
+        tab.message.clear();
+        tab.error = false;
+        self.tool_input_changed(index, window, cx);
+    }
+
     pub(in crate::ui) fn run_action(
         &mut self,
         action: &str,
@@ -70,27 +90,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.index() else { return };
-        self.live = None;
-        self.sync_tab(index, cx);
+        self.tabs[index].sync_draft(cx);
         let tool = self.tabs[index].draft.tool;
-        if action == "save-source" {
-            self.sync_tab(index, cx);
-        }
-        if action == "sample" {
-            let samples: Value =
-                serde_json::from_str(include_str!("../../../assets/tool-samples.json")).unwrap();
-            let value = if tool == Tool::Config {
-                &samples["config"][self.tabs[index].draft.option("from")]
-            } else {
-                &samples[tool.id()]
-            };
-            if let Some(source) = value.as_str() {
-                self.set_input(index, source.into(), window, cx);
-                self.changed_forced(index, window, cx);
-                self.run_action(tool.actions()[0].0, window, cx);
-            }
-            return;
-        }
         if tool == Tool::Mermaid && matches!(action, "format-source" | "reset-template") {
             let source = if action == "reset-template" {
                 self.tabs[index].zoom = 1.;
@@ -99,7 +100,7 @@ impl Workbench {
                 documents::format_mermaid_source(&self.tabs[index].draft.input)
             };
             self.set_input(index, source, window, cx);
-            self.changed_forced(index, window, cx);
+            self.tool_input_changed(index, window, cx);
             self.run_action("preview", window, cx);
             return;
         }
@@ -117,26 +118,12 @@ impl Workbench {
             return;
         }
         if action == "cancel" {
+            self.tabs[index].live = None;
             self.tabs[index].cancel.store(true, Ordering::Relaxed);
             self.tabs[index].generation += 1;
             self.tabs[index].busy = false;
             self.tabs[index].message = "任务已取消".into();
             cx.notify();
-            return;
-        }
-        if action == "clear" {
-            self.set_input(index, String::new(), window, cx);
-            if tool != Tool::Json {
-                self.set_secondary(index, String::new(), window, cx);
-            }
-            self.tabs[index]
-                .output
-                .update(cx, |s, cx| s.set_value("", window, cx));
-            self.tabs[index].details = Value::Null;
-            self.tabs[index].image = None;
-            self.tabs[index].message.clear();
-            self.tabs[index].error = false;
-            self.changed_forced(index, window, cx);
             return;
         }
         if action == "copy" {
@@ -145,11 +132,6 @@ impl Workbench {
                 self.tabs[index].input.read(cx).value()
             } else {
                 self.tabs[index].output.read(cx).value()
-            };
-            let value = if value.is_empty() && tool != Tool::Json {
-                self.tabs[index].secondary.read(cx).value()
-            } else {
-                value
             };
             if value.is_empty() {
                 return;
@@ -162,10 +144,6 @@ impl Workbench {
             }
             .into();
             cx.notify();
-            return;
-        }
-        if action == "import" {
-            self.file_dialog(index, FileAction::Import, None, window, cx);
             return;
         }
         if action == "save-source" || action == "save" {
@@ -200,7 +178,7 @@ impl Workbench {
                 },
                 extension
             );
-            self.file_dialog(index, FileAction::Save(value), Some(filename), window, cx);
+            self.save_file(index, FileAction::Save(value), &filename, window, cx);
             return;
         }
         if action == "swap" {
@@ -240,10 +218,9 @@ impl Workbench {
             if tool == Tool::Diff {
                 self.set_secondary(index, draft.input.clone(), window, cx)
             }
-            self.changed_forced(index, window, cx);
-            if matches!(tool, Tool::Base64 | Tool::Config) {
-                self.run_action(tool.actions()[0].0, window, cx);
-            }
+            self.tabs[index].clear_result(window, cx);
+            self.tool_input_changed(index, window, cx);
+            self.dispatch_action(index, tool.primary_action(), None, window, cx);
             return;
         }
         if matches!(action, "pdf" | "svg" | "png" | "jpeg") {
@@ -253,10 +230,10 @@ impl Workbench {
                 documents::source_filename(&Request::from_draft(&self.tabs[index].draft, action)),
                 extension
             );
-            self.file_dialog(
+            self.save_file(
                 index,
                 FileAction::Export(action.into()),
-                Some(filename),
+                &filename,
                 window,
                 cx,
             );
@@ -264,18 +241,15 @@ impl Workbench {
         }
         self.dispatch_action(index, action, None, window, cx);
     }
-    fn file_dialog(
+    fn save_file(
         &mut self,
         index: usize,
         action: FileAction,
-        filename: Option<String>,
+        filename: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selection = match filename {
-            Some(name) => dialogs::save_file(&name, cx),
-            None => dialogs::open_file("导入文件", cx),
-        };
+        let selection = dialogs::save_file(filename, cx);
         let id = self.tabs[index].draft.id.clone();
         let generation = self.tabs[index].generation;
         cx.spawn_in(window, async move |view, cx| {
@@ -296,33 +270,7 @@ impl Workbench {
                         return;
                     }
                 };
-                let tool = this.tabs[index].draft.tool;
                 match action {
-                    FileAction::Import => match std::fs::read_to_string(&file) {
-                        Ok(text) => {
-                            let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
-                            this.set_input(index, text, window, cx);
-                            this.tabs[index]
-                                .output
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                            this.tabs[index].image = None;
-                            this.tabs[index].details = Value::Null;
-                            this.tabs[index].message.clear();
-                            this.tabs[index].error = false;
-                            if tool == Tool::Mermaid {
-                                this.set_option(index, "template", "flowchart".into(), window, cx);
-                            }
-                            this.changed_forced(index, window, cx);
-                            if matches!(tool, Tool::Markdown | Tool::Mermaid) {
-                                this.tabs[index].zoom = 1.;
-                                this.run_action("preview", window, cx);
-                            }
-                        }
-                        Err(error) => {
-                            this.tabs[index].message = format!("读取文件失败：{error}");
-                            this.tabs[index].error = true;
-                        }
-                    },
                     FileAction::Save(value) => match std::fs::write(&file, value) {
                         Ok(()) => {
                             this.tabs[index].message = format!("已保存 {}", file.display());
@@ -342,7 +290,7 @@ impl Workbench {
         })
         .detach();
     }
-    fn dispatch_action(
+    pub(super) fn dispatch_action(
         &mut self,
         index: usize,
         action: &str,
@@ -350,17 +298,22 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tool = self.tabs[index].draft.tool;
-        self.tabs[index].cancel.store(true, Ordering::Relaxed);
+        let tab = &mut self.tabs[index];
+        let tool = tab.draft.tool;
+        tab.live = None;
+        // A preview started for the current input must not invalidate an open save dialog.
+        if tab.busy {
+            tab.cancel.store(true, Ordering::Relaxed);
+            tab.generation += 1;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
-        self.tabs[index].cancel = cancel.clone();
-        self.tabs[index].generation += 1;
-        let generation = self.tabs[index].generation;
-        let id = self.tabs[index].draft.id.clone();
-        self.tabs[index].busy = true;
-        self.tabs[index].error = false;
-        self.tabs[index].message = "处理中…".into();
-        let request = Request::from_draft(&self.tabs[index].draft, action);
+        tab.cancel = cancel.clone();
+        let generation = tab.generation;
+        let id = tab.draft.id.clone();
+        tab.busy = true;
+        tab.error = false;
+        tab.message = "处理中…".into();
+        let request = Request::from_draft(&tab.draft, action);
         let (sender, receiver) = oneshot::channel();
         if tool == Tool::Mermaid || action == "pdf" {
             let directory = self.preview_directory.path().to_owned();
@@ -407,14 +360,20 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    fn changed_forced(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
-        self.tabs[index].cancel.store(true, Ordering::Relaxed);
-        self.tabs[index].generation += 1;
-        self.tabs[index].busy = false;
-        self.tabs[index].preview_ready = false;
-        self.tabs[index].left_marks.set(vec![], cx);
-        self.tabs[index].right_marks.set(vec![], cx);
-        self.sync_tab(index, cx);
+    pub(super) fn tool_input_changed(
+        &mut self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = &mut self.tabs[index];
+        tab.live = None;
+        tab.cancel.store(true, Ordering::Relaxed);
+        tab.generation += 1;
+        tab.busy = false;
+        tab.preview_ready = false;
+        tab.left_marks.set(vec![], cx);
+        tab.right_marks.set(vec![], cx);
         self.schedule_save(window, cx);
         cx.notify();
     }

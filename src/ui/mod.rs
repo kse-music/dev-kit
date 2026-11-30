@@ -5,7 +5,7 @@ use devkit::{
     workspace::{Draft, Module, Store, WindowSize, Workspace},
 };
 use futures::channel::oneshot;
-use gpui_kit::base::{ElementExt, Placement, ResizeHandleState};
+use gpui_kit::base::{ElementExt, Placement};
 use gpui_kit::component::{
     Disableable, Icon, IndexPath, Selectable, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
@@ -75,6 +75,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-l", SwitchTheme, Some(context)),
         ]);
     }
+    api::bind_keys(cx);
     let folder = Some("DatabaseFolder");
     let tables = Some("DatabaseTableBrowser");
     cx.bind_keys([
@@ -141,7 +142,6 @@ pub struct Workbench {
     status: String,
     status_error: bool,
     autosave: Option<Task<()>>,
-    live: Option<Task<()>>,
     preview_directory: tempfile::TempDir,
     preview_expanded: bool,
 }
@@ -151,7 +151,6 @@ struct Palette {
     panel: Hsla,
     soft: Hsla,
     border: Hsla,
-    divider: Hsla,
     text: Hsla,
     muted: Hsla,
     accent: Hsla,
@@ -165,7 +164,6 @@ impl Palette {
             panel: color(0xffffff, 0x1b222b),
             soft: color(0xedf1f6, 0x222c37),
             border: color(0xdfe5ed, 0x303d4b),
-            divider: color(0x8c9bad, 0x63758a),
             text: color(0x253447, 0xe0e8f3),
             muted: color(0x697b90, 0x98a9bd),
             accent: color(0x3e6bca, 0x86adf5),
@@ -334,7 +332,6 @@ impl Workbench {
             status,
             status_error,
             autosave: None,
-            live: None,
             preview_directory: tempfile::Builder::new()
                 .prefix("devkit-previews-")
                 .tempdir()?,
@@ -416,7 +413,7 @@ impl Workbench {
         cx.notify();
     }
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
-        self.api_close_overlay(cx);
+        self.api_close_overlay();
         if self.database.cancel_group_edit(window, cx) {
             cx.notify();
             return;
@@ -459,6 +456,9 @@ impl Workbench {
         self.focus.focus(window, cx);
     }
     fn select_module(&mut self, module: Module, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.guard_api_module_change(module, window, cx) {
+            return;
+        }
         self.database.sidebar_open = false;
         self.workspace.module = module;
         self.command_open = false;
@@ -492,7 +492,7 @@ impl Workbench {
             return;
         }
         if let Some(index) = self.index() {
-            self.run_action(self.tabs[index].draft.tool.actions()[0].0, window, cx)
+            self.run_action(self.tabs[index].draft.tool.primary_action(), window, cx)
         }
     }
     fn theme(&mut self, _: &SwitchTheme, window: &mut Window, cx: &mut Context<Self>) {
@@ -821,7 +821,8 @@ impl Render for Workbench {
                     .text_color(p.text)
                     .on_action(cx.listener(Self::close_overlay))
                     .on_action(cx.listener(Self::theme))
-                    .child(self.toolbar(index, cx))
+                    .on_action(cx.listener(Self::run_current))
+                    .children(self.toolbar(index, cx))
                     .child(div().flex_1().min_h_0().child(self.editors(index, cx)))
                     .into_any_element();
             }
