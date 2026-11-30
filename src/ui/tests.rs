@@ -21,6 +21,75 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn main_window_size_is_restored_after_close(cx: &mut TestAppContext) {
+    use super::Workbench;
+
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.json");
+    let open = |cx: &mut TestAppContext| {
+        cx.update(|cx| Workbench::open(Store::at(path.clone()), cx).unwrap())
+    };
+    let (window, view) = open(cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.bounds().size, size(px(1440.), px(940.)));
+    })
+    .unwrap();
+    cx.simulate_window_resize(window, size(px(1500.), px(950.)));
+    let last_size = size(px(1620.), px(1000.));
+    cx.simulate_window_resize(window, last_size);
+    cx.update_window(window, |_, window, cx| {
+        assert!(view.update(cx, |view, cx| view.request_close(window, cx)));
+        window.remove_window();
+    })
+    .unwrap();
+
+    let (reopened, _) = open(cx);
+    cx.update_window(reopened, |_, window, cx| {
+        let display = cx.primary_display().unwrap().visible_bounds();
+        assert_eq!(window.bounds().size, last_size);
+        assert_eq!(window.bounds().center(), display.center());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn main_window_size_respects_the_minimum_and_current_display(cx: &mut TestAppContext) {
+    use super::Workbench;
+    use devkit::workspace::WindowSize;
+
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().unwrap();
+    let display_size = cx.update(|cx| cx.primary_display().unwrap().visible_bounds().size);
+    for (index, (width, height, expected)) in [
+        (800., 500., size(px(1050.), px(700.))),
+        (4000., 3000., display_size),
+        (0., 800., size(px(1440.), px(940.))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.path().join(format!("workspace-{index}.json"));
+        let store = Store::at(path.clone());
+        store
+            .save(&Workspace {
+                window_size: Some(WindowSize { width, height }),
+                ..Workspace::default()
+            })
+            .unwrap();
+        let (window, view) = cx.update(|cx| Workbench::open(store, cx).unwrap());
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(window.bounds().size, expected);
+            assert!(view.update(cx, |view, cx| view.request_close(window, cx)));
+            window.remove_window();
+        })
+        .unwrap();
+        let saved = Store::at(path.clone()).load().unwrap().window_size.unwrap();
+        assert_eq!((saved.width, saved.height), (width, height));
+    }
+}
+
+#[gpui_kit::test]
 fn activity_rail_shows_menu_labels_only_on_hover(cx: &mut TestAppContext) {
     use gpui_kit::{App, Window, base::TooltipDefaults, component::Theme};
 
@@ -204,6 +273,7 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
             SettingsCategory::Database,
             SettingsCategory::Api,
             SettingsCategory::Shortcuts,
+            SettingsCategory::About,
         ] {
             let id = ("settings-category", category as usize);
             let button = window.find(id);
@@ -264,6 +334,29 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
                 .find(("settings-content", SettingsCategory::Shortcuts as usize))
                 .visible()
         );
+    });
+    h.click(cx, ("settings-category", SettingsCategory::About as usize));
+    h.update(cx, |view, window, _| {
+        assert!(matches!(
+            view.release_check,
+            super::about::ReleaseCheck::Idle
+        ));
+        assert_eq!(
+            window.find("settings-about-version").label(),
+            Some(concat!("v", env!("CARGO_PKG_VERSION")))
+        );
+        let build_time = window.find("settings-about-build-time");
+        assert!(build_time.visible());
+        assert!(
+            chrono::NaiveDateTime::parse_from_str(build_time.label().unwrap(), "%Y-%m-%d %H:%M:%S")
+                .is_ok()
+        );
+        assert!(window.find("settings-about-check").visible());
+        assert_eq!(
+            window.find("settings-about-releases").label(),
+            Some("发布记录")
+        );
+        assert!(window.try_find("settings-about-latest-release").is_none());
     });
 }
 
@@ -335,6 +428,37 @@ fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut Te
             assert_eq!(view.tabs[1].input.read(cx).value(), "{\"edited\":true}");
         });
     }
+}
+
+#[gpui_kit::test]
+fn command_search_results_are_left_aligned_and_open_the_clicked_tool(cx: &mut TestAppContext) {
+    use super::TOOLS;
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    h.click(cx, "home-search");
+    cx.update_window(h.window.into(), |_, window, cx| window.press("ctrl-k", cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let label_inset = window.rem_size() + px(16.);
+        for (index, tool) in TOOLS.iter().enumerate() {
+            let id = ("command-tool", index);
+            let button = window.find(id);
+            let expected = format!("{}　·　{}", tool.name(), tool.group());
+            assert_eq!(button.label(), Some(expected.as_str()));
+            let label = window.within(id).find("command-tool-label");
+            assert!(label.visible());
+            assert_eq!(label.bounds().left(), button.bounds().left() + label_inset);
+        }
+    });
+
+    let index = TOOLS.iter().position(|tool| *tool == Tool::Base64).unwrap();
+    h.click(cx, ("command-tool", index));
+    h.update(cx, |view, _, _| {
+        assert!(!view.command_open);
+        assert_eq!(view.workspace.module, Module::Tools);
+        assert_eq!(view.tabs[0].draft.tool, Tool::Base64);
+    });
 }
 
 #[gpui_kit::test]

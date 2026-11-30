@@ -1831,6 +1831,7 @@ impl Workbench {
                     self.api_open_request(&id, window, cx);
                 }
                 if self.guard_database_close(window, cx) {
+                    self.remember_window_size(window);
                     window.remove_window();
                 }
             }

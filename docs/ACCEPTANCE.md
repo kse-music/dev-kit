@@ -76,7 +76,6 @@ JSON 复制/保存读取当前可编辑的结果区；空结果不覆盖剪贴�
 | JSON、Schema | 19 个原版样本：数值、Unicode、键排序、缩进、推断和校验错误 |
 | 配置转换 | 20 个原版样本；五格式互转与往返语义、XML 属性/数组和样例 |
 | 文本比较 | 原版样本、忽略选项、行/词高亮数据、扩展拉丁字母边界 |
-| SM2/3/4 | 原版摘要、签名、旧密文；两种 SM2 排列往返及篡改拒绝；SM4 模式/填充样本 |
 | Base64 | UTF-8、标准/URL 变体、填充和非法输入 |
 | JWT | Base64URL 结构、签名编码和失败契约；界面保留不验签说明 |
 | 工作区与草稿 | 四个模块的侧栏和内容隔离、切换后保留工具草稿、旧项目草稿无损迁移、已不支持工具的旧标签兼容加载、损坏文件保留、敏感数据不落盘测试 |
@@ -90,7 +89,7 @@ cargo test --all-targets --locked
 cargo build --release --locked
 ```
 
-样本位于 `tests/fixtures/`，断言位于 `tests/formatting_acceptance.rs`、`tests/native_regression.rs`、`src/documents.rs` 和 `src/ui/tools/tests.rs` 等测试中。自动测试的单项对照测试循环验证多份样本，总计 207 个原版对照样本。PDF 复核产物保存在被 Git 忽略的 `.work/native-document-qa/`，包含 PDF、页面 PNG、文字提取和 `verification.json`。额外验证了 130 行代码、180 段引用跨页后的全部内容。验收文件不会混入用户草稿。
+样本位于 `tests/fixtures/`，断言位于 `tests/formatting_acceptance.rs`、`tests/native_regression.rs`、`src/documents.rs` 和 `src/ui/tools/tests.rs` 等测试中。单项对照测试会循环验证多份样本。PDF 复核产物保存在被 Git 忽略的 `.work/native-document-qa/`，包含 PDF、页面 PNG、文字提取和 `verification.json`。额外验证了 130 行代码、180 段引用跨页后的全部内容。验收文件不会混入用户草稿。
 
 Windows 原生窗口已成功启动。旧验收实例曾报告持续反引号输入，用户确认未在操作；备份和检查实际工作空间后，Mermaid 草稿为正常的 124 字符，开头反引号数为 0，无需修复用户数据。旧实例的控件树与截图不同步，已关闭并重启最新 Release；新实例读取到正常源码和可用的导出按钮，未复现输入增长。
 

@@ -28,6 +28,7 @@ mod script_window;
 mod sqlite;
 mod table_actions;
 mod table_transaction;
+mod tabs;
 #[cfg(test)]
 pub(super) mod test_support;
 #[cfg(test)]
@@ -3468,6 +3469,8 @@ impl Workbench {
             }
         }
         let palette = Palette::new(self.workspace.dark);
+        let tab_count = tabs.len();
+        let view = cx.entity().downgrade();
         div()
             .id("database-pages")
             .test_support()
@@ -3497,12 +3500,16 @@ impl Workbench {
                         }
                     })),
             )
-            .children(tabs.into_iter().map(|(order, tab)| {
+            .children(tabs.into_iter().enumerate().map(|(index, (order, tab))| {
+                let view = view.clone();
                 div()
                     .id(("database-tab", order))
                     .flex()
                     .flex_none()
                     .child(tab)
+                    .context_menu(move |menu, _, cx| {
+                        Self::database_tab_menu(&view, menu, order, index, tab_count, cx)
+                    })
             }))
             .into_any_element()
     }
@@ -3520,147 +3527,124 @@ impl Workbench {
         let browse = &connection.browse;
         let kind = connection.profile.config.kind();
         let palette = Palette::new(self.workspace.dark);
-        let http = connection
-            .main
-            .tab_order
-            .filter(|_| connection.main.connected)
-            .map(|order| {
-                (
-                    order,
-                    DatabasePage::Query(None),
-                    ElementId::from("database-query-page"),
-                    ElementId::from("database-close-http"),
-                    kind.command_label().to_owned(),
-                    false,
-                    None,
-                )
-            });
-        let tables = browse.tables.iter().enumerate().map(|(i, table)| {
-            (
-                table.tab_order,
-                DatabasePage::Table(i),
-                ("database-table-page", i).into(),
-                ("database-close-table", i).into(),
-                table.tab_title(&connection.profile),
-                table.pending(),
-                Some(object_icon(kind)),
-            )
-        });
-        let designs = browse.designs.iter().map(|(&i, draft)| {
-            (
-                draft.tab_order,
-                DatabasePage::NewTable(i),
-                ("database-new-table-page", i).into(),
-                ("database-close-design", i).into(),
-                format!("新建表 {}", i + 1),
-                false,
-                None,
-            )
-        });
-        let editors = browse.catalog_editors.iter().map(|(&i, editor)| {
-            (
-                editor.tab_order,
-                DatabasePage::CatalogEditor(i),
-                ("database-catalog-editor-page", i).into(),
-                ("database-close-catalog-editor", i).into(),
-                editor.tab_label(cx),
-                false,
-                None,
-            )
-        });
-        let collections = browse.new_collections.iter().map(|(&key, draft)| {
-            (
-                draft.tab_order,
-                DatabasePage::NewCollection(key),
-                ("database-new-collection-page", key).into(),
-                ("database-close-collection-design", key).into(),
-                format!("无标题 · {} · 集合", draft.database),
-                draft.edited(cx),
-                Some(object_icon(DriverKind::Mongodb)),
-            )
-        });
-        let pages: Vec<_> = http
-            .into_iter()
-            .chain(tables)
-            .chain(designs)
-            .chain(collections)
-            .chain(editors)
-            .collect();
-        tabs.extend(connection.query_tabs.iter().filter_map(|(&query, pane)| {
-            let order = pane.tab_order?;
-            Some((
-                order,
-                self.sql_query_tab(connection, query, pane, active, cx),
-            ))
-        }));
-        tabs.extend(pages.into_iter().map(
-            |(order, tab, tab_id, close_id, label, pending, icon)| {
-                let select = id.clone();
-                let close = id.clone();
-                let middle_close = id.clone();
-                let element = div()
-                    .id(tab_id)
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .pl_2()
-                    .pr_1()
-                    .border_r_1()
-                    .border_color(palette.border)
-                    .cursor_pointer()
-                    .bg(if active && browse.page == tab {
-                        palette.tint
+        tabs.extend(connection.tab_pages().map(|(order, tab)| {
+            let (tab_id, close_id, label, pending, icon): (ElementId, ElementId, _, _, _) =
+                match tab {
+                    DatabasePage::Query(Some(query)) => {
+                        let pane = &connection.query_tabs[&query];
+                        return (
+                            order,
+                            self.sql_query_tab(connection, query, pane, active, cx),
+                        );
+                    }
+                    DatabasePage::Query(None) => (
+                        "database-query-page".into(),
+                        "database-close-http".into(),
+                        kind.command_label().to_owned(),
+                        false,
+                        None,
+                    ),
+                    DatabasePage::Table(index) => {
+                        let table = &browse.tables[index];
+                        (
+                            ("database-table-page", index).into(),
+                            ("database-close-table", index).into(),
+                            table.tab_title(&connection.profile),
+                            table.pending(),
+                            Some(object_icon(kind)),
+                        )
+                    }
+                    DatabasePage::NewTable(key) => (
+                        ("database-new-table-page", key).into(),
+                        ("database-close-design", key).into(),
+                        format!("新建表 {}", key + 1),
+                        false,
+                        None,
+                    ),
+                    DatabasePage::NewCollection(key) => {
+                        let draft = &browse.new_collections[&key];
+                        (
+                            ("database-new-collection-page", key).into(),
+                            ("database-close-collection-design", key).into(),
+                            format!("无标题 · {} · 集合", draft.database),
+                            draft.edited(cx),
+                            Some(object_icon(DriverKind::Mongodb)),
+                        )
+                    }
+                    DatabasePage::CatalogEditor(key) => (
+                        ("database-catalog-editor-page", key).into(),
+                        ("database-close-catalog-editor", key).into(),
+                        browse.catalog_editors[&key].tab_label(cx),
+                        false,
+                        None,
+                    ),
+                    DatabasePage::Objects => unreachable!(),
+                };
+            let select = id.clone();
+            let close = id.clone();
+            let middle_close = id.clone();
+            let element = div()
+                .id(tab_id)
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .pl_2()
+                .pr_1()
+                .border_r_1()
+                .border_color(palette.border)
+                .cursor_pointer()
+                .bg(if active && browse.page == tab {
+                    palette.tint
+                } else {
+                    palette.background
+                })
+                .when_some(icon, |el, icon| {
+                    let title = if pending {
+                        format!("{label} *")
                     } else {
-                        palette.background
-                    })
-                    .when_some(icon, |el, icon| {
-                        let title = if pending {
-                            format!("{label} *")
-                        } else {
-                            label.clone()
-                        };
-                        el.max_w(px(256.))
-                            .aria_label(title.clone())
-                            .child(Icon::new(icon).size(px(14.)).text_color(palette.accent))
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(title.clone())
-                                    .build(window, cx)
-                            })
-                    })
-                    .child(
-                        Label::new(label)
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .text_ellipsis(),
-                    )
-                    .when(pending, |el| {
-                        el.child(div().flex_none().text_size(px(12.)).child("*"))
-                    })
-                    .child(
-                        Button::new(close_id)
-                            .label("×")
-                            .ghost()
-                            .small()
-                            .disabled(tab == DatabasePage::Query(None) && connection.main.working())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_database_page(&close, tab, window, cx);
-                            })),
-                    )
-                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if event.is_middle_click() {
+                        label.clone()
+                    };
+                    el.max_w(px(256.))
+                        .aria_label(title.clone())
+                        .child(Icon::new(icon).size(px(14.)).text_color(palette.accent))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(title.clone())
+                                .build(window, cx)
+                        })
+                })
+                .child(
+                    Label::new(label)
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .text_ellipsis(),
+                )
+                .when(pending, |el| {
+                    el.child(div().flex_none().text_size(px(12.)).child("*"))
+                })
+                .child(
+                    Button::new(close_id)
+                        .label("×")
+                        .ghost()
+                        .small()
+                        .disabled(tab == DatabasePage::Query(None) && connection.main.working())
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_database_page(&middle_close, tab, window, cx);
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_database_page(&select, tab, window, cx);
-                    }));
-                (order, element.into_any_element())
-            },
-        ));
+                            this.close_database_page(&close, tab, window, cx);
+                        })),
+                )
+                .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        cx.stop_propagation();
+                        this.close_database_page(&middle_close, tab, window, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate_database_page(&select, tab, window, cx);
+                }));
+            (order, element.into_any_element())
+        }));
     }
     pub(super) fn database_table_center(&self, cx: &mut Context<Self>) -> AnyElement {
         let connection = &self.database.connections[self.database.index().unwrap()];

@@ -1,6 +1,7 @@
 extern crate gpui_kit as gpui;
 mod image_http;
 mod ui;
+use devkit::workspace::Store;
 use gpui_kit::*;
 
 fn main() {
@@ -18,20 +19,8 @@ fn main() {
             })
             .detach();
             ui::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1440.), px(940.)), cx);
-            open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1050.), px(700.))),
-                    ..gpui_kit::component::TitleBar::window_options()
-                },
-                cx,
-                |window, cx| {
-                    window.set_window_title("DevKit");
-                    cx.new(|cx| ui::Workbench::new(window, cx).expect("初始化工作空间失败"))
-                },
-            )
-            .expect("无法创建 DevKit 窗口");
+            let store = Store::standard().expect("无法定位工作空间");
+            ui::Workbench::open(store, cx).expect("无法创建 DevKit 窗口");
             cx.activate(true);
         });
 }

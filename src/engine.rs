@@ -43,9 +43,6 @@ pub struct Output {
     pub text: String,
     pub message: String,
     pub details: Value,
-    pub options: BTreeMap<String, String>,
-    #[serde(rename = "replaceInput")]
-    pub replace_input: bool,
     pub image: Option<std::path::PathBuf>,
 }
 impl Output {

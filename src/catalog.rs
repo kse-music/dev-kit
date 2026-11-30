@@ -10,24 +10,19 @@ pub enum Tool {
     Markdown,
     Mermaid,
     Base64,
-    Sm2,
-    Sm3,
-    Sm4,
     Jwt,
 }
 
+// The sidebar and search results share this order. Tools in each group are contiguous.
 pub const TOOLS: &[Tool] = &[
     Tool::Json,
-    Tool::Config,
     Tool::Html,
+    Tool::Jwt,
+    Tool::Mermaid,
+    Tool::Config,
+    Tool::Base64,
     Tool::Diff,
     Tool::Markdown,
-    Tool::Mermaid,
-    Tool::Base64,
-    Tool::Sm2,
-    Tool::Sm3,
-    Tool::Sm4,
-    Tool::Jwt,
 ];
 
 #[derive(Clone, Debug)]
@@ -36,7 +31,6 @@ pub struct Field {
     pub label: &'static str,
     pub default: &'static str,
     pub choices: &'static [(&'static str, &'static str)],
-    pub secret: bool,
 }
 
 impl Field {
@@ -46,7 +40,6 @@ impl Field {
             label,
             default,
             choices: &[],
-            secret: false,
         }
     }
     pub const fn choice(
@@ -60,12 +53,7 @@ impl Field {
             label,
             default,
             choices,
-            secret: false,
         }
-    }
-    pub fn secret(mut self) -> Self {
-        self.secret = true;
-        self
     }
 }
 
@@ -90,7 +78,6 @@ impl Tool {
             Self::Mermaid => "diagram flowchart sequence 流程图 时序图",
             Self::Base64 => "base64url utf8",
             Self::Jwt => "jwt token 令牌",
-            _ => "",
         };
         format!("{} {} {} {}", self.name(), self.id(), self.group(), aliases)
             .to_lowercase()
@@ -105,9 +92,6 @@ impl Tool {
             Self::Markdown => "markdown",
             Self::Mermaid => "mermaid",
             Self::Base64 => "base64",
-            Self::Sm2 => "sm2",
-            Self::Sm3 => "sm3",
-            Self::Sm4 => "sm4",
             Self::Jwt => "jwt",
         }
     }
@@ -120,20 +104,18 @@ impl Tool {
             Self::Markdown => "Markdown 编辑器",
             Self::Mermaid => "Mermaid 编辑器",
             Self::Base64 => "Base64 编解码",
-            Self::Sm2 => "SM2 加解密",
-            Self::Sm3 => "SM3 摘要签名",
-            Self::Sm4 => "SM4 加解密",
             Self::Jwt => "JWT 解析",
         }
     }
     pub fn group(self) -> &'static str {
         match self {
-            Self::Base64 | Self::Sm2 | Self::Sm3 | Self::Sm4 | Self::Jwt => "密码与编码",
-            _ => "数据处理",
+            Self::Json | Self::Html | Self::Jwt | Self::Mermaid => "开发",
+            Self::Config | Self::Base64 => "转化器",
+            Self::Diff | Self::Markdown => "文本",
         }
     }
     pub fn sensitive(self) -> bool {
-        matches!(self, Self::Sm2 | Self::Sm3 | Self::Sm4 | Self::Jwt)
+        self == Self::Jwt
     }
     pub fn language(self) -> &'static str {
         match self {
@@ -148,8 +130,6 @@ impl Tool {
         match self {
             Self::Diff => "原始文本",
             Self::Markdown | Self::Mermaid => "源码",
-            Self::Sm3 => "文本 / Query 参数（JSON）",
-            Self::Sm2 | Self::Sm4 => "原始文本",
             _ => "输入",
         }
     }
@@ -157,16 +137,8 @@ impl Tool {
         match self {
             Self::Json => "输出 / 可编辑 Schema",
             Self::Diff => "修改后文本",
-            Self::Sm2 | Self::Sm4 => "十六进制密文",
-            Self::Sm3 => "Form 参数（JSON）",
             _ => "输出",
         }
-    }
-    pub fn secondary_editable(self) -> bool {
-        matches!(
-            self,
-            Self::Json | Self::Diff | Self::Sm2 | Self::Sm3 | Self::Sm4
-        )
     }
     pub fn actions(self) -> &'static [(&'static str, &'static str)] {
         match self {
@@ -191,13 +163,6 @@ impl Tool {
                 ("pdf", "PDF"),
                 ("fullscreen", "全屏"),
             ],
-            Self::Sm2 => &[
-                ("encrypt", "加密"),
-                ("decrypt", "解密"),
-                ("keypair", "生成密钥对"),
-            ],
-            Self::Sm3 => &[("digest", "消息摘要"), ("sign", "接口签名")],
-            Self::Sm4 => &[("encrypt", "加密"), ("decrypt", "解密")],
             Self::Jwt => &[("run", "解析")],
         }
     }
@@ -246,17 +211,6 @@ impl Tool {
                     "standard",
                     &[("standard", "Base64"), ("url", "Base64URL")],
                 ),
-            ],
-            Self::Sm2 => vec![
-                F::choice("mode", "密文排列", "1", &[("1", "C1C3C2"), ("0", "C1C2C3")]),
-                F::text("publicKey", "公钥（04 开头）", ""),
-                F::text("privateKey", "私钥", "").secret(),
-            ],
-            Self::Sm3 => vec![F::text("jsonBody", "JSON Body（签名模式）", "")],
-            Self::Sm4 => vec![
-                F::choice("mode", "模式", "cbc", &[("cbc", "CBC"), ("ecb", "ECB")]),
-                F::text("key", "Key（32 位 Hex）", "").secret(),
-                F::text("iv", "IV（32 位 Hex）", ""),
             ],
             Self::Mermaid => vec![F::choice(
                 "template",

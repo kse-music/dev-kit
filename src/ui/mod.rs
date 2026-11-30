@@ -2,7 +2,7 @@ use devkit::{
     catalog::{Field, TOOLS, Tool},
     documents,
     engine::{Engine, Output, Request},
-    workspace::{Draft, Module, Store, Workspace},
+    workspace::{Draft, Module, Store, WindowSize, Workspace},
 };
 use futures::channel::oneshot;
 use gpui_kit::base::{ElementExt, Placement, ResizeHandleState};
@@ -32,11 +32,13 @@ use std::{
     time::Duration,
 };
 
+mod about;
 mod api;
 mod database;
 mod dialogs;
 mod home;
 mod settings;
+mod tab_menu;
 mod tools;
 use settings::SettingsCategory;
 use tools::Tab;
@@ -104,6 +106,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 type ChoiceState = SelectState<Vec<SharedString>>;
 const DATABASE_SIDEBAR_EDGE_INSET: Pixels = px(4.);
+const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1440.), px(940.));
+const MIN_WINDOW_SIZE: Size<Pixels> = size(px(1050.), px(700.));
 
 struct Job {
     request: Request,
@@ -119,11 +123,13 @@ struct DocumentJob {
 pub struct Workbench {
     workspace: Workspace,
     store: Store,
+    initial_window_size: Size<Pixels>,
     tabs: Vec<Tab>,
     database: database::DatabaseState,
     api: api::ApiState,
     settings_category: SettingsCategory,
     settings_feedback: Option<(String, bool)>,
+    release_check: about::ReleaseCheck,
     database_close_prompt: bool,
     worker: mpsc::Sender<Job>,
     document_worker: mpsc::Sender<DocumentJob>,
@@ -182,15 +188,46 @@ fn apply_theme(dark: bool, window: &mut Window, cx: &mut App) {
 }
 
 impl Workbench {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<Self> {
-        Self::with_store(Store::standard()?, window, cx)
+    pub(crate) fn open(
+        store: Store,
+        cx: &mut App,
+    ) -> anyhow::Result<(AnyWindowHandle, Entity<Self>)> {
+        let loaded = store.load();
+        let window_size = loaded
+            .as_ref()
+            .ok()
+            .and_then(|workspace| workspace.window_size)
+            .filter(|saved| {
+                saved.width.is_finite()
+                    && saved.height.is_finite()
+                    && saved.width > 0.
+                    && saved.height > 0.
+            })
+            .map_or(DEFAULT_WINDOW_SIZE, |saved| {
+                size(px(saved.width), px(saved.height)).max(&MIN_WINDOW_SIZE)
+            });
+        open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::centered(window_size, cx)),
+                window_min_size: Some(MIN_WINDOW_SIZE),
+                ..gpui_kit::component::TitleBar::window_options()
+            },
+            cx,
+            |window, cx| {
+                window.set_window_title("DevKit");
+                cx.new(|cx| {
+                    Self::with_store(store, loaded, window, cx).expect("初始化工作空间失败")
+                })
+            },
+        )
     }
     pub(crate) fn with_store(
         store: Store,
+        loaded: anyhow::Result<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Self> {
-        let (mut workspace, status, status_error) = match store.load() {
+        let (mut workspace, status, status_error) = match loaded {
             Ok(w) => (w, String::new(), false),
             Err(e) => (
                 Workspace::default(),
@@ -279,11 +316,13 @@ impl Workbench {
         let mut this = Self {
             workspace,
             store,
+            initial_window_size: window.window_bounds().get_bounds().size,
             tabs: vec![],
             database,
             api,
             settings_category: SettingsCategory::General,
             settings_feedback: None,
+            release_check: about::ReleaseCheck::default(),
             database_close_prompt: false,
             worker,
             document_worker,
@@ -308,9 +347,7 @@ impl Workbench {
         let close_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             close_view
-                .update(cx, |view, cx| {
-                    view.guard_api_close(window, cx) && view.guard_database_close(window, cx)
-                })
+                .update(cx, |view, cx| view.request_close(window, cx))
                 .unwrap_or(true)
         });
         cx.defer_in(window, |this, window, cx| {
@@ -318,6 +355,29 @@ impl Workbench {
             this.restore_output(window, cx);
         });
         Ok(this)
+    }
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.guard_api_close(window, cx) || !self.guard_database_close(window, cx) {
+            return false;
+        }
+        self.remember_window_size(window);
+        true
+    }
+    fn remember_window_size(&mut self, window: &Window) {
+        let size = window.window_bounds().get_bounds().size;
+        if size == self.initial_window_size
+            || size.width <= Pixels::ZERO
+            || size.height <= Pixels::ZERO
+        {
+            return;
+        }
+        self.workspace.window_size = Some(WindowSize {
+            width: size.width.into(),
+            height: size.height.into(),
+        });
+        if let Err(error) = self.save_workspace(self.database.snapshot()) {
+            log::warn!("保存主窗口尺寸失败：{error:#}");
+        }
     }
     fn schedule_save(&mut self, window: &Window, cx: &mut Context<Self>) {
         let timer = cx.background_executor().timer(Duration::from_millis(250));
@@ -533,7 +593,7 @@ impl Workbench {
             .child(label.into())
             .into_any_element()
     }
-    fn titlebar(&self) -> AnyElement {
+    fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let content = div()
             .h(px(48.))
@@ -541,7 +601,7 @@ impl Workbench {
             .flex()
             .items_center()
             .gap_3()
-            .px_4()
+            .pl(px(3.))
             .bg(p.panel)
             .border_b_1()
             .border_color(p.border)
@@ -563,17 +623,15 @@ impl Workbench {
                     .text_size(px(15.))
                     .child("DevKit"),
             )
-            .child(div().text_color(p.muted).child("/"))
-            .child(
-                div()
-                    .text_color(p.muted)
-                    .text_size(px(12.))
-                    .child(self.workspace.module.name()),
-            )
             .into_any_element();
         gpui_kit::component::TitleBar::new()
             .h(px(48.))
             .bg(p.panel)
+            .on_close_window(cx.listener(|this, _, window, cx| {
+                if this.request_close(window, cx) {
+                    window.remove_window();
+                }
+            }))
             .child(div().flex_1().min_w_0().child(content))
             .into_any_element()
     }
@@ -661,13 +719,31 @@ impl Workbench {
             .enumerate()
             .filter(|(_, tool)| tool.matches(&query))
         {
+            let label = SharedString::from(format!("{}　·　{}", tool.name(), tool.group()));
             list = list.child(
                 Button::new(("command-tool", index))
-                    .label(format!("{}　·　{}", tool.name(), tool.group()))
-                    .icon(Icon::new(tool_icon(tool)))
+                    .accessibility_label(label.clone())
                     .ghost()
                     .w_full()
-                    .justify_start()
+                    .px_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_start()
+                            .gap_2()
+                            .child(Icon::new(tool_icon(tool)).size(px(16.)))
+                            .child(
+                                div()
+                                    .id("command-tool-label")
+                                    .test_support()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .child(label),
+                            ),
+                    )
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_tool(tool, window, cx)),
                     ),
@@ -676,6 +752,7 @@ impl Workbench {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .bg(hsla(0., 0., 0., 0.45))
             .flex()
             .items_start()
@@ -731,7 +808,6 @@ fn tool_icon(tool: Tool) -> assets::IconName {
         Tool::Markdown => assets::IconName::FileText,
         Tool::Mermaid => assets::IconName::Workflow,
         Tool::Base64 => assets::IconName::Binary,
-        Tool::Sm2 | Tool::Sm3 | Tool::Sm4 => assets::IconName::KeyRound,
         Tool::Jwt => assets::IconName::KeyRound,
     }
 }
@@ -858,7 +934,7 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::run_current))
             .on_action(cx.listener(Self::close_overlay))
             .on_action(cx.listener(Self::theme))
-            .child(self.titlebar())
+            .child(self.titlebar(cx))
             .child(
                 div()
                     .flex_1()

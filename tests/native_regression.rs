@@ -96,11 +96,6 @@ fn captured_legacy_behaviors() {
                         failures.push(format!("{name}: details differ"));
                     }
                 }
-                if output.replace_input
-                    != case["expected"]["replaceInput"].as_bool().unwrap_or(false)
-                {
-                    failures.push(format!("{name}: replace input differs"));
-                }
             }
         }
     }
@@ -112,47 +107,6 @@ fn captured_legacy_behaviors() {
         failures.join("\n\n")
     );
 }
-#[test]
-fn sm2_roundtrip_both_modes_and_tamper_detection() {
-    let mut engine = Engine::new();
-    let mut d = Draft::new(Tool::Sm2);
-    let pair = engine
-        .execute(
-            &Request::from_draft(&d, "keypair"),
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap();
-    d.options.extend(pair.options);
-    d.input = "Rust 原生 SM2 🌍".into();
-    for mode in ["0", "1"] {
-        d.options.insert("mode".into(), mode.into());
-        let encrypted = engine
-            .execute(
-                &Request::from_draft(&d, "encrypt"),
-                Arc::new(AtomicBool::new(false)),
-            )
-            .unwrap();
-        d.secondary = encrypted.text;
-        let decrypted = engine
-            .execute(
-                &Request::from_draft(&d, "decrypt"),
-                Arc::new(AtomicBool::new(false)),
-            )
-            .unwrap();
-        assert_eq!(decrypted.text, d.input);
-        let last = d.secondary.pop().unwrap();
-        d.secondary.push(if last == '0' { '1' } else { '0' });
-        assert!(
-            engine
-                .execute(
-                    &Request::from_draft(&d, "decrypt"),
-                    Arc::new(AtomicBool::new(false))
-                )
-                .is_err()
-        );
-    }
-}
-
 #[test]
 fn diff_keeps_extended_latin_word_boundaries() {
     let mut d = Draft::new(Tool::Diff);

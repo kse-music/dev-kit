@@ -639,6 +639,206 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn database_tab_menu_closes_targets_in_cross_connection_display_order(cx: &mut TestAppContext) {
+    use super::super::MongoConfig;
+    use super::{DatabasePage, TableRef};
+    use gpui_kit::{px, size};
+
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1600.), px(900.)));
+    add_connection(&h, cx, "a");
+    add_connection(&h, cx, "b");
+    h.click(cx, ("module", 1usize));
+    let orders = h.update(cx, |view, window, cx| {
+        view.database.connections[0].profile.config = ConnectionConfig::Mongodb(MongoConfig {
+            host: "127.0.0.1".into(),
+            port: 27017,
+            user: String::new(),
+            database: "test-only".into(),
+            auth_database: "admin".into(),
+            tls: false,
+        });
+        [
+            ("a", "a_first"),
+            ("b", "b_first"),
+            ("a", "a_second"),
+            ("b", "b_second"),
+            ("b", "b_third"),
+        ]
+        .map(|(id, name)| {
+            let index = view.database.connection_index(id).unwrap();
+            view.database.connections[index].main.connected = true;
+            view.database.active = Some(id.into());
+            view.open_database_table(
+                id.into(),
+                TableRef {
+                    database: "test-only".into(),
+                    schema: None,
+                    name: name.into(),
+                },
+                window,
+                cx,
+            );
+            view.database.connections[index]
+                .browse
+                .tables
+                .last()
+                .unwrap()
+                .tab_order
+        })
+    });
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let tab = window
+            .within(("database-tab", orders[0]))
+            .find(("database-table-page", 0usize));
+        assert!(tab.label().unwrap().ends_with(" - 集合"));
+    });
+
+    let choose = |cx: &mut TestAppContext, order, index: usize, label: &str| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window
+                .within(("database-tab", order))
+                .right_click(("database-table-page", index), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let mut menu = window.within("popup-menu");
+            let item = menu.find_by_label(label);
+            assert!(item.visible());
+            menu.click(item.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    choose(cx, orders[0], 0, "关闭");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.active.as_deref(), Some("b"));
+        assert!(view.database.connections[1].browse.page == DatabasePage::Table(2));
+        assert_eq!(
+            view.database.connections[0].browse.tables[0].object.name,
+            "a_second"
+        );
+    });
+    choose(cx, orders[2], 0, "关闭右侧");
+    h.update(cx, |view, window, _| {
+        let connection = &view.database.connections[1];
+        assert_eq!(connection.browse.tables.len(), 1);
+        assert_eq!(connection.browse.tables[0].object.name, "b_first");
+        assert!(connection.browse.page == DatabasePage::Objects);
+        assert!(window.find("database-objects-page").visible());
+    });
+    choose(cx, orders[2], 0, "关闭其它");
+    h.update(cx, |view, _, _| {
+        assert!(view.database.connections[1].browse.tables.is_empty());
+        assert_eq!(view.database.connections[0].browse.tables.len(), 1);
+    });
+    choose(cx, orders[2], 0, "全部关闭");
+    h.update(cx, |view, _, _| {
+        assert!(view.database.connections[0].browse.tables.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut TestAppContext) {
+    use super::{CommandPane, DatabasePage, SqlDraft, TableRef};
+
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "tabs");
+    h.click(cx, ("module", 1usize));
+    h.update(cx, |view, window, cx| {
+        let connection = &mut view.database.connections[0];
+        connection.main.connected = true;
+        connection.insert_query(SqlDraft {
+            command: "SELECT 1".into(),
+            ..SqlDraft::default()
+        });
+        connection.saved_queries = connection.drafts.clone();
+        connection.query_tabs.insert(
+            0,
+            CommandPane::new(
+                "tabs".into(),
+                Some(0),
+                "sql",
+                "SELECT 2".into(),
+                Some(view.database.tab_orders.allocate()),
+                window,
+                cx,
+            ),
+        );
+        for name in ["clean", "protected"] {
+            view.open_database_table(
+                "tabs".into(),
+                TableRef {
+                    database: "test-only".into(),
+                    schema: None,
+                    name: name.into(),
+                },
+                window,
+                cx,
+            );
+        }
+        view.database.connections[0].browse.tables[1].uncertain = true;
+        cx.notify();
+    });
+    h.settle(cx);
+
+    let query_tab = ("sql-query-tab", 0usize);
+    h.click(cx, query_tab);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.right_click(query_tab, cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        assert!(menu.find_by_label("导出查询…").visible());
+        let item = menu.find_by_label("关闭");
+        menu.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.find("query-close-save").visible())
+    });
+    h.click(cx, "query-close-cancel");
+
+    choose_tree_menu(&h, cx, query_tab, "全部关闭");
+    let (_, detail) = h.confirmation(cx).unwrap();
+    assert!(detail.contains("其中 1 个含有未保存") && detail.contains("有 1 个页签正在执行"));
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        let connection = &view.database.connections[0];
+        assert_eq!(connection.browse.tables.len(), 2);
+        assert!(connection.query_is_dirty(0, cx));
+    });
+
+    choose_tree_menu(&h, cx, query_tab, "全部关闭");
+    h.answer_confirmation(cx, "不保存并关闭");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        let connection = &view.database.connections[0];
+        assert!(connection.query_tabs.is_empty());
+        assert_eq!(connection.drafts[&0].command, "SELECT 1");
+        assert_eq!(connection.saved_queries[&0].command, "SELECT 1");
+        assert_eq!(connection.browse.tables.len(), 1);
+        assert_eq!(connection.browse.tables[0].object.name, "protected");
+        assert!(connection.browse.tables[0].uncertain);
+        assert!(connection.browse.page == DatabasePage::Objects);
+    });
+
+    choose_tree_menu(&h, cx, ("database-table-page", 0usize), "全部关闭");
+    assert_eq!(h.confirmation(cx).unwrap().0, "部分数据库页签未关闭");
+    h.answer_confirmation(cx, "知道了");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.connections[0].browse.tables.len(), 1);
+    });
+}
+
+#[gpui_kit::test]
 fn offline_objects_show_driver_columns_without_an_action_toolbar(cx: &mut TestAppContext) {
     use gpui_kit::{base::test_support::texts, px, size};
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");

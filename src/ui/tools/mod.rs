@@ -1,3 +1,4 @@
+use super::tab_menu::{TabClose, tab_close_menu};
 use super::*;
 
 mod actions;
@@ -53,7 +54,6 @@ pub(super) struct Tab {
     pub(super) image: Option<PathBuf>,
     pub(super) preview_ready: bool,
     zoom: f32,
-    reveal_secrets: bool,
 }
 impl Workbench {
     fn make_control(
@@ -66,11 +66,7 @@ impl Workbench {
         subscriptions: &mut Vec<Subscription>,
     ) -> Control {
         if field.choices.is_empty() {
-            let state = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(value.to_string())
-                    .masked(field.secret)
-            });
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()));
             let tab_id = id.to_string();
             subscriptions.push(cx.subscribe_in(
                 &state,
@@ -183,7 +179,6 @@ impl Workbench {
             image: None,
             preview_ready: false,
             zoom: 1.0,
-            reveal_secrets: false,
         }
     }
     pub(super) fn index(&self) -> Option<usize> {
@@ -338,12 +333,28 @@ impl Workbench {
             self.run_action(tool.actions()[0].0, window, cx);
         }
     }
-    fn close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.iter().position(|t| t.draft.id == id) {
-            self.tabs[index].cancel.store(true, Ordering::Relaxed);
-            self.tabs.remove(index);
+    fn close_tabs(
+        &mut self,
+        id: &str,
+        close: TabClose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.draft.id == id) else {
+            return;
+        };
+        let range = match close {
+            TabClose::This => index..index + 1,
+            TabClose::Right => index + 1..self.tabs.len(),
+            TabClose::Others | TabClose::All => 0..self.tabs.len(),
+        };
+        for tab in self
+            .tabs
+            .extract_if(range, |tab| close != TabClose::Others || tab.draft.id != id)
+        {
+            tab.cancel.store(true, Ordering::Relaxed);
         }
-        if self.workspace.active_tab.as_deref() == Some(id) {
+        if self.index().is_none() {
             self.workspace.active_tab = self.tabs.last().map(|t| t.draft.id.clone());
         }
         self.focus_current(window, cx);

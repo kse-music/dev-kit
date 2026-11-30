@@ -645,7 +645,12 @@ fn input(h: &Harness, cx: &mut TestAppContext, value: &str) {
 }
 #[gpui_kit::test]
 fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mut TestAppContext) {
+    use devkit::workspace::Store;
+    use gpui_kit::{px, size};
+
     let h = Harness::new(cx, crate::ui::Tool::Json, "");
+    let store = Store::at(h.directory.path().join("workspace.json"));
+    cx.simulate_window_resize(h.window.into(), size(px(1550.), px(980.)));
     h.update(cx, |view, window, cx| {
         let profile = ConnectionProfile {
             id: "close-regression".into(),
@@ -687,25 +692,28 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
         let table = view.active_database_table_mut().unwrap();
         table.draft = Some(draft);
         table.submitting = true;
-        assert!(!view.guard_database_close(window, cx));
+        assert!(!view.request_close(window, cx));
         assert!(view.status.contains("正在提交"));
     });
     assert!(!h.confirmation(cx).is_some());
     h.update(cx, |view, window, cx| {
         view.active_database_table_mut().unwrap().submitting = false;
-        assert!(!view.guard_database_close(window, cx));
+        assert!(!view.request_close(window, cx));
     });
     assert!(h.confirmation(cx).is_some());
     h.answer_confirmation(cx, "继续编辑");
     h.settle(cx);
+    assert!(store.load().unwrap().window_size.is_none());
     h.update(cx, |view, window, cx| {
         assert!(view.active_database_table_mut().unwrap().pending());
-        assert!(!view.guard_database_close(window, cx));
+        assert!(!view.request_close(window, cx));
     });
     assert!(h.confirmation(cx).is_some());
     h.answer_confirmation(cx, "丢弃并退出");
     cx.run_until_parked();
     assert!(cx.update_window(h.window.into(), |_, _, _| ()).is_err());
+    let saved = store.load().unwrap().window_size.unwrap();
+    assert_eq!((saved.width, saved.height), (1550., 980.));
 }
 
 #[gpui_kit::test]

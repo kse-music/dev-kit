@@ -1,6 +1,6 @@
 use super::{Draft, Store, Tool};
 use crate::ui::test_support::Harness;
-use gpui_kit::{MouseButton, TestAppContext};
+use gpui_kit::{AppContext, Focusable, MouseButton, TestAppContext, test::TestWindowExt};
 use serde_json::Value;
 use std::{
     fs,
@@ -31,6 +31,45 @@ impl Harness {
         fs::create_dir_all(&directory).unwrap();
         directory.join(name)
     }
+}
+
+#[gpui_kit::test]
+fn tool_sidebar_groups_are_in_display_order(cx: &mut TestAppContext) {
+    use super::{Module, TOOLS};
+    use gpui_kit::Role;
+
+    let h = Harness::with_workspace(cx, super::Workspace::default());
+    h.click(cx, ("module", Module::Tools as usize));
+    let groups: [(&str, &[Tool]); 3] = [
+        ("开发", &[Tool::Json, Tool::Html, Tool::Jwt, Tool::Mermaid]),
+        ("转化器", &[Tool::Config, Tool::Base64]),
+        ("文本", &[Tool::Diff, Tool::Markdown]),
+    ];
+    h.update(cx, |_, window, _| {
+        let mut bottom = window.find("tools-explorer").bounds().top();
+        let sidebar = window.within("tools-explorer");
+        assert_eq!(sidebar.find_all_by_role(Role::Heading).len(), groups.len());
+        for (group, tools) in groups {
+            let heading = sidebar.find_by_label(group);
+            assert!(heading.visible() && heading.bounds().top() >= bottom);
+            bottom = heading.bounds().bottom();
+            for tool in tools {
+                let index = TOOLS
+                    .iter()
+                    .position(|candidate| candidate == tool)
+                    .unwrap();
+                let entry = sidebar.find(("tool-nav", index));
+                assert!(entry.visible() && entry.bounds().top() >= bottom);
+                bottom = entry.bounds().bottom();
+            }
+            let matching: Vec<_> = TOOLS
+                .iter()
+                .copied()
+                .filter(|tool| tool.matches(group))
+                .collect();
+            assert_eq!(matching.as_slice(), tools);
+        }
+    });
 }
 
 #[gpui_kit::test]
@@ -96,12 +135,6 @@ fn middle_click_closes_only_the_target_tab_and_persists_the_remaining_tabs(
             view.tabs[0].output.read(cx).value().to_string(),
         )
     });
-    h.click_with_button(cx, ("tab", 1usize), MouseButton::Right);
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs.len(), 3);
-        assert_eq!(view.workspace.active_tab.as_ref(), Some(&ids[0]));
-    });
-
     h.click_with_button(cx, ("tab", 1usize), MouseButton::Middle);
     h.update(cx, |view, _, cx| {
         assert_eq!(view.tabs.len(), 2);
@@ -140,6 +173,108 @@ fn middle_click_closes_only_the_target_tab_and_persists_the_remaining_tabs(
         .unwrap();
     assert!(saved.tabs.is_empty());
     assert!(saved.active_tab.is_none());
+}
+
+#[gpui_kit::test]
+fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+
+    let h = Harness::new(cx, Tool::Base64, "保留当前草稿");
+    h.update(cx, |view, window, cx| {
+        for tool in [Tool::Config, Tool::Json, Tool::Html, Tool::Diff] {
+            view.open_tool(tool, window, cx);
+        }
+    });
+    h.click(cx, ("tab", 0usize));
+    let (ids, cancels): (Vec<_>, Vec<_>) = h.update(cx, |view, _, _| {
+        view.tabs
+            .iter()
+            .map(|tab| (tab.draft.id.clone(), tab.cancel.clone()))
+            .unzip()
+    });
+    let store = Store::at(h.directory.path().join("workspace.json"));
+    let assert_tabs = |cx: &mut TestAppContext, remaining: &[usize], active: Option<usize>| {
+        let expected = remaining
+            .iter()
+            .map(|&index| &ids[index])
+            .collect::<Vec<_>>();
+        let active = active.map(|index| &ids[index]);
+        h.update(cx, |view, _, cx| {
+            let open = view
+                .tabs
+                .iter()
+                .map(|tab| &tab.draft.id)
+                .collect::<Vec<_>>();
+            assert_eq!(open, expected);
+            assert_eq!(view.workspace.active_tab.as_ref(), active);
+            if remaining.contains(&0) {
+                assert_eq!(view.tabs[0].input.read(cx).value(), "保留当前草稿");
+            }
+        });
+        let saved = store.load().unwrap();
+        let saved_ids = saved.tabs.iter().map(|tab| &tab.id).collect::<Vec<_>>();
+        assert_eq!(saved_ids, expected);
+        assert_eq!(saved.active_tab.as_ref(), active);
+        for (index, cancel) in cancels.iter().enumerate() {
+            assert_eq!(cancel.load(Ordering::Relaxed), !remaining.contains(&index));
+        }
+    };
+    let choose = |cx: &mut TestAppContext, label: &str| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let mut menu = window.within("popup-menu");
+            let item = menu.find_by_label(label);
+            assert!(item.visible());
+            menu.click(item.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            let focus = view.index().map_or_else(
+                || view.focus.clone(),
+                |index| view.tabs[index].input.read(cx).focus_handle(cx),
+            );
+            assert!(focus.is_focused(window));
+        });
+    };
+
+    h.click_with_button(cx, ("tab", 1usize), MouseButton::Right);
+    assert_tabs(cx, &[0, 1, 2, 3, 4], Some(0));
+    choose(cx, "关闭");
+    assert_tabs(cx, &[0, 2, 3, 4], Some(0));
+
+    h.click(cx, ("tab", 3usize));
+    h.click_with_button(cx, ("tab", 2usize), MouseButton::Right);
+    choose(cx, "关闭右侧");
+    assert_tabs(cx, &[0, 2, 3], Some(3));
+
+    h.click_with_button(cx, ("tab", 1usize), MouseButton::Right);
+    choose(cx, "关闭其它");
+    assert_tabs(cx, &[2], Some(2));
+
+    h.click_with_button(cx, ("tab", 0usize), MouseButton::Right);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        for label in ["关闭右侧", "关闭其它"] {
+            let mut menu = window.within("popup-menu");
+            let item = menu.find_by_label(label);
+            assert!(item.visible());
+            menu.click(item.path().last().unwrap().clone(), cx);
+            assert!(
+                window.within("popup-menu").find_by_label(label).visible(),
+                "disabled command dismissed the menu: {label}"
+            );
+        }
+        window.press("escape", cx);
+    })
+    .unwrap();
+    assert_tabs(cx, &[2], Some(2));
+    let reopened_cancel = h.update(cx, |view, window, cx| {
+        view.open_tool(Tool::Diff, window, cx);
+        view.tabs.last().unwrap().cancel.clone()
+    });
+    h.click_with_button(cx, ("tab", 0usize), MouseButton::Right);
+    choose(cx, "全部关闭");
+    assert_tabs(cx, &[], None);
+    assert!(reopened_cancel.load(Ordering::Relaxed));
 }
 
 #[gpui_kit::test]

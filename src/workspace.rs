@@ -76,6 +76,12 @@ impl Draft {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct WindowSize {
+    pub width: f32,
+    pub height: f32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workspace {
     pub version: u32,
@@ -89,6 +95,8 @@ pub struct Workspace {
     pub dark: bool,
     #[serde(default)]
     pub follow_system_theme: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<WindowSize>,
     #[serde(default)]
     pub database: crate::database::SavedDatabase,
     #[serde(default)]
@@ -122,6 +130,7 @@ impl Default for Workspace {
             module: Module::Home,
             dark: true,
             follow_system_theme: false,
+            window_size: None,
             database: Default::default(),
             api: Default::default(),
         }
@@ -223,14 +232,13 @@ mod tests {
         let store = Store::at(tmp.path().join("workspace.json"));
         let mut w = Workspace::default();
         w.tabs.push(Draft::new(Tool::Json));
-        for tool in [Tool::Sm2, Tool::Sm3, Tool::Sm4, Tool::Jwt] {
-            let mut t = Draft::new(tool);
-            t.input = "PRIVATE_TOKEN_DO_NOT_PERSIST".into();
-            t.secondary = "PRIVATE_TOKEN_DO_NOT_PERSIST".into();
-            t.options
-                .insert("key".into(), "PRIVATE_TOKEN_DO_NOT_PERSIST".into());
-            w.tabs.push(t);
-        }
+        let mut draft = Draft::new(Tool::Jwt);
+        draft.input = "PRIVATE_TOKEN_DO_NOT_PERSIST".into();
+        draft.secondary = "PRIVATE_TOKEN_DO_NOT_PERSIST".into();
+        draft
+            .options
+            .insert("key".into(), "PRIVATE_TOKEN_DO_NOT_PERSIST".into());
+        w.tabs.push(draft);
         store.save(&w).unwrap();
         let bytes = fs::read_to_string(store.path()).unwrap();
         assert!(!bytes.contains("PRIVATE_TOKEN_DO_NOT_PERSIST"));

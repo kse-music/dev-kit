@@ -584,7 +584,6 @@ impl Workbench {
         let close = connection_id.clone();
         let middle_close = connection_id.clone();
         let tab = DatabasePage::Query(Some(query));
-        let view = cx.entity().downgrade();
         let label = match (connection.profile.config.kind(), &draft.schema) {
             (DriverKind::Redis, _) => format!("{name} · 库 {}", draft.database),
             (DriverKind::Postgres, Some(schema)) => format!("{name} · {}.{schema}", draft.database),
@@ -632,16 +631,6 @@ impl Workbench {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.activate_database_page(&select, tab, window, cx);
             }))
-            .context_menu(move |menu, _, cx| {
-                let Some(entity) = view.upgrade() else {
-                    return menu;
-                };
-                let wb = entity.read(cx);
-                let Some(index) = wb.database.connection_index(&connection_id) else {
-                    return menu;
-                };
-                wb.database.connections[index].query_item_menu(&view, menu, query)
-            })
             .into_any_element()
     }
 }

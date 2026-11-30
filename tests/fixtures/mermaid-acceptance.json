@@ -253,7 +253,7 @@
     "request": {
       "tool": "mermaid",
       "action": "svg",
-      "input": "mindmap\n  root((DevKit))\n    数据处理\n      JSON\n      Markdown\n      Mermaid\n    密码与编码\n      SM2\n      Base64\n      JWT",
+      "input": "mindmap\n  root((DevKit))\n    开发\n      JSON\n      HTML\n      JWT\n      Mermaid\n    转化器\n      配置格式转换\n      Base64\n    文本\n      文本比较\n      Markdown",
       "secondary": "",
       "options": {}
     },
@@ -262,14 +262,17 @@
       "flowEdges": null,
       "labels": [
         "DevKit",
-        "数据处理",
+        "开发",
         "JSON",
-        "Markdown",
+        "HTML",
+        "JWT",
         "Mermaid",
-        "密码与编码",
-        "SM2",
+        "转化器",
+        "配置格式转换",
         "Base64",
-        "JWT"
+        "文本",
+        "文本比较",
+        "Markdown"
       ]
     }
   },

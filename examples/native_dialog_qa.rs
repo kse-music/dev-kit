@@ -257,7 +257,8 @@ fn main() -> anyhow::Result<()> {
                 cx,
                 |window, cx| {
                     window.set_window_title("DevKit 原生验收 · 独立临时工作空间");
-                    cx.new(|cx| ui::Workbench::with_store(store, window, cx).unwrap())
+                    let loaded = store.load();
+                    cx.new(|cx| ui::Workbench::with_store(store, loaded, window, cx).unwrap())
                 },
             )
             .expect("无法创建原生验收窗口");

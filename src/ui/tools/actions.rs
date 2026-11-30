@@ -73,19 +73,6 @@ impl Workbench {
         self.live = None;
         self.sync_tab(index, cx);
         let tool = self.tabs[index].draft.tool;
-        if action == "reveal-keys" {
-            self.tabs[index].reveal_secrets = !self.tabs[index].reveal_secrets;
-            let reveal = self.tabs[index].reveal_secrets;
-            for control in &self.tabs[index].controls {
-                if let Control::Text(field, state) = control {
-                    if field.secret {
-                        state.update(cx, |s, cx| s.set_masked(!reveal, window, cx));
-                    }
-                }
-            }
-            cx.notify();
-            return;
-        }
         if tool == Tool::Json && matches!(action, "format" | "minify" | "schema" | "validate") {
             self.set_option(
                 index,
@@ -492,15 +479,8 @@ impl Workbench {
                     cx.notify();
                     return;
                 }
-                if output.replace_input {
-                    self.set_input(index, output.text.clone(), window, cx)
-                } else if tool == Tool::Json
-                    || matches!(tool, Tool::Sm2 | Tool::Sm4) && action == "encrypt"
-                {
+                if tool == Tool::Json {
                     self.set_secondary(index, output.text.clone(), window, cx)
-                }
-                for (key, value) in output.options {
-                    self.set_option(index, &key, value, window, cx)
                 }
                 self.tabs[index]
                     .output

@@ -6,14 +6,16 @@ pub(super) enum SettingsCategory {
     Database,
     Api,
     Shortcuts,
+    About,
 }
 
 impl SettingsCategory {
-    const ENTRIES: [(Self, assets::IconName); 4] = [
+    const ENTRIES: [(Self, assets::IconName); 5] = [
         (Self::General, assets::IconName::SlidersHorizontal),
         (Self::Database, assets::IconName::Database),
         (Self::Api, assets::IconName::Send),
         (Self::Shortcuts, assets::IconName::Keyboard),
+        (Self::About, assets::IconName::Info),
     ];
 
     fn label(self) -> &'static str {
@@ -22,6 +24,7 @@ impl SettingsCategory {
             Self::Database => "数据库",
             Self::Api => "API",
             Self::Shortcuts => "快捷键",
+            Self::About => "关于",
         }
     }
 }
@@ -73,6 +76,7 @@ impl Workbench {
             SettingsCategory::Database => self.database_settings(p, cx),
             SettingsCategory::Api => self.api_settings_view(cx),
             SettingsCategory::Shortcuts => Self::shortcut_settings(p),
+            SettingsCategory::About => self.about_settings(p, cx),
         };
         div()
             .id("settings-workspace")

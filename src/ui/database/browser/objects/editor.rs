@@ -541,7 +541,7 @@ impl Workbench {
         .detach();
     }
 
-    fn remove_catalog_editor(
+    pub(in crate::ui::database::browser) fn remove_catalog_editor(
         &mut self,
         id: &str,
         generation: u64,

@@ -460,6 +460,7 @@ impl Workbench {
             let _ = view.update_in(cx, |this, window, cx| {
                 this.database_close_prompt = false;
                 if discard {
+                    this.remember_window_size(window);
                     window.remove_window();
                 }
                 cx.notify();

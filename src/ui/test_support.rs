@@ -1,10 +1,8 @@
 use super::{Draft, Store, Tool, Workbench, Workspace};
 use devkit::workspace::Module;
 use gpui_kit::{
-    AppContext, Bounds, Context, ElementId, Entity, MouseButton, Point, TestAppContext, Window,
-    WindowBounds, WindowHandle, WindowOptions,
+    AppContext, Context, ElementId, Entity, MouseButton, TestAppContext, Window, WindowHandle,
     base::Root,
-    px, size,
     test::{ClickOptions, TestWindowExt},
 };
 use std::{
@@ -43,20 +41,7 @@ impl Harness {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::at(directory.path().join("workspace.json"));
         store.save(&workspace).unwrap();
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1440.), px(940.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| Workbench::with_store(store, window, cx).unwrap()),
-            )
-            .unwrap()
-        });
+        let (window, view) = cx.update(|cx| Workbench::open(store, cx).unwrap());
         let result = Self {
             window: window.downcast::<Root>().unwrap(),
             view,

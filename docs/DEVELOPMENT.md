@@ -10,6 +10,22 @@
 
 Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-windows 0.3.12](../vendor/gpui-pre-windows/README.md) 在原生窗口销毁前释放关联资源、停止退出期间的焦点回调，并避免重复销毁；[accesskit_windows 0.34.0](../vendor/accesskit_windows/README.md) 将窗口销毁后的迟到坐标查询转换为元素失效错误，避免跨 COM 边界 panic。补丁不升级 GPUI 配套版本，窗口退出保留数据库提交保护和未提交修改确认。来源、差异及移除条件见各补丁说明。
 
+## 正式版本
+
+[`DevKit release` 工作流](../.github/workflows/release.yml) 在四个 GitHub 托管运行器上并行构建锁定版本。源码仓库的 Actions Secret `RELEASES_TOKEN` 使用仅授权 `kse-music/devkit-releases` 的细粒度令牌，为该仓库授予 `Contents: Read and write`。令牌只在发布步骤使用。 [GitHub 令牌权限说明](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token#granting-additional-permissions)
+
+1. 在源码仓库更新 `Cargo.toml` 和 `Cargo.lock` 中的应用版本，并将提交合并到默认分支。
+2. 在 Actions 的「DevKit release」中可以先点 **Run workflow**，完成后从运行记录的 Artifacts 下载候选包。
+3. 正式发布时把与 Cargo 版本一致的 `v<主版本>.<次版本>.<修订号>` 标签推送到源码仓库。例如 `0.1.0` 使用 `v0.1.0`。所有包构建成功后，工作流将四份包和 `SHA256SUMS` 发布到 [devkit-releases](https://github.com/kse-music/devkit-releases/releases)。中断的上传可以从同一标签重跑。已公开的同名版本不会被覆盖。
+
+| 目标 | 附件 |
+| --- | --- |
+| Windows x64 | ZIP，内含 `devkit.exe` |
+| Linux x64 | `tar.gz`，内含可执行文件 `devkit`。构建基线为 Ubuntu 24.04，运行需要相应的桌面共享库及 Vulkan 驱动 |
+| macOS Intel 和 Apple Silicon | 各一份 ZIP，内含 `DevKit.app`。使用 ad hoc 签名，未经过 Apple 公证 |
+
+「设置 → 关于」显示 Cargo 中的应用版本，并按语义化版本与 GitHub 的最新公开正式 Release 比较。浏览器打开发布页后可选择适合当前平台的包。
+
 ## 验证
 
 日常改动按 [AGENTS.md](../AGENTS.md#4-测试与验收) 选择检查和定向测试。影响多个目标或需要全量验证时，可执行：
@@ -31,7 +47,7 @@ cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --lib --target-di
 可按范围执行的回归：
 
 ```powershell
-# 旧实现对照样本及国密协议
+# 旧实现对照样本
 cargo test --test native_regression --locked
 
 # HTML 格式化与保留内容的对照样本

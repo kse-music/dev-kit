@@ -1,16 +1,18 @@
 # DevKit
 
-本地优先的开发者桌面工作台，使用 Rust 和 GPUI Kit 构建，提供数据处理、密码与编码、文档预览及数据库管理能力。
+本地优先的开发者桌面工作台，使用 Rust 和 GPUI Kit 构建，提供开发工具、格式转换、文本编辑及数据库管理能力。
 
 项目仓库：[kse-music/dev-kit](https://github.com/kse-music/dev-kit)
+
+版本发布与下载：[DevKit Releases](https://github.com/kse-music/devkit-releases/releases)
 
 ## 功能
 
 | 模块 | 当前能力 |
 | --- | --- |
-| 数据处理 | JSON 格式化与 Schema 推断/校验；YAML、TOML、Properties、JSON、XML 互转；HTML 格式化；文本比较 |
-| 密码与编码 | Base64 / Base64URL、SM2、SM3、SM4、JWT 结构解析（不验签） |
-| 文档 | Markdown 实时预览与 PDF 导出；Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
+| 开发 | JSON 格式化与 Schema 推断/校验、HTML 格式化、JWT 结构解析（不验签）、Mermaid 12 种内置模板及 SVG、PNG、JPEG、PDF 导出 |
+| 转化器 | YAML、TOML、Properties、JSON、XML 互转，Base64 / Base64URL 编解码 |
+| 文本 | 文本比较、Markdown 实时预览与 PDF 导出 |
 | 数据库 | MySQL / MariaDB、PostgreSQL、SQLite 本地文件、MongoDB、Redis、Elasticsearch 连接与命令执行；目录浏览、SQL 表设计与管理、MongoDB 集合与索引管理及 JSON 导入导出、分页、界面增删改与暂存提交、SQL 事务提交、连接分组 |
 | API | HTTP/HTTPS 请求、认证、环境表达式、历史、JSONPath/XPath 断言、项目/服务文件夹及批量执行；Talend / Postman / OpenAPI / HAR 导入与 Talend 仓库导出 |
 | 工作台 | 默认首页与工具搜索、独立模块工作区、多标签、草稿保留与手动恢复、深浅主题、后台任务与取消 |
@@ -19,7 +21,7 @@ API 功能和兼容边界见 [API 使用说明](docs/API.md)，当前交互验�
 
 ## 快速开始
 
-当前构建与桌面交互验收以 Windows 为主，其他操作系统尚未完成验证。
+发布工作流构建 Windows x64、Linux x64，以及 Intel 和 Apple Silicon 两种 macOS 包。源码构建和桌面交互验收以 Windows 为主。平台包和发布操作见[开发指南](docs/DEVELOPMENT.md#正式版本)。
 
 ### 环境要求
 
@@ -47,9 +49,9 @@ cargo build --release --locked
 
 ## 数据与联网
 
-普通工具草稿、数据库连接配置、命令草稿、脱敏 API 定义与历史摘要及主题保存在系统用户配置目录的 `workspace.json`。Windows 版使用当前用户的系统密钥加密数据库连接密码，工作空间仅保存密文。SM2 / SM3 / SM4 / JWT 输入与结果、数据库查询结果、API 认证值、Cookie、私密变量及完整响应仅保留在当前进程中。
+普通工具草稿、数据库连接配置、命令草稿、脱敏 API 定义与历史摘要及主题保存在系统用户配置目录的 `workspace.json`。Windows 版使用当前用户的系统密钥加密数据库连接密码，工作空间仅保存密文。JWT 输入与结果、数据库查询结果、API 认证值、Cookie、私密变量及完整响应仅保留在当前进程中。
 
-数据库操作访问用户配置的服务器；API 发送及 URL 导入仅在用户操作后访问所填地址；Markdown 和 HTML 预览明确引用的远程图片会按地址加载。其余工具转换和计算在本机执行。完整的数据保存、迁移和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
+数据库操作访问用户配置的服务器。API 发送及 URL 导入仅在用户操作后访问所填地址。Markdown 和 HTML 预览明确引用的远程图片会按地址加载。「关于」页在手动检查更新时查询 GitHub Releases。其余工具转换和计算在本机执行。完整的数据保存、迁移和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
 
 ## 项目结构
 

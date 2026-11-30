@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::menu::ContextMenuExt;
 
 impl Workbench {
     pub(in crate::ui) fn tool_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -18,46 +19,46 @@ impl Workbench {
             .overflow_y_scroll()
             .px_2()
             .pb_3();
-        for group in ["数据处理", "密码与编码"] {
+        for (index, &tool) in TOOLS.iter().enumerate() {
+            let group = tool.group();
+            if index == 0 || TOOLS[index - 1].group() != group {
+                list = list.child(
+                    div()
+                        .id(("tool-group", index))
+                        .test_support()
+                        .role(Role::Heading)
+                        .aria_label(group)
+                        .px_2()
+                        .pt_5()
+                        .pb_2()
+                        .text_size(px(10.))
+                        .text_color(p.muted)
+                        .child(group),
+                );
+            }
+            let active = self.workspace.module == Module::Tools
+                && self
+                    .index()
+                    .is_some_and(|i| self.tabs[i].draft.tool == tool);
             list = list.child(
                 div()
+                    .id(("tool-nav", index))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .px_2()
-                    .pt_5()
-                    .pb_2()
-                    .text_size(px(10.))
-                    .text_color(p.muted)
-                    .child(group),
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if active { p.tint } else { p.background })
+                    .text_color(if active { p.accent } else { p.text })
+                    .child(Icon::new(tool_icon(tool)).size(px(14.)))
+                    .child(div().text_size(px(12.)).child(tool.name()))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_tool(tool, window, cx)),
+                    ),
             );
-            for (index, &tool) in TOOLS
-                .iter()
-                .enumerate()
-                .filter(|(_, tool)| tool.group() == group)
-            {
-                let active = self.workspace.module == Module::Tools
-                    && self
-                        .index()
-                        .is_some_and(|i| self.tabs[i].draft.tool == tool);
-                list =
-                    list.child(
-                        div()
-                            .id(("tool-nav", index))
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if active { p.tint } else { p.background })
-                            .text_color(if active { p.accent } else { p.text })
-                            .child(Icon::new(tool_icon(tool)).size(px(14.)))
-                            .child(div().text_size(px(12.)).child(tool.name()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_tool(tool, window, cx)
-                            })),
-                    );
-            }
         }
         body.child(list)
             .child(
@@ -83,6 +84,7 @@ impl Workbench {
             .bg(p.background)
             .border_b_1()
             .border_color(p.border);
+        let tab_count = self.tabs.len();
         for (index, tab) in self.tabs.iter().enumerate() {
             let same_tool = |other: &&Tab| other.draft.tool == tab.draft.tool;
             let label = if self.tabs.iter().filter(same_tool).count() > 1 {
@@ -99,6 +101,8 @@ impl Workbench {
             let id = tab.draft.id.clone();
             let close_id = id.clone();
             let middle_close_id = id.clone();
+            let menu_id = id.clone();
+            let view = cx.entity().downgrade();
             tabs = tabs.child(
                 div()
                     .id(("tab", index))
@@ -129,13 +133,13 @@ impl Workbench {
                             .small()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab(&close_id, window, cx)
+                                this.close_tabs(&close_id, TabClose::This, window, cx);
                             })),
                     )
                     .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.is_middle_click() {
                             cx.stop_propagation();
-                            this.close_tab(&middle_close_id, window, cx);
+                            this.close_tabs(&middle_close_id, TabClose::This, window, cx);
                         }
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -145,7 +149,15 @@ impl Workbench {
                         this.restore_output(window, cx);
                         this.persist(cx);
                         cx.notify();
-                    })),
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        let view = view.clone();
+                        let id = menu_id.clone();
+                        tab_close_menu(menu, index, tab_count, move |close, window, cx| {
+                            let _ =
+                                view.update(cx, |this, cx| this.close_tabs(&id, close, window, cx));
+                        })
+                    }),
             );
         }
         tabs.into_any_element()
@@ -238,20 +250,6 @@ impl Workbench {
             bar = bar.child(Button::new("cancel-job").label("取消").small().on_click(
                 cx.listener(|this, _, window, cx| this.run_action("cancel", window, cx)),
             ));
-        }
-        if tab.controls.iter().any(|c| c.field().secret) {
-            bar = bar.child(
-                Button::new("reveal-keys")
-                    .label(if tab.reveal_secrets {
-                        "隐藏密钥"
-                    } else {
-                        "显示密钥"
-                    })
-                    .small()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_action("reveal-keys", window, cx)
-                    })),
-            );
         }
         bar = bar.child(div().flex_1());
         for (action_index, (action, label, icon)) in [
@@ -513,12 +511,9 @@ impl Workbench {
                 });
                 pane.into_any_element()
             }
-            Tool::Json | Tool::Diff | Tool::Sm2 | Tool::Sm3 | Tool::Sm4 => Self::editor_panel(
-                tool.secondary_label(),
-                &tab.secondary,
-                !tool.secondary_editable(),
-                p,
-            ),
+            Tool::Json | Tool::Diff => {
+                Self::editor_panel(tool.secondary_label(), &tab.secondary, false, p)
+            }
             _ => Self::editor_panel("处理结果", &tab.output, true, p),
         };
         if tool == Tool::Diff {
@@ -584,7 +579,7 @@ impl Workbench {
             })
             .child(resizable_panel().child(left))
             .child(resizable_panel().child(right));
-        if matches!(tool, Tool::Sm3 | Tool::Diff) {
+        if tool == Tool::Diff {
             v_resizable(("result-layout", index))
                 .child(resizable_panel().child(pair))
                 .child(resizable_panel().size(px(180.)).child(Self::editor_panel(
