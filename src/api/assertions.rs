@@ -200,7 +200,7 @@ impl Default for Assertion {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Verdict {
     pub passed: bool,
     pub actual: Value,

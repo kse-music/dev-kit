@@ -15,7 +15,7 @@ impl ProtectedPassword {
         {
             use anyhow::Context;
             use base64::{Engine, engine::general_purpose::STANDARD};
-            let encrypted = windows::transform(profile, password.as_bytes(), true)
+            let encrypted = crate::dpapi::transform(password.as_bytes(), &binding(profile)?, true)
                 .context("Windows 无法加密连接密码")?;
             Ok(Some(Self(STANDARD.encode(encrypted))))
         }
@@ -32,7 +32,7 @@ impl ProtectedPassword {
             use anyhow::Context;
             use base64::{Engine, engine::general_purpose::STANDARD};
             let encrypted = STANDARD.decode(&self.0).context("保存的密码格式无效")?;
-            let plaintext = windows::transform(profile, &encrypted, false)
+            let plaintext = crate::dpapi::transform(&encrypted, &binding(profile)?, false)
                 .context("当前 Windows 账户无法读取此连接的密码")?;
             String::from_utf8(plaintext).context("保存的密码编码无效")
         }
@@ -45,88 +45,26 @@ impl ProtectedPassword {
 }
 
 #[cfg(windows)]
-mod windows {
-    use super::*;
+fn binding(profile: &ConnectionProfile) -> Result<Vec<u8>> {
     use crate::database::ConnectionConfig;
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-        },
+
+    // The binding survives renaming and moving the connection.
+    let auth_database = match &profile.config {
+        ConnectionConfig::Mongodb(config) => config.auth_database.as_str(),
+        _ => "",
     };
-
-    fn blob(bytes: &[u8]) -> Result<CRYPT_INTEGER_BLOB> {
-        Ok(CRYPT_INTEGER_BLOB {
-            cbData: bytes.len().try_into()?,
-            pbData: bytes.as_ptr().cast_mut(),
-        })
+    let mut binding = serde_json::to_vec(&(
+        "DevKit/database-password/v1",
+        &profile.id,
+        profile.config.kind(),
+        profile.config.endpoint(),
+        profile.config.database(),
+        auth_database,
+    ))?;
+    if let ConnectionConfig::Redis(redis) = &profile.config
+        && !matches!(redis.topology, crate::database::RedisTopology::Standalone)
+    {
+        binding.extend(serde_json::to_vec(&redis.topology)?);
     }
-
-    pub(super) fn transform(
-        profile: &ConnectionProfile,
-        bytes: &[u8],
-        protect: bool,
-    ) -> Result<Vec<u8>> {
-        // Bind the secret to its destination. Renaming or moving the connection
-        // leaves this binding intact. Editing its endpoint seals a fresh blob.
-        let auth_database = match &profile.config {
-            ConnectionConfig::Mongodb(config) => config.auth_database.as_str(),
-            _ => "",
-        };
-        let mut binding = serde_json::to_vec(&(
-            "DevKit/database-password/v1",
-            &profile.id,
-            profile.config.kind(),
-            profile.config.endpoint(),
-            profile.config.database(),
-            auth_database,
-        ))?;
-        if let ConnectionConfig::Redis(redis) = &profile.config
-            && !matches!(redis.topology, crate::database::RedisTopology::Standalone)
-        {
-            binding.extend(serde_json::to_vec(&redis.topology)?);
-        }
-        let entropy = blob(&binding)?;
-        let input = blob(bytes)?;
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        // DPAPI borrows the two input buffers for this call and allocates the
-        // successful result with LocalAlloc. Flags deliberately use user scope.
-        let ok = unsafe {
-            if protect {
-                CryptProtectData(
-                    &input,
-                    null(),
-                    &entropy,
-                    null(),
-                    null(),
-                    CRYPTPROTECT_UI_FORBIDDEN,
-                    &mut output,
-                )
-            } else {
-                CryptUnprotectData(
-                    &input,
-                    null_mut(),
-                    &entropy,
-                    null(),
-                    null(),
-                    CRYPTPROTECT_UI_FORBIDDEN,
-                    &mut output,
-                )
-            }
-        };
-        if ok == 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let result = unsafe {
-            let result = if output.cbData == 0 {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
-            };
-            LocalFree(output.pbData.cast());
-            result
-        };
-        Ok(result)
-    }
+    Ok(binding)
 }

@@ -1,4 +1,5 @@
 use super::*;
+use std::{io::Write, path::Path};
 
 enum FileAction {
     Save(String),
@@ -6,30 +7,6 @@ enum FileAction {
 }
 
 impl Workbench {
-    pub(super) fn set_input(
-        &mut self,
-        index: usize,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.tabs[index].draft.input = value.clone();
-        self.tabs[index]
-            .input
-            .update(cx, |s, cx| s.set_value(value, window, cx));
-    }
-    fn set_secondary(
-        &mut self,
-        index: usize,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.tabs[index].draft.secondary = value.clone();
-        self.tabs[index]
-            .secondary
-            .update(cx, |s, cx| s.set_value(value, window, cx));
-    }
     fn set_option(
         &mut self,
         index: usize,
@@ -70,17 +47,16 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.index() else { return };
-        self.tabs[index].sync_draft(cx);
-        if secondary {
-            self.set_secondary(index, String::new(), window, cx);
-        } else {
-            self.set_input(index, String::new(), window, cx);
-        }
         let tab = &mut self.tabs[index];
+        tab.sync_draft(cx);
+        tab.set_source(secondary, String::new(), window, cx);
         tab.clear_result(window, cx);
+        tab.draft.comparison_cleared = tab.draft.tool == Tool::Diff && tab.has_input();
         tab.message.clear();
         tab.error = false;
-        self.tool_input_changed(index, window, cx);
+        self.tool_input_changed(index, cx);
+        self.autosave = None;
+        self.persist(cx);
     }
 
     pub(in crate::ui) fn run_action(
@@ -99,8 +75,9 @@ impl Workbench {
             } else {
                 documents::format_mermaid_source(&self.tabs[index].draft.input)
             };
-            self.set_input(index, source, window, cx);
-            self.tool_input_changed(index, window, cx);
+            self.tabs[index].set_source(false, source, window, cx);
+            self.tool_input_changed(index, cx);
+            self.schedule_save(window, cx);
             self.run_action("preview", window, cx);
             return;
         }
@@ -129,14 +106,14 @@ impl Workbench {
         if action == "copy" {
             let source = matches!(tool, Tool::Markdown | Tool::Mermaid);
             let value = if source {
-                self.tabs[index].input.read(cx).value()
+                self.tabs[index].draft.input.clone()
             } else {
-                self.tabs[index].output.read(cx).value()
+                self.tabs[index].output_text(cx)
             };
             if value.is_empty() {
                 return;
             }
-            cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
+            cx.write_to_clipboard(ClipboardItem::new_string(value));
             self.tabs[index].message = if source {
                 "已复制源码"
             } else {
@@ -146,11 +123,12 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if action == "save-source" || action == "save" {
-            let value = if action == "save-source" {
-                self.tabs[index].draft.input.clone()
-            } else {
-                self.tabs[index].output.read(cx).value().to_string()
+        if matches!(action, "save-source" | "save-secondary" | "save") {
+            let tab = &self.tabs[index];
+            let value = match action {
+                "save-source" => tab.draft.input.clone(),
+                "save-secondary" => tab.draft.secondary.clone(),
+                _ => tab.output_text(cx),
             };
             if value.is_empty() {
                 return;
@@ -160,8 +138,9 @@ impl Workbench {
                 Tool::Markdown => "md",
                 Tool::Mermaid => "mmd",
                 Tool::Html => "html",
-                Tool::Diff => "diff",
-                Tool::Config => self.tabs[index].draft.option("to"),
+                Tool::Diff if action == "save" => "diff",
+                Tool::Config if action == "save-source" => tab.draft.option("from"),
+                Tool::Config => tab.draft.option("to"),
                 _ => "txt",
             };
             let filename = format!(
@@ -171,6 +150,10 @@ impl Workbench {
                         &self.tabs[index].draft,
                         action,
                     ))
+                } else if action == "save-secondary" {
+                    "revised".into()
+                } else if action == "save-source" {
+                    format!("{}-source", tool.id())
                 } else if tool == Tool::Html {
                     "formatted".into()
                 } else {
@@ -182,7 +165,8 @@ impl Workbench {
             return;
         }
         if action == "swap" {
-            if tool != Tool::Diff && self.tabs[index].output.read(cx).value().is_empty() {
+            let result = self.tabs[index].output_text(cx);
+            if tool != Tool::Diff && result.is_empty() {
                 return;
             }
             let draft = self.tabs[index].draft.clone();
@@ -204,9 +188,8 @@ impl Workbench {
                     cx,
                 );
             }
-            let result = self.tabs[index].output.read(cx).value().to_string();
-            self.set_input(
-                index,
+            self.tabs[index].set_source(
+                false,
                 if tool == Tool::Diff {
                     draft.secondary.clone()
                 } else {
@@ -216,10 +199,11 @@ impl Workbench {
                 cx,
             );
             if tool == Tool::Diff {
-                self.set_secondary(index, draft.input.clone(), window, cx)
+                self.tabs[index].set_source(true, draft.input, window, cx);
             }
             self.tabs[index].clear_result(window, cx);
-            self.tool_input_changed(index, window, cx);
+            self.tool_input_changed(index, cx);
+            self.schedule_save(window, cx);
             self.dispatch_action(index, tool.primary_action(), None, window, cx);
             return;
         }
@@ -254,39 +238,51 @@ impl Workbench {
         let generation = self.tabs[index].generation;
         cx.spawn_in(window, async move |view, cx| {
             let selection = selection.await;
-            let _ = view.update_in(cx, |this, window, cx| {
+            let save = view.update_in(cx, |this, window, cx| {
                 let Some(index) = this.index().filter(|&i| {
                     this.tabs[i].draft.id == id && this.tabs[i].generation == generation
                 }) else {
-                    return;
+                    return None;
                 };
                 let file = match selection {
                     Ok(Some(file)) => file,
-                    Ok(None) => return,
+                    Ok(None) => return None,
                     Err(error) => {
                         this.tabs[index].message = format!("文件对话框失败：{error:#}");
                         this.tabs[index].error = true;
                         cx.notify();
-                        return;
+                        return None;
                     }
                 };
                 match action {
-                    FileAction::Save(value) => match std::fs::write(&file, value) {
-                        Ok(()) => {
-                            this.tabs[index].message = format!("已保存 {}", file.display());
-                            this.tabs[index].error = false;
-                        }
-                        Err(error) => {
-                            this.tabs[index].message = format!("保存失败：{error}");
-                            this.tabs[index].error = true;
-                        }
-                    },
+                    FileAction::Save(value) => Some((file, value)),
                     FileAction::Export(action) => {
-                        this.dispatch_action(index, &action, Some(file), window, cx)
+                        this.dispatch_action(index, &action, Some(file), window, cx);
+                        None
                     }
                 }
-                cx.notify();
             });
+            if let Ok(Some((file, value))) = save {
+                let (message, error) = cx
+                    .background_spawn(async move {
+                        match write_result(&file, value.as_bytes()) {
+                            Ok(()) => (format!("已保存 {}", file.display()), false),
+                            Err(error) => (format!("保存失败：{error}"), true),
+                        }
+                    })
+                    .await;
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(tab) = this
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.draft.id == id && tab.generation == generation)
+                    {
+                        tab.message = message;
+                        tab.error = error;
+                        cx.notify();
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -300,6 +296,7 @@ impl Workbench {
     ) {
         let tab = &mut self.tabs[index];
         let tool = tab.draft.tool;
+        tab.draft.comparison_cleared = false;
         tab.live = None;
         // A preview started for the current input must not invalidate an open save dialog.
         if tab.busy {
@@ -360,12 +357,7 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    pub(super) fn tool_input_changed(
-        &mut self,
-        index: usize,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn tool_input_changed(&mut self, index: usize, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[index];
         tab.live = None;
         tab.cancel.store(true, Ordering::Relaxed);
@@ -374,7 +366,6 @@ impl Workbench {
         tab.preview_ready = false;
         tab.left_marks.set(vec![], cx);
         tab.right_marks.set(vec![], cx);
-        self.schedule_save(window, cx);
         cx.notify();
     }
     fn apply_result(
@@ -405,9 +396,7 @@ impl Workbench {
                     self.tabs[index].preview_ready = false;
                 }
                 if !document_export {
-                    self.tabs[index]
-                        .output
-                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    self.tabs[index].set_output(String::new(), window, cx);
                 }
             }
             Ok(output) => {
@@ -421,9 +410,7 @@ impl Workbench {
                     cx.notify();
                     return;
                 }
-                self.tabs[index]
-                    .output
-                    .update(cx, |s, cx| s.set_value(output.text, window, cx));
+                self.tabs[index].set_output(output.text, window, cx);
                 self.tabs[index].details = output.details;
                 if action == "preview" {
                     self.tabs[index].image = output.image;
@@ -444,28 +431,34 @@ impl Workbench {
         red.a = 0.17;
         let mut green: Hsla = rgb(0x55b79b).into();
         green.a = 0.17;
-        let mark = |input: &str, from: usize, to: usize, color: Hsla| {
-            RangeDecoration::new(utf16_byte(input, from)..utf16_byte(input, to))
-                .with_style(RangeDecorationStyle::Fill)
-                .with_color(color)
-        };
-        if tab.draft.tool == Tool::Diff {
+        if tab.draft.tool == Tool::Diff && !tab.diff_uses_text_preview() {
             if let Some(rows) = tab.details["rows"].as_array() {
                 for row in rows {
                     if row["type"] == "equal" {
                         continue;
                     }
-                    for (side, text, color, dest) in [
-                        ("left", tab.draft.input.as_str(), red, &mut left),
-                        ("right", tab.draft.secondary.as_str(), green, &mut right),
+                    for (side, state, color, dest) in [
+                        ("left", tab.input.read(cx), red, &mut left),
+                        ("right", tab.secondary.read(cx), green, &mut right),
                     ] {
+                        if state.presentation().is_readonly() {
+                            continue;
+                        }
+                        let text = state.text();
+                        let byte =
+                            |offset: usize| text.utf16_to_byte_idx(offset.min(text.len_utf16()));
+                        let mark = |from, to, color| {
+                            RangeDecoration::new(byte(from)..byte(to))
+                                .with_style(RangeDecorationStyle::Fill)
+                                .with_color(color)
+                        };
                         if let Some(from) = row[side]["from"].as_u64() {
                             let length = row[side]["text"]
                                 .as_str()
                                 .unwrap_or("")
                                 .encode_utf16()
                                 .count();
-                            dest.push(mark(text, from as usize, from as usize + length, color));
+                            dest.push(mark(from as usize, from as usize + length, color));
                             let parts = if side == "left" {
                                 "leftParts"
                             } else {
@@ -479,7 +472,7 @@ impl Workbench {
                                     if part["changed"] == true {
                                         let mut strong = color;
                                         strong.a = 0.32;
-                                        dest.push(mark(text, offset, offset + length, strong));
+                                        dest.push(mark(offset, offset + length, strong));
                                     }
                                     offset += length;
                                 }
@@ -494,16 +487,14 @@ impl Workbench {
     }
 }
 
-fn utf16_byte(text: &str, offset: usize) -> usize {
-    let mut count = 0;
-    for (index, ch) in text.char_indices() {
-        if count >= offset {
-            return index;
-        }
-        count += ch.len_utf16();
-    }
-    text.len()
+fn write_result(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let directory = path.parent().filter(|path| !path.as_os_str().is_empty());
+    let mut file = tempfile::NamedTempFile::new_in(directory.unwrap_or_else(|| Path::new(".")))?;
+    file.write_all(bytes)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
+
 pub(super) fn mermaid_template(id: &str) -> String {
     let templates: Vec<Value> =
         serde_json::from_str(include_str!("../../../assets/mermaid-templates.json"))

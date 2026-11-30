@@ -443,7 +443,66 @@ fn unified_diff_actions_use_only_the_comparison_result(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn split_diff_clear_preserves_the_other_input(cx: &mut TestAppContext) {
+fn clear_input_removes_all_tool_results_and_previews(cx: &mut TestAppContext) {
+    use super::{Module, TOOLS, Workspace};
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    h.click(cx, ("module", Module::Tools as usize));
+    for (index, &tool) in TOOLS.iter().enumerate() {
+        let source = match tool {
+            Tool::Json => r#"{"ready":true}"#,
+            Tool::Html => "<p>clear test</p>",
+            Tool::Jwt => "eyJhbGciOiJub25lIn0.e30.",
+            Tool::Mermaid => "flowchart LR\n  A --> B",
+            Tool::Config => "ready: true",
+            Tool::Base64 => "clear test",
+            Tool::Diff => "original",
+            Tool::Markdown => "# Preview",
+        };
+        h.click(cx, ("tool-nav", index));
+        h.update(cx, |view, window, cx| {
+            let tab = &view.tabs[view.index().unwrap()];
+            tab.input
+                .update(cx, |state, cx| state.replace_all(source, window, cx));
+            if tool == Tool::Diff {
+                tab.secondary
+                    .update(cx, |state, cx| state.replace_all("revised", window, cx));
+            }
+        });
+        h.settle_live(cx);
+        h.update(cx, |view, _, cx| {
+            let tab = &view.tabs[view.index().unwrap()];
+            assert!(
+                !tab.output.read(cx).value().is_empty(),
+                "{}: {}",
+                tool.name(),
+                tab.message
+            );
+            assert_eq!(
+                tab.preview_ready,
+                matches!(tool, Tool::Markdown | Tool::Mermaid)
+            );
+            assert_eq!(tab.image.is_some(), tool == Tool::Mermaid);
+        });
+        h.click(cx, "tool-clear-input");
+        h.settle_live(cx);
+        h.update(cx, |view, _, cx| {
+            let tab = &view.tabs[view.index().unwrap()];
+            assert!(tab.input.read(cx).value().is_empty(), "{}", tool.name());
+            assert!(tab.draft.input.is_empty());
+            assert!(tab.output.read(cx).value().is_empty(), "{}", tool.name());
+            assert!(tab.details.is_null());
+            assert!(tab.image.is_none());
+            assert!(!tab.preview_ready && !tab.busy && !tab.error);
+            assert!(tab.message.is_empty());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut TestAppContext) {
+    use super::Module;
+
     let h = Harness::new(cx, Tool::Diff, "original");
     h.update(cx, |view, window, cx| {
         view.tabs[0]
@@ -458,6 +517,8 @@ fn split_diff_clear_preserves_the_other_input(cx: &mut TestAppContext) {
         );
     });
     h.click(cx, "tool-clear-input");
+    h.click(cx, ("module", Module::Home as usize));
+    h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
         assert!(tab.input.read(cx).value().is_empty());
@@ -472,13 +533,235 @@ fn split_diff_clear_preserves_the_other_input(cx: &mut TestAppContext) {
             .update(cx, |state, cx| state.replace_all("original", window, cx));
     });
     h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            view.tabs[0].output.read(cx).value(),
+            "- original\n+ revised"
+        );
+    });
     h.click(cx, "tool-clear-secondary");
+    let h = h.reopen(cx);
+    h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
         assert_eq!(tab.input.read(cx).value(), "original");
         assert!(tab.secondary.read(cx).value().is_empty());
         assert!(tab.output.read(cx).value().is_empty());
         assert!(tab.details.is_null());
+    });
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("ctrl-enter", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        assert_eq!(view.tabs[0].output.read(cx).value(), "- original");
+    });
+}
+
+#[gpui_kit::test]
+fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppContext) {
+    use super::{EDITOR_MAX_BYTES, EDITOR_MAX_LINE_BYTES, EDITOR_MAX_LINES, TOOLS};
+
+    let h = Harness::new(cx, Tool::Json, r#"{"ready":true}"#);
+    for (tool, secondary, original, oversized) in [
+        (
+            Tool::Json,
+            false,
+            r#"{"ready":true}"#,
+            format!(r#"{{"body":"{}"}}"#, "x".repeat(EDITOR_MAX_BYTES * 12)),
+        ),
+        (
+            Tool::Html,
+            false,
+            "<p>ready</p>",
+            "x".repeat(EDITOR_MAX_LINE_BYTES),
+        ),
+        (Tool::Diff, true, "revised", "\n".repeat(EDITOR_MAX_LINES)),
+    ] {
+        let nav = TOOLS
+            .iter()
+            .position(|&candidate| candidate == tool)
+            .unwrap();
+        h.click(cx, ("tool-nav", nav));
+        h.update(cx, |view, window, cx| {
+            let tab = &view.tabs[view.index().unwrap()];
+            let editor = if secondary {
+                &tab.secondary
+            } else {
+                &tab.input
+            };
+            editor.update(cx, |state, cx| state.replace_all(original, window, cx));
+        });
+        h.settle_live(cx);
+        let output = h.update(cx, |view, _, cx| {
+            view.tabs[view.index().unwrap()].output_text(cx)
+        });
+        let select = tool != Tool::Html;
+        paste_tool_text(&h, cx, secondary, select, oversized);
+        h.update(cx, |view, _, cx| {
+            let tab = &view.tabs[view.index().unwrap()];
+            let editor = if secondary {
+                &tab.secondary
+            } else {
+                &tab.input
+            };
+            assert_eq!(editor.read(cx).value(), original);
+            assert!(tab.error && tab.message.contains("超出编辑器上限"));
+            assert_eq!(tab.output_text(cx), output);
+            assert!(!tab.busy && tab.live.is_none());
+        });
+    }
+
+    paste_tool_text(&h, cx, true, true, "之后\nupdated".into());
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        assert_eq!(tab.draft.secondary, "之后\nupdated");
+        assert_eq!(tab.output_text(cx), "+ 之后\n+ updated");
+        assert!(!tab.error);
+    });
+}
+
+fn paste_tool_text(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    secondary: bool,
+    select: bool,
+    value: String,
+) {
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        let editor = if secondary {
+            &tab.secondary
+        } else {
+            &tab.input
+        };
+        editor.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        if select {
+            window.press("ctrl-a", cx);
+        }
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(value));
+        window.press("ctrl-v", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
+#[gpui_kit::test]
+fn oversized_json_draft_and_result_keep_the_complete_text(cx: &mut TestAppContext) {
+    use super::{EDITOR_MAX_LINE_BYTES, editor_preview};
+
+    let body = "界".repeat(EDITOR_MAX_LINE_BYTES / 3 + 5);
+    let source = format!(r#"{{"body":"{body}","after":true}}"#);
+    let formatted = format!("{{\n  \"body\": \"{body}\",\n  \"after\": true\n}}");
+    let h = Harness::new(cx, Tool::Json, &source);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.input.read(cx).presentation().is_readonly());
+        assert_eq!(tab.input.read(cx).value(), editor_preview(&source));
+        assert_eq!(tab.output.read(cx).value(), editor_preview(&formatted));
+        assert_eq!(tab.draft.input, source);
+    });
+
+    h.click(cx, "tool-copy");
+    h.update(cx, |view, _, cx| {
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), formatted);
+        assert_eq!(view.store.load().unwrap().tabs[0].input, source);
+    });
+    h.click(cx, "tool-save-source");
+    let source_path = h.directory.path().join("original.json");
+    h.save_to(cx, &source_path);
+    assert_eq!(fs::read_to_string(source_path).unwrap(), source);
+    h.click(cx, "tool-save");
+    let result_path = h.directory.path().join("formatted.json");
+    h.save_to(cx, &result_path);
+    assert_eq!(fs::read_to_string(result_path).unwrap(), formatted);
+
+    h.click(cx, "tool-clear-input");
+    h.update(cx, |view, _, cx| {
+        assert!(!view.tabs[0].input.read(cx).presentation().is_readonly());
+        assert!(view.tabs[0].output_text(cx).is_empty());
+    });
+    paste_tool_text(&h, cx, false, false, r#"{"small":true}"#.into());
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        assert_eq!(view.tabs[0].output_text(cx), "{\n  \"small\": true\n}");
+        assert!(view.tabs[0].full_output.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn swapping_oversized_base64_result_uses_the_complete_result(cx: &mut TestAppContext) {
+    use super::EDITOR_MAX_LINE_BYTES;
+
+    let repetitions = EDITOR_MAX_LINE_BYTES / 4 + 1;
+    let source = "abc".repeat(repetitions);
+    let encoded = "YWJj".repeat(repetitions);
+    let h = Harness::new(cx, Tool::Base64, &source);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.output.read(cx).value().len() < encoded.len());
+        assert_eq!(tab.output_text(cx), encoded);
+    });
+    h.click(cx, "tool-action-swap");
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.draft.input, encoded);
+        assert!(tab.input.read(cx).presentation().is_readonly());
+        assert_eq!(tab.output_text(cx), source);
+    });
+}
+
+#[gpui_kit::test]
+fn oversized_markdown_output_keeps_pdf_export_available(cx: &mut TestAppContext) {
+    use super::EDITOR_MAX_LINE_BYTES;
+
+    let source = "&".repeat(EDITOR_MAX_LINE_BYTES / "&amp;".len() + 1);
+    let h = Harness::new(cx, Tool::Markdown, &source);
+    h.update(cx, |view, window, _| {
+        let tab = &view.tabs[0];
+        assert!(tab.full_output.is_some());
+        assert!(window.try_find("markdown-document").is_none());
+    });
+    h.click(cx, "tool-action-pdf");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    h.settle(cx);
+}
+
+#[gpui_kit::test]
+fn large_unified_diff_uses_the_text_result(cx: &mut TestAppContext) {
+    use super::{DIFF_MAX_RENDERED_ROWS, Module, Workspace};
+
+    let common = "same\n".repeat(DIFF_MAX_RENDERED_ROWS);
+    let mut draft = Draft::new(Tool::Diff);
+    draft.input = format!("{common}before");
+    draft.secondary = format!("{common}after");
+    draft.options.insert("view".into(), "unified".into());
+    let h = Harness::with_workspace(
+        cx,
+        Workspace {
+            active_tab: Some(draft.id.clone()),
+            tabs: vec![draft],
+            ..Workspace::default()
+        },
+    );
+    h.click(cx, ("module", Module::Tools as usize));
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.full_output.is_none());
+        assert!(window.try_find("unified-diff").is_none());
+        assert_eq!(
+            tab.output_text(cx),
+            format!(
+                "{}- before\n+ after",
+                "  same\n".repeat(DIFF_MAX_RENDERED_ROWS)
+            )
+        );
     });
 }
 

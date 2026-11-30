@@ -7,8 +7,8 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/mod.rs`：GPUI Kit 工作台入口，负责模块切换、窗口生命周期和工作空间保存。`src/ui/tools/` 管理工具标签、编辑器、工具执行和文件操作。
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/catalog.rs`：工具目录、选项与动作契约。
-- `src/workspace.rs`：工具草稿持久化、旧版数据兼容和敏感内容隔离。
-- `src/api.rs`：API 请求、资源树、环境变量、历史与 v3 持久化快照，负责项目层级迁移、资源移动、复制及敏感值隔离。
+- `src/workspace.rs`：工作空间持久化、旧版数据兼容和敏感内容隔离。`src/workspace/api_requests.rs` 加密保存 API 请求和显式保存的响应快照，密文与工作空间一起原子替换。
+- `src/api.rs`：API 请求、输出、资源树、环境变量与历史，负责项目层级迁移、资源移动、复制及脱敏。
 - `src/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
 - `src/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
 - `src/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。

@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod api_requests;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Module {
     #[serde(alias = "Elasticsearch")]
@@ -40,6 +42,8 @@ pub struct Draft {
     pub secondary: String,
     #[serde(default)]
     pub options: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comparison_cleared: bool,
 }
 impl Draft {
     pub fn new(tool: Tool) -> Self {
@@ -53,6 +57,7 @@ impl Draft {
                 .into_iter()
                 .map(|f| (f.key.into(), f.default.into()))
                 .collect(),
+            comparison_cleared: false,
         }
     }
     pub fn option(&self, key: &str) -> &str {
@@ -213,6 +218,15 @@ fn clear_legacy_starter_drafts(tabs: &mut [Draft]) {
 pub struct Store {
     path: PathBuf,
 }
+
+#[derive(Serialize)]
+struct WorkspaceFile {
+    #[serde(flatten)]
+    workspace: Workspace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_request_snapshots: Option<String>,
+}
+
 impl Store {
     pub fn standard() -> Result<Self> {
         let dirs = directories::ProjectDirs::from("local", "DevKit", "DevKit")
@@ -234,10 +248,21 @@ impl Store {
         let data = fs::read(&self.path).context("读取工作空间失败")?;
         let mut workspace: Workspace =
             serde_json::from_slice(&data).context("工作空间文件损坏，原文件已保留")?;
+        #[derive(Deserialize)]
+        struct RequestSnapshots<'a> {
+            #[serde(borrow)]
+            api_request_snapshots: Option<std::borrow::Cow<'a, str>>,
+        }
+        let snapshots: RequestSnapshots<'_> =
+            serde_json::from_slice(&data).context("工作空间文件损坏，原文件已保留")?;
         ensure!(
             matches!(workspace.version, 1 | 2 | 3),
             "不支持此工作空间版本"
         );
+        if let Some(snapshots) = snapshots.api_request_snapshots {
+            api_requests::open(&self.path, &mut workspace.api, &snapshots)
+                .context("恢复已保存的 API 请求快照失败")?;
+        }
         workspace.version = 3;
         workspace
             .api
@@ -253,7 +278,13 @@ impl Store {
     pub fn save(&self, workspace: &Workspace) -> Result<()> {
         let parent = self.path.parent().context("配置路径无效")?;
         fs::create_dir_all(parent).context("创建配置目录失败")?;
-        let data = serde_json::to_vec_pretty(&workspace.disk_snapshot())?;
+        let snapshot = workspace.disk_snapshot();
+        let api_request_snapshots = api_requests::seal(&self.path, &workspace.api, &snapshot.api)
+            .context("保护已保存的 API 请求快照失败")?;
+        let data = serde_json::to_vec_pretty(&WorkspaceFile {
+            workspace: snapshot,
+            api_request_snapshots,
+        })?;
         use std::io::Write;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(&data)?;
@@ -412,6 +443,84 @@ mod tests {
         let error = store.load().unwrap_err();
         assert!(format!("{error:#}").contains("父级不存在"));
         assert_eq!(fs::read(store.path()).unwrap(), original);
+    }
+
+    #[test]
+    fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
+        use crate::api::{Body, BodyKind, Container, Field, Request, RequestOutput, Response};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.json"));
+        let project = Container::default();
+        let request = Request {
+            parent: Some(project.id.clone()),
+            headers: vec![Field::new("Authorization", "SYNTHETIC_AUTHORIZATION")],
+            query: vec![Field::new("token", "SYNTHETIC_QUERY_TOKEN")],
+            body: Body {
+                kind: BodyKind::Json,
+                text: "{\"password\": \"SYNTHETIC_UNFINISHED_JSON\"".into(),
+                path: Some(tmp.path().join("synthetic-upload.bin")),
+                binary: Some(vec![0, 255, 128, 42]),
+                fields: vec![Field {
+                    file: true,
+                    path: Some(tmp.path().join("synthetic-form-upload.bin")),
+                    ..Field::new("attachment", "")
+                }],
+                ..Body::default()
+            },
+            ..Request::default()
+        };
+        let bytes = vec![0, 255, 13, 10, 128, 42];
+        let mut workspace = Workspace::default();
+        workspace.api.containers.push(project);
+        workspace.api.requests.push(request.clone());
+        workspace.api.request_outputs.insert(
+            request.id.clone(),
+            std::sync::Arc::new(RequestOutput {
+                response: Some(Response {
+                    body: bytes.clone(),
+                    headers: vec![("Set-Cookie".into(), "SYNTHETIC_RESPONSE_COOKIE".into())],
+                    ..Response::default()
+                }),
+                ..RequestOutput::default()
+            }),
+        );
+        store.save(&workspace).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.api.requests[0], request);
+        assert_eq!(
+            loaded.api.request_outputs[&request.id]
+                .response
+                .as_ref()
+                .unwrap()
+                .body,
+            bytes
+        );
+        let disk = fs::read_to_string(store.path()).unwrap();
+        let export = crate::api::exchange::export(&loaded.api, None).unwrap();
+        for private in [
+            "SYNTHETIC_AUTHORIZATION",
+            "SYNTHETIC_QUERY_TOKEN",
+            "SYNTHETIC_UNFINISHED_JSON",
+            "synthetic-upload.bin",
+            "synthetic-form-upload.bin",
+            "SYNTHETIC_RESPONSE_COOKIE",
+        ] {
+            assert!(!disk.contains(private));
+            assert!(!export.contains(private));
+        }
+        let mut invalid: serde_json::Value = serde_json::from_str(&disk).unwrap();
+        invalid["api_request_snapshots"] = "AAAA".into();
+        let invalid = serde_json::to_vec(&invalid).unwrap();
+        fs::write(store.path(), &invalid).unwrap();
+        assert!(
+            store
+                .load()
+                .unwrap_err()
+                .to_string()
+                .contains("恢复已保存的 API 请求快照失败")
+        );
+        assert_eq!(fs::read(store.path()).unwrap(), invalid);
     }
 
     #[test]

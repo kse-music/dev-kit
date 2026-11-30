@@ -467,6 +467,8 @@ impl Workbench {
         self.focus_current(window, cx);
         if module == Module::Tools {
             self.restore_output(window, cx);
+        } else if module == Module::Http {
+            self.api_refresh_output(window, cx);
         }
         self.persist(cx);
         cx.notify();
@@ -544,8 +546,7 @@ impl Workbench {
         for tab in &mut self.tabs {
             if tab.draft.tool == Tool::Mermaid {
                 tab.preview_ready = false;
-                tab.image = None;
-                tab.output.update(cx, |s, cx| s.set_value("", window, cx));
+                tab.clear_result(window, cx);
                 tab.cancel.store(true, Ordering::Relaxed);
                 tab.generation += 1;
                 tab.busy = false;

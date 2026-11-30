@@ -300,14 +300,7 @@ impl Workbench {
             .iter()
             .find(|c| c.id == id)
             .map(|c| c.name.clone())
-            .or_else(|| {
-                self.api
-                    .saved
-                    .requests
-                    .iter()
-                    .find(|r| r.id == id)
-                    .map(|r| r.name.clone())
-            })
+            .or_else(|| self.api.request_by_id(id).map(|r| r.name.clone()))
             .unwrap_or_else(|| "资源".into());
         api_button(trigger)
             .accessibility_label(format!("{name}的更多操作"))
@@ -333,19 +326,7 @@ impl Workbench {
             .find(|c| c.id == id)
             .map(|c| c.kind);
         let busy = self.api.busy;
-        let draft = self.api.drafts.contains_key(&id);
         move |menu, _, _| {
-            if draft {
-                let curl = id.clone();
-                let close = id.clone();
-                return menu
-                    .item(menu_item(&view, "复制 cURL", move |this, window, cx| {
-                        this.api_resource_action(ResourceAction::Curl, curl.clone(), window, cx);
-                    }))
-                    .item(menu_item(&view, "关闭草稿", move |this, window, cx| {
-                        this.api_close_tab(&close, window, cx);
-                    }));
-            }
             let mut menu = menu;
             if kind.is_some() {
                 let parent = id.clone();
@@ -395,11 +376,6 @@ impl Workbench {
                     })
                     .disabled(busy),
                 );
-            } else {
-                let copy = id.clone();
-                menu = menu.item(menu_item(&view, "复制 cURL", move |this, window, cx| {
-                    this.api_resource_action(ResourceAction::Curl, copy.clone(), window, cx);
-                }));
             }
             let delete = id.clone();
             menu.separator()
@@ -417,42 +393,15 @@ impl Workbench {
         let resource_menu = self.api_resource_popup(id, cx);
         let view = cx.entity().downgrade();
         let id = id.to_string();
-        let draft = self.api.drafts.contains_key(&id);
-        let drafts = self
-            .api
-            .saved
-            .open_tabs
-            .iter()
-            .filter(|other| *other != &id)
-            .filter_map(|other| self.api.drafts.get(other))
-            .map(|r| (r.id.clone(), r.name.clone()))
-            .collect::<Vec<_>>();
         move |menu, window, cx| {
-            let mut menu = resource_menu(menu, window, cx);
-            if !draft {
-                let close = id.clone();
-                menu = menu.separator().item(menu_item(
-                    &view,
-                    "关闭请求",
-                    move |this, window, cx| {
-                        this.api_close_tab(&close, window, cx);
-                    },
-                ));
-            }
-            if !drafts.is_empty() {
-                menu = menu.separator();
-                for (id, name) in &drafts {
-                    let id = id.clone();
-                    menu = menu.item(menu_item(
-                        &view,
-                        &format!("切换草稿：{name}"),
-                        move |this, window, cx| {
-                            this.api_open_request(&id, window, cx);
-                        },
-                    ));
-                }
-            }
-            menu
+            let id = id.clone();
+            resource_menu(menu, window, cx).separator().item(menu_item(
+                &view,
+                "关闭请求",
+                move |this, window, cx| {
+                    this.api_close_tab(&id, window, cx);
+                },
+            ))
         }
     }
     pub(crate) fn api_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -521,9 +470,11 @@ impl Workbench {
         );
         let mut tree = div()
             .id("api-resource-tree")
+            .test_support()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.api.tree_scroll)
             .px_2()
             .pb_3();
         if self.api.saved.containers.is_empty() {
@@ -535,28 +486,36 @@ impl Workbench {
                     .child("暂无项目，通过右侧菜单或工作区新建项目"),
             );
         }
-        tree = tree.children(self.api_tree(None, 0, cx));
-        body = body.child(tree);
-        body.into_any_element()
+        let query = self.api.search.read(cx).value().to_lowercase();
+        let rows = self.api_tree(None, 0, &query, cx);
+        if self.api.reveal_request.take()
+            && let Some(index) = rows
+                .iter()
+                .position(|(id, _)| Some(id) == self.api.saved.active_request.as_ref())
+        {
+            self.api.tree_scroll.scroll_to_item(index);
+        }
+        body.child(tree.children(rows.into_iter().map(|(_, row)| row)))
+            .into_any_element()
     }
     fn api_tree(
         &self,
         parent: Option<&str>,
         depth: usize,
+        query: &str,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(String, AnyElement)> {
         if depth > self.api.saved.containers.len() {
             return vec![];
         }
         let p = Palette::new(self.workspace.dark);
-        let query = self.api.search.read(cx).value().to_lowercase();
         let mut children: Vec<_> = self
             .api
             .saved
             .containers
             .iter()
             .filter(|c| c.parent.as_deref() == parent)
-            .map(|c| (c.id.clone(), c.name.clone(), Some(c.kind)))
+            .map(|c| (c.id.clone(), c.name.as_str(), Some(c.kind), None))
             .chain(
                 self.api
                     .saved
@@ -565,15 +524,15 @@ impl Workbench {
                     .filter(|r| r.parent.as_deref() == parent)
                     .filter(|r| {
                         query.is_empty()
-                            || r.name.to_lowercase().contains(&query)
-                            || r.url.to_lowercase().contains(&query)
+                            || r.name.to_lowercase().contains(query)
+                            || r.url.to_lowercase().contains(query)
                     })
-                    .map(|r| (r.id.clone(), r.name.clone(), None)),
+                    .map(|r| (r.id.clone(), r.name.as_str(), None, Some(r.method.as_str()))),
             )
             .collect();
         children.sort_by(|a, b| b.2.is_some().cmp(&a.2.is_some()).then(a.1.cmp(&b.1)));
         let mut rows = Vec::new();
-        for (id, name, kind) in children {
+        for (id, name, kind, method) in children {
             let active = if kind.is_some() {
                 self.api.selected_container.as_ref() == Some(&id)
             } else {
@@ -624,8 +583,8 @@ impl Workbench {
                         .size(px(16.))
                         .text_color(p.muted),
                     );
-            } else if let Some(request) = self.api.saved.requests.iter().find(|r| r.id == id) {
-                content = content.child(method_badge(&request.method, p, self.workspace.dark));
+            } else if let Some(method) = method {
+                content = content.child(method_badge(method, p, self.workspace.dark));
             }
             content = content.child(
                 div()
@@ -633,7 +592,7 @@ impl Workbench {
                     .min_w_0()
                     .text_size(px(12.))
                     .text_ellipsis()
-                    .child(name.clone()),
+                    .child(name.to_owned()),
             );
             let mut item = div()
                 .id(SharedString::from(format!("api-resource-{id}")))
@@ -651,7 +610,7 @@ impl Workbench {
                 .on_drag(
                     ApiDrag {
                         id: id.clone(),
-                        name,
+                        name: name.to_owned(),
                     },
                     |payload, _, _, cx| cx.new(|_| payload.clone()),
                 );
@@ -678,7 +637,8 @@ impl Workbench {
                         cx.notify();
                     }));
             }
-            rows.push(
+            rows.push((
+                id.clone(),
                 item.child(content)
                     .child(self.api_resource_menu(
                         &id,
@@ -686,9 +646,9 @@ impl Workbench {
                         cx,
                     ))
                     .into_any_element(),
-            );
+            ));
             if kind.is_some() && !collapsed {
-                rows.extend(self.api_tree(Some(&id), depth + 1, cx));
+                rows.extend(self.api_tree(Some(&id), depth + 1, query, cx));
             }
         }
         rows
@@ -719,9 +679,7 @@ impl Workbench {
                     ResourceAction::ClearHistory => "清空请求历史",
                     ResourceAction::DownloadResponse => "下载响应",
                     ResourceAction::ResponseToBody => "转为请求体",
-                    ResourceAction::CloseDraft => "请求尚未保存",
-                    ResourceAction::LeaveRequest => "保存请求修改",
-                    ResourceAction::CloseWorkspace => "仍有未保存的新请求",
+                    ResourceAction::LeaveRequest => "有未保存的更改",
                 },
                 if matches!(action, ResourceAction::Curl) {
                     Some(380.)
@@ -890,26 +848,18 @@ impl Workbench {
                 "按名称顺序执行“{name}”中的 {} 个请求？",
                 self.api.saved.run_order(id).map(|r| r.len()).unwrap_or(0)
             ),
-            ResourceAction::CloseDraft => {
-                format!("“{name}”尚未保存。保存后加入请求库，或放弃这份草稿。")
-            }
-            ResourceAction::LeaveRequest => format!("“{name}”有未保存的修改。离开前要保存吗？"),
-            ResourceAction::CloseWorkspace => format!(
-                "还有 {} 份新请求草稿未保存，退出将丢失这些草稿。请继续编辑并手动保存，或放弃草稿后退出。",
-                self.api.drafts.len()
-            ),
+            ResourceAction::LeaveRequest => format!("是否保存对“{name}”的更改？"),
             ResourceAction::Curl => "预览并复制当前会话的 cURL，内容可能包含认证信息。".into(),
             ResourceAction::DeleteHistory => {
                 format!("确认删除“{name}”的这条执行记录？已保存的请求会保留。")
             }
             ResourceAction::ClearHistory => "确认清空全部执行记录？已保存的请求会保留。".into(),
-            ResourceAction::DownloadResponse => {
-                "保存当前响应的原始字节，点击后选择文件保存位置。".into()
-            }
+            ResourceAction::DownloadResponse => "点击后选择响应正文的保存位置。".into(),
             ResourceAction::ResponseToBody => {
                 "使用当前响应替换请求正文？GET / HEAD 方法会改为 POST。".into()
             }
         };
+        let leaving = matches!(action, ResourceAction::LeaveRequest);
         let mut body = div()
             .when(matches!(action, ResourceAction::Curl), |body| {
                 body.size_full()
@@ -933,37 +883,16 @@ impl Workbench {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .when(
-                    matches!(
-                        action,
-                        ResourceAction::CloseDraft | ResourceAction::LeaveRequest
-                    ),
-                    |row| {
-                        let id = id.clone();
-                        let leave = matches!(action, ResourceAction::LeaveRequest);
-                        row.child(
-                            api_button("api-close-save")
-                                .label(if leave { "保存" } else { "保存并关闭" })
-                                .primary()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if leave {
-                                        this.api_finish_navigation(true, window, cx);
-                                    } else if this.api_save_request(&id, window, cx) {
-                                        this.api_close_overlay();
-                                        this.api_finish_close_tab(&id, window, cx);
-                                    }
-                                })),
-                        )
-                    },
-                )
-                .child(
-                    api_button("api-action-cancel")
-                        .label("取消")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.api_close_overlay();
-                            this.api.focus(window, cx);
-                        })),
-                )
+                .when(!leaving, |row| {
+                    row.child(
+                        api_button("api-action-cancel")
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.api_close_overlay();
+                                this.api.focus(window, cx);
+                            })),
+                    )
+                })
                 .child(
                     api_button("api-action-confirm")
                         .label(match action {
@@ -973,16 +902,9 @@ impl Workbench {
                             ResourceAction::Curl => "复制",
                             ResourceAction::DownloadResponse => "选择保存位置",
                             ResourceAction::ResponseToBody => "替换请求体",
-                            ResourceAction::CloseDraft | ResourceAction::LeaveRequest => "不保存",
-                            ResourceAction::CloseWorkspace => "放弃并退出",
+                            ResourceAction::LeaveRequest => "放弃更改",
                         })
-                        .when(
-                            !matches!(
-                                action,
-                                ResourceAction::CloseDraft | ResourceAction::LeaveRequest
-                            ),
-                            |button| button.primary(),
-                        )
+                        .when(!leaving, |button| button.primary())
                         .when(
                             matches!(
                                 action,
@@ -993,19 +915,23 @@ impl Workbench {
                             |button| button.danger(),
                         )
                         .disabled(
-                            self.api.error
-                                && !matches!(
-                                    action,
-                                    ResourceAction::CloseDraft
-                                        | ResourceAction::LeaveRequest
-                                        | ResourceAction::CloseWorkspace
-                                )
+                            self.api.error && !leaving
                                 || matches!(action, ResourceAction::Run) && self.api.busy,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.api_confirm_resource_action(window, cx)
                         })),
-                ),
+                )
+                .when(leaving, |row| {
+                    row.child(
+                        api_button("api-close-save")
+                            .label("保存并继续")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.api_finish_navigation(true, window, cx);
+                            })),
+                    )
+                }),
         )
         .into_any_element()
     }
@@ -1245,7 +1171,6 @@ impl Workbench {
             return div().into_any_element();
         };
         let p = Palette::new(self.workspace.dark);
-        let draft = self.api.drafts.contains_key(&r.id);
         let id = r.id.clone();
         let save = DropdownButton::new("api-request-more")
             .w(px(112.))
@@ -1255,11 +1180,7 @@ impl Workbench {
             .menu_accessibility_label("保存与请求操作")
             .button(
                 api_action_button("api-save-request", "保存", assets::IconName::Save)
-                    .tooltip(if draft {
-                        "保存新请求到请求库"
-                    } else {
-                        "保存请求到请求库"
-                    })
+                    .tooltip("保存当前请求和响应到请求库")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.api_save_request(&id, window, cx);
                     })),
@@ -1826,6 +1747,8 @@ impl Workbench {
                             .update(cx, |s, cx| s.replace_all(text, window, cx));
                         e.raw = true;
                     }
+                    let id = e.id.clone();
+                    this.api_changed(Change::Request(id, false), window, cx);
                 }
                 cx.notify();
             }))
@@ -1901,7 +1824,13 @@ impl Workbench {
                     .as_deref()
                     .and_then(std::path::Path::file_name)
                     .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "选择上传文件".into());
+                    .unwrap_or_else(|| {
+                        if r.body.binary.is_some() {
+                            "已使用响应字节".into()
+                        } else {
+                            "选择上传文件".into()
+                        }
+                    });
                 request_section_list("api-binary-body")
                     .child(
                         div()
@@ -1919,7 +1848,7 @@ impl Workbench {
                                         this.api_pick_upload(None, window, cx)
                                     })),
                             )
-                            .child(hint("文件仅在当前会话关联，重启后需重新选择", p)),
+                            .child(hint("保存时保留所选文件的路径", p)),
                     )
                     .into_any_element()
             }
@@ -2335,11 +2264,11 @@ impl Workbench {
         if response.is_none() && response_view != "results" {
             let message = self
                 .api
-                .steps
-                .iter()
-                .rev()
-                .find(|step| Some(&step.request.id) == self.api.saved.active_request.as_ref())
-                .and_then(|step| step.error.as_deref())
+                .saved
+                .active_request
+                .as_ref()
+                .and_then(|id| self.api.request_errors.get(id))
+                .map(String::as_str)
                 .unwrap_or(if self.api.busy {
                     "正在等待本次响应…"
                 } else {
@@ -2452,7 +2381,7 @@ impl Workbench {
                                                 );
                                                 return;
                                             }
-                                            this.api_open_draft(r, None, window, cx);
+                                            this.api_create_request(r, None, window, cx);
                                         })),
                                 )
                             }
@@ -2540,7 +2469,7 @@ impl Workbench {
             bar = bar.child(div().flex_1()).child(
                 api_button("api-response-headers-format")
                     .label(if raw { "Raw" } else { "Pretty" })
-                    .w(px(72.))
+                    .min_w(px(72.))
                     .dropdown_caret(true)
                     .ghost()
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -2658,30 +2587,18 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if let Some(r) = self.api.responses.get(id).cloned() {
+            let pretty = self.api.pretty_response_text(id, &r, cx);
             if let Some(request) = self.api.request_mut(&id) {
                 let mime = r.header("content-type");
-                if mime.starts_with("image/")
-                    || mime.contains("octet-stream")
-                    || mime.contains("pdf")
-                {
-                    let path = self
-                        .preview_directory
-                        .path()
-                        .join(format!("api-body-{}.bin", api::id()));
-                    if let Err(error) = std::fs::write(&path, &r.body) {
-                        self.api.message = format!("创建请求体失败：{error}");
-                        self.api.error = true;
-                        cx.notify();
-                        return;
-                    }
+                if response_has_binary_body(&r) {
                     request.body = api::Body {
                         kind: BodyKind::Binary,
-                        path: Some(path),
+                        binary: Some(r.body),
                         ..api::Body::default()
                     };
                 } else {
-                    request.body.text = r.text();
-                    request.body.kind = if serde_json::from_str::<Value>(&r.text()).is_ok() {
+                    let text = pretty.unwrap_or_else(|| r.text());
+                    request.body.kind = if serde_json::from_str::<Value>(&text).is_ok() {
                         BodyKind::Json
                     } else if mime.contains("xml") {
                         BodyKind::Xml
@@ -2690,6 +2607,7 @@ impl Workbench {
                     } else {
                         BodyKind::Text
                     };
+                    request.body.text = text;
                 }
                 if matches!(request.method.as_str(), "GET" | "HEAD") {
                     request.method = "POST".into();
@@ -3437,7 +3355,10 @@ impl Workbench {
                 .rounded_md()
                 .bg(p.background)
                 .child(hint("TLS 证书验证始终开启，请求不会自动重试。", p))
-                .child(hint("Cookie、密码、Token 和完整响应仅在当前会话保留。", p)),
+                .child(hint(
+                    "请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。",
+                    p,
+                )),
         );
         body.child(
             div()

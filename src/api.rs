@@ -1,8 +1,12 @@
-//! Local API definitions. Network payloads and secrets stay in the session.
+//! Local API definitions and saved request results.
 use anyhow::{Context, Result, bail, ensure};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
 pub mod assertions;
 pub mod exchange;
@@ -188,6 +192,8 @@ pub struct Body {
     pub secret: bool,
     #[serde(skip)]
     pub path: Option<PathBuf>,
+    #[serde(skip)]
+    pub binary: Option<Vec<u8>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -230,6 +236,7 @@ fn cookie_jar_enabled(enabled: &bool) -> bool {
 impl Request {
     pub fn disk_snapshot(&self) -> Self {
         let mut out = self.clone();
+        out.raw_headers = None;
         for field in out
             .query
             .iter_mut()
@@ -239,6 +246,7 @@ impl Request {
             field.scrub();
         }
         out.body.path = None;
+        out.body.binary = None;
         if out.body.secret {
             out.body.text.clear();
         } else if out.body.kind == BodyKind::Json {
@@ -432,6 +440,8 @@ pub struct History {
 #[serde(default)]
 pub struct SavedApi {
     pub requests: Vec<Request>,
+    #[serde(skip)]
+    pub request_outputs: BTreeMap<String, Arc<RequestOutput>>,
     pub containers: Vec<Container>,
     pub environments: Vec<Environment>,
     pub active_environment: Option<String>,
@@ -447,6 +457,7 @@ pub struct SavedApi {
 impl SavedApi {
     pub fn disk_snapshot(&self) -> Self {
         let mut out = self.clone();
+        out.request_outputs.clear();
         out.requests = self.requests.iter().map(Request::disk_snapshot).collect();
         let names: std::collections::BTreeSet<_> = self
             .environments
@@ -739,6 +750,8 @@ impl SavedApi {
         self.requests.retain(|r| {
             !ids.contains(&r.id) && !r.parent.as_ref().is_some_and(|p| ids.contains(p))
         });
+        self.request_outputs
+            .retain(|id, _| self.requests.iter().any(|r| &r.id == id));
         self.containers.retain(|c| !ids.contains(&c.id));
         self.open_tabs
             .retain(|id| self.requests.iter().any(|r| &r.id == id));
@@ -819,15 +832,40 @@ fn preserve_references(
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RequestOutput {
+    pub response: Option<Response>,
+    pub verdicts: Vec<assertions::Verdict>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Response {
     pub status: u16,
     pub status_text: String,
     pub headers: Vec<(String, String)>,
+    #[serde(with = "response_bytes")]
     pub body: Vec<u8>,
     pub duration_ms: u64,
     pub url: String,
     pub sent_headers: Vec<Field>,
+}
+
+pub(crate) mod response_bytes {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&base64::display::Base64Display::new(bytes, &STANDARD))
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
+    }
 }
 impl Response {
     pub fn media_type(&self) -> &str {

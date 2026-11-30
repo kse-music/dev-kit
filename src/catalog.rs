@@ -97,7 +97,7 @@ impl Tool {
     }
     pub fn name(self) -> &'static str {
         match self {
-            Self::Json => "JSON 工作台",
+            Self::Json => "JSON 格式化",
             Self::Config => "配置格式转换",
             Self::Html => "HTML 格式化",
             Self::Diff => "文本比较",

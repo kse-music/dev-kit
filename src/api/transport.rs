@@ -179,8 +179,13 @@ impl Session {
                         builder = builder.body(text);
                     }
                     BodyKind::Binary => {
-                        let path = request.body.path.as_ref().context("请重新选择上传文件")?;
-                        builder = builder.body(std::fs::read(path).context("读取上传文件失败")?);
+                        let bytes = if let Some(bytes) = &request.body.binary {
+                            bytes.clone()
+                        } else {
+                            let path = request.body.path.as_ref().context("请重新选择上传文件")?;
+                            std::fs::read(path).context("读取上传文件失败")?
+                        };
+                        builder = builder.body(bytes);
                     }
                     BodyKind::Multipart => {
                         let mut form = reqwest::multipart::Form::new();

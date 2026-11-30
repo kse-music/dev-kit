@@ -9,6 +9,7 @@ use devkit::api::{
 };
 use futures::StreamExt;
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
+use std::cell::Cell;
 
 #[cfg(test)]
 mod tests;
@@ -41,13 +42,11 @@ enum ResourceAction {
     ClearHistory,
     DownloadResponse,
     ResponseToBody,
-    CloseDraft,
     LeaveRequest,
-    CloseWorkspace,
 }
 enum RequestDestination {
     Open(String),
-    Draft(Box<api::Request>, Option<String>),
+    Create(Box<api::Request>, Option<String>),
     Close(String),
     Module(Module),
     Exit,
@@ -200,7 +199,6 @@ impl Render for ApiDrag {
 }
 pub(super) struct ApiState {
     pub(super) saved: SavedApi,
-    drafts: BTreeMap<String, api::Request>,
     edited: Option<api::Request>,
     destination: Option<RequestDestination>,
     editor: Option<RequestEditor>,
@@ -219,6 +217,8 @@ pub(super) struct ApiState {
     response_headers_raw: bool,
     selected_container: Option<String>,
     collapsed: Vec<String>,
+    tree_scroll: ScrollHandle,
+    reveal_request: Cell<bool>,
     search: Entity<InputState>,
     source: Entity<EditorState>,
     import_url: Entity<InputState>,
@@ -234,6 +234,7 @@ pub(super) struct ApiState {
     pub(super) responses: BTreeMap<String, api::Response>,
     history_responses: BTreeMap<String, api::Response>,
     verdicts: BTreeMap<String, Vec<Verdict>>,
+    request_errors: BTreeMap<String, String>,
     steps: Vec<Step>,
     batch_run: bool,
     session: Arc<Session>,
@@ -573,6 +574,26 @@ impl ApiState {
             .find(|r| Some(&r.id) == saved.active_request.as_ref())
             .map(|r| RequestEditor::new(r, &saved.settings.methods, window, cx));
         Self {
+            responses: saved
+                .request_outputs
+                .iter()
+                .filter_map(|(id, output)| {
+                    output
+                        .response
+                        .clone()
+                        .map(|response| (id.clone(), response))
+                })
+                .collect(),
+            verdicts: saved
+                .request_outputs
+                .iter()
+                .map(|(id, output)| (id.clone(), output.verdicts.clone()))
+                .collect(),
+            request_errors: saved
+                .request_outputs
+                .iter()
+                .filter_map(|(id, output)| output.error.clone().map(|error| (id.clone(), error)))
+                .collect(),
             response_view: saved.settings.response_view.clone(),
             show_sent_headers: false,
             response_headers_raw: false,
@@ -591,7 +612,6 @@ impl ApiState {
                 cx,
             ),
             saved,
-            drafts: BTreeMap::new(),
             edited: None,
             destination: None,
             editor: active_editor,
@@ -607,6 +627,8 @@ impl ApiState {
             section: "Body",
             selected_container: None,
             collapsed: vec![],
+            tree_scroll: ScrollHandle::new(),
+            reveal_request: Cell::new(false),
             search: {
                 let search = input("", Change::General, &mut subscriptions, window, cx);
                 search.update(cx, |state, cx| {
@@ -627,9 +649,7 @@ impl ApiState {
                     .language("text")
                     .line_number(false)
             }),
-            responses: BTreeMap::new(),
             history_responses: BTreeMap::new(),
-            verdicts: BTreeMap::new(),
             steps: vec![],
             batch_run: false,
             session: Arc::new(Session::default()),
@@ -671,13 +691,9 @@ impl ApiState {
         self.edited
             .as_ref()
             .filter(|request| request.id == id)
-            .or_else(|| self.drafts.get(id))
             .or_else(|| self.saved.requests.iter().find(|r| r.id == id))
     }
     fn request_mut(&mut self, id: &str) -> Option<&mut api::Request> {
-        if let Some(draft) = self.drafts.get_mut(id) {
-            return Some(draft);
-        }
         if self.saved.active_request.as_deref() != Some(id) {
             return None;
         }
@@ -695,13 +711,6 @@ impl ApiState {
             return false;
         }
         let comparable = |mut request: api::Request| {
-            if request
-                .raw_headers
-                .as_deref()
-                .is_some_and(|headers| parse_raw_headers(headers).is_ok())
-            {
-                request.raw_headers = None;
-            }
             for field in request
                 .query
                 .iter_mut()
@@ -753,6 +762,11 @@ impl ApiState {
             _ => "pretty",
         }
     }
+    fn pretty_response_text(&self, id: &str, response: &api::Response, cx: &App) -> Option<String> {
+        (self.saved.active_request.as_deref() == Some(id)
+            && self.visible_response_view(Some(response)) == "pretty")
+            .then(|| self.output.read(cx).text().to_string())
+    }
     fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.generation += 1;
@@ -764,6 +778,12 @@ impl Drop for ApiState {
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
+
+fn response_has_binary_body(response: &api::Response) -> bool {
+    let mime = response.media_type().to_ascii_lowercase();
+    mime.starts_with("image/") || mime.contains("octet-stream") || mime.contains("pdf")
+}
+
 impl Workbench {
     fn api_show_header_suggestions(&mut self, input: EntityId) {
         self.api.header_suggestions = Some(HeaderSuggestions {
@@ -932,9 +952,7 @@ impl Workbench {
         let Some(e) = &mut self.api.editor else {
             return Ok(());
         };
-        let r = if let Some(draft) = self.api.drafts.get_mut(&e.id) {
-            draft
-        } else if let Some(saved) = self.api.saved.requests.iter().find(|r| r.id == e.id) {
+        let r = if let Some(saved) = self.api.saved.requests.iter().find(|r| r.id == e.id) {
             self.api.edited.get_or_insert_with(|| saved.clone())
         } else {
             return Ok(());
@@ -1043,7 +1061,7 @@ impl Workbench {
         {
             return;
         }
-        self.api_show_request(id, window, cx);
+        self.api_complete_navigation(RequestDestination::Open(id.into()), window, cx);
     }
     fn api_show_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.api.saved.active_request.as_deref() != Some(id) {
@@ -1068,7 +1086,6 @@ impl Workbench {
             self.api.page = Page::Requests;
             self.api_refresh_output(window, cx);
             self.api.focus(window, cx);
-            self.persist(cx);
             cx.notify();
         }
     }
@@ -1088,16 +1105,16 @@ impl Workbench {
             parent: Some(parent),
             ..api::Request::default()
         };
-        self.api_open_draft(r, None, window, cx);
+        self.api_create_request(r, None, window, cx);
     }
-    fn api_open_draft(
+    fn api_create_request(
         &mut self,
         request: api::Request,
         history: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let destination = RequestDestination::Draft(Box::new(request), history);
+        let destination = RequestDestination::Create(Box::new(request), history);
         if self.api.request_changed() {
             self.api_prompt_navigation(destination, window, cx);
         } else {
@@ -1133,20 +1150,50 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         match destination {
-            RequestDestination::Open(id) => self.api_show_request(&id, window, cx),
-            RequestDestination::Draft(request, history) => {
+            RequestDestination::Open(id) => {
+                self.api_show_request(&id, window, cx);
+                self.persist(cx);
+            }
+            RequestDestination::Create(mut request, history) => {
                 let id = request.id.clone();
-                self.api.drafts.insert(id.clone(), *request);
-                if let Some(response) = history
+                if request.name.trim().is_empty() {
+                    request.name = api::Request::default().name;
+                }
+                let response = history
                     .as_ref()
                     .and_then(|id| self.api.history_responses.get(id))
-                    .cloned()
-                {
-                    self.api.responses.insert(id.clone(), response);
+                    .cloned();
+                let mut saved = self.api.snapshot();
+                saved.requests.push(*request);
+                saved.open_tabs.push(id.clone());
+                saved.active_request = Some(id.clone());
+                if let Some(response) = &response {
+                    saved.request_outputs.insert(
+                        id.clone(),
+                        Arc::new(api::RequestOutput {
+                            response: Some(response.clone()),
+                            ..Default::default()
+                        }),
+                    );
                 }
-                self.api_show_request(&id, window, cx);
-                self.api.selected_history = history;
-                cx.notify();
+                if let Err(error) = self.api_write_requests(saved).context("新建请求失败") {
+                    self.api.result(Err(error));
+                    cx.notify();
+                    return;
+                }
+                self.api.edited = None;
+                self.api.message.clear();
+                self.api.error = false;
+                if let Some(history) = history {
+                    if let Some(response) = response {
+                        self.api.responses.insert(id.clone(), response);
+                    }
+                    self.api_show_request(&id, window, cx);
+                    self.api.selected_history = Some(history);
+                    cx.notify();
+                } else {
+                    self.api_reveal_request(&id, window, cx);
+                }
             }
             RequestDestination::Close(id) => self.api_finish_close_tab(&id, window, cx),
             RequestDestination::Module(module) => self.select_module(module, window, cx),
@@ -1156,6 +1203,34 @@ impl Workbench {
                 }
             }
         }
+    }
+    fn api_reveal_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self
+            .api
+            .saved
+            .requests
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.parent.as_deref());
+        let project = self
+            .api
+            .saved
+            .containers
+            .iter()
+            .find(|c| Some(c.id.as_str()) == parent)
+            .and_then(|c| c.parent.as_deref());
+        self.api.collapsed.retain(|container| {
+            let id = Some(container.as_str());
+            id != parent && id != project
+        });
+        self.api.history_open = false;
+        if !self.api.search.read(cx).value().is_empty() {
+            self.api
+                .search
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        self.api.reveal_request.set(true);
+        self.api_show_request(id, window, cx);
     }
     pub(super) fn guard_api_module_change(
         &mut self,
@@ -1182,7 +1257,9 @@ impl Workbench {
             self.api.edited = None;
             if matches!(
                 destination,
-                RequestDestination::Module(_) | RequestDestination::Exit
+                RequestDestination::Create(..)
+                    | RequestDestination::Module(_)
+                    | RequestDestination::Exit
             ) {
                 self.api_show_request(&id, window, cx);
             }
@@ -1190,10 +1267,6 @@ impl Workbench {
         self.api_complete_navigation(destination, window, cx);
     }
     fn api_close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.drafts.contains_key(id) {
-            self.api_resource_action(ResourceAction::CloseDraft, id.into(), window, cx);
-            return;
-        }
         if self.api.saved.active_request.as_deref() == Some(id)
             && self.api_defer_navigation(RequestDestination::Close(id.into()), window, cx)
         {
@@ -1202,11 +1275,6 @@ impl Workbench {
         self.api_finish_close_tab(id, window, cx);
     }
     fn api_finish_close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.drafts.remove(id).is_some() {
-            self.api.cancel();
-            self.api.responses.remove(id);
-            self.api.verdicts.remove(id);
-        }
         self.api.saved.open_tabs.retain(|s| s != id);
         if self.api.saved.active_request.as_deref() == Some(id) {
             self.api.edited = None;
@@ -1227,16 +1295,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.api.drafts.retain(|_, request| {
-            self.api
-                .saved
-                .containers
-                .iter()
-                .any(|c| Some(&c.id) == request.parent.as_ref())
-        });
-        let exists = |id: &str| {
-            self.api.drafts.contains_key(id) || self.api.saved.requests.iter().any(|r| r.id == id)
-        };
+        let exists = |id: &str| self.api.saved.requests.iter().any(|r| r.id == id);
+        self.api.responses.retain(|id, _| exists(id));
+        self.api.verdicts.retain(|id, _| exists(id));
+        self.api.request_errors.retain(|id, _| exists(id));
         self.api.saved.open_tabs = tabs.into_iter().filter(|id| exists(id)).collect();
         if active.as_deref().is_some_and(exists) {
             self.api.saved.active_request = active;
@@ -1265,39 +1327,22 @@ impl Workbench {
                 parse_raw_headers(headers)?;
             }
             let mut saved = self.api.snapshot();
-            if let Some(existing) = saved.requests.iter_mut().find(|r| r.id == id) {
-                *existing = request;
+            *saved
+                .requests
+                .iter_mut()
+                .find(|r| r.id == id)
+                .context("请求不存在")? = request;
+            let output = api::RequestOutput {
+                response: self.api.responses.get(id).cloned(),
+                verdicts: self.api.verdicts.get(id).cloned().unwrap_or_default(),
+                error: self.api.request_errors.get(id).cloned(),
+            };
+            if output.response.is_some() || !output.verdicts.is_empty() || output.error.is_some() {
+                saved.request_outputs.insert(id.into(), Arc::new(output));
             } else {
-                saved.requests.push(request);
+                saved.request_outputs.remove(id);
             }
-            saved.open_tabs = self
-                .api
-                .saved
-                .open_tabs
-                .iter()
-                .filter(|id| saved.requests.iter().any(|r| &r.id == *id))
-                .cloned()
-                .collect();
-            saved.active_request = self
-                .api
-                .saved
-                .active_request
-                .clone()
-                .filter(|id| saved.requests.iter().any(|r| &r.id == id))
-                .or_else(|| saved.open_tabs.last().cloned());
-            saved.validate()?;
-            ensure!(
-                !(self.status_error && self.status.contains("原文件保留")),
-                "原工作空间无法写入，请先修复工作空间文件"
-            );
-            let mut workspace = self.workspace.clone();
-            workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
-            workspace.database = self.database.snapshot();
-            workspace.api = saved;
-            self.store.save(&workspace).context("保存请求失败")?;
-            self.api.saved.requests = workspace.api.requests.clone();
-            self.workspace = workspace;
-            self.api.drafts.remove(id);
+            self.api_write_requests(saved).context("保存请求失败")?;
             if self
                 .api
                 .edited
@@ -1315,18 +1360,28 @@ impl Workbench {
         cx.notify();
         success
     }
+    fn api_write_requests(&mut self, saved: SavedApi) -> Result<()> {
+        saved.validate()?;
+        ensure!(
+            !(self.status_error && self.status.contains("原文件保留")),
+            "原工作空间无法写入，请先修复工作空间文件"
+        );
+        let mut workspace = self.workspace.clone();
+        workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
+        workspace.database = self.database.snapshot();
+        workspace.api = saved;
+        self.store.save(&workspace)?;
+        self.api.saved = workspace.api.clone();
+        self.workspace = workspace;
+        Ok(())
+    }
     pub(super) fn guard_api_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.api.request_changed() {
             self.workspace.module = Module::Http;
             self.api_prompt_navigation(RequestDestination::Exit, window, cx);
             return false;
         }
-        if self.api.drafts.is_empty() {
-            return true;
-        }
-        self.workspace.module = Module::Http;
-        self.api_resource_action(ResourceAction::CloseWorkspace, String::new(), window, cx);
-        false
+        true
     }
     fn api_select_response_view(
         &mut self,
@@ -1339,20 +1394,20 @@ impl Workbench {
         cx.notify();
     }
     fn api_copy_response_body(&mut self, cx: &mut Context<Self>) {
-        if let Some(response) = self
-            .api
-            .saved
-            .active_request
-            .as_ref()
-            .and_then(|id| self.api.responses.get(id))
+        if let Some(id) = &self.api.saved.active_request
+            && let Some(response) = self.api.responses.get(id)
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(response.text()));
+            let text = self
+                .api
+                .pretty_response_text(id, response, cx)
+                .unwrap_or_else(|| response.text());
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.api.message = "已复制响应正文".into();
             self.api.error = false;
             cx.notify();
         }
     }
-    fn api_refresh_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn api_refresh_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.api.image = None;
         let response = self
             .api
@@ -1464,6 +1519,7 @@ impl Workbench {
         for request in &requests {
             self.api.responses.remove(&request.id);
             self.api.verdicts.remove(&request.id);
+            self.api.request_errors.remove(&request.id);
         }
         self.api.batch_run = batch;
         self.api_refresh_output(window, cx);
@@ -1539,6 +1595,11 @@ impl Workbench {
                             this.api
                                 .verdicts
                                 .insert(step.request.id.clone(), step.verdicts.clone());
+                            if let Some(error) = &step.error {
+                                this.api
+                                    .request_errors
+                                    .insert(step.request.id.clone(), error.clone());
+                            }
                             this.api.steps.push(step);
                             let passed = this.api.steps.iter().filter(|s| s.passed()).count();
                             this.api.message = format!(
@@ -2002,34 +2063,23 @@ impl Workbench {
             }
             ResourceAction::DownloadResponse => {
                 if let Some(response) = self.api.responses.get(&id) {
-                    self.api_save_bytes(response.body.clone(), "response.bin", window, cx);
+                    let pretty = self
+                        .api
+                        .pretty_response_text(&id, response, cx)
+                        .filter(|text| {
+                            !response_has_binary_body(response) && text != &response.text()
+                        });
+                    let (bytes, filename) = match pretty {
+                        Some(text) => (text.into_bytes(), "response.txt"),
+                        None => (response.body.clone(), "response.bin"),
+                    };
+                    self.api_save_bytes(bytes, filename, window, cx);
                 }
             }
             ResourceAction::ResponseToBody => {
                 self.api_response_to_body(&id, window, cx);
             }
-            ResourceAction::CloseDraft => {
-                self.api_close_overlay();
-                self.api_finish_close_tab(&id, window, cx);
-            }
             ResourceAction::LeaveRequest => self.api_finish_navigation(false, window, cx),
-            ResourceAction::CloseWorkspace => {
-                self.api.cancel();
-                self.api.drafts.clear();
-                self.api_close_overlay();
-                let clean = self.api.snapshot();
-                self.api.saved.open_tabs = clean.open_tabs;
-                self.api.saved.active_request = clean.active_request;
-                self.api.edited = None;
-                self.api.editor = None;
-                if let Some(id) = self.api.saved.active_request.clone() {
-                    self.api_show_request(&id, window, cx);
-                }
-                if self.guard_database_close(window, cx) {
-                    self.remember_window_size(window);
-                    window.remove_window();
-                }
-            }
         }
         cx.notify();
     }
@@ -2047,7 +2097,7 @@ impl Workbench {
             self.api_resource_form(None, ContainerKind::Project, window, cx);
             return;
         }
-        self.api_open_draft(request, Some(id.into()), window, cx);
+        self.api_create_request(request, Some(id.into()), window, cx);
     }
     fn api_import_preview(&mut self, cx: &mut Context<Self>) {
         match api::exchange::import(self.api.source.read(cx).value().as_ref()) {
@@ -2225,6 +2275,7 @@ impl Workbench {
                             }
                         } else if let Some(r) = this.api.request_mut(&request_id) {
                             r.body.path = Some(path);
+                            r.body.binary = None;
                         }
                         this.api_changed(Change::Request(request_id.clone(), false), window, cx);
                     }

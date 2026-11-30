@@ -373,12 +373,7 @@ impl Workbench {
         )
     }
 
-    fn editor_panel(
-        header: impl IntoElement,
-        state: &Entity<EditorState>,
-        readonly: bool,
-        p: Palette,
-    ) -> AnyElement {
+    fn editor_panel(header: impl IntoElement, editor: Editor, p: Palette) -> AnyElement {
         div()
             .size_full()
             .min_w_0()
@@ -387,19 +382,96 @@ impl Workbench {
             .bg(p.panel)
             .child(header)
             .child(
-                div().flex_1().min_h_0().child(
-                    Editor::new(state)
-                        .readonly(readonly)
-                        .appearance(false)
-                        .bordered(false)
-                        .h(relative(1.)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(editor.appearance(false).bordered(false).h(relative(1.))),
             )
             .into_any_element()
     }
+
+    fn source_editor(&self, index: usize, secondary: bool, cx: &mut Context<Self>) -> Editor {
+        let tab = &self.tabs[index];
+        let state = if secondary {
+            &tab.secondary
+        } else {
+            &tab.input
+        };
+        let editor = Editor::new(state);
+        if state.read(cx).presentation().is_readonly() {
+            return editor.readonly(true);
+        }
+        let state = state.clone();
+        let view = cx.entity().downgrade();
+        let id = tab.draft.id.clone();
+        editor.on_paste(move |clipboard, _, cx| {
+            let clipboard_bytes: usize = clipboard
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    ClipboardEntry::String(text) => Some(text.text().len()),
+                    _ => None,
+                })
+                .sum();
+            let too_large = clipboard_bytes > EDITOR_MAX_BYTES
+                || clipboard.text().is_some_and(|text| {
+                    let state = state.read(cx);
+                    let mut candidate = state.value().to_string();
+                    candidate.replace_range(state.selected_range(), &text);
+                    editor_preview(&candidate).len() < candidate.len()
+                });
+            if too_large {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.draft.id == id) {
+                        tab.message = format!(
+                            "粘贴后会超出编辑器上限（{} KiB、{} 行、单行 {} KiB），请缩小粘贴范围",
+                            EDITOR_MAX_BYTES / 1024,
+                            EDITOR_MAX_LINES,
+                            EDITOR_MAX_LINE_BYTES / 1024,
+                        );
+                        tab.error = true;
+                        cx.notify();
+                    }
+                });
+            }
+            too_large
+        })
+    }
+
+    fn save_full_source_button(secondary: bool, cx: &mut Context<Self>) -> Button {
+        let (id, action, label) = if secondary {
+            (
+                "tool-save-secondary",
+                "save-secondary",
+                "保存完整修改后文本",
+            )
+        } else {
+            ("tool-save-source", "save-source", "保存完整输入")
+        };
+        Button::new(id)
+            .icon(Icon::new(assets::IconName::Download))
+            .accessibility_label(label)
+            .tooltip(label)
+            .small()
+            .ghost()
+            .on_click(cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)))
+    }
+
     fn unified_diff(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let tab = &self.tabs[index];
+        if tab.diff_uses_text_preview() {
+            let label = if tab.full_output.is_some() {
+                "差异文本（部分预览）"
+            } else {
+                "差异文本"
+            };
+            return Self::editor_panel(
+                Self::tool_result_header(label, p, cx),
+                Editor::new(&tab.output).readonly(true),
+                p,
+            );
+        }
         let mut elements = Vec::new();
         if let Some(rows) = tab.details["rows"].as_array() {
             for row in rows {
@@ -492,6 +564,9 @@ impl Workbench {
             return self.unified_diff(index, cx);
         }
         let source_tool = matches!(tool, Tool::Markdown | Tool::Mermaid);
+        let input_limited = tab.input.read(cx).presentation().is_readonly();
+        let secondary_limited = tab.secondary.read(cx).presentation().is_readonly();
+        let output_limited = tab.full_output.is_some();
         let clear_label = match tool {
             Tool::Markdown | Tool::Mermaid => "清空源码",
             Tool::Diff => "清空原始文本",
@@ -504,6 +579,9 @@ impl Workbench {
             .when(source_tool, |bar| {
                 bar.child(Self::tool_transfer_buttons(true, false, cx))
             })
+            .when(input_limited && !source_tool, |bar| {
+                bar.child(Self::save_full_source_button(false, cx))
+            })
             .child(Self::tool_clear_button(
                 "tool-clear-input",
                 clear_label,
@@ -513,12 +591,15 @@ impl Workbench {
         let mut left = Self::editor_panel(
             Self::tool_panel_header(
                 "tool-input-header",
-                tool.input_label(),
+                if input_limited {
+                    "输入（部分预览）"
+                } else {
+                    tool.input_label()
+                },
                 Some(input_actions),
                 p,
             ),
-            &tab.input,
-            false,
+            self.source_editor(index, false, cx),
             p,
         );
         let mut right = match tool {
@@ -552,10 +633,17 @@ impl Workbench {
                         .min_h_0()
                         .overflow_y_scroll()
                         .p_5()
-                        .child(TextView::html(
-                            "markdown-document",
-                            tab.output.read(cx).value(),
-                        )),
+                        .when(output_limited, |preview| {
+                            preview
+                                .text_color(p.muted)
+                                .child("文档预览过大，可导出 PDF")
+                        })
+                        .when(!output_limited, |preview| {
+                            preview.child(TextView::html(
+                                "markdown-document",
+                                tab.output.read(cx).value(),
+                            ))
+                        }),
                 )
                 .into_any_element(),
             Tool::Mermaid => {
@@ -649,23 +737,42 @@ impl Workbench {
             Tool::Diff => Self::editor_panel(
                 Self::tool_panel_header(
                     "tool-secondary-header",
-                    tool.secondary_label(),
-                    Some(div().flex_none().child(Self::tool_clear_button(
-                        "tool-clear-secondary",
-                        "清空修改后文本",
-                        true,
-                        cx,
-                    ))),
+                    if secondary_limited {
+                        "修改后文本（部分预览）"
+                    } else {
+                        tool.secondary_label()
+                    },
+                    Some(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap_1()
+                            .when(secondary_limited, |bar| {
+                                bar.child(Self::save_full_source_button(true, cx))
+                            })
+                            .child(Self::tool_clear_button(
+                                "tool-clear-secondary",
+                                "清空修改后文本",
+                                true,
+                                cx,
+                            )),
+                    ),
                     p,
                 ),
-                &tab.secondary,
-                false,
+                self.source_editor(index, true, cx),
                 p,
             ),
             _ => Self::editor_panel(
-                Self::tool_result_header("处理结果", p, cx),
-                &tab.output,
-                true,
+                Self::tool_result_header(
+                    if output_limited {
+                        "处理结果（部分预览）"
+                    } else {
+                        "处理结果"
+                    },
+                    p,
+                    cx,
+                ),
+                Editor::new(&tab.output).readonly(true),
                 p,
             ),
         };
@@ -736,9 +843,16 @@ impl Workbench {
                     resizable_panel()
                         .size(px(diff_sizes.map_or(180., |[_, bottom]| bottom)))
                         .child(Self::editor_panel(
-                            Self::tool_result_header("处理结果 / 差异文本", p, cx),
-                            &tab.output,
-                            true,
+                            Self::tool_result_header(
+                                if output_limited {
+                                    "差异文本（部分预览）"
+                                } else {
+                                    "处理结果 / 差异文本"
+                                },
+                                p,
+                                cx,
+                            ),
+                            Editor::new(&tab.output).readonly(true),
                             p,
                         )),
                 )

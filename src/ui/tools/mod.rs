@@ -7,6 +7,29 @@ mod tests;
 mod views;
 use actions::mermaid_template;
 
+const EDITOR_MAX_BYTES: usize = 256 * 1024;
+const EDITOR_MAX_LINE_BYTES: usize = 64 * 1024;
+const EDITOR_MAX_LINES: usize = 4_000;
+const DIFF_MAX_RENDERED_ROWS: usize = 500;
+
+// Bound the work the editor does on the UI thread, including for minified text.
+fn editor_preview(text: &str) -> &str {
+    let mut line_start = 0;
+    let mut lines = 1;
+    for (offset, byte) in text.bytes().take(EDITOR_MAX_BYTES).enumerate() {
+        if byte == b'\n' {
+            if lines == EDITOR_MAX_LINES {
+                return &text[..offset];
+            }
+            lines += 1;
+            line_start = offset + 1;
+        } else if offset - line_start == EDITOR_MAX_LINE_BYTES {
+            return &text[..text.floor_char_boundary(offset)];
+        }
+    }
+    &text[..text.floor_char_boundary(text.len().min(EDITOR_MAX_BYTES))]
+}
+
 enum Control {
     Text(Field, Entity<InputState>),
     Choice(Field, Entity<ChoiceState>),
@@ -41,6 +64,7 @@ pub(super) struct Tab {
     pub(super) input: Entity<EditorState>,
     secondary: Entity<EditorState>,
     pub(super) output: Entity<EditorState>,
+    full_output: Option<String>,
     controls: Vec<Control>,
     _subscriptions: Vec<Subscription>,
     left_marks: RangeDecorationCollection,
@@ -62,27 +86,76 @@ impl Tab {
             || (self.draft.tool == Tool::Diff && !self.draft.secondary.is_empty())
     }
 
-    fn clear_result(&mut self, window: &mut Window, cx: &mut App) {
+    pub(super) fn clear_result(&mut self, window: &mut Window, cx: &mut App) {
         self.output.update(cx, |s, cx| s.set_value("", window, cx));
+        self.full_output = None;
         self.details = Value::Null;
         self.image = None;
     }
 
+    fn set_output(&mut self, text: String, window: &mut Window, cx: &mut App) {
+        let preview = editor_preview(&text);
+        if preview.len() == text.len() {
+            self.full_output = None;
+            self.output
+                .update(cx, |s, cx| s.set_value(text, window, cx));
+        } else {
+            self.output
+                .update(cx, |s, cx| s.set_value(preview.to_owned(), window, cx));
+            self.full_output = Some(text);
+        }
+    }
+
+    fn output_text(&self, cx: &App) -> String {
+        self.full_output
+            .clone()
+            .unwrap_or_else(|| self.output.read(cx).value().to_string())
+    }
+
+    fn diff_uses_text_preview(&self) -> bool {
+        self.full_output.is_some()
+            || self.details["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.len() > DIFF_MAX_RENDERED_ROWS)
+    }
+
+    fn set_source(&mut self, secondary: bool, text: String, window: &mut Window, cx: &mut App) {
+        let (editor, draft) = if secondary {
+            (&self.secondary, &mut self.draft.secondary)
+        } else {
+            (&self.input, &mut self.draft.input)
+        };
+        let preview = editor_preview(&text);
+        editor.update(cx, |state, cx| {
+            state.set_value(preview.to_owned(), window, cx);
+            state.set_readonly(preview.len() < text.len(), cx);
+        });
+        *draft = text;
+    }
+
     fn sync_draft(&mut self, cx: &App) -> bool {
-        let input = self.input.read(cx).value().to_string();
-        let secondary = self.secondary.read(cx).value().to_string();
+        let mut changed = false;
+        for (editor, draft) in [
+            (&self.input, &mut self.draft.input),
+            (&self.secondary, &mut self.draft.secondary),
+        ] {
+            let state = editor.read(cx);
+            if !state.presentation().is_readonly() {
+                let text = state.value();
+                if text.as_ref() != draft.as_str() {
+                    *draft = text.to_string();
+                    changed = true;
+                }
+            }
+        }
         let options: BTreeMap<_, _> = self
             .controls
             .iter()
             .map(|control| (control.field().key.into(), control.value(cx)))
             .collect();
-        let changed = self.draft.input != input
-            || self.draft.secondary != secondary
-            || options
-                .iter()
-                .any(|(key, value)| self.draft.options.get(key) != Some(value));
-        self.draft.input = input;
-        self.draft.secondary = secondary;
+        changed |= options
+            .iter()
+            .any(|(key, value)| self.draft.options.get(key) != Some(value));
         self.draft.options.extend(options);
         changed
     }
@@ -148,16 +221,18 @@ impl Workbench {
                 .entry(field.key.into())
                 .or_insert(field.default.into());
         }
-        let input = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(draft.tool.language())
-                .default_value(draft.input.clone())
-        });
-        let secondary = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(draft.tool.language())
-                .default_value(draft.secondary.clone())
-        });
+        let mut source_editor = |text: &str| {
+            let preview = editor_preview(text);
+            cx.new(|cx| {
+                let mut state = EditorState::new(window, cx)
+                    .language(draft.tool.language())
+                    .default_value(preview.to_owned());
+                state.set_readonly(preview.len() < text.len(), cx);
+                state
+            })
+        };
+        let input = source_editor(&draft.input);
+        let secondary = source_editor(&draft.secondary);
         let output = cx.new(|cx| EditorState::new(window, cx).language("json"));
         let left_marks = input.update(cx, |state, cx| {
             state.create_range_decorations_collection(vec![], cx)
@@ -195,6 +270,7 @@ impl Workbench {
             input,
             secondary,
             output,
+            full_output: None,
             controls,
             _subscriptions: subscriptions,
             left_marks,
@@ -228,17 +304,19 @@ impl Workbench {
         let tool = self.tabs[index].draft.tool;
         if tool == Tool::Mermaid && previous_template != self.tabs[index].draft.option("template") {
             let source = mermaid_template(self.tabs[index].draft.option("template"));
-            self.set_input(index, source, window, cx);
+            self.tabs[index].set_source(false, source, window, cx);
             self.tabs[index].zoom = 1.;
         }
         let tab = &mut self.tabs[index];
+        tab.draft.comparison_cleared = false;
         tab.error = false;
         tab.message.clear();
         let has_input = tab.has_input();
         if tool != Tool::Markdown || !has_input {
             tab.clear_result(window, cx);
         }
-        self.tool_input_changed(index, window, cx);
+        self.tool_input_changed(index, cx);
+        self.schedule_save(window, cx);
         if has_input {
             let id = id.to_string();
             let action = tool.primary_action();
@@ -300,8 +378,10 @@ impl Workbench {
         let Some(index) = self.index() else { return };
         let tab = &self.tabs[index];
         if !tab.has_input()
+            || tab.draft.comparison_cleared
             || tab.busy
             || tab.live.is_some()
+            || tab.full_output.is_some()
             || !tab.output.read(cx).value().is_empty()
         {
             return;
