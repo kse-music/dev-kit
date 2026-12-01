@@ -48,6 +48,8 @@ cargo build --release --locked
 .\target\release\devkit.exe
 ```
 
+本地生成 `setup.exe` 和便携 ZIP 的命令见[本地构建 Windows 安装包](docs/DEVELOPMENT.md#本地构建-windows-安装包)。
+
 日常使用建议运行 Release 版本，Debug 版本用于开发调试。字体使用本机字体库，中文显示和导出需要系统中有可用的中文字体。
 
 ## 数据与联网

@@ -14,7 +14,8 @@ fi
 
 cd "$1"
 package_names=$(jq -er --arg tag "$RELEASE_TAG" \
-  '.include[] | "DevKit-\($tag)-\(.platform).\(.extension)"' <<< "$RELEASE_MATRIX")
+  '.include[] | .platform as $platform | .suffixes[] | "DevKit-\($tag)-\($platform)\(.)"' \
+  <<< "$RELEASE_MATRIX")
 mapfile -t packages <<< "$package_names"
 for package in "${packages[@]}"; do
   if [[ ! -f "$package" || ! -s "$package" ]]; then

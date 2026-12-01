@@ -657,7 +657,7 @@ impl Workbench {
             .child(label.into())
             .into_any_element()
     }
-    fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let content = div()
             .h(px(48.))
@@ -691,6 +691,10 @@ impl Workbench {
         gpui_kit::component::TitleBar::new()
             .h(px(48.))
             .bg(p.panel)
+            .when(
+                cfg!(target_os = "macos") && window.is_fullscreen(),
+                |titlebar| titlebar.pl(px(0.)),
+            )
             .on_close_window(cx.listener(|this, _, window, cx| {
                 if this.request_close(window, cx) {
                     window.remove_window();
@@ -1010,7 +1014,7 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::run_current))
             .on_action(cx.listener(Self::close_overlay))
             .on_action(cx.listener(Self::theme))
-            .child(self.titlebar(cx))
+            .child(self.titlebar(window, cx))
             .child(
                 div()
                     .flex_1()

@@ -10,6 +10,20 @@
 
 Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-windows 0.3.12](../vendor/gpui-pre-windows/README.md) 在原生窗口销毁前释放关联资源、停止退出期间的焦点回调，并避免重复销毁；[accesskit_windows 0.34.0](../vendor/accesskit_windows/README.md) 将窗口销毁后的迟到坐标查询转换为元素失效错误，避免跨 COM 边界 panic。补丁不升级 GPUI 配套版本，窗口退出保留数据库提交保护和未提交修改确认。来源、差异及移除条件见各补丁说明。
 
+## 本地构建 Windows 安装包
+
+在 Windows x64 的 PowerShell 中，从仓库根目录运行以下命令。
+
+```powershell
+.\packaging\windows\build.ps1
+```
+
+脚本读取 Cargo 版本，编译锁定依赖的 Release，并将 `DevKit-v<版本>-windows-x64-setup.exe` 和便携 ZIP 写入 `dist/`。
+
+脚本依次查找 `PATH`、NSIS 默认安装目录和 `%LOCALAPPDATA%\tauri\NSIS`（`operations` 使用的缓存）。找不到编译器时可以安装 [NSIS 3](https://nsis.sourceforge.io/Download)，也可以用 `-MakeNsis` 指定自定义路径。复用已编译的 Windows x64 程序时，通过 `-Binary` 指定 `devkit.exe`。
+
+安装器按当前用户写入 `%LOCALAPPDATA%\Programs\DevKit`，创建开始菜单快捷方式和「已安装的应用」卸载条目。覆盖升级请先关闭 DevKit。卸载移除安装器写入的程序文件和快捷方式，工作区数据由 DevKit 管理。
+
 ## 正式版本
 
 [`DevKit release` 工作流](../.github/workflows/release.yml) 默认构建 Windows x64，手动运行可增选 Linux x64 和两种架构的 macOS 包。源码仓库的 Actions Secret `RELEASES_TOKEN` 使用仅授权 `kse-music/devkit-releases` 的细粒度令牌，为该仓库授予 `Contents: Read and write`。令牌只在发布步骤使用。 [GitHub 令牌权限说明](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token#granting-additional-permissions)
@@ -22,9 +36,11 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 | 目标 | 附件 |
 | --- | --- |
-| Windows x64 | ZIP，内含 `devkit.exe` |
-| Linux x64 | `tar.gz`，内含可执行文件 `devkit`。构建基线为 Ubuntu 24.04，运行需要相应的桌面共享库及 Vulkan 驱动 |
-| macOS Intel 和 Apple Silicon | 各一份 ZIP，内含 `DevKit.app`。使用 ad hoc 签名，未经过 Apple 公证 |
+| Windows x64 | `-setup.exe` 安装器和便携 ZIP。安装器使用与本地相同的 NSIS 脚本，在 CI 检查安装、覆盖升级和卸载 |
+| Linux x64 | `.deb`、AppImage、`tar.gz`。构建基线为 Ubuntu 24.04，运行需要桌面环境和 Vulkan 驱动。用 `sudo apt install ./DevKit-v<版本>-linux-x64.deb` 安装 DEB |
+| macOS Intel 和 Apple Silicon | 每种架构各有一份 DMG 和应用 ZIP。打开 DMG 后将 `DevKit.app` 拖到「应用程序」。应用包使用 ad hoc 签名，未经过 Apple 公证 |
+
+在 Intel 和 Apple Silicon 的 Mac 上分别验收实际 DMG。检查 Finder 和 Dock 的 DevKit 图标，检查普通窗口和最大化时原生红黄绿按钮与标题栏标识的间距，再验证进入全屏时标识靠左、退出时按钮留位恢复。
 
 「设置 → 关于」显示 Cargo 中的应用版本，并按语义化版本与 GitHub 的最新公开正式 Release 比较。浏览器打开发布页后可选择适合当前平台的包。
 

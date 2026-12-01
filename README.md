@@ -46,6 +46,8 @@ cargo build --release --locked
 .\target\release\devkit.exe
 ```
 
+To build a Windows setup executable and portable ZIP locally, see the [Windows packaging guide](docs/DEVELOPMENT.md#本地构建-windows-安装包).
+
 Use release builds for everyday use and debug builds for development. DevKit uses system fonts. Install a Chinese font to display and export Chinese text.
 
 ## Data and Network Access

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DevKit
+Comment=Local developer workbench
+Exec=devkit
+Icon=devkit
+Terminal=false
+Categories=Development;
