@@ -7,18 +7,21 @@ param(
 $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $expectedHash = (Get-FileHash -LiteralPath $Binary).Hash
-$installDir = Join-Path $env:LOCALAPPDATA 'Programs\DevKit'
+$defaultInstallDir = Join-Path $env:LOCALAPPDATA 'Programs\DevKit'
+$installDir = Join-Path ([IO.Path]::GetTempPath()) ('DevKit Install Test ' + [Guid]::NewGuid().ToString('N'))
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevKit'
 $startMenu = [Environment]::GetFolderPath('Programs')
 $shortcut = Join-Path $startMenu 'DevKit.lnk'
-foreach ($path in @($installDir, $uninstallKey, $shortcut)) {
+foreach ($path in @($defaultInstallDir, $installDir, $uninstallKey, $shortcut)) {
     if (Test-Path -LiteralPath $path) {
         throw "Run the installer test on a clean Windows account. Already present: $path"
     }
 }
 
-function Invoke-Setup([string] $executable, [int] $expectedExit = 0) {
-    $process = Start-Process -FilePath $executable -ArgumentList '/S' -Wait -PassThru
+function Invoke-Setup([string] $executable, [int] $expectedExit = 0, [string] $installDirectory) {
+    $arguments = '/S'
+    if ($installDirectory) { $arguments += " /D=$installDirectory" }
+    $process = Start-Process -FilePath $executable -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -ne $expectedExit) {
         throw "$executable exited with $($process.ExitCode); expected $expectedExit."
     }
@@ -28,11 +31,17 @@ $installed = Join-Path $installDir 'devkit.exe'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $marker = Join-Path $installDir 'unmanaged.txt'
 
-Invoke-Setup $Installer
+Invoke-Setup $Installer -InstallDirectory $installDir
+$registration = Get-ItemProperty -LiteralPath $uninstallKey
 if ((Get-FileHash -LiteralPath $installed).Hash -ne $expectedHash -or
     -not (Test-Path -LiteralPath $shortcut -PathType Leaf) -or
-    (Get-ItemProperty -LiteralPath $uninstallKey).UninstallString -ne ('"' + $uninstaller + '"')) {
+    $registration.InstallLocation -ne $installDir -or
+    $registration.UninstallString -ne ('"' + $uninstaller + '"')) {
     throw 'The installed executable, shortcut or uninstall registration is invalid.'
+}
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+if ($link.TargetPath -ne $installed) {
+    throw 'The Start Menu shortcut does not target the selected installation directory.'
 }
 
 Set-Content -LiteralPath $marker -Value 'Unmanaged file'
@@ -49,7 +58,8 @@ try {
 }
 Invoke-Setup $Installer
 if ((Get-FileHash -LiteralPath $installed).Hash -ne $expectedHash -or
-    (Get-Content -LiteralPath $marker) -ne 'Unmanaged file') {
+    (Get-Content -LiteralPath $marker) -ne 'Unmanaged file' -or
+    (Test-Path -LiteralPath $defaultInstallDir)) {
     throw 'Upgrade did not replace the executable or changed an unmanaged file.'
 }
 
@@ -65,4 +75,4 @@ if (@(Get-ChildItem -LiteralPath $installDir -Force).Count -ne 0) {
     throw "Uninstaller left unexpected files in $installDir"
 }
 Remove-Item -LiteralPath $installDir
-Write-Output 'Verified installer, locked upgrade, replacement and uninstall.'
+Write-Output 'Verified custom directory, shortcut, locked upgrade, replacement and uninstall.'

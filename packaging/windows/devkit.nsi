@@ -10,8 +10,10 @@ VIProductVersion "${FILE_VERSION}"
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DevKit"
+InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -66,8 +68,11 @@ Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\devkit.exe"
   IfErrors remove_failed
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  StrCmp $0 $INSTDIR 0 remove_files
   Delete "$SMPROGRAMS\DevKit.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+remove_files:
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Goto finished

@@ -56,12 +56,17 @@ try {
         $mz = $reader.ReadUInt16()
         $reader.BaseStream.Position = 60
         $peOffset = $reader.ReadUInt32()
-        if ($mz -ne 0x5A4D -or $peOffset -gt ($reader.BaseStream.Length - 6)) {
+        if ($mz -ne 0x5A4D -or $peOffset -gt ($reader.BaseStream.Length - 94)) {
             throw 'devkit.exe is missing a valid PE header.'
         }
         $reader.BaseStream.Position = $peOffset
         if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
             throw 'Expected a Windows x64 devkit.exe. Pass an x86_64-pc-windows-msvc build with -Binary.'
+        }
+        # The PE optional header follows the 4-byte signature and 20-byte COFF header.
+        $reader.BaseStream.Position = $peOffset + 24 + 68
+        if ($reader.ReadUInt16() -ne 2) {
+            throw 'Expected a Windows GUI Release build of devkit.exe.'
         }
     } finally {
         $reader.Dispose()
