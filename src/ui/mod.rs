@@ -2,7 +2,7 @@ use devkit::{
     catalog::{Field, TOOLS, Tool},
     documents,
     engine::{Engine, Output, Request},
-    preferences::{ColorPalette, GeneralPreferences},
+    preferences::{ColorPalette, GeneralPreferences, Shortcut, Shortcuts},
     workspace::{Draft, Module, Store, WindowSize, Workspace},
 };
 use futures::channel::oneshot;
@@ -41,10 +41,11 @@ mod display;
 mod home;
 mod model_settings;
 mod settings;
+mod shortcuts;
 mod tab_menu;
 mod tools;
 use display::{bilingual, tool_matches, tr, ui_px};
-use settings::SettingsCategory;
+use settings::{SettingsCategory, settings_card, settings_card_title, settings_cards};
 use tools::Tab;
 #[cfg(test)]
 mod test_support;
@@ -68,46 +69,6 @@ actions!(
         PreviousDatabaseInlineCell
     ]
 );
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    // Override the input's own submit/newline bindings at its context depth.
-    for context in ["DevKit", "DevKit > Input"] {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-k", OpenCommand, Some(context)),
-            KeyBinding::new("ctrl-enter", RunTool, Some(context)),
-            KeyBinding::new("escape", CloseOverlay, Some(context)),
-            KeyBinding::new("ctrl-shift-l", SwitchTheme, Some(context)),
-        ]);
-    }
-    api::bind_keys(cx);
-    let folder = Some("DatabaseFolder");
-    let tables = Some("DatabaseTableBrowser");
-    cx.bind_keys([
-        KeyBinding::new("f2", RenameDatabaseTable, tables),
-        KeyBinding::new("delete", DeleteDatabaseTable, tables),
-        KeyBinding::new("f2", RenameDatabaseGroup, folder),
-        KeyBinding::new("f5", RefreshDatabaseGroup, folder),
-        KeyBinding::new("delete", DeleteDatabaseGroup, folder),
-        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery")),
-        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("DatabaseQuery > Input")),
-        KeyBinding::new("ctrl-s", SaveDatabaseQuery, Some("MongoCollectionDesigner")),
-        KeyBinding::new(
-            "ctrl-s",
-            SaveDatabaseQuery,
-            Some("MongoCollectionDesigner > Input"),
-        ),
-        KeyBinding::new(
-            "tab",
-            NextDatabaseInlineCell,
-            Some("DatabaseInlineCell > Input"),
-        ),
-        KeyBinding::new(
-            "shift-tab",
-            PreviousDatabaseInlineCell,
-            Some("DatabaseInlineCell > Input"),
-        ),
-    ]);
-}
 
 type ChoiceState = SelectState<Vec<SharedString>>;
 const DATABASE_SIDEBAR_EDGE_INSET: Pixels = px(4.);
@@ -133,7 +94,10 @@ pub struct Workbench {
     database: database::DatabaseState,
     api: api::ApiState,
     settings_category: SettingsCategory,
+    shortcut_recorder: Option<shortcuts::Recorder>,
     settings_feedback: Option<(String, bool)>,
+    storage_feedback: Option<(String, bool)>,
+    moving_storage: bool,
     tool_sidebar_layout: Entity<ResizableState>,
     appearance_controls: settings::AppearanceControls,
     model_settings: model_settings::ModelSettings,
@@ -267,6 +231,7 @@ impl Workbench {
             ),
         };
         workspace.module = Module::Home;
+        shortcuts::bind_keys(&workspace.shortcuts, cx);
         if workspace.follow_system_theme {
             workspace.dark = ThemeMode::from(window.appearance()).is_dark();
         }
@@ -363,7 +328,10 @@ impl Workbench {
             database,
             api,
             settings_category: SettingsCategory::General,
+            shortcut_recorder: None,
             settings_feedback: None,
+            storage_feedback: None,
+            moving_storage: false,
             tool_sidebar_layout: cx.new(|_| ResizableState::default()),
             appearance_controls,
             model_settings,
@@ -404,30 +372,53 @@ impl Workbench {
         Ok(this)
     }
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.guard_api_close(window, cx) || !self.guard_database_close(window, cx) {
+        if self.moving_storage
+            || !self.guard_api_close(window, cx)
+            || !self.guard_database_close(window, cx)
+        {
             return false;
         }
-        if self.autosave.take().is_some() {
-            self.persist(cx);
-        }
-        self.remember_window_size(window);
-        true
+        self.flush_before_close(window, cx)
     }
-    fn remember_window_size(&mut self, window: &Window) {
+    fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.moving_storage {
+            return false;
+        }
+        self.autosave.take();
+        if self.store.unavailable() {
+            return true;
+        }
         let size = window.window_bounds().get_bounds().size;
-        if size == self.initial_window_size
-            || size.width <= Pixels::ZERO
-            || size.height <= Pixels::ZERO
+        if size != self.initial_window_size
+            && size.width > Pixels::ZERO
+            && size.height > Pixels::ZERO
         {
-            return;
+            self.workspace.window_size = Some(WindowSize {
+                width: size.width.into(),
+                height: size.height.into(),
+            });
         }
-        self.workspace.window_size = Some(WindowSize {
-            width: size.width.into(),
-            height: size.height.into(),
-        });
         if let Err(error) = self.save_workspace(self.database.snapshot()) {
-            log::warn!("保存主窗口尺寸失败：{error:#}");
+            self.status = format!("关闭前保存工作区失败：{error:#}");
+            self.status_error = true;
+            let answer = dialogs::confirm(
+                "工作区保存失败",
+                self.status.clone(),
+                Some("继续编辑"),
+                "放弃本次更改并退出",
+                window,
+                cx,
+            );
+            cx.spawn_in(window, async move |view, cx| {
+                if answer.await.unwrap_or(false) {
+                    let _ = view.update_in(cx, |_, window, _| window.remove_window());
+                }
+            })
+            .detach();
+            cx.notify();
+            return false;
         }
+        true
     }
     fn schedule_save(&mut self, window: &Window, cx: &mut Context<Self>) {
         let timer = cx.background_executor().timer(Duration::from_millis(250));
@@ -437,7 +428,7 @@ impl Workbench {
         }));
     }
     fn persist(&mut self, cx: &mut Context<Self>) {
-        if self.status_error && self.status.contains("原文件保留") {
+        if self.moving_storage || self.store.unavailable() {
             return;
         }
         if let Err(error) = self.save_workspace(self.database.snapshot()) {
@@ -447,14 +438,24 @@ impl Workbench {
         }
     }
     fn save_workspace(&mut self, database: devkit::database::SavedDatabase) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !(self.status_error && self.status.contains("原文件保留")),
-            "工作空间无法保存，原文件保留"
-        );
+        self.save_workspace_data(database, self.api.snapshot())
+    }
+
+    fn save_workspace_data(
+        &mut self,
+        database: devkit::database::SavedDatabase,
+        api: devkit::api::SavedApi,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.moving_storage, "正在更改数据目录，请稍后再保存");
         self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
-        self.workspace.api = self.api.snapshot();
-        self.workspace.database = database;
-        self.store.save(&self.workspace)
+        let previous_db = std::mem::replace(&mut self.workspace.database, database);
+        let previous_api = std::mem::replace(&mut self.workspace.api, api);
+        if let Err(error) = self.store.save(&self.workspace) {
+            self.workspace.database = previous_db;
+            self.workspace.api = previous_api;
+            return Err(error);
+        }
+        Ok(())
     }
     fn open_command(&mut self, _: &OpenCommand, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.workspace.module, Module::Home | Module::Tools) {
@@ -514,6 +515,7 @@ impl Workbench {
         }
         self.database.sidebar_open = false;
         self.workspace.module = module;
+        self.shortcut_recorder = None;
         self.command_open = false;
         self.home_search
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -634,14 +636,6 @@ impl Drop for Workbench {
     fn drop(&mut self) {
         for tab in &self.tabs {
             tab.cancel.store(true, Ordering::Relaxed)
-        }
-        self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
-        self.workspace.database = self.database.snapshot();
-        self.workspace.api = self.api.snapshot();
-        if !(self.status_error && self.status.contains("原文件保留")) {
-            if let Err(error) = self.store.save(&self.workspace) {
-                log::error!("保存工作空间失败：{error:#}");
-            }
         }
     }
 }
@@ -843,11 +837,14 @@ impl Workbench {
                             .border_b_1()
                             .border_color(p.border)
                             .child(div().flex_1().child(Input::new(&self.search)))
-                            .child(Button::new("close-command").label("Esc").small().on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.close_overlay(&CloseOverlay, window, cx)
-                                }),
-                            )),
+                            .child(
+                                Button::new("close-command")
+                                    .label(self.shortcut_label(Shortcut::Close))
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_overlay(&CloseOverlay, window, cx)
+                                    })),
+                            ),
                     )
                     .child(list)
                     .child(

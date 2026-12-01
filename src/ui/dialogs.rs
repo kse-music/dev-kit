@@ -148,9 +148,24 @@ pub(super) fn open_file(
     label: &'static str,
     cx: &App,
 ) -> LocalBoxFuture<'static, anyhow::Result<Option<PathBuf>>> {
+    open_path(label, false, cx)
+}
+
+pub(super) fn open_directory(
+    label: &'static str,
+    cx: &App,
+) -> LocalBoxFuture<'static, anyhow::Result<Option<PathBuf>>> {
+    open_path(label, true, cx)
+}
+
+fn open_path(
+    label: &'static str,
+    directory: bool,
+    cx: &App,
+) -> LocalBoxFuture<'static, anyhow::Result<Option<PathBuf>>> {
     let response = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
+        files: !directory,
+        directories: directory,
         multiple: false,
         prompt: Some(label.into()),
     });

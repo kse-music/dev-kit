@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 #[cfg(unix)]
-use {anyhow::ensure, std::path::PathBuf};
+use anyhow::ensure;
 
 #[cfg(windows)]
 pub(crate) fn protect(_: &Path, data: Vec<u8>, binding: &[u8], seal: bool) -> Result<Vec<u8>> {
@@ -56,7 +56,7 @@ pub(crate) fn protect(
 }
 
 #[cfg(unix)]
-fn workspace_key(workspace: &Path, create: bool) -> Result<[u8; 32]> {
+pub(super) fn workspace_key(workspace: &Path, create: bool) -> Result<[u8; 32]> {
     use rand::{RngCore, rngs::OsRng};
     use std::{
         fs::File,
@@ -64,16 +64,16 @@ fn workspace_key(workspace: &Path, create: bool) -> Result<[u8; 32]> {
         os::unix::fs::PermissionsExt,
     };
 
-    let mut path = workspace.as_os_str().to_owned();
-    path.push(".api-key");
-    let path = PathBuf::from(path);
+    let path = workspace.with_file_name("workspace.key");
     let mut file = match File::open(&path) {
         Err(error) if create && error.kind() == ErrorKind::NotFound => {
             let mut key = [0u8; 32];
             OsRng
                 .try_fill_bytes(&mut key)
                 .context("生成本地加密数据密钥失败")?;
-            let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("密钥路径无效")?)?;
+            let directory = path.parent().context("密钥路径无效")?;
+            std::fs::create_dir_all(directory).context("创建密钥目录失败")?;
+            let mut temp = tempfile::NamedTempFile::new_in(directory)?;
             temp.write_all(&key)?;
             temp.as_file().sync_all()?;
             match temp.persist_noclobber(&path) {

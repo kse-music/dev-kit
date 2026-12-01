@@ -428,7 +428,8 @@ fn connection_form_validates_before_saving_and_cancel_preserves_tools(cx: &mut T
         assert!(view.database.connections.is_empty());
         assert_eq!(view.tabs[0].input.read(cx).value(), "工具草稿保留");
     });
-    let contents = std::fs::read_to_string(h.directory.path().join("workspace.json")).unwrap();
+    let contents =
+        crate::ui::test_support::workspace_bytes_text(h.directory.path().join("workspace.sqlite3"));
     assert!(!contents.contains("SYNTHETIC_FORM_PASSWORD"));
 }
 
@@ -570,9 +571,11 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
         h.update(cx, |view, _, _| {
             assert!(!view.database.connections[0].main.connected)
         });
-        let contents = std::fs::read_to_string(h.directory.path().join("workspace.json")).unwrap();
+        let contents = crate::ui::test_support::workspace_bytes_text(
+            h.directory.path().join("workspace.sqlite3"),
+        );
         assert!(!contents.contains(&password));
-        let loaded = Store::at(h.directory.path().join("workspace.json"))
+        let loaded = Store::at(h.directory.path().join("workspace.sqlite3"))
             .load()
             .unwrap();
         assert_eq!(loaded.database.connections.len(), 1);

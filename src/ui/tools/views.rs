@@ -884,9 +884,10 @@ impl Workbench {
                         .justify_center()
                         .child(div().text_size(ui_px(22.)).child(tr("开始一个本地任务")))
                         .child(
-                            div()
-                                .text_color(p.muted)
-                                .child(tr("从左侧选择工具，或按 Ctrl K 搜索")),
+                            div().text_color(p.muted).child(
+                                tr("从左侧选择工具，或按 {key} 搜索")
+                                    .replace("{key}", &self.shortcut_label(Shortcut::Search)),
+                            ),
                         ),
                 )
                 .into_any_element();

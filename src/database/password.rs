@@ -2,9 +2,9 @@ use super::ConnectionProfile;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ProtectedPassword(String);
+pub struct ProtectedPassword(pub(crate) String);
 
 impl ProtectedPassword {
     pub fn seal(profile: &ConnectionProfile, password: &str) -> Result<Option<Self>> {

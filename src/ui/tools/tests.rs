@@ -766,16 +766,13 @@ fn large_unified_diff_uses_the_text_result(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn json_workbench_formats_legacy_drafts_and_exports_only_the_current_result(
-    cx: &mut TestAppContext,
-) {
+fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut TestAppContext) {
     use super::{Module, Workspace};
     use gpui_kit::test::TestQueryExt;
 
     let mut draft = Draft::new(Tool::Json);
     draft.input = r#"{"中文":1}"#.into();
     draft.secondary = r#"{"type":"object"}"#.into();
-    draft.options.insert("mode".into(), "schema".into());
     draft.options.insert("indent".into(), "4".into());
     let h = Harness::with_workspace(
         cx,
@@ -868,7 +865,7 @@ fn json_workbench_formats_legacy_drafts_and_exports_only_the_current_result(
             Some(formatted)
         );
         let saved = view.store.load().unwrap();
-        assert!(!saved.tabs[0].options.contains_key("mode"));
+        assert_eq!(saved.tabs[0].option("indent"), "4");
         assert_eq!(saved.tabs[0].secondary, r#"{"type":"object"}"#);
     });
 }
@@ -947,7 +944,7 @@ fn middle_click_closes_only_the_target_tab_and_persists_the_remaining_tabs(
     });
     assert!(cancels[1].load(std::sync::atomic::Ordering::Relaxed));
     assert!(!cancels[0].load(std::sync::atomic::Ordering::Relaxed));
-    let saved = Store::at(h.directory.path().join("workspace.json"))
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
     assert_eq!(
@@ -969,7 +966,7 @@ fn middle_click_closes_only_the_target_tab_and_persists_the_remaining_tabs(
         assert!(view.workspace.active_tab.is_none());
     });
     assert!(cancels[2].load(std::sync::atomic::Ordering::Relaxed));
-    let saved = Store::at(h.directory.path().join("workspace.json"))
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
     assert!(saved.tabs.is_empty());
@@ -993,7 +990,7 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
             .map(|tab| (tab.draft.id.clone(), tab.cancel.clone()))
             .unzip()
     });
-    let store = Store::at(h.directory.path().join("workspace.json"));
+    let store = Store::at(h.directory.path().join("workspace.sqlite3"));
     let assert_tabs = |cx: &mut TestAppContext, remaining: &[usize], active: Option<usize>| {
         let expected = remaining
             .iter()
@@ -1268,5 +1265,25 @@ fn stale_save_dialog_does_not_write_a_previous_draft(cx: &mut TestAppContext) {
         assert!(view.tabs[0].draft.input.is_empty());
         assert!(view.tabs[0].output.read(cx).value().is_empty());
         assert!(!view.tabs[0].preview_ready && !view.tabs[0].error);
+    });
+}
+
+#[gpui_kit::test]
+fn closing_before_autosave_commits_the_latest_editor_value(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "initial");
+    for value in ["first edit", "latest edit"] {
+        h.update(cx, |view, window, cx| {
+            view.tabs[0]
+                .input
+                .update(cx, |input, cx| input.replace_all(value, window, cx));
+        });
+    }
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.tabs[0].draft.input, "latest edit");
+        assert_eq!(view.store.load().unwrap().tabs[0].input, "initial");
+    });
+    let reopened = h.reopen(cx);
+    reopened.update(cx, |view, _, _| {
+        assert_eq!(view.tabs[0].draft.input, "latest edit")
     });
 }

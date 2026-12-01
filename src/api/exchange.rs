@@ -389,6 +389,7 @@ pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Res
         env.id = id();
         next.environments.push(env);
     }
+    next.active_environment = next.current_environment().map(|env| env.id.clone());
     next.validate()?;
     *target = next;
     Ok(())
@@ -1051,6 +1052,10 @@ mod tests {
         let mut target = SavedApi::default();
         merge(&mut target, &o, false).unwrap();
         merge(&mut target, &o, false).unwrap();
+        assert_eq!(
+            target.active_environment.as_ref(),
+            Some(&target.environments[0].id)
+        );
         assert_eq!(target.requests.len(), 2);
         assert_ne!(target.containers[0].name, target.containers[2].name);
     }

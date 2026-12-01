@@ -18,7 +18,6 @@ fn main() {
                 }
             })
             .detach();
-            ui::bind_keys(cx);
             let store = Store::standard().expect("无法定位工作空间");
             ui::Workbench::open(store, cx).expect("无法创建 DevKit 窗口");
             cx.activate(true);

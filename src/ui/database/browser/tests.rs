@@ -1180,7 +1180,7 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
     })
     .unwrap();
     choose_connection_menu(&h, cx, 1, "删除连接");
-    let saved = super::super::Store::at(h.directory.path().join("workspace.json"))
+    let saved = super::super::Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
     assert_eq!(saved.database.connections.len(), 1);
@@ -1216,7 +1216,7 @@ fn password_survives_reload_rotation_and_clear(cx: &mut TestAppContext) {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let h = Harness::new(cx, Tool::Base64, "");
     let server = nosql_server::Server::new(nosql_server::elasticsearch);
-    let path = h.directory.path().join("workspace.json");
+    let path = h.directory.path().join("workspace.sqlite3");
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
     h.update(cx, |view, window, cx| {
@@ -1258,7 +1258,7 @@ fn password_survives_reload_rotation_and_clear(cx: &mut TestAppContext) {
             assert!(std::fs::read(&path).unwrap() == before);
         }
         h.click(cx, "database-form-save");
-        let contents = std::fs::read_to_string(&path).unwrap();
+        let contents = crate::ui::test_support::workspace_bytes_text(&path);
         assert!(!contents.contains("示例-"));
         let loaded = Store::at(path.clone()).load().unwrap().database;
         assert_eq!(loaded.connections.len(), 1);
@@ -1820,7 +1820,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
         );
         assert_eq!(view.tabs[0].input.read(cx).value(), "原工具草稿");
     });
-    let saved = super::super::Store::at(h.directory.path().join("workspace.json"))
+    let saved = super::super::Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
     assert_eq!(saved.database.groups[0].name, "测试环境");
@@ -1828,9 +1828,10 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
     assert_eq!(saved.database.connections[0].id, "second");
     assert!(saved.database.connections[0].group.is_none());
     assert!(
-        !std::fs::read_to_string(h.directory.path().join("workspace.json"))
-            .unwrap()
-            .contains("SYNTHETIC_GROUP_SESSION_PASSWORD")
+        !crate::ui::test_support::workspace_bytes_text(
+            h.directory.path().join("workspace.sqlite3")
+        )
+        .contains("SYNTHETIC_GROUP_SESSION_PASSWORD")
     );
     h.click(cx, "database-group-header-0");
     press(&h, cx, "delete");

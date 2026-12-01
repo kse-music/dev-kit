@@ -222,7 +222,11 @@ impl Workbench {
             .test_support()
             .child(
                 tool_button("query-save", assets::IconName::Save, "保存")
-                    .tooltip(tr("保存查询 · Ctrl S"))
+                    .tooltip(format!(
+                        "{} · {}",
+                        tr("保存查询"),
+                        self.shortcut_label(Shortcut::SaveQuery)
+                    ))
                     .disabled(query.is_none() || pane.working())
                     .on_click(cx.listener(|this, _, w, cx| this.save_active_query(w, cx))),
             )
@@ -344,7 +348,11 @@ impl Workbench {
             )
             .child(
                 tool_button("database-execute", assets::IconName::Play, "运行")
-                    .tooltip(format!("Ctrl Enter · {}", kind.command_hint()))
+                    .tooltip(format!(
+                        "{} · {}",
+                        self.shortcut_label(Shortcut::Run),
+                        kind.command_hint()
+                    ))
                     .disabled(pane.working() || !pane.connected)
                     .on_click(cx.listener(|this, _, window, cx| this.run_database(window, cx))),
             )

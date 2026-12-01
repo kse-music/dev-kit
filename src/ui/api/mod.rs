@@ -9,20 +9,21 @@ use devkit::api::{
 };
 use futures::StreamExt;
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
+use gpui_kit::component::select::SelectItem;
 use std::cell::Cell;
 
 #[cfg(test)]
 mod tests;
 mod views;
 
-pub(super) fn bind_keys(cx: &mut App) {
+pub(super) fn header_hint_bindings() -> [KeyBinding; 4] {
     let context = Some("ApiHeaderHints > Input");
-    cx.bind_keys([
+    [
         KeyBinding::new("down", SelectDown, context),
         KeyBinding::new("up", SelectUp, context),
         KeyBinding::new("enter", Confirm { secondary: false }, context),
         KeyBinding::new("escape", Cancel, context),
-    ]);
+    ]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,10 +175,14 @@ impl EnvironmentEditor {
         }
     }
 }
+enum ResourceOperation {
+    Create(ContainerKind),
+    Edit(String),
+    Copy(String),
+    SaveAs(String),
+}
 struct ResourceEditor {
-    id: Option<String>,
-    copy_from: Option<String>,
-    kind: ContainerKind,
+    operation: ResourceOperation,
     name: Entity<InputState>,
     description: Option<Entity<EditorState>>,
     parent: Entity<ChoiceState>,
@@ -197,6 +202,36 @@ impl Render for ApiDrag {
             .child(self.name.clone())
     }
 }
+#[derive(Clone)]
+struct ResponseViewOption(&'static str);
+
+impl ResponseViewOption {
+    fn index(value: &str) -> Option<IndexPath> {
+        api::Settings::RESPONSE_VIEWS
+            .iter()
+            .position(|&key| key == value)
+            .map(IndexPath::new)
+    }
+}
+
+impl SelectItem for ResponseViewOption {
+    type Value = &'static str;
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+
+    fn title(&self) -> SharedString {
+        match self.0 {
+            "pretty" => "Pretty",
+            "raw" => "Raw",
+            "preview" => tr("Preview（图片 / HTML）"),
+            key => key,
+        }
+        .into()
+    }
+}
+
 pub(super) struct ApiState {
     pub(super) saved: SavedApi,
     edited: Option<api::Request>,
@@ -227,6 +262,7 @@ pub(super) struct ApiState {
     export_ids: Vec<String>,
     setting_methods: Entity<InputState>,
     setting_timeout: Entity<InputState>,
+    setting_response_view: Entity<SelectState<Vec<ResponseViewOption>>>,
     cookie_url: Entity<InputState>,
     cookie_value: Entity<InputState>,
     output: Entity<EditorState>,
@@ -573,6 +609,36 @@ impl ApiState {
             .iter()
             .find(|r| Some(&r.id) == saved.active_request.as_ref())
             .map(|r| RequestEditor::new(r, &saved.settings.methods, window, cx));
+        let setting_response_view = cx.new(|cx| {
+            SelectState::new(
+                api::Settings::RESPONSE_VIEWS
+                    .map(ResponseViewOption)
+                    .to_vec(),
+                ResponseViewOption::index(&saved.settings.response_view),
+                window,
+                cx,
+            )
+        });
+        subscriptions.push(cx.subscribe_in(
+            &setting_response_view,
+            window,
+            |this, select, event, window, cx| {
+                let SelectEvent::Confirm(Some(value)) = event else {
+                    return;
+                };
+                let mut settings = this.api.saved.settings.clone();
+                settings.response_view = (*value).into();
+                let result = this.save_api_settings(settings, window, cx);
+                if result.is_err() {
+                    let previous =
+                        ResponseViewOption::index(&this.api.saved.settings.response_view);
+                    select.update(cx, |state, cx| {
+                        state.set_selected_index(previous, window, cx)
+                    });
+                }
+                this.api_settings_result(result, cx);
+            },
+        ));
         Self {
             responses: saved
                 .request_outputs
@@ -611,6 +677,7 @@ impl ApiState {
                 window,
                 cx,
             ),
+            setting_response_view,
             saved,
             edited: None,
             destination: None,
@@ -740,11 +807,17 @@ impl ApiState {
             })
     }
     fn project_parent(&self) -> Option<String> {
-        let parent = self.request_parent()?;
-        let container = self.saved.containers.iter().find(|c| c.id == parent)?;
+        self.project_for_container(&self.request_parent()?)
+            .map(|project| project.id.clone())
+    }
+    fn project_for_container(&self, id: &str) -> Option<&api::Container> {
+        let container = self.saved.containers.iter().find(|c| c.id == id)?;
         match container.kind {
-            ContainerKind::Project => Some(parent),
-            ContainerKind::Service => container.parent.clone(),
+            ContainerKind::Project => Some(container),
+            ContainerKind::Service => {
+                let parent = container.parent.as_deref()?;
+                self.saved.containers.iter().find(|c| c.id == parent)
+            }
         }
     }
     fn result(&mut self, result: Result<()>) {
@@ -875,6 +948,31 @@ impl Workbench {
         cx.notify();
     }
 
+    fn api_set_follow_redirects(
+        &mut self,
+        follow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.api.saved.settings.follow_redirects == follow {
+            return;
+        }
+        let mut settings = self.api.saved.settings.clone();
+        settings.follow_redirects = follow;
+        let result = self.save_api_settings(settings, window, cx);
+        if result.is_ok() && !self.api.busy {
+            self.api.message = tr(if follow {
+                "跟随重定向"
+            } else {
+                "不跟随重定向"
+            })
+            .into();
+            self.api.error = false;
+        }
+        self.api.result(result);
+        cx.notify();
+    }
+
     pub(super) fn api_close_overlay(&mut self) {
         if self.workspace.module == Module::Http {
             if self.api_modal_open() {
@@ -902,15 +1000,11 @@ impl Workbench {
         self.api.message.clear();
         self.api.error = false;
         if page == Page::Environments && self.api.environment.is_none() {
-            let id = self
+            self.api.environment = self
                 .api
                 .saved
-                .active_environment
-                .clone()
-                .or_else(|| self.api.saved.environments.first().map(|e| e.id.clone()));
-            if let Some(id) = id {
-                self.api_open_environment(&id, window, cx);
-            }
+                .current_environment()
+                .map(|env| EnvironmentEditor::new(env, window, cx));
         }
         self.api.dialog_focus.focus(window, cx);
         cx.notify();
@@ -1112,7 +1206,11 @@ impl Workbench {
         let Some(parent) = parent.or_else(|| self.api.request_parent()) else {
             self.api.message = "请先新建项目，再从项目菜单中新建请求".into();
             self.api.error = false;
-            self.api_resource_form(None, ContainerKind::Project, window, cx);
+            self.api_resource_form(
+                ResourceOperation::Create(ContainerKind::Project),
+                window,
+                cx,
+            );
             return;
         };
         let r = api::Request {
@@ -1260,7 +1358,7 @@ impl Workbench {
         let Some(id) = self.api.edited.as_ref().map(|request| request.id.clone()) else {
             return;
         };
-        if save && !self.api_save_request(&id, window, cx) {
+        if save && !self.api_save_request(&id, None, window, cx) {
             return;
         }
         let Some(destination) = self.api.destination.take() else {
@@ -1326,35 +1424,56 @@ impl Workbench {
             }
         }
     }
-    fn api_save_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn api_save_request(
+        &mut self,
+        id: &str,
+        save_as: Option<(String, Option<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let result = (|| -> Result<()> {
             if self.api.saved.active_request.as_deref() == Some(id) {
                 self.api_sync_request(false, window, cx)?;
             }
-            let request = self
+            let mut request = self
                 .api
                 .request_by_id(id)
                 .context("没有待保存的请求")?
                 .clone();
+            let new_request = save_as.is_some();
+            if let Some((name, parent)) = save_as {
+                request.id = api::id();
+                request.name = name;
+                request.parent = parent;
+            }
             ensure!(!request.name.trim().is_empty(), "请求名称不能为空");
             if let Some(headers) = &request.raw_headers {
                 parse_raw_headers(headers)?;
             }
             let mut saved = self.api.snapshot();
-            *saved
-                .requests
-                .iter_mut()
-                .find(|r| r.id == id)
-                .context("请求不存在")? = request;
+            let target = request.id.clone();
+            if new_request {
+                saved.open_tabs.push(target.clone());
+                saved.active_request = Some(target.clone());
+                saved.requests.push(request);
+            } else {
+                *saved
+                    .requests
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .context("请求不存在")? = request;
+            }
             let output = api::RequestOutput {
                 response: self.api.responses.get(id).cloned(),
                 verdicts: self.api.verdicts.get(id).cloned().unwrap_or_default(),
                 error: self.api.request_errors.get(id).cloned(),
             };
             if output.response.is_some() || !output.verdicts.is_empty() || output.error.is_some() {
-                saved.request_outputs.insert(id.into(), Arc::new(output));
+                saved
+                    .request_outputs
+                    .insert(target.clone(), Arc::new(output));
             } else {
-                saved.request_outputs.remove(id);
+                saved.request_outputs.remove(&target);
             }
             self.api_write_requests(saved).context("保存请求失败")?;
             if self
@@ -1364,6 +1483,22 @@ impl Workbench {
                 .is_some_and(|request| request.id == id)
             {
                 self.api.edited = None;
+            }
+            if new_request {
+                if let Some(output) = self.api.saved.request_outputs.get(&target) {
+                    if let Some(response) = &output.response {
+                        self.api.responses.insert(target.clone(), response.clone());
+                    }
+                    self.api
+                        .verdicts
+                        .insert(target.clone(), output.verdicts.clone());
+                    if let Some(error) = &output.error {
+                        self.api
+                            .request_errors
+                            .insert(target.clone(), error.clone());
+                    }
+                }
+                self.api_reveal_request(&target, window, cx);
             }
             self.api.message = "请求已保存".into();
             self.api.error = false;
@@ -1376,17 +1511,8 @@ impl Workbench {
     }
     fn api_write_requests(&mut self, saved: SavedApi) -> Result<()> {
         saved.validate()?;
-        ensure!(
-            !(self.status_error && self.status.contains("原文件保留")),
-            "原工作空间无法写入，请先修复工作空间文件"
-        );
-        let mut workspace = self.workspace.clone();
-        workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
-        workspace.database = self.database.snapshot();
-        workspace.api = saved;
-        self.store.save(&workspace)?;
-        self.api.saved = workspace.api.clone();
-        self.workspace = workspace;
+        self.save_workspace_data(self.database.snapshot(), saved)?;
+        self.api.saved = self.workspace.api.clone();
         Ok(())
     }
     pub(super) fn guard_api_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1745,14 +1871,14 @@ impl Workbench {
         };
         self.api_changed(change, window, cx);
     }
-    fn api_open_environment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(env) = self.api.saved.environments.iter().find(|e| e.id == id) {
-            self.api.environment = Some(EnvironmentEditor::new(env, window, cx));
-            self.api.page = Page::Environments;
-            self.api.message.clear();
-            self.api.error = false;
-            cx.notify();
-        }
+    fn api_new_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let env = api::Environment {
+            id: api::id(),
+            name: tr("新建环境").into(),
+            variables: vec![],
+        };
+        self.api.environment = Some(EnvironmentEditor::new(&env, window, cx));
+        self.api_open_page(Page::Environments, window, cx);
     }
     fn api_save_environment(&mut self, cx: &mut Context<Self>) {
         let result = (|| -> Result<()> {
@@ -1763,24 +1889,16 @@ impl Workbench {
                 variables: e.rows.iter().map(|r| r.read(cx)).collect(),
             };
             ensure!(!env.name.is_empty(), "环境名称不能为空");
-            let mut environments = self.api.saved.environments.clone();
-            if let Some(existing) = environments.iter_mut().find(|v| v.id == env.id) {
+            let mut saved = self.api.snapshot();
+            if let Some(existing) = saved.environments.iter_mut().find(|v| v.id == env.id) {
                 *existing = env;
             } else {
-                environments.push(env);
+                saved.environments.push(env);
             }
-            ensure!(
-                !(self.status_error && self.status.contains("原文件保留")),
-                "原工作空间无法写入，请先修复工作空间文件"
-            );
-            let mut workspace = self.workspace.clone();
-            workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
-            workspace.database = self.database.snapshot();
-            workspace.api = self.api.snapshot();
-            workspace.api.environments = environments.clone();
-            self.store.save(&workspace).context("保存环境失败")?;
-            self.workspace = workspace;
-            self.api.saved.environments = environments;
+            saved.active_environment = saved.current_environment().map(|env| env.id.clone());
+            self.save_workspace_data(self.database.snapshot(), saved)
+                .context("保存环境失败")?;
+            self.api.saved = self.workspace.api.clone();
             self.api.cancel();
             self.api.message = "环境已保存".into();
             self.api.error = false;
@@ -1791,44 +1909,40 @@ impl Workbench {
     }
     fn api_resource_form(
         &mut self,
-        id: Option<String>,
-        kind: ContainerKind,
+        operation: ResourceOperation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_request = id
-            .as_ref()
-            .is_some_and(|id| self.api.saved.requests.iter().any(|r| &r.id == id));
-        let kind = id
-            .as_ref()
-            .and_then(|id| self.api.saved.containers.iter().find(|c| &c.id == id))
-            .map(|c| c.kind)
-            .unwrap_or(kind);
-        let (name, description, parent) = if let Some(c) = self
-            .api
-            .saved
-            .containers
-            .iter()
-            .find(|c| Some(&c.id) == id.as_ref())
-        {
+        let id = match &operation {
+            ResourceOperation::Create(_) => None,
+            ResourceOperation::Edit(id)
+            | ResourceOperation::Copy(id)
+            | ResourceOperation::SaveAs(id) => Some(id),
+        };
+        let container = self.api.saved.containers.iter().find(|c| Some(&c.id) == id);
+        let request = if let ResourceOperation::SaveAs(id) = &operation {
+            self.api.request_by_id(id)
+        } else {
+            self.api.saved.requests.iter().find(|r| Some(&r.id) == id)
+        };
+        let is_request = request.is_some();
+        let kind = match operation {
+            ResourceOperation::Create(kind) => Some(kind),
+            _ => container.map(|c| c.kind),
+        };
+        let (mut name, description, parent) = if let Some(c) = container {
             (c.name.clone(), c.description.clone(), c.parent.clone())
-        } else if let Some(r) = self
-            .api
-            .saved
-            .requests
-            .iter()
-            .find(|r| Some(&r.id) == id.as_ref())
-        {
+        } else if let Some(r) = request {
             (r.name.clone(), String::new(), r.parent.clone())
         } else {
             (
                 match kind {
-                    ContainerKind::Project => "",
-                    ContainerKind::Service => "新建服务",
+                    Some(ContainerKind::Service) => "新建服务",
+                    _ => "",
                 }
                 .into(),
                 String::new(),
-                if kind == ContainerKind::Project {
+                if kind == Some(ContainerKind::Project) {
                     None
                 } else {
                     self.api.project_parent()
@@ -1837,13 +1951,14 @@ impl Workbench {
         };
         let mut parents = Vec::new();
         let mut labels = Vec::new();
-        if !is_request && kind == ContainerKind::Project {
+        if kind == Some(ContainerKind::Project) {
             parents.push(None);
             labels.push(SharedString::from("请求库"));
         }
         for c in &self.api.saved.containers {
-            if (is_request || (kind == ContainerKind::Service && c.kind == ContainerKind::Project))
-                && Some(&c.id) != id.as_ref()
+            if (is_request
+                || (kind == Some(ContainerKind::Service) && c.kind == ContainerKind::Project))
+                && Some(&c.id) != id
             {
                 parents.push(Some(c.id.clone()));
                 let prefix = c
@@ -1856,14 +1971,22 @@ impl Workbench {
             }
         }
         if parents.is_empty() {
-            self.api_resource_form(None, ContainerKind::Project, window, cx);
+            self.api_resource_form(
+                ResourceOperation::Create(ContainerKind::Project),
+                window,
+                cx,
+            );
             return;
+        }
+        if matches!(
+            operation,
+            ResourceOperation::Copy(_) | ResourceOperation::SaveAs(_)
+        ) {
+            name.push_str(bilingual(" 副本", " copy"));
         }
         let selected = parents.iter().position(|p| p == &parent).unwrap_or(0);
         self.api.resource = Some(ResourceEditor {
-            id,
-            copy_from: None,
-            kind,
+            operation,
             name: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(tr("请输入名称"))
@@ -1896,15 +2019,6 @@ impl Workbench {
             .focus(window, cx);
         cx.notify();
     }
-    fn api_copy_resource_form(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.api_resource_form(Some(id.clone()), ContainerKind::Project, window, cx);
-        if let Some(form) = &mut self.api.resource {
-            form.id = None;
-            form.copy_from = Some(id);
-            let name = format!("{} 副本", form.name.read(cx).value());
-            form.name.update(cx, |s, cx| s.set_value(name, window, cx));
-        }
-    }
     fn api_save_resource(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.api.resource else {
             return;
@@ -1929,12 +2043,27 @@ impl Workbench {
             .as_ref()
             .map(|editor| editor.read(cx).value().to_string())
             .unwrap_or_default();
-        let mut resource_id = form.id.clone().unwrap_or_else(api::id);
-        let result = (|| -> Result<()> {
-            if let Some(source) = &form.copy_from {
-                resource_id = next.duplicate_resource(source)?;
+        let resource_id = match &form.operation {
+            ResourceOperation::SaveAs(source) => {
+                let source = source.clone();
+                self.api_save_request(&source, Some((name, parent)), window, cx);
+                return;
             }
-            if form.id.is_some() || form.copy_from.is_some() {
+            ResourceOperation::Create(_) => Ok(api::id()),
+            ResourceOperation::Edit(id) => Ok(id.clone()),
+            ResourceOperation::Copy(id) => next.duplicate_resource(id),
+        };
+        let result = resource_id.and_then(|resource_id| {
+            if let ResourceOperation::Create(kind) = form.operation {
+                next.containers.push(api::Container {
+                    id: resource_id.clone(),
+                    name,
+                    parent,
+                    description,
+                    kind,
+                });
+                next.validate()?;
+            } else {
                 if let Some(c) = next.containers.iter_mut().find(|c| c.id == resource_id) {
                     c.name = name;
                     c.description = description;
@@ -1942,63 +2071,58 @@ impl Workbench {
                     r.name = name;
                 }
                 next.move_resource(&resource_id, parent)?;
-            } else {
-                next.containers.push(api::Container {
-                    id: resource_id.clone(),
-                    name,
-                    parent,
-                    description,
-                    kind: form.kind,
-                    ..api::Container::default()
-                });
-                next.validate()?;
             }
-            Ok(())
-        })();
-        if result.is_ok() {
-            if let Some(updated) = next.requests.iter().find(|r| r.id == resource_id)
-                && self.api.saved.active_request.as_deref() == Some(&resource_id)
-            {
-                if let Some(edited) = &mut self.api.edited {
-                    if self
-                        .api
-                        .saved
-                        .requests
-                        .iter()
-                        .find(|r| r.id == resource_id)
-                        .is_some_and(|old| old.name == edited.name)
-                    {
-                        edited.name.clone_from(&updated.name);
-                    }
-                    edited.parent.clone_from(&updated.parent);
-                }
-                if let Some(editor) = &self.api.editor {
-                    let name = self.api.edited.as_ref().unwrap_or(updated).name.clone();
-                    editor
-                        .name
-                        .update(cx, |input, cx| input.set_value(name, window, cx));
-                }
+            Ok(resource_id)
+        });
+        let resource_id = match result {
+            Ok(id) => id,
+            Err(error) => {
+                self.api.result(Err(error));
+                cx.notify();
+                return;
             }
-            self.api.saved = next;
-            self.api.selected_container = self
-                .api
-                .saved
-                .containers
-                .iter()
-                .find(|c| c.id == resource_id)
-                .map(|c| c.id.clone())
-                .or_else(|| self.api.request().and_then(|r| r.parent.clone()));
-            self.api
-                .collapsed
-                .retain(|id| Some(id) != self.api.selected_container.as_ref());
-            self.api.resource = None;
-            self.api.cancel();
-            self.api.message.clear();
-            self.api.error = false;
-            self.persist(cx);
-            self.api.focus(window, cx);
+        };
+        if let Some(updated) = next.requests.iter().find(|r| r.id == resource_id)
+            && self.api.saved.active_request.as_deref() == Some(&resource_id)
+        {
+            if let Some(edited) = &mut self.api.edited {
+                if self
+                    .api
+                    .saved
+                    .requests
+                    .iter()
+                    .find(|r| r.id == resource_id)
+                    .is_some_and(|old| old.name == edited.name)
+                {
+                    edited.name.clone_from(&updated.name);
+                }
+                edited.parent.clone_from(&updated.parent);
+            }
+            if let Some(editor) = &self.api.editor {
+                let name = self.api.edited.as_ref().unwrap_or(updated).name.clone();
+                editor
+                    .name
+                    .update(cx, |input, cx| input.set_value(name, window, cx));
+            }
         }
-        self.api.result(result);
+        self.api.saved = next;
+        self.api.selected_container = self
+            .api
+            .saved
+            .containers
+            .iter()
+            .find(|c| c.id == resource_id)
+            .map(|c| c.id.clone())
+            .or_else(|| self.api.request().and_then(|r| r.parent.clone()));
+        self.api
+            .collapsed
+            .retain(|id| Some(id) != self.api.selected_container.as_ref());
+        self.api.resource = None;
+        self.api.cancel();
+        self.api.message.clear();
+        self.api.error = false;
+        self.persist(cx);
+        self.api.focus(window, cx);
         cx.notify();
     }
     fn api_resource_action(
@@ -2011,13 +2135,10 @@ impl Workbench {
         self.api_open_page(Page::Requests, window, cx);
         self.api.action = Some((action, id.clone()));
         if matches!(action, ResourceAction::Curl) {
-            let result = self
-                .api
-                .request_by_id(&id)
-                .context("请求不存在")
-                .and_then(|request| {
-                    api::transport::curl(request, self.api.saved.environment_variables())
-                });
+            let result = self.api_sync_request(false, window, cx).and_then(|()| {
+                let request = self.api.request_by_id(&id).context("请求不存在")?;
+                api::transport::curl(request, self.api.saved.environment_variables())
+            });
             let source = match result {
                 Ok(source) => source,
                 Err(error) => {
@@ -2108,7 +2229,11 @@ impl Workbench {
         request.id = api::id();
         request.parent = self.api.request_parent();
         if request.parent.is_none() {
-            self.api_resource_form(None, ContainerKind::Project, window, cx);
+            self.api_resource_form(
+                ResourceOperation::Create(ContainerKind::Project),
+                window,
+                cx,
+            );
             return;
         }
         self.api_create_request(request, Some(id.into()), window, cx);

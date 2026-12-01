@@ -459,8 +459,7 @@ impl Workbench {
             let discard = answer.await.unwrap_or(false);
             let _ = view.update_in(cx, |this, window, cx| {
                 this.database_close_prompt = false;
-                if discard {
-                    this.remember_window_size(window);
+                if discard && this.flush_before_close(window, cx) {
                     window.remove_window();
                 }
                 cx.notify();

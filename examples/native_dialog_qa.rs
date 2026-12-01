@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
     let directory = tempfile::Builder::new()
         .prefix("devkit-native-dialog-qa-")
         .tempdir()?;
-    let store = Store::at(directory.path().join("workspace.json"));
+    let store = Store::at(directory.path().join("workspace.sqlite3"));
     let compact = std::env::args().any(|arg| arg == "--compact");
     let real_nosql = std::env::args().any(|arg| arg == "--real-nosql");
     let real_sql = std::env::args().any(|arg| arg == "--real-sql");
@@ -244,7 +244,6 @@ fn main() -> anyhow::Result<()> {
                 }
             })
             .detach();
-            ui::bind_keys(cx);
             let dimensions = if compact {
                 size(px(1050.), px(700.))
             } else {

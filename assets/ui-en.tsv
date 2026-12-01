@@ -1,6 +1,8 @@
 通用	General
 数据库	Database
 快捷键	Shortcuts
+工作台快捷键	Workbench shortcuts
+数据库快捷键	Database shortcuts
 关于	About
 设置	Settings
 模型管理	Model Management
@@ -23,7 +25,20 @@
 大	Large
 特大	Extra large
 超大	Largest
-本地工作空间文件	Local workspace file
+工作区 SQLite 数据库	Workspace SQLite database
+数据与存储	Data and storage
+当前数据目录	Current data directory
+复制目录路径	Copy directory path
+更改数据目录…	Change data directory…
+选择数据目录	Select data directory
+更改数据目录	Change data directory
+复制并切换	Copy and switch
+正在复制工作区…	Copying workspace…
+校验通过后立即切换，原目录中的数据会保留。	DevKit switches after verifying the copy and keeps the data in the original directory.
+无法选择数据目录	Could not select the data directory
+更改数据目录失败	Could not change the data directory
+已切换数据目录，原目录的数据已保留。	Data directory changed. The data in the original directory was kept.
+所选目录已经在使用。	The selected directory is already in use.
 复制路径	Copy path
 远程模型	Remote Models
 本地 CLI	Local CLI
@@ -103,7 +118,6 @@ API Key 格式无效	Invalid API key format
 响应	Response
 正文	Body
 说明	Description
-无环境	No environment
 格式化	Format
 运算符	Operator
 预期值	Expected value
@@ -112,15 +126,16 @@ API Key 格式无效	Invalid API key format
 历史操作	History actions
 响应操作	Response actions
 复制正文	Copy body
+已复制请求正文	Request body copied
 媒体类型	Media type
 导入集合	Import collection
 导出全部	Export all
 新建项目	New project
 暂无断言	No assertions
 更多操作	More actions
-正文私密	Private body
 正文类型	Body type
-环境列表	Environments
+添加环境	Add an environment
+新建环境	New environment
 环境名称	Environment name
 确认导入	Confirm import
 站点地址	Site address
@@ -137,11 +152,9 @@ API Key 格式无效	Invalid API key format
 请求库操作	Request library actions
 切换字段类型	Change field type
 读取 URL	Load URL
-配置运行环境	Configure environment
 默认响应视图	Default response view
-＋ 新建环境	+ New environment
-保存方法和超时	Save methods and timeout
-关闭（Esc）	Close (Esc)
+Preview（图片 / HTML）	Preview (images / HTML)
+请求默认值	Request defaults
 此请求没有正文	This request has no body.
 默认超时（毫秒）	Default timeout (ms)
 添加 Cookie	Add cookie
@@ -150,14 +163,13 @@ API Key 格式无效	Invalid API key format
 私密值仅在当前会话保留	Private values last for the current session.
 保存时保留所选文件的路径	Saving retains the selected file path.
 保存当前请求和响应到请求库	Save the current request and response to the library
-发送请求 · Ctrl Enter	Send request · Ctrl+Enter
-从左侧选择环境，或新建环境来管理变量。	Select or create an environment to manage its variables.
+发送请求	Send request
 暂无项目，通过右侧菜单或工作区新建项目	Use the menu or workspace to create your first project.
 HTTP 方法（逗号分隔，可添加自定义方法）	HTTP methods (comma-separated, custom methods supported)
 TLS 证书验证始终开启，请求不会自动重试。	TLS certificate verification is always enabled. Requests run once.
 图片预览不可用，可用正文栏的下载按钮保存原始响应。	Image preview is unavailable. Download the original response from the body toolbar.
 暂无 Cookie，可手动添加或从请求响应中接收。	No cookies yet. Add one manually or receive one in a response.
-点击发送或按 Ctrl Enter，在这里查看响应	Send a request or press Ctrl+Enter to view its response here.
+点击发送或按 {key}，在这里查看响应	Click Send or press {key} to view the response here.
 项目下可创建请求和服务文件夹，通过各行右侧菜单管理	Create requests and service folders under projects. Use each row menu to manage them.
 导出为 Talend v6 仓库 JSON，敏感值会被移除。	Export as Talend v6 repository JSON with sensitive values redacted.
 独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。	Cookies belong to this app session and are cleared on exit.
@@ -250,7 +262,7 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 复制单元格	Copy cell
 搜索数据库	Search databases
 语句执行成功	Statement executed successfully
-保存查询 · Ctrl S	Save query · Ctrl+S
+保存查询	Save query
 应用筛选	Apply filter
 键名通配符，例如 session:*	Key pattern, e.g. session:*
 常规	General
@@ -293,7 +305,7 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 开始一个本地任务	Start a local task
 文档预览过大，可导出 PDF	This document is too large to preview. It can be exported as PDF.
 输入 Mermaid 源码查看预览	Enter Mermaid source to preview the diagram.
-从左侧选择工具，或按 Ctrl K 搜索	Select a tool on the left or press Ctrl+K to search.
+从左侧选择工具，或按 {key} 搜索	Select a tool on the left or press {key} to search.
 首页	Home
 工具	Tools
 工作区	Workspace
@@ -369,7 +381,13 @@ API 设置	API settings
 工作区设置	Workspace settings
 重命名或移动	Rename or move
 关闭请求	Close request
+保存操作	Save options
+另存为	Save as
+复制为 cURL	Copy as cURL
+预览并复制当前会话的 cURL，内容可能包含认证信息。	Review and copy the cURL command for this session. It may contain credentials.
 取消请求	Cancel request
+请求已取消	Request canceled
+发送操作	Send options
 发送头	Sent headers
 响应头	Response headers
 暂无响应	No response
@@ -409,11 +427,17 @@ MySQL · PostgreSQL · SQLite 等	MySQL · PostgreSQL · SQLite and more
 运行当前工具、数据库命令或 API 请求	Run the current tool, database command, or API request
 切换到当前深浅色的另一种固定主题	Switch between the fixed light and dark themes
 关闭弹层或取消当前编辑	Close the overlay or cancel the current edit
-在数据库查询编辑器中保存查询	Save a query in the database query editor
-重命名选中的表或连接分组	Rename the selected table or connection group
+保存当前数据库查询或设计	Save the current database query or design
+重命名选中的表、查询或连接分组	Rename the selected table, query or connection group
 刷新选中的连接分组	Refresh the selected connection group
-删除选中的表或连接分组	Delete the selected table or connection group
-暂存当前单元格编辑并移动到下一格或上一格	Stage the current cell edit and move to the next or previous cell
+删除选中的表、查询或连接分组	Delete the selected table, query or connection group
+暂存当前单元格并编辑下一格	Stage the current edit and edit the next cell
+暂存当前单元格并编辑上一格	Stage the current edit and edit the previous cell
+点击按键后按下新组合，修改会自动保存。再次点击可取消录入。	Click a shortcut and press its new keys to save it. Click again to cancel.
+请按新快捷键…	Press new keys…
+该按键已用于「{action}」。	This shortcut is already used for “{action}”.
+请使用 F1–F24 或带 Ctrl、Alt、Command／Win 的组合，并避开常用文本编辑键。	Use F1–F24 or a combination with Ctrl, Alt, Command or Win. Common text editing shortcuts are reserved.
+保存快捷键失败	Could not save the shortcut
 搜索请求名称或 URL	Search requests by name or URL
 HTTP / HTTPS · 本地 API 工作区	HTTP / HTTPS · Local API workspace
 无正文	No body
@@ -470,6 +494,7 @@ SEARCH · 查询文档	SEARCH · Find documents
 清空历史	Clear history
 Cookie 管理	Manage cookies
 跟随重定向	Follow redirects
+不跟随重定向	Don't follow redirects
 放弃更改	Discard changes
 下载响应	Download response
 转请求体	Use as request body

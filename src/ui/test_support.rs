@@ -37,9 +37,8 @@ impl Harness {
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
         cx.update(|cx| cx.set_reduce_motion(true));
-        cx.update(super::bind_keys);
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::at(directory.path().join("workspace.json"));
+        let store = Store::at(directory.path().join("workspace.sqlite3"));
         store.save(&workspace).unwrap();
         Self::open(cx, directory)
     }
@@ -58,7 +57,7 @@ impl Harness {
     }
 
     fn open(cx: &mut TestAppContext, directory: tempfile::TempDir) -> Self {
-        let store = Store::at(directory.path().join("workspace.json"));
+        let store = Store::at(directory.path().join("workspace.sqlite3"));
         let (window, view) = cx.update(|cx| Workbench::open(store, cx).unwrap());
         let result = Self {
             window: window.downcast::<Root>().unwrap(),
@@ -182,4 +181,8 @@ impl Harness {
         cx.simulate_new_path_selection(|_| Some(path.to_owned()));
         self.settle(cx);
     }
+}
+
+pub(super) fn workspace_bytes_text(path: impl AsRef<Path>) -> String {
+    String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()
 }

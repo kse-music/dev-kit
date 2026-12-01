@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+mod shortcuts;
+pub use shortcuts::{Shortcut, ShortcutError, Shortcuts};
+
 pub const DEFAULT_SIDEBAR_WIDTH: u16 = 248;
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 200..=400;
 pub const FONT_STOPS: [u16; 5] = [95, 100, 115, 130, 145];

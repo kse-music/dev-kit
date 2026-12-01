@@ -212,18 +212,6 @@ fn field(label: &str, id: &'static str, input: &Entity<InputState>, disabled: bo
         .child(Input::new(input).id(id).disabled(disabled).w_full())
 }
 
-fn card(p: Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_md()
-        .border_1()
-        .border_color(p.border)
-        .bg(p.background)
-}
-
 impl Workbench {
     pub(super) fn refresh_model_localization(
         &mut self,
@@ -255,10 +243,7 @@ impl Workbench {
         if let Some(form) = &state.form {
             return self.model_form(form, p, cx);
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
+        let controls = settings_card(p)
             .child(
                 div().flex().flex_wrap().gap_2().children(
                     [(false, "远程模型"), (true, "本地 CLI")]
@@ -284,16 +269,15 @@ impl Workbench {
                         }),
                 ),
             )
-            .children(feedback(state.feedback.as_ref(), p))
-            .child(if state.local_tab {
-                self.local_models(p, cx)
-            } else {
-                self.remote_models(p, cx)
-            })
-            .into_any_element()
+            .children(feedback(state.feedback.as_ref(), p));
+        if state.local_tab {
+            self.local_models(controls, p, cx)
+        } else {
+            self.remote_models(controls, p, cx)
+        }
     }
 
-    fn remote_models(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn remote_models(&self, controls: Div, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let catalog = &self.workspace.models.remote;
         let search = self
             .model_settings
@@ -311,10 +295,7 @@ impl Workbench {
             })
             .collect();
         models.sort_by_key(|model| Reverse(model.registered_at));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let controls = controls
             .child(
                 div()
                     .flex()
@@ -356,12 +337,14 @@ impl Workbench {
                     ),
             )
             .when(models.is_empty(), |list| {
-                list.child(card(p).child(tr(if catalog.is_empty() {
+                list.child(div().text_color(p.muted).child(tr(if catalog.is_empty() {
                     "尚未注册模型"
                 } else {
                     "没有匹配的模型"
                 })))
-            })
+            });
+        settings_cards()
+            .child(controls)
             .children(models.into_iter().enumerate().map(|(index, model)| {
                 let id = model.id.clone();
                 let delete_id = id.clone();
@@ -373,7 +356,7 @@ impl Workbench {
                             .to_string()
                     })
                     .unwrap_or_else(|| tr("未知").into());
-                card(p)
+                settings_card(p)
                     .child(
                         div()
                             .flex()
@@ -387,12 +370,7 @@ impl Workbench {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(
-                                        div()
-                                            .text_ellipsis()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(model.name.clone()),
-                                    )
+                                    .child(settings_card_title(model.name.clone()).text_ellipsis())
                                     .child(
                                         div()
                                             .text_ellipsis()
@@ -486,18 +464,14 @@ impl Workbench {
             .values(cx)
             .map(|edit| edit.requires_test(form.previous.as_ref()))
             .unwrap_or(true);
-        card(p)
+        settings_card(p)
             .id("model-form")
             .test_support()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr(if form.previous.is_some() {
-                        "编辑模型"
-                    } else {
-                        "注册模型"
-                    })),
-            )
+            .child(settings_card_title(tr(if form.previous.is_some() {
+                "编辑模型"
+            } else {
+                "注册模型"
+            })))
             .child(div().text_color(p.muted).child(tr("OpenAI 兼容 API")))
             .child(field("模型名称", "model-name", &form.name, testing))
             .child(field(
@@ -671,6 +645,9 @@ impl Workbench {
     }
 
     fn save_model(&mut self, cx: &mut Context<Self>) {
+        if self.moving_storage {
+            return;
+        }
         let Some(form) = self.model_settings.form.as_ref() else {
             return;
         };
@@ -750,41 +727,37 @@ impl Workbench {
     }
 
     fn cli_root(&self) -> PathBuf {
-        self.store.path().with_file_name("local-model-tools")
+        self.store.local_tools_directory()
     }
 
-    fn local_models(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn local_models(&self, controls: Div, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.model_settings;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(p.muted)
-                            .child(tr("本地 CLI 使用各自已有的登录。授权后才检测登录状态。")),
-                    )
-                    .child(
-                        Button::new("models-refresh-cli")
-                            .small()
-                            .label(tr(if state.refreshing {
-                                "正在检测本地工具…"
-                            } else {
-                                "刷新"
-                            }))
-                            .disabled(state.refreshing || state.installing.is_some())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.refresh_cli(window, cx)),
-                            ),
-                    ),
-            )
+        let controls = controls.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(p.muted)
+                        .child(tr("本地 CLI 使用各自已有的登录。授权后才检测登录状态。")),
+                )
+                .child(
+                    Button::new("models-refresh-cli")
+                        .small()
+                        .label(tr(if state.refreshing {
+                            "正在检测本地工具…"
+                        } else {
+                            "刷新"
+                        }))
+                        .disabled(state.refreshing || state.installing.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.refresh_cli(window, cx))),
+                ),
+        );
+        settings_cards()
+            .child(controls)
             .children(Source::ALL.into_iter().enumerate().map(|(index, source)| {
                 let status = state.local_statuses[index].as_ref();
                 let model_status = match status {
@@ -798,14 +771,14 @@ impl Workbench {
                 let installing = state.installing == Some(source);
                 let missing = matches!(status, Some(Ok(Status::Missing)));
                 let authorized = self.workspace.models.local.allows(source);
-                card(p)
+                settings_card(p)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(Icon::new(assets::IconName::Terminal))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(source.name()))
+                            .child(settings_card_title(source.name()))
                             .child(div().text_color(p.muted).child(tr(if installing {
                                 "正在下载…"
                             } else {

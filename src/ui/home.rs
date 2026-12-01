@@ -92,7 +92,7 @@ impl Workbench {
                                     .h(px(42.))
                                     .bg(p.panel)
                                     .prefix(Icon::new(assets::IconName::Search).text_color(p.muted))
-                                    .suffix(Self::badge("Ctrl K", p)),
+                                    .suffix(Self::badge(self.shortcut_label(Shortcut::Search), p)),
                             ),
                     )
                     .when(!query.is_empty(), |column| {

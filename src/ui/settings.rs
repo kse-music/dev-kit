@@ -159,14 +159,6 @@ mod tests {
                 assert!(window.find(("settings-font-preset", 4usize)).visible());
             });
         }
-        h.click(cx, ("settings-category", SettingsCategory::About as usize));
-        h.update(cx, |_, window, _| {
-            let page = window.find("settings-page").bounds();
-            let pane = window
-                .find(("settings-content", SettingsCategory::About as usize))
-                .bounds();
-            assert!((page.center().x - pane.center().x).abs() <= px(1.));
-        });
         h.click(cx, tool);
         h.update(cx, |_, window, _| {
             assert_eq!(
@@ -174,6 +166,66 @@ mod tests {
                 px(224.)
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn settings_categories_share_page_layout_and_style(cx: &mut TestAppContext) {
+        for (width, dark) in [(1920., false), (1000., true)] {
+            let workspace = Workspace {
+                dark,
+                follow_system_theme: false,
+                ..Workspace::default()
+            };
+            let h = Harness::with_workspace(cx, workspace);
+            cx.simulate_window_resize(h.window.into(), size(px(width), px(900.)));
+            h.click(cx, ("module", Module::Settings as usize));
+            let (general, title_height, header) = h.update(cx, |_, window, _| {
+                (
+                    window.find("settings-page").bounds(),
+                    window.find("settings-page-title").bounds().size.height,
+                    window.find("settings-page-header").bounds(),
+                )
+            });
+            for (category, _) in SettingsCategory::ENTRIES {
+                h.click(cx, ("settings-category", category as usize));
+                h.update(cx, |_, window, _| {
+                    let pane = ("settings-content", category as usize);
+                    let title = window.within(pane).find("settings-page-title").bounds();
+                    let page = window.find("settings-page").bounds();
+                    assert_eq!(title.left(), general.left(), "{}", category.label());
+                    assert_eq!(title.size.height, title_height, "{}", category.label());
+                    assert_eq!(page.size.width, general.size.width, "{}", category.label());
+                    let pane = window.find(pane).bounds();
+                    assert!((page.center().x - pane.center().x).abs() <= px(1.));
+                    let scale = window.scale_factor();
+                    let palette = Palette::new(dark);
+                    let quads = window.painted_quads();
+                    assert!(
+                        quads.iter().any(|quad| quad.bounds == pane.scale(scale)
+                            && quad.background == palette.background.into()),
+                        "{} page background",
+                        category.label()
+                    );
+                    assert!(
+                        quads.iter().any(|quad| quad.bounds == header.scale(scale)
+                            && quad.border_widths.bottom == px(1.).scale(scale)
+                            && quad.border_color == palette.border),
+                        "{} header divider",
+                        category.label()
+                    );
+                    let card_top = (header.bottom() + window.rem_size()).scale(scale);
+                    assert!(
+                        quads.iter().any(|quad| quad.bounds.top() == card_top
+                            && quad.bounds.left() == page.left().scale(scale)
+                            && quad.bounds.right() == page.right().scale(scale)
+                            && quad.corner_radii.top_left > 0.0.into()
+                            && quad.background == palette.panel.into()),
+                        "{} first card",
+                        category.label()
+                    );
+                });
+            }
+        }
     }
 }
 
@@ -328,11 +380,13 @@ pub(super) enum SettingsCategory {
     Shortcuts,
     About,
     Models,
+    Storage,
 }
 
 impl SettingsCategory {
-    const ENTRIES: [(Self, assets::IconName); 6] = [
+    const ENTRIES: [(Self, assets::IconName); 7] = [
         (Self::General, assets::IconName::SlidersHorizontal),
+        (Self::Storage, assets::IconName::HardDrive),
         (Self::Database, assets::IconName::Database),
         (Self::Api, assets::IconName::Send),
         (Self::Models, assets::IconName::Settings),
@@ -343,6 +397,7 @@ impl SettingsCategory {
     fn label(self) -> &'static str {
         tr(match self {
             Self::General => "通用",
+            Self::Storage => "数据与存储",
             Self::Database => "数据库",
             Self::Api => "API",
             Self::Shortcuts => "快捷键",
@@ -352,13 +407,36 @@ impl SettingsCategory {
     }
 }
 
+pub(super) fn settings_cards() -> Div {
+    div().flex().flex_col().gap_5()
+}
+
+pub(super) fn settings_card(p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .p_5()
+        .rounded_lg()
+        .border_1()
+        .border_color(p.border)
+        .bg(p.panel)
+}
+
+pub(super) fn settings_card_title(title: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(ui_px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title.into())
+}
+
 fn setting_row(label: &'static str, detail: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
         .gap_1()
         .min_w_0()
-        .child(div().font_weight(FontWeight::MEDIUM).child(tr(label)))
+        .child(settings_card_title(tr(label)))
         .child(
             div()
                 .text_size(ui_px(12.))
@@ -503,8 +581,11 @@ impl Workbench {
                                     ),
                             )
                             .selected(self.settings_category == category)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.settings_category = category;
+                                if this.shortcut_recorder.take().is_some() {
+                                    this.focus.focus(window, cx);
+                                }
                                 this.settings_feedback = None;
                                 cx.notify();
                             }))
@@ -517,10 +598,11 @@ impl Workbench {
         let category = self.settings_category;
         let content = match category {
             SettingsCategory::General => self.general_settings(p, cx),
+            SettingsCategory::Storage => self.storage_settings(p, cx),
             SettingsCategory::Database => self.database_settings(p, cx),
-            SettingsCategory::Api => self.api_settings_view(cx),
+            SettingsCategory::Api => self.api_settings_view(p, cx),
             SettingsCategory::Models => self.models_settings(p, cx),
-            SettingsCategory::Shortcuts => Self::shortcut_settings(p),
+            SettingsCategory::Shortcuts => self.shortcut_settings(p, cx),
             SettingsCategory::About => self.about_settings(p, cx),
         };
         div()
@@ -535,65 +617,54 @@ impl Workbench {
             .items_center()
             .px_6()
             .py_5()
-            .bg(if category == SettingsCategory::General {
-                p.background
-            } else {
-                p.panel
-            })
+            .bg(p.background)
             .child(
                 div()
                     .id("settings-page")
                     .test_support()
                     .w_full()
-                    .max_w(px(match category {
-                        SettingsCategory::General => 1100.,
-                        SettingsCategory::Models => 880.,
-                        _ => 680.,
-                    }))
+                    .max_w(px(1100.))
                     .flex()
                     .flex_col()
                     .flex_none()
                     .gap_4()
                     .child(
                         div()
+                            .id("settings-page-header")
+                            .test_support()
                             .flex()
-                            .flex_col()
+                            .items_center()
+                            .justify_between()
                             .gap_2()
-                            .when(category == SettingsCategory::General, |header| {
-                                header.pb_4().border_b_1().border_color(p.border)
-                            })
+                            .pb_4()
+                            .border_b_1()
+                            .border_color(p.border)
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_size(ui_px(
-                                                if category == SettingsCategory::General {
-                                                    24.
-                                                } else {
-                                                    20.
-                                                },
-                                            ))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(category.label()),
-                                    )
-                                    .when(category == SettingsCategory::General, |row| {
-                                        row.child(
-                                            Button::new("settings-general-reset")
-                                                .small()
-                                                .label(tr("恢复默认"))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.reset_general(window, cx)
-                                                })),
-                                        )
-                                    }),
+                                    .id("settings-page-title")
+                                    .test_support()
+                                    .text_size(ui_px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(category.label()),
                             )
-                            .when(category == SettingsCategory::General, |header| {
-                                header.child(
-                                    div().text_color(p.muted).child(tr("设置修改后自动保存。")),
+                            .when(category == SettingsCategory::General, |row| {
+                                row.child(
+                                    Button::new("settings-general-reset")
+                                        .small()
+                                        .label(tr("恢复默认"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reset_general(window, cx)
+                                        })),
+                                )
+                            })
+                            .when(category == SettingsCategory::Shortcuts, |row| {
+                                row.child(
+                                    Button::new("settings-shortcuts-reset")
+                                        .small()
+                                        .label(tr("恢复默认"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_shortcuts(Shortcuts::default(), window, cx)
+                                        })),
                                 )
                             }),
                     )
@@ -603,127 +674,239 @@ impl Workbench {
     }
 
     fn general_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let path = self.store.path().display().to_string();
         let preferences = self.workspace.general;
         let controls = &self.appearance_controls;
         let theme = tr("外观主题");
         let language = tr("界面语言");
         let width = tr("侧边栏宽度");
         let scale = tr("界面字号");
-        div()
-            .flex()
-            .flex_col()
-            .gap_5()
+        settings_card(p)
+            .child(settings_card_title(tr("界面与运行")))
+            .child(div().text_color(p.muted).child(tr("设置修改后自动保存。")))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_4()
-                    .p_5()
-                    .border_1()
-                    .rounded_lg()
-                    .border_color(p.border)
-                    .bg(p.panel)
+                    .gap_6()
                     .child(
                         div()
-                            .text_size(ui_px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("界面与运行")),
-                    )
-                    .child(
-                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .gap_6()
+                            .flex_col()
+                            .gap_4()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_4()
-                                    .child(
-                                        div().flex().flex_col().gap_2().child(theme).child(
-                                            Select::new(&controls.theme)
-                                                .id("settings-theme")
-                                                .accessibility_label(theme)
-                                                .h(ui_px(34.))
-                                                .w_full(),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_2()
-                                            .child(setting_slider_label(
-                                                width,
-                                                format!("{} px", preferences.sidebar_width),
-                                                p,
-                                            ))
-                                            .child(
-                                                Slider::new(&controls.width)
-                                                    .accessibility_label(width)
-                                                    .bg(p.accent)
-                                                    .text_color(p.accent),
-                                            ),
-                                    ),
+                                div().flex().flex_col().gap_2().child(theme).child(
+                                    Select::new(&controls.theme)
+                                        .id("settings-theme")
+                                        .accessibility_label(theme)
+                                        .h(ui_px(34.))
+                                        .w_full(),
+                                ),
                             )
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap_4()
+                                    .gap_2()
+                                    .child(setting_slider_label(
+                                        width,
+                                        format!("{} px", preferences.sidebar_width),
+                                        p,
+                                    ))
                                     .child(
-                                        div().flex().flex_col().gap_2().child(language).child(
-                                            Select::new(&controls.language)
-                                                .id("settings-language")
-                                                .accessibility_label(language)
-                                                .h(ui_px(34.))
-                                                .w_full(),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_2()
-                                            .child(setting_slider_label(
-                                                scale,
-                                                format!("{}%", preferences.font_scale),
-                                                p,
-                                            ))
-                                            .child(
-                                                Slider::new(&controls.scale)
-                                                    .accessibility_label(scale)
-                                                    .bg(p.accent)
-                                                    .text_color(p.accent),
-                                            )
-                                            .child(self.font_presets(p, cx)),
+                                        Slider::new(&controls.width)
+                                            .accessibility_label(width)
+                                            .bg(p.accent)
+                                            .text_color(p.accent),
                                     ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(
+                                div().flex().flex_col().gap_2().child(language).child(
+                                    Select::new(&controls.language)
+                                        .id("settings-language")
+                                        .accessibility_label(language)
+                                        .h(ui_px(34.))
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(setting_slider_label(
+                                        scale,
+                                        format!("{}%", preferences.font_scale),
+                                        p,
+                                    ))
+                                    .child(
+                                        Slider::new(&controls.scale)
+                                            .accessibility_label(scale)
+                                            .bg(p.accent)
+                                            .text_color(p.accent),
+                                    )
+                                    .child(self.font_presets(p, cx)),
                             ),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn storage_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let directory = self.store.data_directory().display().to_string();
+        let database = self.store.path().display().to_string();
+        let directory_card = settings_card(p)
+            .child(setting_row("当前数据目录", directory.clone(), p))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(setting_row("本地工作空间文件", path.clone(), p))
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("settings-change-data-directory")
+                            .small()
+                            .primary()
+                            .label(tr(if self.moving_storage {
+                                "正在复制工作区…"
+                            } else {
+                                "更改数据目录…"
+                            }))
+                            .disabled(self.moving_storage || !self.store.can_move())
+                            .on_click(cx.listener(Self::choose_data_directory)),
+                    )
+                    .child(
+                        Button::new("settings-copy-directory-path")
+                            .small()
+                            .icon(Icon::new(assets::IconName::Copy))
+                            .label(tr("复制目录路径"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(directory.clone()));
+                            }),
+                    ),
+            )
+            .when_some(self.storage_feedback.as_ref(), |page, (message, error)| {
+                page.child(
+                    div()
+                        .text_color(if *error {
+                            rgb(0xe36b6b).into()
+                        } else {
+                            p.muted
+                        })
+                        .child(message.clone()),
+                )
+            });
+        settings_cards()
+            .child(directory_card)
+            .child(
+                settings_card(p)
+                    .child(setting_row("工作区 SQLite 数据库", database.clone(), p))
                     .child(
                         Button::new("settings-copy-workspace-path")
+                            .self_start()
                             .small()
-                            .flex_none()
-                            .icon(Icon::new(assets::IconName::Copy))
                             .label(tr("复制路径"))
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                                cx.write_to_clipboard(ClipboardItem::new_string(database.clone()));
                             }),
                     ),
             )
             .into_any_element()
+    }
+
+    fn choose_data_directory(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = dialogs::open_directory(tr("选择数据目录"), cx);
+        cx.spawn_in(window, async move |view, cx| {
+            let directory = match selected.await {
+                Ok(Some(directory)) => directory,
+                Ok(None) => return,
+                Err(error) => {
+                    let _ = view.update_in(cx, |this, _, cx| {
+                        this.storage_feedback =
+                            Some((format!("{}：{error:#}", tr("无法选择数据目录")), true));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Ok(answer) = view.update_in(cx, |_, window, cx| {
+                dialogs::confirm(
+                    tr("更改数据目录"),
+                    format!(
+                        "{}\n{}",
+                        directory.display(),
+                        tr("校验通过后立即切换，原目录中的数据会保留。")
+                    ),
+                    Some(tr("取消")),
+                    tr("复制并切换"),
+                    window,
+                    cx,
+                )
+            }) else {
+                return;
+            };
+            if answer.await == Ok(true) {
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.move_data_directory(directory, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn move_data_directory(
+        &mut self,
+        directory: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.moving_storage {
+            return;
+        }
+        let operation = self
+            .save_workspace(self.database.snapshot())
+            .and_then(|()| self.store.prepare_move(directory));
+        let operation = match operation {
+            Ok(operation) => operation,
+            Err(error) => {
+                self.storage_feedback =
+                    Some((format!("{}：{error:#}", tr("更改数据目录失败")), true));
+                cx.notify();
+                return;
+            }
+        };
+        self.moving_storage = true;
+        self.storage_feedback = None;
+        cx.spawn_in(window, async move |view, cx| {
+            let result = cx.background_spawn(async move { operation() }).await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                this.moving_storage = false;
+                this.storage_feedback = Some(match result {
+                    Ok(Some(store)) => {
+                        this.store = store;
+                        (tr("已切换数据目录，原目录的数据已保留。").into(), false)
+                    }
+                    Ok(None) => (tr("所选目录已经在使用。").into(), false),
+                    Err(error) => (format!("{}：{error:#}", tr("更改数据目录失败")), true),
+                });
+                this.persist(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn font_presets(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -860,11 +1043,7 @@ impl Workbench {
     }
 
     fn database_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
+        settings_card(p)
             .child(setting_row(
                 "连接侧栏",
                 tr("鼠标移到活动栏与数据库工作区的交界处时展开侧栏，移出侧栏时自动收起"),
@@ -884,42 +1063,6 @@ impl Workbench {
                         },
                     ),
                 ),
-            )
-            .into_any_element()
-    }
-
-    fn shortcut_settings(p: Palette) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .children(
-                [
-                    ("Ctrl K", "在首页或工具工作区搜索工具"),
-                    ("Ctrl Enter", "运行当前工具、数据库命令或 API 请求"),
-                    ("Ctrl Shift L", "切换到当前深浅色的另一种固定主题"),
-                    ("Esc", "关闭弹层或取消当前编辑"),
-                    ("Ctrl S", "在数据库查询编辑器中保存查询"),
-                    ("F2", "重命名选中的表或连接分组"),
-                    ("F5", "刷新选中的连接分组"),
-                    ("Delete", "删除选中的表或连接分组"),
-                    (
-                        "Tab / Shift Tab",
-                        "暂存当前单元格编辑并移动到下一格或上一格",
-                    ),
-                ]
-                .into_iter()
-                .map(|(key, label)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(p.border)
-                        .child(tr(label))
-                        .child(Self::badge(key, p))
-                }),
             )
             .into_any_element()
     }

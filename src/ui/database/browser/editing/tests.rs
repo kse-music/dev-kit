@@ -288,7 +288,9 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             });
         }
         h.update(cx, |view, _, cx| view.persist(cx));
-        let saved = std::fs::read_to_string(h.directory.path().join("workspace.json")).unwrap();
+        let saved = crate::ui::test_support::workspace_bytes_text(
+            h.directory.path().join("workspace.sqlite3"),
+        );
         assert!(!saved.contains("GUI暂存"));
         assert!(!saved.contains("GUI新增"));
     }
@@ -649,7 +651,7 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
     use gpui_kit::{px, size};
 
     let h = Harness::new(cx, crate::ui::Tool::Json, "");
-    let store = Store::at(h.directory.path().join("workspace.json"));
+    let store = Store::at(h.directory.path().join("workspace.sqlite3"));
     cx.simulate_window_resize(h.window.into(), size(px(1550.), px(980.)));
     h.update(cx, |view, window, cx| {
         let profile = ConnectionProfile {
@@ -818,7 +820,9 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
             );
             view.persist(cx);
         });
-        let saved = std::fs::read_to_string(h.directory.path().join("workspace.json")).unwrap();
+        let saved = crate::ui::test_support::workspace_bytes_text(
+            h.directory.path().join("workspace.sqlite3"),
+        );
         assert!(!saved.contains("UI暂存"));
         h.update(cx, |view, window, cx| {
             assert!(!view.guard_database_close(window, cx))

@@ -89,7 +89,7 @@ impl DriverKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
@@ -98,7 +98,7 @@ pub struct ServerConfig {
     #[serde(default)]
     pub tls: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MongoConfig {
     pub host: String,
     pub port: u16,
@@ -108,7 +108,7 @@ pub struct MongoConfig {
     #[serde(default)]
     pub tls: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RedisConfig {
     pub host: String,
     pub port: u16,
@@ -194,7 +194,7 @@ impl std::fmt::Display for RedisNode {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ElasticsearchConfig {
     pub host: String,
     pub port: u16,
@@ -202,13 +202,13 @@ pub struct ElasticsearchConfig {
     #[serde(default)]
     pub tls: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SqliteConfig {
     pub path: std::path::PathBuf,
 }
 // Provider-specific tagged configurations allow file, URI and other non-SQL
 // connections to introduce their own fields without changing existing profiles.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "driver", content = "settings", rename_all = "kebab-case")]
 pub enum ConnectionConfig {
     Mysql(ServerConfig),
@@ -292,7 +292,7 @@ impl ConnectionConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionProfile {
     pub id: String,
     pub name: String,
@@ -302,14 +302,14 @@ pub struct ConnectionProfile {
     #[serde(default)]
     pub group: Option<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionGroup {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedDatabase {
     #[serde(default)]
     pub sidebar_auto_hide: bool,
@@ -326,12 +326,12 @@ pub struct SavedDatabase {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub table_widths: std::collections::BTreeMap<String, Vec<TableColumnWidths>>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableColumnWidths {
     pub table: super::catalog::TableRef,
     pub widths: std::collections::BTreeMap<String, u16>,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SqlDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<usize>,

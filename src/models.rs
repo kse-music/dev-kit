@@ -13,14 +13,14 @@ use zeroize::Zeroizing;
 
 pub mod local;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelCatalog {
     pub remote: Vec<RemoteModel>,
     pub local: local::Authorization,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemoteModel {
     pub id: String,
     pub name: String,
@@ -28,7 +28,7 @@ pub struct RemoteModel {
     pub registered_at: Option<DateTime<Utc>>,
     pub config: RemoteConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    protected_key: Option<String>,
+    pub(crate) protected_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,7 +356,7 @@ mod tests {
             stream.write_all(output).await.unwrap();
         });
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::workspace::Store::at(directory.path().join("workspace.json"));
+        let store = crate::workspace::Store::at(directory.path().join("workspace.sqlite3"));
         let configured = || edit(&address, "synthetic-model-key");
         assert!(configured().into_model(None, store.path(), None).is_err());
         let receipt = configured().test(None, store.path()).await.unwrap();
@@ -396,8 +396,8 @@ mod tests {
         let mut workspace = crate::workspace::Workspace::default();
         workspace.models.remote.push(model);
         store.save(&workspace).unwrap();
-        let raw = std::fs::read_to_string(store.path()).unwrap();
-        assert!(!raw.contains("synthetic-model-key"));
+        let bytes = std::fs::read(store.path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-model-key"));
         let saved = store.load().unwrap();
         let original = &saved.models.remote[0];
         assert_eq!(original.config.base_url, address);

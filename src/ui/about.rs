@@ -166,19 +166,9 @@ impl Workbench {
             ReleaseCheck::Failed(message) => Some((format!("检查更新失败（{message}）"), true)),
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
+        settings_cards()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(p.border)
-                    .p_4()
+                settings_card(p)
                     .child(
                         div()
                             .flex()
@@ -191,10 +181,7 @@ impl Workbench {
                                     .flex_col()
                                     .gap_1()
                                     .child(
-                                        div()
-                                            .text_size(ui_px(18.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("DevKit"),
+                                        settings_card_title("DevKit"),
                                     )
                                     .child(
                                         div().text_color(p.muted).child(
@@ -229,15 +216,8 @@ impl Workbench {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(p.border)
-                    .p_4()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("软件更新")))
+                settings_card(p)
+                    .child(settings_card_title(tr("软件更新")))
                     .when_some(feedback, |panel, (text, error)| {
                         panel.child(
                             div()

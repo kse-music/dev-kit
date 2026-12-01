@@ -794,7 +794,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     drag(cx, 75.);
     let saved_width = width(cx);
     assert!(saved_width > initial_width);
-    let stored = crate::ui::Store::at(h.directory.path().join("workspace.json"))
+    let stored = crate::ui::Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
     assert_eq!(
@@ -1058,7 +1058,7 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
             cx,
         ));
     });
-    let store = Store::at(h.directory.path().join("workspace.json"));
+    let store = Store::at(h.directory.path().join("workspace.sqlite3"));
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let open = |cx: &mut TestAppContext| choose_connection_menu(&h, cx, 0, "新建查询");
@@ -1186,10 +1186,7 @@ fn sqlite_new_connection_opens_existing_file_for_writes(cx: &mut TestAppContext)
         assert!(matches!(profile.config, ConnectionConfig::Sqlite(s) if s.path == path));
     });
     h.click(cx, "database-form-save");
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(h.directory.path().join("workspace.json")).unwrap())
-            .unwrap();
-    let config = &saved["database"]["connections"][0]["config"];
+    let config = saved_connection_config(&h);
     assert!(config["settings"].get("read_only").is_none());
     assert!(matches!(
         serde_json::from_value::<ConnectionConfig>(config.clone()).unwrap(),
@@ -1255,11 +1252,8 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
         );
     });
     h.click(cx, "database-form-save");
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(h.directory.path().join("workspace.json")).unwrap())
-            .unwrap();
     assert!(
-        saved["database"]["connections"][0]["config"]["settings"]
+        saved_connection_config(&h)["settings"]
             .get("read_only")
             .is_none()
     );
@@ -2460,4 +2454,16 @@ fn sqlite_copy_submenu_preserves_generated_columns_and_partial_indexes(cx: &mut 
         }
         db.execute("DROP TABLE items_copy", []).unwrap();
     }
+}
+
+fn saved_connection_config(h: &Harness) -> serde_json::Value {
+    let db = rusqlite::Connection::open_with_flags(
+        h.directory.path().join("workspace.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let config: String = db
+        .query_row("SELECT config FROM db_connections", [], |row| row.get(0))
+        .unwrap();
+    serde_json::from_str(&config).unwrap()
 }

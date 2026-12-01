@@ -21,12 +21,60 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
+    use super::SettingsCategory;
+
+    let h = Harness::new(cx, Tool::Base64, "persisted draft");
+    let target = tempfile::tempdir().unwrap();
+    h.update(cx, |view, _, _| {
+        view.store = Store::in_config_dir(h.directory.path().to_owned());
+        view.store.load().unwrap();
+    });
+    h.click(cx, ("module", Module::Settings as usize));
+    h.click(
+        cx,
+        ("settings-category", SettingsCategory::Storage as usize),
+    );
+    let choose = |cx: &mut TestAppContext| {
+        h.click(cx, "settings-change-data-directory");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(!options.files && options.directories && !options.multiple);
+            Some(vec![target.path().to_owned()])
+        });
+        h.settle(cx);
+        assert_eq!(h.confirmation(cx).unwrap().0, "更改数据目录");
+    };
+    choose(cx);
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    assert!(!target.path().join("workspace.sqlite3").exists());
+    choose(cx);
+    h.answer_confirmation(cx, "复制并切换");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.store.data_directory(), target.path());
+        assert!(!view.storage_feedback.as_ref().unwrap().1);
+    });
+    h.click(cx, "settings-copy-directory-path");
+    h.update(cx, |_, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            target.path().to_str()
+        );
+    });
+    let reopened = Store::in_config_dir(h.directory.path().to_owned());
+    assert_eq!(reopened.data_directory(), target.path());
+    assert_eq!(reopened.load().unwrap().tabs[0].input, "persisted draft");
+}
+
+#[gpui_kit::test]
 fn main_window_size_is_restored_after_close(cx: &mut TestAppContext) {
     use super::Workbench;
 
     cx.update(gpui_kit::init);
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("workspace.json");
+    let path = directory.path().join("workspace.sqlite3");
     let open = |cx: &mut TestAppContext| {
         cx.update(|cx| Workbench::open(Store::at(path.clone()), cx).unwrap())
     };
@@ -69,7 +117,7 @@ fn main_window_size_respects_the_minimum_and_current_display(cx: &mut TestAppCon
     .into_iter()
     .enumerate()
     {
-        let path = directory.path().join(format!("workspace-{index}.json"));
+        let path = directory.path().join(format!("workspace-{index}.sqlite3"));
         let store = Store::at(path.clone());
         store
             .save(&Workspace {
@@ -176,7 +224,7 @@ fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
                 assert!(view.tabs.is_empty());
                 assert!(!view.command_open);
             });
-            let saved = Store::at(h.directory.path().join("workspace.json"))
+            let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
                 .load()
                 .unwrap();
             assert_eq!(saved.dark, !was_dark);
@@ -211,7 +259,7 @@ fn settings_follow_system_theme_and_can_switch_back_to_a_fixed_theme(cx: &mut Te
         assert!(!view.workspace.dark);
     });
     h.select(cx, "settings-theme", 2);
-    let saved = h.directory.path().join("workspace.json");
+    let saved = h.directory.path().join("workspace.sqlite3");
     let selected_preference = std::fs::read(&saved).unwrap();
     h.update(cx, |view, _, _| {
         assert!(view.store.load().unwrap().follow_system_theme);
@@ -269,6 +317,7 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
         let label_inset = window.rem_size() + px(16.);
         for category in [
             SettingsCategory::General,
+            SettingsCategory::Storage,
             SettingsCategory::Database,
             SettingsCategory::Api,
             SettingsCategory::Shortcuts,
@@ -282,6 +331,10 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
         }
     });
     h.select(cx, "settings-theme", -3);
+    h.click(
+        cx,
+        ("settings-category", SettingsCategory::Storage as usize),
+    );
     h.click(cx, "settings-copy-workspace-path");
     h.update(cx, |view, _, cx| {
         assert!(!view.workspace.dark);
@@ -375,7 +428,7 @@ fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut Te
             tabs: vec![first, second],
             ..Workspace::default()
         };
-        let expected = serde_json::to_value(workspace.disk_snapshot()).unwrap();
+        let expected = workspace.clone();
         let h = Harness::with_workspace(cx, workspace);
         assert_home_visible(&h, cx);
         h.update(cx, |view, _, cx| {
@@ -388,11 +441,8 @@ fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut Te
                 assert!(tab.output.read(cx).value().is_empty());
             }
         });
-        let store = Store::at(h.directory.path().join("workspace.json"));
-        assert_eq!(
-            serde_json::to_value(store.load().unwrap()).unwrap(),
-            expected
-        );
+        let store = Store::at(h.directory.path().join("workspace.sqlite3"));
+        assert_eq!(store.load().unwrap(), expected);
         h.click(cx, ("home-tool", Tool::Json as usize));
         h.update(cx, |view, window, cx| {
             assert_eq!(view.workspace.module, Module::Tools);
@@ -675,7 +725,7 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
         assert_eq!(view.tabs[0].input.read(cx).value(), original.1);
         assert_eq!(view.tabs[0].output.read(cx).value(), original.2);
     });
-    let saved = Store::at(h.directory.path().join("workspace.json"))
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
     assert_eq!(saved.module, Module::Tools);

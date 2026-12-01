@@ -363,7 +363,7 @@ pub enum ContainerKind {
     #[serde(alias = "scenario")]
     Service,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Container {
     pub id: String,
@@ -383,14 +383,14 @@ impl Default for Container {
         }
     }
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Environment {
     pub id: String,
     pub name: String,
     pub variables: Vec<Field>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub methods: Vec<String>,
@@ -427,7 +427,7 @@ impl Default for Settings {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct History {
     pub id: String,
     pub timestamp: String,
@@ -436,7 +436,7 @@ pub struct History {
     pub duration_ms: u64,
     pub outcome: String,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedApi {
     pub requests: Vec<Request>,
@@ -479,10 +479,14 @@ impl SavedApi {
         }
         out
     }
-    pub fn environment_variables(&self) -> &[Field] {
+    pub fn current_environment(&self) -> Option<&Environment> {
         self.environments
             .iter()
             .find(|e| Some(&e.id) == self.active_environment.as_ref())
+            .or_else(|| self.environments.first())
+    }
+    pub fn environment_variables(&self) -> &[Field] {
+        self.current_environment()
             .map_or(&[], |e| e.variables.as_slice())
     }
     pub fn path(&self, request: &Request) -> Vec<String> {
@@ -832,14 +836,14 @@ fn preserve_references(
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestOutput {
     pub response: Option<Response>,
     pub verdicts: Vec<assertions::Verdict>,
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
     pub status: u16,
     pub status_text: String,

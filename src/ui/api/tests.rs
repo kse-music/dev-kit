@@ -1,4 +1,3 @@
-use super::Page;
 use crate::ui::Tool;
 use crate::ui::test_support::Harness;
 use gpui_kit::{
@@ -8,12 +7,7 @@ use gpui_kit::{
 #[path = "../../../tests/support/api_server.rs"]
 mod api_server;
 
-fn choose_menu(
-    h: &Harness,
-    cx: &mut TestAppContext,
-    trigger: impl Into<gpui_kit::ElementId>,
-    label: &str,
-) {
+fn open_menu(h: &Harness, cx: &mut TestAppContext, trigger: impl Into<gpui_kit::ElementId>) {
     if h.update(cx, |view, _, _| view.api_modal_open()) {
         h.click(cx, "api-modal-close");
     }
@@ -30,6 +24,14 @@ fn choose_menu(
     } else {
         h.click(cx, trigger);
     }
+}
+fn choose_menu(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    trigger: impl Into<gpui_kit::ElementId>,
+    label: &str,
+) {
+    open_menu(h, cx, trigger);
     cx.update_window(h.window.into(), |_, window, cx| {
         let target = window.within("popup-menu").find_by_label(label);
         assert!(target.visible());
@@ -50,19 +52,23 @@ fn page(h: &Harness, cx: &mut TestAppContext, index: usize) {
     }
     if index < 2 {
         h.click(cx, ("api-page", index));
+    } else if index == 2 {
+        let empty = h.update(cx, |view, _, _| view.api.saved.environments.is_empty());
+        h.click(
+            cx,
+            if empty {
+                "api-environment-add"
+            } else {
+                "api-environment-manage"
+            },
+        );
     } else {
         h.click(cx, ("api-page", 0usize));
         choose_menu(
             h,
             cx,
             "api-repository-more",
-            [
-                "环境管理",
-                "导入集合",
-                "导出集合",
-                "工作区设置",
-                "Cookie 管理",
-            ][index - 2],
+            ["导入集合", "导出集合", "工作区设置", "Cookie 管理"][index - 3],
         );
     }
 }
@@ -228,7 +234,7 @@ fn failed_request_creation_keeps_the_active_request_and_repository(cx: &mut Test
     let blocked = h.directory.path().join("blocked");
     std::fs::write(&blocked, b"file blocks directory").unwrap();
     let id = h.update(cx, |view, _, _| {
-        view.store = Store::at(blocked.join("workspace.json"));
+        view.store = Store::at(blocked.join("workspace.sqlite3"));
         view.api.request().unwrap().id.clone()
     });
     new_request(&h, cx);
@@ -237,7 +243,7 @@ fn failed_request_creation_keeps_the_active_request_and_repository(cx: &mut Test
         assert!(view.api.message.contains("新建请求失败"));
         assert_eq!(view.api.request().unwrap().id, id);
         assert_eq!(view.api.saved.requests.len(), 1);
-        view.store = Store::at(h.directory.path().join("workspace.json"));
+        view.store = Store::at(h.directory.path().join("workspace.sqlite3"));
         assert_eq!(view.store.load().unwrap().api.requests.len(), 1);
     });
     new_request(&h, cx);
@@ -470,7 +476,8 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
         .unwrap();
     h.settle(cx);
     h.update(cx, |view, _, _| assert!(!view.api_modal_open()));
-    choose_menu(&h, cx, "api-request-more", "复制");
+    let row_menu = gpui_kit::SharedString::from(format!("api-resource-more-{request}"));
+    choose_menu(&h, cx, row_menu.clone(), "复制");
     h.update(cx, |view, _, _| {
         assert!(view.api_modal_open());
         assert_eq!(view.api.saved.requests.len(), 1);
@@ -487,7 +494,7 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
             Some(request.as_str())
         );
     });
-    choose_menu(&h, cx, "api-request-more", "导出");
+    choose_menu(&h, cx, row_menu.clone(), "导出");
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.export_ids, vec![request.clone()])
     });
@@ -498,7 +505,7 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
         assert!(window.find("api-send").visible());
     })
     .unwrap();
-    choose_menu(&h, cx, "api-request-more", "删除");
+    choose_menu(&h, cx, row_menu.clone(), "删除");
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.saved.requests.len(), 2)
     });
@@ -506,13 +513,118 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.saved.requests.len(), 2)
     });
-    choose_menu(&h, cx, "api-request-more", "删除");
+    choose_menu(&h, cx, row_menu, "删除");
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
         assert!(!view.api_modal_open());
         assert_eq!(view.api.saved.requests.len(), 1);
         assert!(!view.api.saved.requests.iter().any(|r| r.id == request));
         view.api.saved.validate().unwrap();
+    });
+}
+
+#[gpui_kit::test]
+fn save_menu_saves_current_request_and_output_as_a_separate_request(cx: &mut TestAppContext) {
+    use devkit::{
+        api,
+        preferences::Language,
+        workspace::{Module, Workspace},
+    };
+    let mut workspace = Workspace::default();
+    workspace.general.language = Language::English;
+    let project = api::Container::default();
+    let destination = api::Container {
+        name: "Destination".into(),
+        ..Default::default()
+    };
+    let original = api::Request {
+        name: "Original".into(),
+        parent: Some(project.id.clone()),
+        ..Default::default()
+    };
+    workspace.api.requests.push(original.clone());
+    workspace.api.active_request = Some(original.id.clone());
+    workspace.api.open_tabs.push(original.id.clone());
+    workspace.api.containers = vec![project, destination.clone()];
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", Module::Http as usize));
+    let edited_url = "https://example.test/current";
+    let response = api::Response {
+        status: 200,
+        body: b"current response".to_vec(),
+        ..Default::default()
+    };
+    h.update(cx, |view, window, cx| {
+        view.api
+            .editor
+            .as_ref()
+            .unwrap()
+            .name
+            .update(cx, |s, cx| s.replace_all("Edited", window, cx));
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        view.api
+            .editor
+            .as_ref()
+            .unwrap()
+            .url
+            .update(cx, |s, cx| s.replace_all(edited_url, window, cx));
+        view.api
+            .responses
+            .insert(original.id.clone(), response.clone());
+    });
+    h.settle(cx);
+    open_menu(&h, cx, "api-request-more");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let popup = window.find("popup-menu");
+        let arrow = window.within("api-request-more").find("popup").bounds();
+        assert_eq!(popup.bounds().right(), arrow.right());
+        assert!(popup.bounds().top() >= arrow.bottom());
+        let items = window
+            .within("popup-menu")
+            .find_all_by_role(gpui_kit::Role::MenuItem);
+        assert!(items.iter().all(|item| item.visible()));
+        let labels: Vec<_> = items.iter().map(|item| item.label().unwrap()).collect();
+        assert_eq!(labels, ["Save as", "Copy as cURL"]);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    choose_menu(&h, cx, "api-request-more", "Save as");
+    h.click(cx, "api-resource-dismiss");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.store.load().unwrap().api.requests, [original.clone()]);
+        assert_eq!(view.api.request().unwrap().url, edited_url);
+    });
+    choose_menu(&h, cx, "api-request-more", "Save as");
+    h.update(cx, |view, window, cx| {
+        let form = view.api.resource.as_ref().unwrap();
+        assert_eq!(form.name.read(cx).value(), "Edited copy");
+        form.parent.update(cx, |s, cx| {
+            s.set_selected_index(Some(gpui_kit::component::IndexPath::new(1)), window, cx)
+        });
+    });
+    name_resource(&h, cx, "Saved copy");
+    h.click(cx, "api-resource-save");
+    h.update(cx, |view, _, _| {
+        let saved = view.store.load().unwrap().api;
+        assert_eq!(saved.requests.len(), 2);
+        assert_eq!(saved.requests[0], original);
+        assert!(!saved.request_outputs.contains_key(&original.id));
+        let copy = &saved.requests[1];
+        assert_ne!(copy.id, original.id);
+        assert_eq!(copy.name, "Saved copy");
+        assert_eq!(copy.url, edited_url);
+        assert_eq!(copy.parent.as_ref(), Some(&destination.id));
+        assert_eq!(saved.active_request.as_ref(), Some(&copy.id));
+        assert_eq!(view.api.request(), Some(copy));
+        assert_eq!(view.api.responses[&copy.id], response);
+        assert_eq!(
+            saved.request_outputs[&copy.id].response.as_ref(),
+            Some(&response)
+        );
+        assert!(!view.api_modal_open());
     });
 }
 
@@ -540,12 +652,19 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
         url.update(cx, |s, cx| s.replace_all(server.url("/fail"), window, cx));
     });
     h.settle(cx);
-    choose_menu(&h, cx, "api-send-more", "复制 cURL");
+    choose_menu(&h, cx, "api-request-more", "复制为 cURL");
     h.update(cx, |view, _, cx| {
         assert!(view.api_modal_open());
         assert!(view.api.action_output.read(cx).value().contains("curl"));
         assert!(view.api.action_output.read(cx).value().contains("/fail"));
         assert!(!view.api.error);
+    });
+    h.click(cx, "api-action-confirm");
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(view.api.action_output.read(cx).value().as_ref())
+        );
     });
     choose_menu(
         &h,
@@ -704,26 +823,92 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn project_bar_tracks_the_open_request_when_browsing_other_projects(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Json, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.click(cx, ("module", 2usize));
+    new_request(&h, cx);
+    h.click(cx, "api-environment-add");
+    h.click(cx, "api-env-save");
+    h.click(cx, "api-modal-close");
+    let first_request = h.update(cx, |view, _, _| view.api.request().unwrap().id.clone());
+    open_menu(&h, cx, "api-repository-more");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label("环境管理")
+                .is_none()
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    choose_menu(&h, cx, "api-repository-more", "新建项目");
+    name_resource(&h, cx, "第二项目");
+    h.click(cx, "api-resource-save");
+    let second = h.update(cx, |view, _, _| view.api.project_parent().unwrap());
+    let check_bar = |cx: &mut TestAppContext, expected: &str| {
+        cx.update_window(h.window.into(), |_, window, _| {
+            let title = window.find("api-project-name");
+            assert!(
+                texts(window).iter().any(|text| {
+                    text.visible()
+                        && text.path().starts_with(title.path())
+                        && text.text() == expected
+                }),
+                "顶栏应显示 {expected}"
+            );
+            let switch = window.find("api-environment-switch").bounds();
+            let manage = window.find("api-environment-manage").bounds();
+            let name = window.find("api-request-name").bounds();
+            assert_eq!(title.bounds().left(), name.left());
+            assert!(title.bounds().right() <= switch.left() && switch.right() <= manage.left());
+            assert_eq!(
+                manage.right(),
+                window
+                    .within("api-request-more")
+                    .find("popup")
+                    .bounds()
+                    .right()
+            );
+        })
+        .unwrap();
+    };
+    check_bar(cx, "测试项目");
+    choose_menu(&h, cx, format!("api-resource-more-{second}"), "新建服务");
+    name_resource(&h, cx, "子服务");
+    h.click(cx, "api-resource-save");
+    new_request(&h, cx);
+    check_bar(cx, "第二项目");
+    h.click(cx, format!("api-resource-{first_request}"));
+    check_bar(cx, "测试项目");
+}
+
+#[gpui_kit::test]
 fn environment_creation_requires_save_and_closing_discards_the_draft(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
-    page(&h, cx, 2);
-    h.click(cx, "api-env-new");
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert_eq!(window.find("api-environment-add").label(), Some("添加环境"));
+        assert!(window.try_find("api-environment-switch").is_none());
+        assert!(window.try_find("api-environment-manage").is_none());
+    })
+    .unwrap();
+    h.click(cx, "api-environment-add");
     h.update(cx, |view, _, cx| {
         assert!(view.api.saved.environments.is_empty());
         view.persist(cx);
         assert!(view.store.load().unwrap().api.environments.is_empty());
     });
     cx.update_window(h.window.into(), |_, window, _| {
-        assert!(window.try_find("api-env-none").is_none());
         assert!(window.try_find("api-env-copy").is_none());
         assert_eq!(window.find("api-env-delete").disabled(), Some(true));
     })
     .unwrap();
     h.click(cx, "api-modal-close");
-    page(&h, cx, 2);
     h.update(cx, |view, _, _| assert!(view.api.environment.is_none()));
-    h.click(cx, "api-env-new");
+    h.click(cx, "api-environment-add");
     h.click(cx, "api-add-environment");
     h.update(cx, |view, window, cx| {
         view.api
@@ -763,6 +948,11 @@ fn environment_creation_requires_save_and_closing_discards_the_draft(cx: &mut Te
         assert_eq!(view.api.saved.environments.len(), 1);
         let saved = view.store.load().unwrap();
         assert_eq!(saved.api.environments[0].name, "开发环境");
+        assert_eq!(
+            saved.api.active_environment.as_ref(),
+            Some(&saved.api.environments[0].id)
+        );
+        assert_eq!(view.api.saved.environment_variables()[0].name, "baseUrl");
         assert_eq!(saved.api.environments[0].variables[0].name, "baseUrl");
         assert_eq!(
             saved.api.environments[0].variables[0].value,
@@ -770,15 +960,52 @@ fn environment_creation_requires_save_and_closing_discards_the_draft(cx: &mut Te
         );
     });
     h.click(cx, "api-modal-close");
-    cx.update_window(h.window.into(), |_, window, _| {
-        assert!(window.find("api-env-none").visible());
-        assert!(window.find(("api-env-activate", 0usize)).visible());
+    choose_menu(&h, cx, "api-environment-switch", "添加环境");
+    h.click(cx, "api-env-save");
+    h.click(cx, "api-modal-close");
+    open_menu(&h, cx, "api-environment-switch");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert_eq!(
+            window.find("api-environment-switch").label(),
+            Some("开发环境")
+        );
+        let menu = window.within("popup-menu");
+        assert!(menu.try_find_by_label("环境列表").is_none());
+        assert!(menu.try_find_by_label("无环境").is_none());
+        let items = menu.find_all_by_role(gpui_kit::Role::MenuItem);
+        let labels: Vec<_> = items.iter().filter_map(|item| item.label()).collect();
+        assert_eq!(labels, ["开发环境", "新建环境", "添加环境"]);
+        assert_eq!(menu.find_by_label("开发环境").checked(), None);
+        window.press("escape", cx);
     })
     .unwrap();
+    h.settle(cx);
+    choose_menu(&h, cx, "api-environment-switch", "新建环境");
+    let h = h.reopen(cx);
+    h.click(cx, ("module", 2usize));
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert_eq!(
+            window.find("api-environment-switch").label(),
+            Some("新建环境")
+        );
+    })
+    .unwrap();
+    h.click(cx, "api-environment-manage");
+    h.click(cx, "api-env-delete");
+    h.update(cx, |view, _, _| {
+        assert!(!view.api_modal_open());
+        let saved = view.store.load().unwrap().api;
+        assert_eq!(saved.environments.len(), 1);
+        assert_eq!(
+            saved.active_environment.as_ref(),
+            Some(&saved.environments[0].id)
+        );
+        assert_eq!(view.api.saved.environment_variables()[0].name, "baseUrl");
+    });
 }
 
 #[gpui_kit::test]
-fn environment_edits_save_atomically_and_deleting_the_last_hides_the_empty_tab(
+fn environment_edits_save_atomically_and_deleting_the_last_restores_the_add_button(
     cx: &mut TestAppContext,
 ) {
     let h = Harness::new(cx, Tool::Json, "");
@@ -819,7 +1046,7 @@ fn environment_edits_save_atomically_and_deleting_the_last_hides_the_empty_tab(
             "原环境"
         );
         view.store =
-            devkit::workspace::Store::at(h.directory.path().join("blocked/workspace.json"));
+            devkit::workspace::Store::at(h.directory.path().join("blocked/workspace.sqlite3"));
     });
     std::fs::write(h.directory.path().join("blocked"), b"file blocks directory").unwrap();
     h.click(cx, "api-env-save");
@@ -831,7 +1058,7 @@ fn environment_edits_save_atomically_and_deleting_the_last_hides_the_empty_tab(
             view.api.environment.as_ref().unwrap().name.read(cx).value(),
             "修改后"
         );
-        view.store = devkit::workspace::Store::at(h.directory.path().join("workspace.json"));
+        view.store = devkit::workspace::Store::at(h.directory.path().join("workspace.sqlite3"));
     });
     h.click(cx, "api-env-save");
     h.update(cx, |view, window, cx| {
@@ -865,14 +1092,15 @@ fn environment_edits_save_atomically_and_deleting_the_last_hides_the_empty_tab(
     });
     h.click(cx, "api-env-delete");
     h.update(cx, |view, _, _| {
+        assert!(!view.api_modal_open());
         assert!(view.api.saved.environments.is_empty());
         assert!(view.api.saved.active_environment.is_none());
         assert!(view.store.load().unwrap().api.environments.is_empty());
     });
-    h.click(cx, "api-modal-close");
     cx.update_window(h.window.into(), |_, window, _| {
-        assert!(window.try_find("api-env-none").is_none());
-        assert!(window.try_find(("api-env-activate", 0usize)).is_none());
+        assert_eq!(window.find("api-environment-add").label(), Some("添加环境"));
+        assert!(window.try_find("api-environment-switch").is_none());
+        assert!(window.try_find("api-environment-manage").is_none());
     })
     .unwrap();
 }
@@ -894,9 +1122,8 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
         view.api.section = "Params";
         view.api_add_row("query", window, cx);
         assert_eq!(view.api.editor.as_ref().unwrap().query.len(), 3);
-        view.api.page = Page::Environments;
     });
-    h.click(cx, "api-env-new");
+    h.click(cx, "api-environment-add");
     h.click(cx, "api-add-environment");
     h.update(cx, |view, window, cx| {
         let row = &view.api.environment.as_ref().unwrap().rows[0];
@@ -909,7 +1136,7 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
     h.click(cx, "api-env-save");
     h.update(cx, |view, _, cx| {
         view.persist(cx);
-        let saved = std::fs::read_to_string(view.store.path()).unwrap();
+        let saved = crate::ui::test_support::workspace_bytes_text(view.store.path());
         assert!(!saved.contains("SESSION_SECRET_123"));
         assert_eq!(
             view.api.saved.environments[0].variables[0].value,
@@ -917,7 +1144,6 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
         );
         assert_eq!(view.store.load().unwrap().api.environments.len(), 1);
         assert_eq!(view.workspace.tabs[0].input, "{\"kept\":true}");
-        assert_eq!(view.workspace.version, 3);
     });
     page(&h, cx, 3);
     h.update(cx,|view,window,cx|view.api.source.update(cx,|s,cx|s.replace_all(r#"{"info":{"name":"Imported"},"item":[{"name":"Get","request":{"method":"GET","url":"http://127.0.0.1/example"}}]}"#,window,cx)));
@@ -999,12 +1225,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
             .saved
             .move_resource(&request, Some(service.clone()))
             .unwrap();
-        view.api_resource_form(
-            Some(service.clone()),
-            devkit::api::ContainerKind::Service,
-            window,
-            cx,
-        );
+        view.api_resource_form(super::ResourceOperation::Edit(service.clone()), window, cx);
     });
     h.settle(cx);
     choose_menu(
@@ -1139,23 +1360,70 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     h.update(cx, |view, window, cx| view.run_api(window, cx));
     cx.update_window(h.window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("api-send").disabled(), Some(true));
-        assert_ne!(
-            window.within("api-send-more").find("popup").disabled(),
-            Some(true)
-        );
+        assert_eq!(window.find("api-cancel").label(), Some("取消"));
         assert_eq!(
             window.find("api-request-name").bounds().right(),
             window.find("api-request-url").bounds().right()
         );
     })
     .unwrap();
-    choose_menu(&h, cx, "api-send-more", "取消请求");
+    h.click(cx, "api-cancel");
     h.update(cx, |view, _, _| {
         assert!(!view.api.busy);
         assert_eq!(view.api.saved.history.len(), 1);
     });
 }
+
+#[gpui_kit::test]
+fn send_menu_selects_redirect_policy_for_subsequent_requests(cx: &mut TestAppContext) {
+    use devkit::workspace::Module;
+    let server = api_server::Server::new();
+    let h = Harness::with_workspace(cx, Default::default());
+    h.click(cx, ("module", Module::Http as usize));
+    new_request(&h, cx);
+    h.update(cx, |view, window, cx| {
+        view.api
+            .editor
+            .as_ref()
+            .unwrap()
+            .url
+            .update(cx, |state, cx| {
+                state.replace_all(server.url("/redirect"), window, cx);
+            });
+    });
+    h.settle(cx);
+
+    for (follow, status, path) in [(true, 200, "/echo"), (false, 302, "/redirect")] {
+        let requests_before = server.requests.lock().unwrap().len();
+        open_menu(&h, cx, "api-send-more");
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let popup = window.within("popup-menu");
+            let items = popup.find_all_by_role(gpui_kit::Role::MenuItem);
+            let labels: Vec<_> = items.iter().map(|item| item.label().unwrap()).collect();
+            assert_eq!(labels, ["跟随重定向", "不跟随重定向"]);
+            assert_eq!(items[0].checked().unwrap_or(false), !follow);
+            assert_eq!(items[1].checked().unwrap_or(false), follow);
+            let target = if follow { &items[0] } else { &items[1] };
+            let id = target.path().last().unwrap().clone();
+            window.within("popup-menu").click(id, cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |view, _, _| {
+            let saved = view.store.load().unwrap().api;
+            assert_eq!(saved.settings.follow_redirects, follow);
+            assert!(saved.requests[0].url.is_empty());
+        });
+        assert_eq!(server.requests.lock().unwrap().len(), requests_before);
+        h.click(cx, "api-send");
+        h.update(cx, |view, _, _| {
+            let response = &view.api.responses[&view.api.request().unwrap().id];
+            assert_eq!(response.status, status);
+            assert_eq!(response.url, server.url(path));
+        });
+    }
+}
+
 #[gpui_kit::test]
 fn failed_send_never_displays_an_earlier_successful_response(cx: &mut TestAppContext) {
     let server = api_server::Server::new();
@@ -1396,6 +1664,56 @@ fn response_views_follow_media_type_and_hex_is_in_the_menu(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn request_body_copy_uses_the_current_unsaved_text(cx: &mut TestAppContext) {
+    use devkit::{
+        api::{Body, BodyKind, Container, Request},
+        workspace::{Module, Workspace},
+    };
+    let project = Container::default();
+    let request = Request {
+        parent: Some(project.id.clone()),
+        body: Body {
+            kind: BodyKind::Json,
+            secret: true,
+            ..Body::default()
+        },
+        ..Request::default()
+    };
+    let mut workspace = Workspace::default();
+    workspace.api.active_request = Some(request.id.clone());
+    workspace.api.containers.push(project);
+    workspace.api.requests.push(request.clone());
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", Module::Http as usize));
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find("api-body-copy").disabled(), Some(true));
+    });
+
+    let body = " {\n  \"message\": \"示例 ${value}\"\n}\n";
+    h.update(cx, |view, window, cx| {
+        view.api
+            .editor
+            .as_ref()
+            .unwrap()
+            .body
+            .update(cx, |editor, cx| editor.replace_all(body, window, cx));
+    });
+    h.settle(cx);
+    h.click(cx, "api-body-copy");
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(body)
+        );
+        assert!(view.api.request_changed());
+        let draft = view.api.request().unwrap();
+        assert!(draft.body.secret);
+        assert!(draft.disk_snapshot().body.text.is_empty());
+        assert_eq!(view.store.load().unwrap().api.requests, [request]);
+    });
+}
+
+#[gpui_kit::test]
 fn response_body_actions_use_the_selected_text_format(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
@@ -1527,7 +1845,7 @@ fn headers_use_filtered_dropdowns_and_save_values_in_protected_storage(cx: &mut 
             view.store.load().unwrap().api.requests[0].headers[0].value,
             "Bearer synthetic"
         );
-        let file = std::fs::read_to_string(view.store.path()).unwrap();
+        let file = crate::ui::test_support::workspace_bytes_text(view.store.path());
         assert!(!file.contains("Bearer synthetic"));
     });
 
@@ -1620,7 +1938,7 @@ fn save_and_reopen_restores_raw_authorization_and_the_response_at_save(cx: &mut 
     });
     h.click(cx, "api-save-request");
     h.update(cx, |view, window, cx| {
-        let file = std::fs::read_to_string(view.store.path()).unwrap();
+        let file = crate::ui::test_support::workspace_bytes_text(view.store.path());
         assert!(!file.contains(authorization));
         view.api
             .editor
@@ -1762,14 +2080,14 @@ fn saved_request_edits_require_explicit_save_and_guard_leaving(cx: &mut TestAppC
     let blocked = h.directory.path().join("blocked");
     std::fs::write(&blocked, b"file blocks directory").unwrap();
     h.update(cx, |view, _, _| {
-        view.store = workspace::Store::at(blocked.join("workspace.json"))
+        view.store = workspace::Store::at(blocked.join("workspace.sqlite3"))
     });
     h.click(cx, "api-close-save");
     h.update(cx, |view, _, _| {
         assert!(view.api_modal_open());
         assert!(view.api.error);
         assert_eq!(view.api.request().unwrap().query[0].value, "saved-on-leave");
-        view.store = workspace::Store::at(h.directory.path().join("workspace.json"));
+        view.store = workspace::Store::at(h.directory.path().join("workspace.sqlite3"));
     });
     h.click(cx, "api-close-save");
     h.update(cx, |view, _, _| {
@@ -1782,7 +2100,7 @@ fn saved_request_edits_require_explicit_save_and_guard_leaving(cx: &mut TestAppC
 
     h.click(cx, "api-resource-first");
     edit(cx, "discard-on-close");
-    choose_menu(&h, cx, "api-request-more", "关闭请求");
+    choose_menu(&h, cx, "api-resource-more-first", "关闭请求");
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.request().unwrap().id, "second");
@@ -2008,16 +2326,18 @@ fn api_request_section_controls_align_across_modes(cx: &mut TestAppContext) {
             });
             h.settle(cx);
             let form = matches!(kind, BodyKind::Urlencoded | BodyKind::Multipart);
-            check_toolbar(
-                cx,
-                if form {
-                    "api-add-form"
-                } else {
-                    "api-body-private"
-                },
-            );
+            if form {
+                check_toolbar(cx, "api-add-form");
+            } else if kind == BodyKind::Json {
+                check_toolbar(cx, "api-body-copy");
+            }
             h.update(cx, |_, window, _| {
                 assert!(window.find(content).visible());
+                assert!(window.try_find("api-body-private").is_none());
+                assert_eq!(
+                    window.try_find("api-body-copy").is_some(),
+                    kind == BodyKind::Json
+                );
                 assert_eq!(
                     window.try_find("api-format-body").is_some(),
                     kind == BodyKind::Json
@@ -2234,7 +2554,7 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                 (
                     2,
                     vec![
-                        "api-env-new",
+                        "api-env-name",
                         "api-env-save",
                         "api-env-delete",
                         "api-add-environment",
@@ -2255,13 +2575,17 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                         assert_eq!(view.api.environment.as_ref().unwrap().id, "layout-env")
                     });
                     cx.update_window(h.window.into(), |_, window, _| {
-                        let list = window.find("api-environment-list").bounds();
+                        let content = window.find("api-modal-content").bounds();
                         let detail = window.find("api-environment-detail").bounds();
                         let footer = window.find("api-environment-footer").bounds();
                         let rows = window.find("api-rows-environment").bounds();
                         let delete = window.find("api-env-delete").bounds();
                         let save = window.find("api-env-save").bounds();
-                        assert!(list.right() <= detail.left());
+                        assert!(window.try_find("api-environment-list").is_none());
+                        assert!(window.try_find("api-env-new").is_none());
+                        assert!(window.try_find(("api-env-edit", 0usize)).is_none());
+                        assert_eq!(detail.left(), content.left());
+                        assert_eq!(detail.right(), content.right());
                         assert!(detail.size.width >= px(500.));
                         assert!(window.try_find("api-env-copy").is_none());
                         assert!(footer.top() >= rows.bottom());
@@ -2298,10 +2622,16 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
         (editor.id.clone(), editor.url.clone())
     });
 
+    choose_menu(&h, cx, "api-send-more", "跟随重定向");
     page(&h, cx, 5);
     h.update(cx, |view, window, _| {
         assert_eq!(view.workspace.module, Module::Settings);
         assert!(window.find("api-settings-form").visible());
+        let response_view = window.within("api-settings-form").find("api-setting-view");
+        assert_eq!(response_view.label(), Some("默认响应视图"));
+        assert_eq!(response_view.value(), Some("Pretty"));
+        assert!(window.try_find("api-setting-redirects").is_none());
+        assert!(response_view.bounds().bottom() < window.find("api-setting-save").bounds().top());
         assert!(window.try_find("api-modal-backdrop").is_none());
     });
     h.update(cx, |view, window, cx| {
@@ -2326,8 +2656,7 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
         });
     });
     h.click(cx, "api-setting-save");
-    h.click(cx, "api-setting-redirects");
-    h.click(cx, ("api-setting-view", 2usize));
+    h.select(cx, "api-setting-view", 2);
     h.update(cx, |view, window, _| {
         let settings = view.store.load().unwrap().api.settings;
         assert_eq!(settings.timeout_ms, 1500);
@@ -2360,5 +2689,43 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
             state.set_selected_value(&"REPORT".into(), window, cx);
         });
         assert_eq!(method.read(cx).selected_value(), Some(&"REPORT".into()));
+    });
+    page(&h, cx, 5);
+    h.update(cx, |_, window, _| {
+        let response_view = window.find("api-setting-view");
+        assert_eq!(response_view.expanded(), Some(false));
+        assert_eq!(response_view.value(), Some("Preview（图片 / HTML）"));
+    });
+}
+
+#[gpui_kit::test]
+fn api_default_response_view_keeps_saved_selection_on_write_failure(cx: &mut TestAppContext) {
+    use crate::ui::{SettingsCategory, Workspace};
+    use devkit::workspace::{Module, Store};
+
+    let mut workspace = Workspace::default();
+    workspace.api.settings.response_view = "raw".into();
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", Module::Settings as usize));
+    h.click(cx, ("settings-category", SettingsCategory::Api as usize));
+    let blocked = h.directory.path().join("blocked");
+    std::fs::write(&blocked, b"file blocks directory").unwrap();
+    h.update(cx, |view, window, _| {
+        assert_eq!(window.find("api-setting-view").value(), Some("Raw"));
+        view.store = Store::at(blocked.join("workspace.sqlite3"));
+    });
+    h.select(cx, "api-setting-view", 1);
+    h.update(cx, |view, window, _| {
+        assert_eq!(window.find("api-setting-view").value(), Some("Raw"));
+        assert!(
+            window
+                .find("api-settings-feedback")
+                .label()
+                .unwrap()
+                .contains("保存 API 设置失败")
+        );
+        assert_eq!(view.api.response_view, "raw");
+        view.store = Store::at(h.directory.path().join("workspace.sqlite3"));
+        assert_eq!(view.store.load().unwrap().api.settings.response_view, "raw");
     });
 }
