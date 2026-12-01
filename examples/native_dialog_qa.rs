@@ -5,9 +5,6 @@ extern crate gpui_kit as gpui;
 #[path = "../tests/support/api_server.rs"]
 mod api_server;
 #[cfg(not(test))]
-#[path = "../src/image_http.rs"]
-mod image_http;
-#[cfg(not(test))]
 #[allow(dead_code)]
 #[path = "../tests/support/nosql_crud_server.rs"]
 mod nosql_crud_server;
@@ -234,7 +231,7 @@ fn main() -> anyhow::Result<()> {
     }
     application()
         .with_assets(assets::AllAssets)
-        .with_http_client(image_http::client())
+        .with_http_client(ui::image_http::client())
         .run(move |cx| {
             init(cx);
             cx.set_app_identity("local.devkit.NativeDialogQA", "DevKit 原生验收");

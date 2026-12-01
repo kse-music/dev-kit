@@ -39,6 +39,7 @@ mod database;
 mod dialogs;
 mod display;
 mod home;
+pub(crate) mod image_http;
 mod model_settings;
 mod settings;
 mod shortcuts;

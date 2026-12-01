@@ -1,5 +1,4 @@
 extern crate gpui_kit as gpui;
-mod image_http;
 mod ui;
 use devkit::workspace::Store;
 use gpui_kit::*;
@@ -8,7 +7,7 @@ fn main() {
     env_logger::init();
     application()
         .with_assets(assets::AllAssets)
-        .with_http_client(image_http::client())
+        .with_http_client(ui::image_http::client())
         .run(|cx| {
             init(cx);
             cx.set_app_identity("local.devkit.Desktop", "DevKit");

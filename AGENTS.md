@@ -11,7 +11,7 @@
 
 ## 2. Rust 与 GPUI
 
-- 沿用现有 Rust 风格和模块边界。原生工具位于 `src/native/`，数据库逻辑位于 `src/database.rs` 和 `src/database/`，GPUI 工作台及界面测试位于 `src/ui/`。其他模块见[架构说明](docs/ARCHITECTURE.md)。
+- 沿用现有 Rust 风格和模块边界。核心库入口位于 `src/core/lib.rs`，原生工具位于 `src/core/native/`，数据库逻辑位于 `src/core/database/`，GPUI 工作台及界面测试位于 `src/ui/`。其他模块见[架构说明](docs/ARCHITECTURE.md)。
 - `gpui-kit` 与配套 GPUI 版本以 [Cargo.toml](Cargo.toml) 和[开发指南](docs/DEVELOPMENT.md)为准。`Cargo.lock` 随应用提交，日常构建与测试使用 `--locked`，主动升级依赖时再更新锁文件。
 - 后台任务保留取消和旧结果失效机制。在能处理故障的边界记录或返回错误，保留原因链，避免静默失败、伪装成功或逐层重复记录。
 

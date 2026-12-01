@@ -4,6 +4,9 @@ version = "0.2.0"
 edition = "2024"
 description = "Local-first developer workspace built with Rust and GPUI Kit"
 
+[lib]
+path = "src/core/lib.rs"
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

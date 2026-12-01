@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn mermaid_renders_the_fixture_diagrams() {
         let cases: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../tests/fixtures/mermaid-acceptance.json"))
+            serde_json::from_str(include_str!("../../tests/fixtures/mermaid-acceptance.json"))
                 .unwrap();
         let temp = tempfile::tempdir().unwrap();
         let mut renderer = Renderer::new();
@@ -878,7 +878,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut renderer = Renderer::new();
         let templates: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../assets/mermaid-templates.json")).unwrap();
+            serde_json::from_str(include_str!("../../assets/mermaid-templates.json")).unwrap();
         for template in &templates {
             let mut draft = Draft::new(Tool::Mermaid);
             draft.input = template["source"].as_str().unwrap().into();

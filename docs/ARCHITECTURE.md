@@ -4,42 +4,44 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 
 ## 模块职责
 
+- `src/main.rs` 启动桌面程序。Cargo 从 `src/core/lib.rs` 加载 `devkit` 核心库，供桌面程序、集成测试和示例引用。
 - `src/ui/mod.rs`：GPUI Kit 工作台入口，负责模块切换、窗口生命周期和工作空间保存。`src/ui/tools/` 管理工具标签、编辑器、工具执行和文件操作。
-- `src/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
+- `src/ui/image_http.rs` 为文档预览提供 GPUI 图片下载客户端。
+- `src/core/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
-- `src/catalog.rs`：工具目录、选项与动作契约。
-- `src/workspace.rs` 定义工作区模型。`src/workspace/store.rs` 通过独立的 SQLite 连接恢复工作区，比较上次提交的对象并在同一事务中写入变更，修订号用于检测多实例的保存冲突。`src/workspace/schema.sql` 定义表结构。`src/workspace/api_requests.rs` 分别按请求 ID 保护手动保存的请求、按执行历史 ID 保护每次自动保存的请求和输出。每条执行历史包含加密的请求与结果。
-- `src/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
-- `src/preferences.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
-- `src/models.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
-- `src/api.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
-- `src/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
-- `src/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
-- `src/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
+- `src/core/catalog.rs`：工具目录、选项与动作契约。
+- `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 通过独立的 SQLite 连接恢复工作区，比较上次提交的对象并在同一事务中写入变更，修订号用于检测多实例的保存冲突。`src/core/workspace/schema.sql` 定义表结构。`src/core/workspace/api_requests.rs` 分别按请求 ID 保护手动保存的请求、按执行历史 ID 保护每次自动保存的请求和输出。每条执行历史包含加密的请求与结果。
+- `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
+- `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
+- `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
+- `src/core/api/mod.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
+- `src/core/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
+- `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
+- `src/core/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
 - `src/ui/api/mod.rs` / `src/ui/api/views.rs`：API 独立原生状态与界面，文件导入、导出、上传和下载的交互回归在 `src/ui/api/tests.rs`。
 - `src/ui/dialogs.rs` 提供工作台内的业务确认与提示。工具与 API 的文件打开、保存入口通过 GPUI 异步调用系统文件选择框，覆盖确认由系统保存窗口处理。
-- `src/database.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/database/config.rs`，命令会话和取消机制在 `src/database/session.rs`，结果集、行数限制和复制格式在 `src/database/result.rs`。
-- 每种驱动在 `src/database/` 下有独立目录，对应工作台连接类型。`mysql/` 同时支持 MariaDB，`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
+- `src/core/database/mod.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/core/database/config.rs`，命令会话和取消机制在 `src/core/database/session.rs`，结果集、行数限制和复制格式在 `src/core/database/result.rs`。
+- 每种驱动在 `src/core/database/` 下有独立目录，对应工作台连接类型。`mysql/` 同时支持 MariaDB，`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
 - `src/ui/database/mod.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
-- `src/database/password.rs` 使用 Windows DPAPI 的当前用户保护范围，按连接 ID 和认证目标加密密码。密文与配置在同一次工作空间保存中原子替换，编辑或打开连接时才解密。
-- `src/database/catalog.rs` 定义工作台使用的浏览请求、回复、分页和独立浏览会话。各驱动在自己的目录内执行请求。`src/database/catalog/transfer.rs` 定义两种 SQL 驱动共用的文件格式、传输请求及导出临时文件，`src/database/catalog/transfer/xlsx.rs` 负责 Excel 表头和单元格读取。
+- `src/core/database/password.rs` 使用 Windows DPAPI 的当前用户保护范围，按连接 ID 和认证目标加密密码。密文与配置在同一次工作空间保存中原子替换，编辑或打开连接时才解密。
+- `src/core/database/catalog.rs` 定义工作台使用的浏览请求、回复、分页和独立浏览会话。各驱动在自己的目录内执行请求。`src/core/database/catalog/transfer.rs` 定义两种 SQL 驱动共用的文件格式、传输请求及导出临时文件，`src/core/database/catalog/transfer/xlsx.rs` 负责 Excel 表头和单元格读取。
 - `src/ui/database/browser/mod.rs`：库表树、双击表标签、数据和结构视图、连接分组与拖拽。 浏览器下按查询、对象、表设计、数据编辑和文件传输组织共享功能。MySQL、PostgreSQL、SQLite、MongoDB 和 Redis 的专属菜单与交互测试位于各自的驱动子目录。
 - `src/ui/database/browser/queries/mod.rs` 管理各驱动的查询标签和独立会话。服务端确认选库成功后，先更新编辑中的查询目标。用户手动保存后，稳定编号、目标和 SQL 才进入工作空间及目录。结果和会话保存在内存。`src/ui/database/browser/queries/actions.rs` 处理树、列表和标签共用的查询操作。`src/ui/database/browser/queries/view.rs` 绘制查询页，每个标签独立保存当前显示状态。
 - `src/ui/database/browser/objects/mod.rs` 负责“对象”页，根据驱动显示目录列，从已加载的目录打开数据或结构。
-- `src/ui/database/browser/mongodb/mod.rs` 提供 MongoDB 连接、数据库和集合的菜单、索引管理、筛选及文件选择。`src/database/mongodb/catalog.rs` 定义浏览请求，由 MongoDB 驱动在独立浏览会话中执行，复制在临时集合中完成后按目标名发布，目标名冲突时保留已有集合。`src/database/mongodb/transfer.rs` 负责 JSON 和 CSV 导入导出，CSV 导出以临时 BSON 文件收集完整字段集合并重放同一次游标读取结果。
-- `src/database/sqlite.rs` 通过内嵌 SQLite 打开已存在的文件，查询标签和浏览器分别持有连接。目录来自 `sqlite_schema` 及 SQLite 的元数据查询。`src/database/sqlite/editing.rs` 在同一写事务中按主键或可用的 `ROWID` 校验原始记录并提交暂存操作。`src/ui/database/browser/sqlite/mod.rs` 处理对象菜单与索引、触发器的可视化设计入口。
-- `src/ui/database/browser/mysql/mod.rs` 组织 MySQL 库和对象右键菜单、单元格筛选与排序。`src/database/mysql/catalog.rs` 使用元数据验证字段名，并通过绑定参数读取筛选结果。`src/database/mysql/transfer.rs` 负责事务内导入、逐行导出及表级 SQL 转储。
-- `src/ui/database/browser/table_actions/mod.rs` 为数据库树与对象列表提供表菜单和应用内确认。`src/database/catalog/table_change.rs` 定义表操作及名称校验。MySQL 和 PostgreSQL 各自的 `table_change.rs` 在独立浏览会话中执行 SQL。PostgreSQL 在事务中复制表，MySQL 在数据复制完成后将中间表改为目标名称。
-- `src/ui/database/browser/designer/mod.rs` 和 `src/ui/database/browser/designer/object_editor.rs` 为新建表和已有表编辑同一份草稿。两种 SQL 驱动各自的 `design.rs` 读取字段、约束、索引、触发器及表选项的快照。`src/database/catalog/design/` 集中管理草稿、快照模型以及预览和保存共用的 SQL 计划。已有表写入前会重新核对快照。PostgreSQL 在事务中逐条执行。MySQL/MariaDB 合并可合并的 ALTER 子句，同名外键替换和触发器变更可能需要多条 DDL，已确认的部分成功会重新读取快照并保留剩余草稿。
+- `src/ui/database/browser/mongodb/mod.rs` 提供 MongoDB 连接、数据库和集合的菜单、索引管理、筛选及文件选择。`src/core/database/mongodb/catalog.rs` 定义浏览请求，由 MongoDB 驱动在独立浏览会话中执行，复制在临时集合中完成后按目标名发布，目标名冲突时保留已有集合。`src/core/database/mongodb/transfer.rs` 负责 JSON 和 CSV 导入导出，CSV 导出以临时 BSON 文件收集完整字段集合并重放同一次游标读取结果。
+- `src/core/database/sqlite.rs` 通过内嵌 SQLite 打开已存在的文件，查询标签和浏览器分别持有连接。目录来自 `sqlite_schema` 及 SQLite 的元数据查询。`src/core/database/sqlite/editing.rs` 在同一写事务中按主键或可用的 `ROWID` 校验原始记录并提交暂存操作。`src/ui/database/browser/sqlite/mod.rs` 处理对象菜单与索引、触发器的可视化设计入口。
+- `src/ui/database/browser/mysql/mod.rs` 组织 MySQL 库和对象右键菜单、单元格筛选与排序。`src/core/database/mysql/catalog.rs` 使用元数据验证字段名，并通过绑定参数读取筛选结果。`src/core/database/mysql/transfer.rs` 负责事务内导入、逐行导出及表级 SQL 转储。
+- `src/ui/database/browser/table_actions/mod.rs` 为数据库树与对象列表提供表菜单和应用内确认。`src/core/database/catalog/table_change.rs` 定义表操作及名称校验。MySQL 和 PostgreSQL 各自的 `table_change.rs` 在独立浏览会话中执行 SQL。PostgreSQL 在事务中复制表，MySQL 在数据复制完成后将中间表改为目标名称。
+- `src/ui/database/browser/designer/mod.rs` 和 `src/ui/database/browser/designer/object_editor.rs` 为新建表和已有表编辑同一份草稿。两种 SQL 驱动各自的 `design.rs` 读取字段、约束、索引、触发器及表选项的快照。`src/core/database/catalog/design/` 集中管理草稿、快照模型以及预览和保存共用的 SQL 计划。已有表写入前会重新核对快照。PostgreSQL 在事务中逐条执行。MySQL/MariaDB 合并可合并的 ALTER 子句，同名外键替换和触发器变更可能需要多条 DDL，已确认的部分成功会重新读取快照并保留剩余草稿。
 - `src/ui/database/browser/script_window.rs` 和 `src/ui/database/browser/console.rs` 管理文件执行和交互命令的独立窗口。它们绑定发起操作的连接代次和数据库，各自持有会话。文件选择与开始执行分开，批次不会自动重试。
 - `src/ui/database/browser/maintenance.rs` 根据驱动和对象生成维护菜单，在目标库的独立会话中执行已确认的命令。
 - `src/ui/database/browser/designer/new_table.rs` 管理连接下的新表设计页签。表名、模式与各项设计在保存前保存在内存中，由独立浏览会话执行建表及关联的对象定义。
-- `src/ui/database/browser/objects/editor.rs` 管理视图与 MongoDB 函数的编辑页签，首次显式保存时命名。`src/database/catalog/view_editor.rs` 为 SQL 预览、数据预览和保存生成各驱动的 SQL。MongoDB 视图通过独立浏览会话读取源定义并执行聚合预览。
-- `src/database/catalog/edit.rs` 定义行编辑能力、主键元数据、改动校验和提交结果。各驱动的 `edit.rs` 根据这些信息执行原行冲突检查和写入。
+- `src/ui/database/browser/objects/editor.rs` 管理视图与 MongoDB 函数的编辑页签，首次显式保存时命名。`src/core/database/catalog/view_editor.rs` 为 SQL 预览、数据预览和保存生成各驱动的 SQL。MongoDB 视图通过独立浏览会话读取源定义并执行聚合预览。
+- `src/core/database/catalog/edit.rs` 定义行编辑能力、主键元数据、改动校验和提交结果。各驱动的 `edit.rs` 根据这些信息执行原行冲突检查和写入。
 - `src/ui/database/browser/editing/mod.rs`：表标签暂存、单元格编辑、新增/删除/恢复、提交/撤销及退出保护。
-- `src/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
-- `src/native/`：Rust 实现的 JSON 格式化、配置转换、代码格式化和文本比较。JSON 保留 IEEE-754 数值、数字键排序与缩进规则。
-- `src/documents.rs`：Rust Mermaid → SVG，resvg 图片栅格化、svg2pdf 矢量 PDF、pulldown-cmark / ironpress Markdown PDF；无需外部浏览器渲染进程。字体使用本机字体库，支持中文。
+- `src/core/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
+- `src/core/native/`：Rust 实现的 JSON 格式化、配置转换、代码格式化和文本比较。JSON 保留 IEEE-754 数值、数字键排序与缩进规则。
+- `src/core/documents.rs`：Rust Mermaid → SVG，resvg 图片栅格化、svg2pdf 矢量 PDF、pulldown-cmark / ironpress Markdown PDF；无需外部浏览器渲染进程。字体使用本机字体库，支持中文。
 - `assets/`：12 个内置 Mermaid 模板、工具示例和应用图标；没有可执行脚本。
 - `build.rs` / `assets/devkit.rc`：将 `assets/devkit.ico` 编译到 Windows EXE 的资源 1，供资源管理器和 GPUI 窗口使用；Debug、Release 均包含图标。
 - `vendor/accesskit_windows/`：固定版本的 Windows 无障碍适配器补丁，将已销毁窗口的坐标查询转换为 UI Automation 的元素失效错误，保留上游许可证和原生回归。
@@ -57,6 +59,6 @@ NoSQL 数据编辑复用公共暂存/提交生命周期，使用完整文档或�
 
 `src/ui/database/browser/postgres/mod.rs` 提供模式目录和数据库、模式的右键操作。数据库 DDL 使用配置的默认库作为维护会话，模式 DDL 连接目标库。只读视图浏览和函数定义沿用独立浏览会话。模式查询使用单独的 SQL 会话，保存目标模式并在连接时设置搜索路径。
 
-PostgreSQL 表文件传输由 `src/ui/database/browser/transfer/mod.rs` 处理格式选择、系统文件窗口和导入确认，`src/database/postgres/transfer/mod.rs` 使用独立浏览会话分块执行客户端 COPY。导入在事务内按文件列名匹配目标字段，导出在完整读取后原子替换文件。服务端类型和约束错误保留 SQLSTATE，界面提示省略原始载荷。`src/database/postgres/transfer/xlsx.rs` 按单元格读取第一张工作表并复用 COPY 导入，导出逐行写入工作簿。
+PostgreSQL 表文件传输由 `src/ui/database/browser/transfer/mod.rs` 处理格式选择、系统文件窗口和导入确认，`src/core/database/postgres/transfer/mod.rs` 使用独立浏览会话分块执行客户端 COPY。导入在事务内按文件列名匹配目标字段，导出在完整读取后原子替换文件。服务端类型和约束错误保留 SQLSTATE，界面提示省略原始载荷。`src/core/database/postgres/transfer/xlsx.rs` 按单元格读取第一张工作表并复用 COPY 导入，导出逐行写入工作簿。
 
 工具回归覆盖编码、格式化、文本比较、Mermaid 渲染与文档导出。运行方式见[开发指南](DEVELOPMENT.md#验证)。

@@ -1065,7 +1065,7 @@ mod tests {
     }
     #[test]
     fn talend_postman_har_openapi_and_roundtrip() {
-        let vendor = include_str!("../../tests/fixtures/api/talend.json");
+        let vendor = include_str!("../../../tests/fixtures/api/talend.json");
         let mut report = import(vendor).unwrap();
         assert_eq!(report.api.requests[0].body.kind, BodyKind::Multipart);
         assert!(report.api.requests[0].body.fields[0].file);
@@ -1076,12 +1076,12 @@ mod tests {
             reloaded.api.environments[0].variables[0].value,
             "example.test"
         );
-        let postman = include_str!("../../tests/fixtures/api/postman.json");
+        let postman = include_str!("../../../tests/fixtures/api/postman.json");
         let p = import(postman).unwrap();
         assert_eq!(p.api.requests[0].url, "${\"host\"}/items");
         assert_eq!(p.api.requests[0].assertions[0].expected, "201");
         assert!(!p.warnings.is_empty());
-        let har = include_str!("../../tests/fixtures/api/har.json");
+        let har = include_str!("../../../tests/fixtures/api/har.json");
         let h = import(har).unwrap();
         assert_eq!(h.api.requests[0].query.len(), 2);
         assert_eq!(h.api.containers[0].kind, ContainerKind::Project);
