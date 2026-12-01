@@ -52,13 +52,6 @@ impl Default for GeneralPreferences {
 }
 
 impl GeneralPreferences {
-    pub fn reset_defaults() -> Self {
-        Self {
-            palette: Some(ColorPalette::Ion),
-            ..Self::default()
-        }
-    }
-
     pub fn clamp_sizes(&mut self) {
         self.sidebar_width = self
             .sidebar_width

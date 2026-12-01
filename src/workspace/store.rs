@@ -168,8 +168,16 @@ impl Store {
             );
             if version == 1 {
                 tx.execute_batch(
-                    "ALTER TABLE workspace_state ADD COLUMN shortcuts TEXT NOT NULL DEFAULT '{}';
-                                  PRAGMA user_version = 2;",
+                    "ALTER TABLE workspace_state ADD COLUMN shortcuts TEXT NOT NULL DEFAULT '{}';",
+                )?;
+            }
+            if version < 3 {
+                tx.execute_batch(
+                    "CREATE TABLE api_history_snapshots (
+                        history_id TEXT PRIMARY KEY NOT NULL REFERENCES api_history(id) DEFERRABLE INITIALLY DEFERRED,
+                        ciphertext BLOB NOT NULL
+                    );
+                    PRAGMA user_version = 3;",
                 )?;
             }
         } else {
@@ -200,7 +208,7 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
 }
 fn schema_version(db: &Connection) -> Result<i64> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    ensure!(matches!(version, 1 | 2), "不支持此工作区数据库版本");
+    ensure!(matches!(version, 1..=3), "不支持此工作区数据库版本");
     Ok(version)
 }
 fn revision(db: &Connection) -> Result<i64> {

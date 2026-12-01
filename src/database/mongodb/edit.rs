@@ -20,6 +20,23 @@ fn mongo_document(text: &str) -> Result<Document> {
             .context("MongoDB Extended JSON 格式错误")?,
     )
 }
+
+fn replacement_document(original: &Document, text: &str) -> Result<Document> {
+    let document = mongo_document(text)?;
+    ensure!(
+        original.contains_key("_id") && original.get("_id") == document.get("_id"),
+        "已有文档的 _id 不能修改或删除"
+    );
+    Ok(document)
+}
+
+pub fn validate_mongo_document_edit(text: &str, original: Option<&str>) -> Result<()> {
+    match original {
+        Some(original) => replacement_document(&mongo_document(original)?, text)?,
+        None => mongo_document(text)?,
+    };
+    Ok(())
+}
 pub(super) enum MongoEdit {
     Insert(Document),
     Replace {
@@ -43,11 +60,7 @@ pub(super) fn plan(columns: &[String], changes: &[RowChange]) -> Result<Vec<Mong
                 }
                 RowChange::Update { original, values } => {
                     let original = mongo_document(cell_text(&original[0])?)?;
-                    let document = mongo_document(edit_text(&values[0])?)?;
-                    ensure!(
-                        original.contains_key("_id") && original.get("_id") == document.get("_id"),
-                        "已有文档的 _id 不能修改或删除"
-                    );
+                    let document = replacement_document(&original, edit_text(&values[0])?)?;
                     MongoEdit::Replace { original, document }
                 }
                 RowChange::Delete { original } => {

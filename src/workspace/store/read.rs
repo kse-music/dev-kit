@@ -1,3 +1,4 @@
+use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests};
 use crate::{
     api::{Container, Environment, History, Request},
@@ -122,7 +123,7 @@ pub(super) fn workspace(db: &Connection, path: &Path, version: i64) -> Result<Wo
         Ok(())
     })?;
     database(db, &mut w.database)?;
-    api(db, path, &mut w.api)?;
+    api(db, path, version, &mut w.api)?;
     Ok(w)
 }
 
@@ -198,7 +199,7 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
     )
 }
 
-fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result<()> {
+fn api(db: &Connection, path: &Path, version: i64, saved: &mut crate::api::SavedApi) -> Result<()> {
     one(db, "api_state", |r| {
         saved.active_request = r.get("active_request")?;
         saved.active_environment = r.get("active_environment")?;
@@ -223,8 +224,9 @@ fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result
         |r| {
             let id: String = r.get("id")?;
             let request = if let Some(ciphertext) = r.get("ciphertext")? {
-                let (request, output) = api_requests::open(path, &id, ciphertext)
-                    .context("恢复已保存的 API 请求快照失败")?;
+                let (request, output) =
+                    api_requests::open(path, SnapshotKey::Request(&id), &id, ciphertext)
+                        .context("恢复已保存的 API 请求快照失败")?;
                 if let Some(output) = output {
                     saved.request_outputs.insert(id, Arc::new(output));
                 }
@@ -268,11 +270,30 @@ fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result
             Ok(())
         },
     )?;
-    each(db, "SELECT * FROM api_history ORDER BY position", |r| {
+    let history_sql = if version >= 3 {
+        "SELECT h.*, s.ciphertext FROM api_history h LEFT JOIN api_history_snapshots s ON s.history_id=h.id ORDER BY h.position"
+    } else {
+        "SELECT *, NULL AS ciphertext FROM api_history ORDER BY position"
+    };
+    each(db, history_sql, |r| {
+        let id: String = r.get("id")?;
+        let request: Request = json(r, "request")?;
+        let (request, output) = if let Some(ciphertext) = r.get("ciphertext")? {
+            let (request, output) =
+                api_requests::open(path, SnapshotKey::History(&id), &request.id, ciphertext)
+                    .context("恢复 API 执行历史失败")?;
+            (
+                request,
+                Some(Arc::new(output.context("执行历史快照缺少结果")?)),
+            )
+        } else {
+            (request, None)
+        };
         saved.history.push(History {
-            id: r.get("id")?,
+            id,
             timestamp: r.get("timestamp")?,
-            request: json(r, "request")?,
+            request,
+            output,
             status: r.get("status")?,
             duration_ms: u64::try_from(r.get::<_, i64>("duration_ms")?)?,
             outcome: r.get("outcome")?,

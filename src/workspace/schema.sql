@@ -61,6 +61,10 @@ CREATE TABLE api_history (
     id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, timestamp TEXT NOT NULL, request TEXT NOT NULL,
     status INTEGER, duration_ms INTEGER NOT NULL, outcome TEXT NOT NULL
 );
+CREATE TABLE api_history_snapshots (
+    history_id TEXT PRIMARY KEY NOT NULL REFERENCES api_history(id) DEFERRABLE INITIALLY DEFERRED,
+    ciphertext BLOB NOT NULL
+);
 CREATE TABLE api_state (
     id INTEGER PRIMARY KEY CHECK(id=1),
     active_request TEXT REFERENCES api_requests(id) DEFERRABLE INITIALLY DEFERRED,
@@ -74,4 +78,4 @@ CREATE TABLE remote_models (
 CREATE TABLE local_model_auth (
     id INTEGER PRIMARY KEY CHECK(id=1), codex INTEGER NOT NULL, claude INTEGER NOT NULL
 );
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;

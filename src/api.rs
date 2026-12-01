@@ -435,6 +435,8 @@ pub struct History {
     pub status: Option<u16>,
     pub duration_ms: u64,
     pub outcome: String,
+    #[serde(skip)]
+    pub output: Option<Arc<RequestOutput>>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -473,9 +475,17 @@ impl SavedApi {
             }
         }
         for entry in &mut out.history {
-            let original = entry.request.clone();
-            entry.request = original.disk_snapshot();
-            preserve_references(&original, &mut entry.request, &names);
+            if entry.output.take().is_some() {
+                // New executions keep their entire request in the protected snapshot.
+                entry.request = Request {
+                    id: std::mem::take(&mut entry.request.id),
+                    ..Request::default()
+                };
+            } else {
+                let original = entry.request.clone();
+                entry.request = original.disk_snapshot();
+                preserve_references(&original, &mut entry.request, &names);
+            }
         }
         out
     }

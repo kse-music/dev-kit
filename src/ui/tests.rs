@@ -23,18 +23,30 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
     use super::SettingsCategory;
+    use gpui_kit::{ScrollDelta, point};
 
     let h = Harness::new(cx, Tool::Base64, "persisted draft");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
     let target = tempfile::tempdir().unwrap();
     h.update(cx, |view, _, _| {
         view.store = Store::in_config_dir(h.directory.path().to_owned());
         view.store.load().unwrap();
     });
     h.click(cx, ("module", Module::Settings as usize));
-    h.click(
-        cx,
-        ("settings-category", SettingsCategory::Storage as usize),
-    );
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let pane = ("settings-content", SettingsCategory::Preferences as usize);
+        assert!(
+            window
+                .within(pane)
+                .find("api-settings-form")
+                .bounds()
+                .bottom()
+                < window.within(pane).find("settings-storage").bounds().top()
+        );
+        window.scroll(pane, ScrollDelta::Lines(point(0., -60.)), cx);
+    })
+    .unwrap();
+    h.settle(cx);
     let choose = |cx: &mut TestAppContext| {
         h.click(cx, "settings-change-data-directory");
         assert!(cx.did_prompt_for_paths());
@@ -61,6 +73,13 @@ fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
             target.path().to_str()
+        );
+    });
+    h.click(cx, "settings-copy-workspace-path");
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            view.store.path().to_str()
         );
     });
     let reopened = Store::in_config_dir(h.directory.path().to_owned());
@@ -233,14 +252,12 @@ fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
 }
 
 #[gpui_kit::test]
-fn settings_follow_system_theme_and_can_switch_back_to_a_fixed_theme(cx: &mut TestAppContext) {
+fn settings_follow_system_theme_by_default_and_can_switch_to_a_fixed_theme(
+    cx: &mut TestAppContext,
+) {
     use gpui_kit::{WindowAppearance, component::Theme};
 
-    let workspace = Workspace {
-        follow_system_theme: true,
-        ..Workspace::default()
-    };
-    let h = Harness::with_workspace(cx, workspace);
+    let h = Harness::with_workspace(cx, Workspace::default());
     h.update(cx, |view, window, cx| {
         assert_eq!(window.appearance(), WindowAppearance::Light);
         assert!(!view.workspace.dark);
@@ -249,6 +266,7 @@ fn settings_follow_system_theme_and_can_switch_back_to_a_fixed_theme(cx: &mut Te
     h.click(cx, ("module", Module::Settings as usize));
     h.update(cx, |view, window, _| {
         assert!(window.find("settings-theme").visible());
+        assert_eq!(window.find("settings-theme").value(), Some("跟随系统"));
         assert_eq!(view.theme_preference(), None);
     });
 
@@ -303,7 +321,7 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
     h.update(cx, |_, window, _| {
         let settings = window.find(settings);
         let nav = window.find("settings-navigation");
-        let content = window.find(("settings-content", SettingsCategory::General as usize));
+        let content = window.find(("settings-content", SettingsCategory::Preferences as usize));
         assert!(
             settings.bounds().top()
                 > window
@@ -313,13 +331,29 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
         );
         assert!(nav.visible() && content.visible());
         assert!(nav.bounds().right() <= content.bounds().left());
+        assert!(
+            window
+                .try_find(("settings-database-sidebar", 0usize))
+                .is_none()
+        );
+        assert!(
+            window
+                .try_find(("settings-database-sidebar", 1usize))
+                .is_none()
+        );
+        let buttons = window
+            .within("settings-navigation")
+            .find_all_by_role(gpui_kit::Role::Button);
+        let labels: Vec<_> = buttons
+            .iter()
+            .map(|button| button.label().unwrap())
+            .collect();
+        assert_eq!(labels, ["偏好设置", "模型管理", "快捷键", "关于"]);
 
         let label_inset = window.rem_size() + px(16.);
         for category in [
-            SettingsCategory::General,
-            SettingsCategory::Storage,
-            SettingsCategory::Database,
-            SettingsCategory::Api,
+            SettingsCategory::Preferences,
+            SettingsCategory::Models,
             SettingsCategory::Shortcuts,
             SettingsCategory::About,
         ] {
@@ -330,52 +364,12 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
             assert_eq!(label.bounds().left(), button.bounds().left() + label_inset);
         }
     });
-    h.select(cx, "settings-theme", -3);
-    h.click(
-        cx,
-        ("settings-category", SettingsCategory::Storage as usize),
-    );
-    h.click(cx, "settings-copy-workspace-path");
-    h.update(cx, |view, _, cx| {
-        assert!(!view.workspace.dark);
-        assert_eq!(
-            cx.read_from_clipboard().unwrap().text().as_deref(),
-            Some(view.store.path().to_str().unwrap())
-        );
-    });
-    h.click(
-        cx,
-        ("settings-category", SettingsCategory::Database as usize),
-    );
-    h.click(cx, ("settings-database-sidebar", 1usize));
+    h.select(cx, "settings-theme", -2);
     let saved = h.update(cx, |view, _, _| view.store.load().unwrap());
-    assert!(saved.database.sidebar_auto_hide);
     assert!(!saved.dark);
     assert_eq!(saved.module, Module::Home);
     assert_eq!(saved.tabs[0].input, "existing draft");
 
-    let database = ("module", Module::Database as usize);
-    h.click(cx, database);
-    h.update(cx, |_, window, _| {
-        assert!(
-            window
-                .try_find(("module-explorer", Module::Database as usize))
-                .is_none()
-        );
-    });
-    cx.update_window(h.window.into(), |_, window, cx| {
-        window.hover("database-sidebar-edge", cx);
-    })
-    .unwrap();
-    h.settle(cx);
-    h.update(cx, |_, window, _| {
-        assert!(
-            window
-                .find(("module-explorer", Module::Database as usize))
-                .visible()
-        );
-    });
-    h.click(cx, settings);
     h.click(
         cx,
         ("settings-category", SettingsCategory::Shortcuts as usize),

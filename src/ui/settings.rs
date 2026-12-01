@@ -34,9 +34,11 @@ mod tests {
     fn general_preferences_apply_and_reopen_then_reset_only_general(cx: &mut TestAppContext) {
         let mut workspace = Workspace::default();
         workspace.models.local.claude = true;
+        workspace.database.sidebar_auto_hide = true;
+        workspace.api.settings.timeout_ms = 1_500;
         let mut h = Harness::with_workspace(cx, workspace);
         h.click(cx, ("module", Module::Settings as usize));
-        h.select(cx, "settings-theme", 1);
+        h.select(cx, "settings-theme", 2);
         h.select(cx, "settings-language", 1);
         h.click(cx, ("settings-font-preset", 4usize));
         let width_slider = h.update(cx, |view, _, _| {
@@ -86,8 +88,12 @@ mod tests {
         h.click(cx, "settings-general-reset");
         h.update(cx, |view, window, _| {
             let saved = view.store.load().unwrap();
-            assert_eq!(saved.general, GeneralPreferences::reset_defaults());
-            assert!(saved.dark && saved.models.local.claude);
+            assert_eq!(saved.general, GeneralPreferences::default());
+            assert!(saved.follow_system_theme);
+            assert_eq!(window.find("settings-theme").value(), Some("跟随系统"));
+            assert!(saved.database.sidebar_auto_hide);
+            assert_eq!(saved.api.settings.timeout_ms, 1_500);
+            assert!(saved.models.local.claude);
             assert_eq!(
                 window
                     .find(("settings-category", SettingsCategory::Models as usize))
@@ -141,9 +147,9 @@ mod tests {
                     view.store.load().unwrap().general.sidebar_width,
                     target as u16
                 );
-                let page = window.find("settings-page").bounds();
+                let page = window.find("settings-page-header").bounds();
                 let pane = window
-                    .find(("settings-content", SettingsCategory::General as usize))
+                    .find(("settings-content", SettingsCategory::Preferences as usize))
                     .bounds();
                 assert!((page.center().x - pane.center().x).abs() <= px(1.));
                 let theme = window.find("settings-theme").bounds();
@@ -179,11 +185,10 @@ mod tests {
             let h = Harness::with_workspace(cx, workspace);
             cx.simulate_window_resize(h.window.into(), size(px(width), px(900.)));
             h.click(cx, ("module", Module::Settings as usize));
-            let (general, title_height, header) = h.update(cx, |_, window, _| {
+            let (header, title_height) = h.update(cx, |_, window, _| {
                 (
-                    window.find("settings-page").bounds(),
-                    window.find("settings-page-title").bounds().size.height,
                     window.find("settings-page-header").bounds(),
+                    window.find("settings-page-title").bounds().size.height,
                 )
             });
             for (category, _) in SettingsCategory::ENTRIES {
@@ -191,10 +196,10 @@ mod tests {
                 h.update(cx, |_, window, _| {
                     let pane = ("settings-content", category as usize);
                     let title = window.within(pane).find("settings-page-title").bounds();
-                    let page = window.find("settings-page").bounds();
-                    assert_eq!(title.left(), general.left(), "{}", category.label());
+                    let page = window.find("settings-page-header").bounds();
+                    assert_eq!(title.left(), header.left(), "{}", category.label());
                     assert_eq!(title.size.height, title_height, "{}", category.label());
-                    assert_eq!(page.size.width, general.size.width, "{}", category.label());
+                    assert_eq!(page.size.width, header.size.width, "{}", category.label());
                     let pane = window.find(pane).bounds();
                     assert!((page.center().x - pane.center().x).abs() <= px(1.));
                     let scale = window.scale_factor();
@@ -374,21 +379,15 @@ fn slider_value(event: &SliderEvent) -> (SliderValue, bool) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsCategory {
-    General,
-    Database,
-    Api,
+    Preferences,
     Shortcuts,
     About,
     Models,
-    Storage,
 }
 
 impl SettingsCategory {
-    const ENTRIES: [(Self, assets::IconName); 7] = [
-        (Self::General, assets::IconName::SlidersHorizontal),
-        (Self::Storage, assets::IconName::HardDrive),
-        (Self::Database, assets::IconName::Database),
-        (Self::Api, assets::IconName::Send),
+    const ENTRIES: [(Self, assets::IconName); 4] = [
+        (Self::Preferences, assets::IconName::SlidersHorizontal),
         (Self::Models, assets::IconName::Settings),
         (Self::Shortcuts, assets::IconName::Keyboard),
         (Self::About, assets::IconName::Info),
@@ -396,10 +395,7 @@ impl SettingsCategory {
 
     fn label(self) -> &'static str {
         tr(match self {
-            Self::General => "通用",
-            Self::Storage => "数据与存储",
-            Self::Database => "数据库",
-            Self::Api => "API",
+            Self::Preferences => "偏好设置",
             Self::Shortcuts => "快捷键",
             Self::About => "关于",
             Self::Models => "模型管理",
@@ -436,7 +432,7 @@ fn setting_row(label: &'static str, detail: impl Into<SharedString>, p: Palette)
         .flex_col()
         .gap_1()
         .min_w_0()
-        .child(settings_card_title(tr(label)))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(label)))
         .child(
             div()
                 .text_size(ui_px(12.))
@@ -456,28 +452,11 @@ fn setting_slider_label(label: &'static str, value: String, p: Palette) -> Div {
 }
 
 impl Workbench {
-    pub(super) fn open_api_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_category = SettingsCategory::Api;
+    pub(super) fn show_api_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_category = SettingsCategory::Preferences;
         self.settings_feedback = None;
+        self.scroll_to_api_preferences = true;
         self.select_module(Module::Settings, window, cx);
-    }
-
-    pub(super) fn set_database_sidebar_auto_hide(
-        &mut self,
-        auto_hide: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.database.sidebar_auto_hide == auto_hide {
-            return;
-        }
-        self.database.sidebar_auto_hide = auto_hide;
-        self.database.sidebar_open = false;
-        if auto_hide {
-            self.focus_current(window, cx);
-        }
-        self.persist(cx);
-        cx.notify();
     }
 
     pub(super) fn resizable_sidebar(
@@ -521,7 +500,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    pub(super) fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let page = self.settings_page(p, cx);
         let navigation = self.settings_navigation(p, cx);
@@ -583,6 +562,9 @@ impl Workbench {
                             .selected(self.settings_category == category)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.settings_category = category;
+                                if category == SettingsCategory::Preferences {
+                                    this.preferences_scroll.set_offset(Default::default());
+                                }
                                 if this.shortcut_recorder.take().is_some() {
                                     this.focus.focus(window, cx);
                                 }
@@ -594,18 +576,39 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn settings_page(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_page(&mut self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let category = self.settings_category;
-        let content = match category {
-            SettingsCategory::General => self.general_settings(p, cx),
-            SettingsCategory::Storage => self.storage_settings(p, cx),
-            SettingsCategory::Database => self.database_settings(p, cx),
-            SettingsCategory::Api => self.api_settings_view(p, cx),
-            SettingsCategory::Models => self.models_settings(p, cx),
-            SettingsCategory::Shortcuts => self.shortcut_settings(p, cx),
-            SettingsCategory::About => self.about_settings(p, cx),
-        };
-        div()
+        let header = div()
+            .id("settings-page-header")
+            .test_support()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pb_4()
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .id("settings-page-title")
+                    .test_support()
+                    .text_size(ui_px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(category.label()),
+            )
+            .when(category == SettingsCategory::Shortcuts, |row| {
+                row.child(
+                    Button::new("settings-shortcuts-reset")
+                        .small()
+                        .label(tr("恢复默认"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_shortcuts(Shortcuts::default(), window, cx)
+                        })),
+                )
+            });
+        let column_item =
+            |content: AnyElement| div().flex_none().w_full().max_w(px(1100.)).child(content);
+        let pane = div()
             .id(("settings-content", category as usize))
             .test_support()
             .size_full()
@@ -615,62 +618,33 @@ impl Workbench {
             .flex()
             .flex_col()
             .items_center()
+            .gap_4()
             .px_6()
             .py_5()
             .bg(p.background)
-            .child(
-                div()
-                    .id("settings-page")
-                    .test_support()
-                    .w_full()
-                    .max_w(px(1100.))
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap_4()
-                    .child(
-                        div()
-                            .id("settings-page-header")
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .pb_4()
-                            .border_b_1()
-                            .border_color(p.border)
-                            .child(
-                                div()
-                                    .id("settings-page-title")
-                                    .test_support()
-                                    .text_size(ui_px(24.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(category.label()),
-                            )
-                            .when(category == SettingsCategory::General, |row| {
-                                row.child(
-                                    Button::new("settings-general-reset")
-                                        .small()
-                                        .label(tr("恢复默认"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.reset_general(window, cx)
-                                        })),
-                                )
-                            })
-                            .when(category == SettingsCategory::Shortcuts, |row| {
-                                row.child(
-                                    Button::new("settings-shortcuts-reset")
-                                        .small()
-                                        .label(tr("恢复默认"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_shortcuts(Shortcuts::default(), window, cx)
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(content),
-            )
-            .into_any_element()
+            .child(column_item(header.into_any_element()));
+        match category {
+            SettingsCategory::Preferences => pane
+                .track_scroll(&self.preferences_scroll)
+                .child(column_item(self.general_settings(p, cx)))
+                .child(column_item(self.api_settings_view(p, cx)))
+                .child(column_item(self.storage_settings(p, cx)))
+                .when(
+                    std::mem::take(&mut self.scroll_to_api_preferences),
+                    |pane| {
+                        let scroll = self.preferences_scroll.clone();
+                        pane.on_prepaint(move |_, window, _| {
+                            // The scroll handle knows the viewport once the page has been laid out.
+                            scroll.scroll_to_top_of_item(2);
+                            window.request_animation_frame();
+                        })
+                    },
+                ),
+            SettingsCategory::Models => pane.child(column_item(self.models_settings(p, cx))),
+            SettingsCategory::Shortcuts => pane.child(column_item(self.shortcut_settings(p, cx))),
+            SettingsCategory::About => pane.child(column_item(self.about_settings(p, cx))),
+        }
+        .into_any_element()
     }
 
     fn general_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -681,7 +655,22 @@ impl Workbench {
         let width = tr("侧边栏宽度");
         let scale = tr("界面字号");
         settings_card(p)
-            .child(settings_card_title(tr("界面与运行")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(settings_card_title(tr("界面与外观")))
+                    .child(
+                        Button::new("settings-general-reset")
+                            .small()
+                            .label(tr("恢复默认"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.reset_general(window, cx)),
+                            ),
+                    ),
+            )
             .child(div().text_color(p.muted).child(tr("设置修改后自动保存。")))
             .child(
                 div()
@@ -763,7 +752,10 @@ impl Workbench {
     fn storage_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let directory = self.store.data_directory().display().to_string();
         let database = self.store.path().display().to_string();
-        let directory_card = settings_card(p)
+        settings_card(p)
+            .id("settings-storage")
+            .test_support()
+            .child(settings_card_title(tr("数据与存储")))
             .child(setting_row("当前数据目录", directory.clone(), p))
             .child(
                 div()
@@ -802,11 +794,15 @@ impl Workbench {
                         })
                         .child(message.clone()),
                 )
-            });
-        settings_cards()
-            .child(directory_card)
+            })
             .child(
-                settings_card(p)
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .pt_4()
                     .child(setting_row("工作区 SQLite 数据库", database.clone(), p))
                     .child(
                         Button::new("settings-copy-workspace-path")
@@ -1026,12 +1022,12 @@ impl Workbench {
     }
 
     fn reset_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let defaults = GeneralPreferences::reset_defaults();
+        let defaults = GeneralPreferences::default();
         self.resize_sidebar(defaults.sidebar_width, cx);
         self.scale_interface(defaults.font_scale, window, cx);
         self.workspace.general.language = defaults.language;
         self.refresh_translated_inputs(window, cx);
-        self.set_appearance_theme(Some(ThemeMode::Dark), defaults.palette, window, cx);
+        self.set_theme_preference(None, window, cx);
         self.appearance_controls.width.update(cx, |slider, cx| {
             slider.set_value(f32::from(defaults.sidebar_width), window, cx)
         });
@@ -1040,30 +1036,5 @@ impl Workbench {
         });
         self.persist(cx);
         cx.notify();
-    }
-
-    fn database_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        settings_card(p)
-            .child(setting_row(
-                "连接侧栏",
-                tr("鼠标移到活动栏与数据库工作区的交界处时展开侧栏，移出侧栏时自动收起"),
-                p,
-            ))
-            .child(
-                div().flex().flex_none().gap_2().children(
-                    [(false, "固定显示"), (true, "自动隐藏")].into_iter().map(
-                        |(auto_hide, label)| {
-                            Button::new(("settings-database-sidebar", usize::from(auto_hide)))
-                                .small()
-                                .label(tr(label))
-                                .selected(self.database.sidebar_auto_hide == auto_hide)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.set_database_sidebar_auto_hide(auto_hide, window, cx);
-                                }))
-                        },
-                    ),
-                ),
-            )
-            .into_any_element()
     }
 }

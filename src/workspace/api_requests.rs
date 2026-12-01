@@ -4,8 +4,17 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-fn binding(id: &str) -> Vec<u8> {
-    format!("DevKit/api-request/{id}").into_bytes()
+pub(super) enum SnapshotKey<'a> {
+    Request(&'a str),
+    History(&'a str),
+}
+impl SnapshotKey<'_> {
+    fn binding(&self) -> String {
+        match self {
+            Self::Request(id) => format!("DevKit/api-request/{id}"),
+            Self::History(id) => format!("DevKit/api-history/{id}"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -23,6 +32,7 @@ struct RequestSnapshot {
 
 pub(super) fn seal(
     path: &Path,
+    key: SnapshotKey<'_>,
     request: &Request,
     output: Option<&RequestOutput>,
 ) -> Result<Vec<u8>> {
@@ -43,17 +53,19 @@ pub(super) fn seal(
     protect(
         path,
         serde_json::to_vec(&snapshot)?,
-        &binding(&request.id),
+        key.binding().as_bytes(),
         true,
     )
 }
 
 pub(super) fn open(
     path: &Path,
+    key: SnapshotKey<'_>,
     id: &str,
     ciphertext: Vec<u8>,
 ) -> Result<(Request, Option<RequestOutput>)> {
-    let bytes = zeroize::Zeroizing::new(protect(path, ciphertext, &binding(id), false)?);
+    let bytes =
+        zeroize::Zeroizing::new(protect(path, ciphertext, key.binding().as_bytes(), false)?);
     let snapshot: RequestSnapshot =
         serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("请求快照格式无效"))?;
     let mut request = snapshot.request;

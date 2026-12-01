@@ -20,6 +20,131 @@ fn enter(h: &Harness, cx: &mut TestAppContext, field: impl Into<gpui_kit::Elemen
 }
 
 #[gpui_kit::test]
+fn mongo_data_menu_validates_stages_and_commits_document_changes(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let server = nosql_crud_server::MongoFixture::new();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "mongo-documents".into(),
+                name: "MongoDB 测试".into(),
+                config: server.config(),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    h.update(cx, |view, window, cx| {
+        view.open_database_table(
+            "mongo-documents".into(),
+            super::mongo_target("test", "items"),
+            window,
+            cx,
+        );
+    });
+    h.settle(cx);
+    let cell = ("database-grid-cell", 1usize);
+    let row = ("database-grid-row-menu", 0usize);
+    let editor = "mongo-document-editor";
+
+    choose_tree_menu(&h, cx, cell, "添加文档…");
+    h.click(cx, "mongo-document-validate");
+    h.update(cx, |view, window, _| {
+        assert_eq!(
+            window.find("mongo-document-validation").label(),
+            Some("文档验证通过")
+        );
+        assert!(!view.active_database_table_mut().unwrap().data_pending());
+    });
+    h.click(cx, "mongo-document-cancel");
+    choose_tree_menu(&h, cx, cell, "添加文档…");
+    enter(&h, cx, editor, "[]");
+    h.click(cx, "mongo-document-apply");
+    h.update(cx, |_, window, _| {
+        assert!(window.find(editor).visible());
+        assert_eq!(
+            window.find("mongo-document-validation").label(),
+            Some("文档必须是 JSON 对象")
+        );
+    });
+    enter(
+        &h,
+        cx,
+        editor,
+        r#"{"name":"added","counter":{"$numberLong":"7"}}"#,
+    );
+    h.click(cx, "mongo-document-apply");
+    assert_eq!(server.documents.lock().unwrap().len(), 1);
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find(editor).is_none());
+        let page = view.active_database_table_mut().unwrap();
+        assert_eq!(
+            page.grid.read(cx).delegate().data.rows[1][1].text(),
+            "added"
+        );
+    });
+
+    choose_tree_menu(&h, cx, row, "编辑文档…");
+    h.click(cx, "mongo-document-validate");
+    enter(&h, cx, editor, r#"{"_id":9,"name":"wrong row"}"#);
+    h.click(cx, "mongo-document-apply");
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window.find("mongo-document-validation").label(),
+            Some("已有文档的 _id 不能修改或删除")
+        );
+    });
+    enter(
+        &h,
+        cx,
+        editor,
+        r#"{"_id":1,"name":"edited","counter":{"$numberLong":"1"},"nested":{"enabled":true}}"#,
+    );
+    h.click(cx, "mongo-document-apply");
+    assert_eq!(
+        server.documents.lock().unwrap()[0].get_str("name").unwrap(),
+        "hello"
+    );
+    h.click(cx, "database-table-submit");
+    {
+        let documents = server.documents.lock().unwrap();
+        assert_eq!(documents[0].get_str("name").unwrap(), "edited");
+        assert_eq!(documents[0].get_i64("counter").unwrap(), 1);
+        assert_eq!(documents[1].get_i64("counter").unwrap(), 7);
+        assert!(documents[1].get_object_id("_id").is_ok());
+    }
+
+    h.click(cx, "mongo-json-grid");
+    let cell = ("database-grid-cell", 0usize);
+    choose_tree_menu(&h, cx, cell, "删除文档");
+    assert_eq!(h.confirmation(cx).unwrap().0, "删除文档");
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(!view.active_database_table_mut().unwrap().data_pending());
+    });
+    choose_tree_menu(&h, cx, cell, "删除文档");
+    h.answer_confirmation(cx, "删除");
+    h.settle(cx);
+    assert_eq!(server.documents.lock().unwrap().len(), 2);
+    choose_tree_menu(&h, cx, cell, "撤销删除");
+    h.update(cx, |view, _, _| {
+        assert!(!view.active_database_table_mut().unwrap().data_pending());
+    });
+    choose_tree_menu(&h, cx, cell, "删除文档");
+    h.answer_confirmation(cx, "删除");
+    h.settle(cx);
+    h.click(cx, "database-table-submit");
+    let documents = server.documents.lock().unwrap();
+    assert_eq!(documents.len(), 1);
+    assert_eq!(documents[0].get_str("name").unwrap(), "added");
+}
+
+#[gpui_kit::test]
 fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut TestAppContext) {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     let fixture = nosql_crud_server::MongoFixture::new();

@@ -14,7 +14,7 @@ fn version_one_workspace_keeps_existing_data_when_shortcuts_are_saved() {
     original.tabs.push(draft);
     store.save(&original).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("ALTER TABLE workspace_state DROP COLUMN shortcuts; PRAGMA user_version=1;")
+    db.execute_batch("DROP TABLE api_history_snapshots; ALTER TABLE workspace_state DROP COLUMN shortcuts; PRAGMA user_version=1;")
         .unwrap();
     let version = || {
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
@@ -31,11 +31,93 @@ fn version_one_workspace_keeps_existing_data_when_shortcuts_are_saved() {
         )
         .unwrap();
     store.save(&loaded).unwrap();
-    assert_eq!(version(), 2);
+    assert_eq!(version(), 3);
     assert_eq!(Store::at(path.clone()).load().unwrap(), loaded);
     loaded.shortcuts = Shortcuts::default();
     store.save(&loaded).unwrap();
     assert_eq!(Store::at(path).load().unwrap(), original);
+}
+
+#[test]
+fn version_two_history_keeps_legacy_summaries_and_protects_new_executions() {
+    use crate::api::{Field, History, Request, RequestOutput, Response};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite3");
+    let store = Store::at(path.clone());
+    let mut workspace = Workspace::default();
+    let legacy = History {
+        id: "old-execution".into(),
+        timestamp: "old timestamp".into(),
+        request: Request::default(),
+        status: Some(204),
+        duration_ms: 5,
+        outcome: "通过".into(),
+        output: None,
+    };
+    workspace.api.history.push(legacy.clone());
+    store.save(&workspace).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE api_history_snapshots; PRAGMA user_version=2;")
+        .unwrap();
+    let mut loaded = store.load().unwrap();
+    assert_eq!(loaded.api.history, [legacy.clone()]);
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+
+    let mut entry = legacy.clone();
+    entry.id = "new-execution".into();
+    entry.request.body.kind = crate::api::BodyKind::Text;
+    entry.request.body.text = "SYNTHETIC_HISTORY_INPUT".into();
+    entry
+        .request
+        .headers
+        .push(Field::new("Authorization", "SYNTHETIC_HISTORY_AUTH"));
+    entry.request.raw_headers = Some("Authorization:   SYNTHETIC_HISTORY_AUTH".into());
+    entry.output = Some(
+        RequestOutput {
+            response: Some(Response {
+                status: 204,
+                headers: vec![
+                    ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_1".into()),
+                    ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_2".into()),
+                ],
+                body: b"SYNTHETIC_HISTORY_BODY".to_vec(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .into(),
+    );
+    loaded.api.history.insert(0, entry.clone());
+    store.save(&loaded).unwrap();
+    assert_eq!(
+        Store::at(path.clone()).load().unwrap().api.history,
+        [entry, legacy.clone()]
+    );
+    let bytes = fs::read(&path).unwrap();
+    let public = String::from_utf8_lossy(&bytes);
+    for marker in [
+        "SYNTHETIC_HISTORY_AUTH",
+        "SYNTHETIC_HISTORY_COOKIE",
+        "SYNTHETIC_HISTORY_BODY",
+        "SYNTHETIC_HISTORY_INPUT",
+    ] {
+        assert!(!public.contains(marker));
+    }
+    let count = || {
+        db.query_row("SELECT count(*) FROM api_history_snapshots", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(), 1);
+    loaded.api.history.remove(0);
+    store.save(&loaded).unwrap();
+    assert_eq!(count(), 0);
+    assert_eq!(Store::at(path).load().unwrap().api.history, [legacy]);
 }
 
 #[test]
@@ -140,6 +222,8 @@ fn new_workspace_starts_on_home_without_tool_drafts() {
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
     let workspace = store.load().unwrap();
     assert_eq!(workspace.module, Module::Home);
+    assert!(workspace.follow_system_theme);
+    assert_eq!(workspace.general.palette, None);
     assert!(workspace.tabs.is_empty());
     assert!(workspace.active_tab.is_none());
     assert!(!store.path().exists());
@@ -386,6 +470,7 @@ fn ordered_connections_queries_widths_and_api_history_round_trip() {
         status: Some(204),
         duration_ms: 4,
         outcome: "ok".into(),
+        output: None,
     });
     store.save(&w).unwrap();
     assert_eq!(store.load().unwrap(), w);

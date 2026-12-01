@@ -8,7 +8,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。工作区数据库 v2 保存自定义按键，v1 按默认键读取，在下次写入变更时于同一事务中升级。
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/catalog.rs`：工具目录、选项与动作契约。
-- `src/workspace.rs` 定义工作区模型。`src/workspace/store.rs` 通过独立的 SQLite 连接恢复工作区，比较上次提交的对象并在同一事务中写入变更，修订号用于检测多实例的保存冲突。`src/workspace/schema.sql` 定义表结构，`src/workspace/api_requests.rs` 按请求 ID 保护完整快照。
+- `src/workspace.rs` 定义工作区模型。`src/workspace/store.rs` 通过独立的 SQLite 连接恢复工作区，比较上次提交的对象并在同一事务中写入变更，修订号用于检测多实例的保存冲突。`src/workspace/schema.sql` 定义表结构。`src/workspace/api_requests.rs` 分别按请求 ID 保护手动保存的请求、按执行历史 ID 保护每次自动保存的请求和输出。v3 在写入时升级旧工作区，保留已有历史摘要。
 - `src/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/preferences.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/models.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。

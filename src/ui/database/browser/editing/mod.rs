@@ -1,5 +1,6 @@
 use super::*;
 
+mod mongo_document;
 #[cfg(test)]
 mod tests;
 

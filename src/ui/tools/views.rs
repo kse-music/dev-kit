@@ -60,17 +60,7 @@ impl Workbench {
                     ),
             );
         }
-        body.child(list)
-            .child(
-                div()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .text_size(ui_px(10.))
-                    .text_color(p.muted)
-                    .child(tr("工具草稿自动保存在本机")),
-            )
-            .into_any_element()
+        body.child(list).into_any_element()
     }
     fn tabbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);

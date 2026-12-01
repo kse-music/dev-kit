@@ -22,6 +22,7 @@ pub use config::{
     MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase, ServerConfig, SqlDraft,
     SqliteConfig, TableColumnWidths,
 };
+pub use mongodb::validate_mongo_document_edit;
 pub use password::ProtectedPassword;
 pub use result::{Cell, Execution, ROW_LIMIT, ResultSet};
 pub use session::Session;

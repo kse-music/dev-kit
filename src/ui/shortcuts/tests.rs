@@ -30,7 +30,7 @@ fn shortcut_groups_use_two_columns_and_wrap_in_a_narrow_pane(cx: &mut TestAppCon
         cx.simulate_window_resize(h.window.into(), size(px(width), px(1050.)));
         h.settle(cx);
         h.update(cx, |_, window, _| {
-            let page = window.find("settings-page").bounds();
+            let page = window.find("settings-page-header").bounds();
             let workbench = window.find("settings-workbench-shortcuts").bounds();
             let database = window.find("settings-database-shortcuts").bounds();
             assert!(workbench.bottom() < database.top());
@@ -75,11 +75,12 @@ fn shortcut_recorder_rejects_conflicts_and_replaces_live_and_saved_keys(cx: &mut
     workspace.general.sidebar_width = 300;
     let h = Harness::with_workspace(cx, workspace);
     settings(&h, cx);
+    let was_dark = h.update(cx, |view, _, _| view.workspace.dark);
     let search = ("settings-shortcut", Shortcut::Search as usize);
     h.click(cx, search);
     press(&h, cx, "ctrl-shift-l");
     h.update(cx, |view, window, _| {
-        assert!(view.workspace.dark);
+        assert_eq!(view.workspace.dark, was_dark);
         assert!(
             window
                 .find("shortcut-feedback")
@@ -184,6 +185,7 @@ fn shortcut_delete_uses_the_focused_database_group_and_confirmation(cx: &mut Tes
 fn shortcut_failed_save_keeps_the_previous_binding(cx: &mut TestAppContext) {
     let h = Harness::with_workspace(cx, Workspace::default());
     settings(&h, cx);
+    let was_dark = h.update(cx, |view, _, _| view.workspace.dark);
     let other = Store::at(h.directory.path().join("workspace.sqlite3"));
     let mut changed = other.load().unwrap();
     changed.general.sidebar_width = 320;
@@ -203,12 +205,12 @@ fn shortcut_failed_save_keeps_the_previous_binding(cx: &mut TestAppContext) {
     });
     h.click(
         cx,
-        ("settings-category", SettingsCategory::General as usize),
+        ("settings-category", SettingsCategory::Preferences as usize),
     );
     press(&h, cx, "f9");
-    h.update(cx, |view, _, _| assert!(view.workspace.dark));
+    h.update(cx, |view, _, _| assert_eq!(view.workspace.dark, was_dark));
     press(&h, cx, "ctrl-shift-l");
-    h.update(cx, |view, _, _| assert!(!view.workspace.dark));
+    h.update(cx, |view, _, _| assert_ne!(view.workspace.dark, was_dark));
 }
 
 #[gpui_kit::test]
@@ -216,6 +218,7 @@ fn shortcut_recording_can_be_left_by_keyboard_and_consumes_held_keys(cx: &mut Te
     use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
     let h = Harness::with_workspace(cx, Workspace::default());
     settings(&h, cx);
+    let was_dark = h.update(cx, |view, _, _| view.workspace.dark);
     let theme = ("settings-shortcut", Shortcut::Theme as usize);
     for cancel in ["escape", "tab"] {
         h.click(cx, theme);
@@ -244,9 +247,9 @@ fn shortcut_recording_can_be_left_by_keyboard_and_consumes_held_keys(cx: &mut Te
     .unwrap();
     h.settle(cx);
     h.update(cx, |view, _, _| {
-        assert!(view.workspace.dark);
+        assert_eq!(view.workspace.dark, was_dark);
         assert_eq!(view.workspace.shortcuts.key(Shortcut::Theme), "f8");
     });
     press(&h, cx, "f8");
-    h.update(cx, |view, _, _| assert!(!view.workspace.dark));
+    h.update(cx, |view, _, _| assert_ne!(view.workspace.dark, was_dark));
 }

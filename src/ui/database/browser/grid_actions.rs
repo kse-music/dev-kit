@@ -36,7 +36,12 @@ impl Workbench {
         let refresh_locked =
             page.busy || page.data_pending() || connection.browse.changing_object(&page.object);
         let draft = page.draft.as_ref();
-        let can_delete = !locked && draft.is_some_and(|draft| draft.can_delete(row));
+        let writable = !locked
+            && draft.is_some_and(|draft| draft.metadata.read_only_reason.is_none())
+            && (kind != DriverKind::Mongodb
+                || (!page.mongo_view && !page.object.name.starts_with("system.")));
+        let can_delete = writable && draft.is_some_and(|draft| draft.can_delete(row));
+        let mongo_editable = writable && draft.is_some_and(|draft| draft.editable(row, 0));
         let marked = draft.is_some_and(|draft| draft.marks().get(row) == Some(&3));
         let cell = column.and_then(|column| values.get(column)).cloned();
         let field = column.and_then(|column| columns.get(column)).cloned();
@@ -47,7 +52,7 @@ impl Workbench {
                 column
             }
         });
-        let editable = !locked
+        let editable = writable
             && edit_column
                 .is_some_and(|column| draft.is_some_and(|draft| draft.editable(row, column)));
         let (sql_insert, sql_update) = if kind.language() == "sql" {
@@ -76,8 +81,6 @@ impl Workbench {
             },
         };
 
-        let writable =
-            !locked && draft.is_some_and(|draft| draft.metadata.read_only_reason.is_none());
         let row_clipboard = (sql_cell && column.is_none())
             .then(|| {
                 let (values, _) = draft?.copy_values(row)?;
@@ -146,6 +149,34 @@ impl Workbench {
         if kind == DriverKind::Redis {
             menu = Self::redis_cell_actions(view, token, row, menu, cx);
         }
+        if kind == DriverKind::Mongodb {
+            if column.is_some() {
+                menu = menu.separator();
+            }
+            menu = menu
+                .item(
+                    tree_menu_item(
+                        view,
+                        "添加文档…",
+                        assets::IconName::Plus,
+                        move |this, window, cx| {
+                            this.open_mongo_document_editor(token, None, window, cx);
+                        },
+                    )
+                    .disabled(!writable),
+                )
+                .item(
+                    tree_menu_item(
+                        view,
+                        "编辑文档…",
+                        assets::IconName::SquarePen,
+                        move |this, window, cx| {
+                            this.open_mongo_document_editor(token, Some(row), window, cx);
+                        },
+                    )
+                    .disabled(!mongo_editable),
+                );
+        }
         let copy = cell
             .as_ref()
             .map_or_else(|| copy_result.to_tsv(false, true), Cell::text);
@@ -160,12 +191,16 @@ impl Workbench {
                         "撤销删除"
                     } else if kind == DriverKind::Redis {
                         "删除键"
+                    } else if kind == DriverKind::Mongodb {
+                        "删除文档"
                     } else {
                         "删除记录"
                     },
                     assets::IconName::Trash,
-                    move |this, _, cx| {
-                        if this.active_data_page(token).is_some() {
+                    move |this, window, cx| {
+                        if kind == DriverKind::Mongodb {
+                            this.confirm_mongo_document_delete(token, row, window, cx);
+                        } else if this.active_data_page(token).is_some() {
                             this.toggle_database_row_delete(row, cx);
                         }
                     },

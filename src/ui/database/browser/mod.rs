@@ -3303,11 +3303,13 @@ impl Workbench {
                         table_icon_button("database-pin-sidebar", pin_icon, pin_label)
                             .selected(!self.database.sidebar_auto_hide)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_database_sidebar_auto_hide(
-                                    !this.database.sidebar_auto_hide,
-                                    window,
-                                    cx,
-                                );
+                                this.database.sidebar_auto_hide = !this.database.sidebar_auto_hide;
+                                this.database.sidebar_open = false;
+                                if this.database.sidebar_auto_hide {
+                                    this.focus_current(window, cx);
+                                }
+                                this.persist(cx);
+                                cx.notify();
                             })),
                     ),
             )

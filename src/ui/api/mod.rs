@@ -12,6 +12,8 @@ use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use gpui_kit::component::select::SelectItem;
 use std::cell::Cell;
 
+mod history;
+use history::{HistoryDetail, HistorySection};
 #[cfg(test)]
 mod tests;
 mod views;
@@ -46,10 +48,10 @@ enum ResourceAction {
     LeaveRequest,
 }
 enum RequestDestination {
-    Open(String),
+    Open(String, Option<String>),
     Create(Box<api::Request>, Option<String>),
-    Close(String),
     Module(Module),
+    ApiSettings,
     Exit,
 }
 #[derive(Clone)]
@@ -178,14 +180,17 @@ impl EnvironmentEditor {
 enum ResourceOperation {
     Create(ContainerKind),
     Edit(String),
+    Move(String),
+    Rename(String),
     Copy(String),
     SaveAs(String),
+    SaveHistoryAs(String),
 }
 struct ResourceEditor {
     operation: ResourceOperation,
-    name: Entity<InputState>,
+    name: Option<Entity<InputState>>,
     description: Option<Entity<EditorState>>,
-    parent: Entity<ChoiceState>,
+    parent: Option<Entity<ChoiceState>>,
     parents: Vec<Option<String>>,
 }
 #[derive(Clone)]
@@ -243,6 +248,7 @@ pub(super) struct ApiState {
     page: Page,
     history_open: bool,
     selected_history: Option<String>,
+    history_detail: Option<HistoryDetail>,
     action: Option<(ResourceAction, String)>,
     action_output: Entity<EditorState>,
     dialog_focus: FocusHandle,
@@ -268,7 +274,6 @@ pub(super) struct ApiState {
     output: Entity<EditorState>,
     response_headers: Entity<EditorState>,
     pub(super) responses: BTreeMap<String, api::Response>,
-    history_responses: BTreeMap<String, api::Response>,
     verdicts: BTreeMap<String, Vec<Verdict>>,
     request_errors: BTreeMap<String, String>,
     steps: Vec<Step>,
@@ -688,6 +693,7 @@ impl ApiState {
             page: Page::Requests,
             history_open: false,
             selected_history: None,
+            history_detail: None,
             action: None,
             action_output: cx.new(|cx| EditorState::new(window, cx).language("text")),
             dialog_focus: cx.focus_handle(),
@@ -716,7 +722,6 @@ impl ApiState {
                     .language("text")
                     .line_number(false)
             }),
-            history_responses: BTreeMap::new(),
             steps: vec![],
             batch_run: false,
             session: Arc::new(Session::default()),
@@ -744,7 +749,9 @@ impl ApiState {
         saved
     }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(e) = &self.editor {
+        if let Some(detail) = &self.history_detail {
+            detail.content.read(cx).focus_handle(cx).focus(window, cx);
+        } else if let Some(e) = &self.editor {
             e.url.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
@@ -1160,16 +1167,36 @@ impl Workbench {
             }
         }
     }
-    fn api_open_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn api_open_request(
+        &mut self,
+        id: &str,
+        history: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.api.request_by_id(id).is_none() {
+            if history.is_some() {
+                self.api.message =
+                    tr("请求库中找不到原请求，可从历史记录菜单选择“恢复为新请求”。").into();
+                self.api.error = true;
+                cx.notify();
+            }
             return;
         }
-        if self.api.saved.active_request.as_deref() != Some(id)
-            && self.api_defer_navigation(RequestDestination::Open(id.into()), window, cx)
-        {
+        if history.is_some() && self.api.saved.active_request.as_deref() == Some(id) {
+            self.api.history_detail = None;
+            self.api.selected_history = history.map(str::to_owned);
+            self.api.message.clear();
+            self.api.error = false;
+            cx.notify();
             return;
         }
-        self.api_complete_navigation(RequestDestination::Open(id.into()), window, cx);
+        let destination = RequestDestination::Open(id.into(), history.map(str::to_owned));
+        if self.api.saved.active_request.as_deref() != Some(id) && self.api.request_changed() {
+            self.api_prompt_navigation(destination, window, cx);
+        } else {
+            self.api_complete_navigation(destination, window, cx);
+        }
     }
     fn api_show_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.api.saved.active_request.as_deref() != Some(id) {
@@ -1191,6 +1218,7 @@ impl Workbench {
             self.api.action = None;
             self.api.destination = None;
             self.api.selected_history = None;
+            self.api.history_detail = None;
             self.api.page = Page::Requests;
             self.api_refresh_output(window, cx);
             self.api.focus(window, cx);
@@ -1262,8 +1290,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         match destination {
-            RequestDestination::Open(id) => {
+            RequestDestination::Open(id, history) => {
                 self.api_show_request(&id, window, cx);
+                self.api.selected_history = history;
                 self.persist(cx);
             }
             RequestDestination::Create(mut request, history) => {
@@ -1271,22 +1300,16 @@ impl Workbench {
                 if request.name.trim().is_empty() {
                     request.name = api::Request::default().name;
                 }
-                let response = history
+                let output = history
                     .as_ref()
-                    .and_then(|id| self.api.history_responses.get(id))
-                    .cloned();
+                    .and_then(|id| self.api.saved.history.iter().find(|h| &h.id == id))
+                    .and_then(|h| h.output.clone());
                 let mut saved = self.api.snapshot();
                 saved.requests.push(*request);
                 saved.open_tabs.push(id.clone());
                 saved.active_request = Some(id.clone());
-                if let Some(response) = &response {
-                    saved.request_outputs.insert(
-                        id.clone(),
-                        Arc::new(api::RequestOutput {
-                            response: Some(response.clone()),
-                            ..Default::default()
-                        }),
-                    );
+                if let Some(output) = &output {
+                    saved.request_outputs.insert(id.clone(), output.clone());
                 }
                 if let Err(error) = self.api_write_requests(saved).context("新建请求失败") {
                     self.api.result(Err(error));
@@ -1297,9 +1320,7 @@ impl Workbench {
                 self.api.message.clear();
                 self.api.error = false;
                 if let Some(history) = history {
-                    if let Some(response) = response {
-                        self.api.responses.insert(id.clone(), response);
-                    }
+                    self.api_load_request_output(&id);
                     self.api_show_request(&id, window, cx);
                     self.api.selected_history = Some(history);
                     cx.notify();
@@ -1307,8 +1328,8 @@ impl Workbench {
                     self.api_reveal_request(&id, window, cx);
                 }
             }
-            RequestDestination::Close(id) => self.api_finish_close_tab(&id, window, cx),
             RequestDestination::Module(module) => self.select_module(module, window, cx),
+            RequestDestination::ApiSettings => self.show_api_preferences(window, cx),
             RequestDestination::Exit => {
                 if self.request_close(window, cx) {
                     window.remove_window();
@@ -1344,6 +1365,11 @@ impl Workbench {
         self.api.reveal_request.set(true);
         self.api_show_request(id, window, cx);
     }
+    fn open_api_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.api_defer_navigation(RequestDestination::ApiSettings, window, cx) {
+            self.show_api_preferences(window, cx);
+        }
+    }
     pub(super) fn guard_api_module_change(
         &mut self,
         module: Module,
@@ -1358,7 +1384,7 @@ impl Workbench {
         let Some(id) = self.api.edited.as_ref().map(|request| request.id.clone()) else {
             return;
         };
-        if save && !self.api_save_request(&id, None, window, cx) {
+        if save && !self.api_save_request(window, cx) {
             return;
         }
         let Some(destination) = self.api.destination.take() else {
@@ -1371,34 +1397,13 @@ impl Workbench {
                 destination,
                 RequestDestination::Create(..)
                     | RequestDestination::Module(_)
+                    | RequestDestination::ApiSettings
                     | RequestDestination::Exit
             ) {
                 self.api_show_request(&id, window, cx);
             }
         }
         self.api_complete_navigation(destination, window, cx);
-    }
-    fn api_close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.saved.active_request.as_deref() == Some(id)
-            && self.api_defer_navigation(RequestDestination::Close(id.into()), window, cx)
-        {
-            return;
-        }
-        self.api_finish_close_tab(id, window, cx);
-    }
-    fn api_finish_close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.api.saved.open_tabs.retain(|s| s != id);
-        if self.api.saved.active_request.as_deref() == Some(id) {
-            self.api.edited = None;
-            self.api.selected_history = None;
-            self.api.saved.active_request = None;
-            self.api.editor = None;
-            if let Some(next) = self.api.saved.open_tabs.last().cloned() {
-                self.api_show_request(&next, window, cx);
-            }
-        }
-        self.persist(cx);
-        cx.notify();
     }
     fn api_reconcile_requests(
         &mut self,
@@ -1418,96 +1423,117 @@ impl Workbench {
             self.api.edited = None;
             self.api.editor = None;
             self.api.selected_history = None;
+            self.api.history_detail = None;
             self.api.saved.active_request = None;
             if let Some(id) = self.api.saved.open_tabs.last().cloned() {
                 self.api_show_request(&id, window, cx);
             }
         }
     }
-    fn api_save_request(
+    fn api_request_to_save(
         &mut self,
         id: &str,
-        save_as: Option<(String, Option<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Result<api::Request> {
+        if self.api.saved.active_request.as_deref() == Some(id) {
+            self.api_sync_request(false, window, cx)?;
+        }
+        let request = self.api.request_by_id(id).context("没有待保存的请求")?;
+        if let Some(headers) = &request.raw_headers {
+            parse_raw_headers(headers)?;
+        }
+        Ok(request.clone())
+    }
+    fn api_save_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let result = (|| -> Result<()> {
-            if self.api.saved.active_request.as_deref() == Some(id) {
-                self.api_sync_request(false, window, cx)?;
-            }
-            let mut request = self
+            let id = self
                 .api
-                .request_by_id(id)
-                .context("没有待保存的请求")?
-                .clone();
-            let new_request = save_as.is_some();
-            if let Some((name, parent)) = save_as {
-                request.id = api::id();
-                request.name = name;
-                request.parent = parent;
-            }
-            ensure!(!request.name.trim().is_empty(), "请求名称不能为空");
-            if let Some(headers) = &request.raw_headers {
-                parse_raw_headers(headers)?;
-            }
-            let mut saved = self.api.snapshot();
-            let target = request.id.clone();
-            if new_request {
-                saved.open_tabs.push(target.clone());
-                saved.active_request = Some(target.clone());
-                saved.requests.push(request);
-            } else {
-                *saved
-                    .requests
-                    .iter_mut()
-                    .find(|r| r.id == id)
-                    .context("请求不存在")? = request;
-            }
-            let output = api::RequestOutput {
-                response: self.api.responses.get(id).cloned(),
-                verdicts: self.api.verdicts.get(id).cloned().unwrap_or_default(),
-                error: self.api.request_errors.get(id).cloned(),
-            };
-            if output.response.is_some() || !output.verdicts.is_empty() || output.error.is_some() {
-                saved
-                    .request_outputs
-                    .insert(target.clone(), Arc::new(output));
-            } else {
-                saved.request_outputs.remove(&target);
-            }
-            self.api_write_requests(saved).context("保存请求失败")?;
-            if self
-                .api
-                .edited
+                .editor
                 .as_ref()
-                .is_some_and(|request| request.id == id)
-            {
-                self.api.edited = None;
-            }
-            if new_request {
-                if let Some(output) = self.api.saved.request_outputs.get(&target) {
-                    if let Some(response) = &output.response {
-                        self.api.responses.insert(target.clone(), response.clone());
-                    }
-                    self.api
-                        .verdicts
-                        .insert(target.clone(), output.verdicts.clone());
-                    if let Some(error) = &output.error {
-                        self.api
-                            .request_errors
-                            .insert(target.clone(), error.clone());
-                    }
-                }
-                self.api_reveal_request(&target, window, cx);
-            }
-            self.api.message = "请求已保存".into();
-            self.api.error = false;
-            Ok(())
+                .context("没有待保存的请求")?
+                .id
+                .clone();
+            let request = self.api_request_to_save(&id, window, cx)?;
+            ensure!(!request.name.trim().is_empty(), "请求名称不能为空");
+            let mut saved = self.api.snapshot();
+            *saved
+                .requests
+                .iter_mut()
+                .find(|r| r.id == id)
+                .context("请求不存在")? = request;
+            self.api_commit_request_snapshot(saved, &id, &id)
         })();
         let success = result.is_ok();
         self.api.result(result);
         cx.notify();
         success
+    }
+    fn api_save_request_as(
+        &mut self,
+        source: &str,
+        name: String,
+        parent: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let mut request = self.api_request_to_save(source, window, cx)?;
+        let target = api::id();
+        request.id = target.clone();
+        request.name = name;
+        request.parent = parent;
+        let mut saved = self.api.snapshot();
+        saved.requests.push(request);
+        saved.open_tabs.push(target.clone());
+        saved.active_request = Some(target.clone());
+        self.api_commit_request_snapshot(saved, source, &target)?;
+        self.api_load_request_output(&target);
+        self.api_reveal_request(&target, window, cx);
+        Ok(())
+    }
+    fn api_load_request_output(&mut self, target: &str) {
+        if let Some(output) = self.api.saved.request_outputs.get(target) {
+            if let Some(response) = &output.response {
+                self.api.responses.insert(target.into(), response.clone());
+            }
+            self.api
+                .verdicts
+                .insert(target.into(), output.verdicts.clone());
+            if let Some(error) = &output.error {
+                self.api.request_errors.insert(target.into(), error.clone());
+            }
+        }
+    }
+    fn api_commit_request_snapshot(
+        &mut self,
+        mut saved: SavedApi,
+        source: &str,
+        target: &str,
+    ) -> Result<()> {
+        let output = api::RequestOutput {
+            response: self.api.responses.get(source).cloned(),
+            verdicts: self.api.verdicts.get(source).cloned().unwrap_or_default(),
+            error: self.api.request_errors.get(source).cloned(),
+        };
+        if output.response.is_some() || !output.verdicts.is_empty() || output.error.is_some() {
+            saved
+                .request_outputs
+                .insert(target.into(), Arc::new(output));
+        } else {
+            saved.request_outputs.remove(target);
+        }
+        self.api_write_requests(saved).context("保存请求失败")?;
+        if self
+            .api
+            .edited
+            .as_ref()
+            .is_some_and(|request| request.id == source)
+        {
+            self.api.edited = None;
+        }
+        self.api.message = "请求已保存".into();
+        self.api.error = false;
+        Ok(())
     }
     fn api_write_requests(&mut self, saved: SavedApi) -> Result<()> {
         saved.validate()?;
@@ -1618,6 +1644,7 @@ impl Workbench {
     }
     pub(super) fn run_api(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.api.page != Page::Requests
+            || self.api.history_detail.is_some()
             || self.api.resource.is_some()
             || self.api.action.is_some()
             || self.command_open
@@ -1699,6 +1726,7 @@ impl Workbench {
         }
         cx.spawn_in(window, async move |view, cx| {
             let mut finished = false;
+            let mut history_save_error = None;
             while let Some(event) = receiver.next().await {
                 let done = matches!(event, ApiEvent::Done);
                 finished |= done;
@@ -1708,13 +1736,17 @@ impl Workbench {
                     }
                     match event {
                         ApiEvent::Step(step) => {
-                            let history_id = api::id();
                             this.api.saved.history.insert(
                                 0,
                                 api::History {
-                                    id: history_id.clone(),
+                                    id: api::id(),
                                     timestamp: chrono::Local::now().to_rfc3339(),
                                     request: step.request.clone(),
+                                    output: Some(Arc::new(api::RequestOutput {
+                                        response: step.response.clone(),
+                                        verdicts: step.verdicts.clone(),
+                                        error: step.error.clone(),
+                                    })),
                                     status: step.response.as_ref().map(|r| r.status),
                                     duration_ms: step
                                         .response
@@ -1728,9 +1760,6 @@ impl Workbench {
                                 this.api
                                     .responses
                                     .insert(step.request.id.clone(), response.clone());
-                                this.api
-                                    .history_responses
-                                    .insert(history_id, response.clone());
                             }
                             this.api
                                 .verdicts
@@ -1747,7 +1776,14 @@ impl Workbench {
                                 this.api.steps.len()
                             );
                             this.api_refresh_output(window, cx);
-                            this.persist(cx);
+                            history_save_error = this
+                                .save_workspace(this.database.snapshot())
+                                .context("执行历史自动保存失败")
+                                .err();
+                            if let Some(error) = &history_save_error {
+                                this.api.error = true;
+                                this.api.message = format!("{error:#}");
+                            }
                         }
                         ApiEvent::Done => {
                             this.api.busy = false;
@@ -1755,6 +1791,9 @@ impl Workbench {
                             this.api.message =
                                 format!("执行完成：{passed}/{} 通过", this.api.steps.len());
                             this.api.error = passed != this.api.steps.len();
+                            if let Some(error) = history_save_error.take() {
+                                this.api.result(Err(error));
+                            }
                         }
                     }
                     cx.notify();
@@ -1914,16 +1953,24 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let id = match &operation {
-            ResourceOperation::Create(_) => None,
+            ResourceOperation::Create(_) | ResourceOperation::SaveHistoryAs(_) => None,
             ResourceOperation::Edit(id)
+            | ResourceOperation::Move(id)
+            | ResourceOperation::Rename(id)
             | ResourceOperation::Copy(id)
             | ResourceOperation::SaveAs(id) => Some(id),
         };
         let container = self.api.saved.containers.iter().find(|c| Some(&c.id) == id);
-        let request = if let ResourceOperation::SaveAs(id) = &operation {
-            self.api.request_by_id(id)
-        } else {
-            self.api.saved.requests.iter().find(|r| Some(&r.id) == id)
+        let request = match &operation {
+            ResourceOperation::SaveAs(id) => self.api.request_by_id(id),
+            ResourceOperation::SaveHistoryAs(id) => self
+                .api
+                .saved
+                .history
+                .iter()
+                .find(|entry| &entry.id == id)
+                .map(|entry| &entry.request),
+            _ => self.api.saved.requests.iter().find(|r| Some(&r.id) == id),
         };
         let is_request = request.is_some();
         let kind = match operation {
@@ -1951,32 +1998,35 @@ impl Workbench {
         };
         let mut parents = Vec::new();
         let mut labels = Vec::new();
+        let renaming = matches!(operation, ResourceOperation::Rename(_));
         if kind == Some(ContainerKind::Project) {
             parents.push(None);
             labels.push(SharedString::from("请求库"));
         }
-        for c in &self.api.saved.containers {
-            if (is_request
-                || (kind == Some(ContainerKind::Service) && c.kind == ContainerKind::Project))
-                && Some(&c.id) != id
-            {
-                parents.push(Some(c.id.clone()));
-                let prefix = c
-                    .parent
-                    .as_ref()
-                    .and_then(|id| self.api.saved.containers.iter().find(|p| &p.id == id))
-                    .map(|p| format!("{} / ", p.name))
-                    .unwrap_or_default();
-                labels.push(format!("{prefix}{}", c.name).into());
+        if !renaming {
+            for c in &self.api.saved.containers {
+                if (is_request
+                    || (kind == Some(ContainerKind::Service) && c.kind == ContainerKind::Project))
+                    && Some(&c.id) != id
+                {
+                    parents.push(Some(c.id.clone()));
+                    let prefix = c
+                        .parent
+                        .as_ref()
+                        .and_then(|id| self.api.saved.containers.iter().find(|p| &p.id == id))
+                        .map(|p| format!("{} / ", p.name))
+                        .unwrap_or_default();
+                    labels.push(format!("{prefix}{}", c.name).into());
+                }
             }
-        }
-        if parents.is_empty() {
-            self.api_resource_form(
-                ResourceOperation::Create(ContainerKind::Project),
-                window,
-                cx,
-            );
-            return;
+            if parents.is_empty() {
+                self.api_resource_form(
+                    ResourceOperation::Create(ContainerKind::Project),
+                    window,
+                    cx,
+                );
+                return;
+            }
         }
         if matches!(
             operation,
@@ -1985,12 +2035,13 @@ impl Workbench {
             name.push_str(bilingual(" 副本", " copy"));
         }
         let selected = parents.iter().position(|p| p == &parent).unwrap_or(0);
-        self.api.resource = Some(ResourceEditor {
-            operation,
-            name: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(tr("请输入名称"))
-                    .default_value(name)
+        let form = ResourceEditor {
+            name: (!matches!(operation, ResourceOperation::Move(_))).then(|| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(tr("请输入名称"))
+                        .default_value(name)
+                })
             }),
             description: (!is_request).then(|| {
                 cx.new(|cx| {
@@ -2001,77 +2052,125 @@ impl Workbench {
                         .default_value(description)
                 })
             }),
-            parent: cx
-                .new(|cx| SelectState::new(labels, Some(IndexPath::new(selected)), window, cx)),
+            parent: (!renaming).then(|| {
+                cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(selected)), window, cx))
+            }),
             parents,
-        });
+            operation,
+        };
+        if let Some(name) = &form.name {
+            name.read(cx).focus_handle(cx).focus(window, cx);
+        } else if let Some(parent) = &form.parent {
+            parent.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        self.api.resource = Some(form);
         self.api.page = Page::Requests;
         self.api.action = None;
         self.api.message.clear();
         self.api.error = false;
-        self.api
-            .resource
-            .as_ref()
-            .unwrap()
-            .name
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
         cx.notify();
     }
     fn api_save_resource(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.api.resource else {
             return;
         };
-        let name = form.name.read(cx).value().to_string();
-        if name.trim().is_empty() {
+        let name = form
+            .name
+            .as_ref()
+            .map(|name| name.read(cx).value().to_string());
+        if name.as_ref().is_some_and(|name| name.trim().is_empty()) {
             self.api.message = "名称不能为空".into();
             self.api.error = true;
             cx.notify();
             return;
         }
-        let parent = form.parents[form
-            .parent
-            .read(cx)
-            .selected_index(cx)
-            .map(|i| i.row)
-            .unwrap_or(0)]
-        .clone();
-        let mut next = self.api.saved.clone();
+        let parent = form.parent.as_ref().and_then(|parent| {
+            let index = parent.read(cx).selected_index(cx).map_or(0, |i| i.row);
+            form.parents[index].clone()
+        });
+        let moving = matches!(form.operation, ResourceOperation::Move(_));
+        let renaming = matches!(form.operation, ResourceOperation::Rename(_));
+        let mut next = self.api.snapshot();
         let description = form
             .description
             .as_ref()
             .map(|editor| editor.read(cx).value().to_string())
             .unwrap_or_default();
         let resource_id = match &form.operation {
+            ResourceOperation::SaveHistoryAs(id) => {
+                let id = id.clone();
+                let result = (|| -> Result<()> {
+                    let entry = self
+                        .api
+                        .saved
+                        .history
+                        .iter()
+                        .find(|h| h.id == id)
+                        .context("历史记录不存在")?;
+                    let mut request = entry.request.clone();
+                    request.id = api::id();
+                    request.name = name.context("请求名称不能为空")?;
+                    request.parent = parent;
+                    if let Some(output) = &entry.output {
+                        next.request_outputs
+                            .insert(request.id.clone(), output.clone());
+                    }
+                    next.requests.push(request);
+                    self.api_write_requests(next).context("另存为请求失败")?;
+                    self.api_close_overlay();
+                    self.api.message = tr("已另存到请求库").into();
+                    self.api.focus(window, cx);
+                    Ok(())
+                })();
+                self.api.result(result);
+                cx.notify();
+                return;
+            }
             ResourceOperation::SaveAs(source) => {
                 let source = source.clone();
-                self.api_save_request(&source, Some((name, parent)), window, cx);
+                let result = name
+                    .context("请求名称不能为空")
+                    .and_then(|name| self.api_save_request_as(&source, name, parent, window, cx));
+                self.api.result(result);
+                cx.notify();
                 return;
             }
             ResourceOperation::Create(_) => Ok(api::id()),
-            ResourceOperation::Edit(id) => Ok(id.clone()),
+            ResourceOperation::Edit(id)
+            | ResourceOperation::Move(id)
+            | ResourceOperation::Rename(id) => Ok(id.clone()),
             ResourceOperation::Copy(id) => next.duplicate_resource(id),
         };
         let result = resource_id.and_then(|resource_id| {
             if let ResourceOperation::Create(kind) = form.operation {
                 next.containers.push(api::Container {
                     id: resource_id.clone(),
-                    name,
+                    name: name.context("名称不能为空")?,
                     parent,
                     description,
                     kind,
                 });
-                next.validate()?;
             } else {
-                if let Some(c) = next.containers.iter_mut().find(|c| c.id == resource_id) {
-                    c.name = name;
-                    c.description = description;
-                } else if let Some(r) = next.requests.iter_mut().find(|r| r.id == resource_id) {
-                    r.name = name;
+                if let Some(name) = name {
+                    if let Some(c) = next.containers.iter_mut().find(|c| c.id == resource_id) {
+                        c.name = name;
+                        c.description = description;
+                    } else {
+                        next.requests
+                            .iter_mut()
+                            .find(|r| r.id == resource_id)
+                            .context("资源不存在")?
+                            .name = name;
+                    }
                 }
-                next.move_resource(&resource_id, parent)?;
+                if !renaming {
+                    next.move_resource(&resource_id, parent)?;
+                }
             }
+            Ok(resource_id)
+        });
+        let result = result.and_then(|resource_id| {
+            self.api_write_requests(next).context("保存资源失败")?;
             Ok(resource_id)
         });
         let resource_id = match result {
@@ -2082,46 +2181,50 @@ impl Workbench {
                 return;
             }
         };
-        if let Some(updated) = next.requests.iter().find(|r| r.id == resource_id)
+        let updated = self.api.saved.requests.iter().find(|r| r.id == resource_id);
+        if let Some(updated) = updated
             && self.api.saved.active_request.as_deref() == Some(&resource_id)
         {
             if let Some(edited) = &mut self.api.edited {
-                if self
-                    .api
-                    .saved
-                    .requests
-                    .iter()
-                    .find(|r| r.id == resource_id)
-                    .is_some_and(|old| old.name == edited.name)
-                {
+                if renaming {
                     edited.name.clone_from(&updated.name);
                 }
                 edited.parent.clone_from(&updated.parent);
             }
-            if let Some(editor) = &self.api.editor {
-                let name = self.api.edited.as_ref().unwrap_or(updated).name.clone();
-                editor
-                    .name
-                    .update(cx, |input, cx| input.set_value(name, window, cx));
+            if renaming && let Some(editor) = &self.api.editor {
+                editor.name.update(cx, |input, cx| {
+                    input.set_value(updated.name.clone(), window, cx)
+                });
             }
         }
-        self.api.saved = next;
-        self.api.selected_container = self
-            .api
-            .saved
-            .containers
-            .iter()
-            .find(|c| c.id == resource_id)
-            .map(|c| c.id.clone())
-            .or_else(|| self.api.request().and_then(|r| r.parent.clone()));
-        self.api
-            .collapsed
-            .retain(|id| Some(id) != self.api.selected_container.as_ref());
+        self.api.selected_container = if moving {
+            updated.and_then(|r| r.parent.clone())
+        } else {
+            self.api
+                .saved
+                .containers
+                .iter()
+                .find(|c| c.id == resource_id)
+                .map(|c| c.id.clone())
+                .or_else(|| self.api.request().and_then(|r| r.parent.clone()))
+        };
+        let destination_project = if moving {
+            self.api
+                .saved
+                .containers
+                .iter()
+                .find(|c| Some(&c.id) == self.api.selected_container.as_ref())
+                .and_then(|c| c.parent.as_ref())
+        } else {
+            None
+        };
+        self.api.collapsed.retain(|id| {
+            Some(id) != self.api.selected_container.as_ref() && Some(id) != destination_project
+        });
         self.api.resource = None;
         self.api.cancel();
         self.api.message.clear();
         self.api.error = false;
-        self.persist(cx);
         self.api.focus(window, cx);
         cx.notify();
     }
@@ -2181,19 +2284,20 @@ impl Workbench {
                 self.api.error = false;
             }
             ResourceAction::DeleteHistory | ResourceAction::ClearHistory => {
-                if matches!(action, ResourceAction::ClearHistory) {
-                    self.api.saved.history.clear();
-                    self.api.history_responses.clear();
+                let clear = matches!(action, ResourceAction::ClearHistory);
+                let mut saved = self.api.snapshot();
+                saved.history.retain(|entry| !clear && entry.id != id);
+                if let Err(error) = self.api_write_requests(saved).context("删除执行历史失败")
+                {
+                    self.api.result(Err(error));
+                    cx.notify();
+                    return;
+                }
+                if clear || self.api.selected_history.as_ref() == Some(&id) {
                     self.api.selected_history = None;
-                } else {
-                    self.api.saved.history.retain(|h| h.id != id);
-                    self.api.history_responses.remove(&id);
-                    if self.api.selected_history.as_ref() == Some(&id) {
-                        self.api.selected_history = None;
-                    }
+                    self.api.history_detail = None;
                 }
                 self.api_close_overlay();
-                self.persist(cx);
                 self.api.focus(window, cx);
             }
             ResourceAction::DownloadResponse => {
@@ -2219,9 +2323,6 @@ impl Workbench {
         cx.notify();
     }
     fn api_restore_history(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.selected_history.as_deref() == Some(id) {
-            return;
-        }
         let Some(entry) = self.api.saved.history.iter().find(|h| h.id == id) else {
             return;
         };

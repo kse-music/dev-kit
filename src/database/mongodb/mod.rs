@@ -3,6 +3,8 @@ pub mod catalog;
 mod edit;
 mod transfer;
 
+pub use edit::validate_mongo_document_edit;
+
 use crate::database::catalog::{BrowseReply, BrowseRequest};
 use crate::database::nosql::{
     execution, interruptible, json_rows, no_cancel_connection, syntax_error,

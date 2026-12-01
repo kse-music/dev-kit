@@ -252,8 +252,12 @@ impl Workbench {
             .text_color(if active { p.accent } else { p.muted })
             .bg(if active { p.tint } else { p.background })
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.api.history_open = history;
+                if !history && this.api.history_detail.take().is_some() {
+                    this.api.selected_history = None;
+                    this.api.focus(window, cx);
+                }
                 cx.notify();
             }))
             .into_any_element()
@@ -328,74 +332,85 @@ impl Workbench {
             .find(|c| c.id == id)
             .map(|c| c.kind);
         let busy = self.api.busy;
-        let active_request = self.api.saved.active_request.as_ref() == Some(&id);
         move |menu, _, _| {
-            let mut menu = menu;
-            if kind.is_some() {
+            let copy = id.clone();
+            let duplicate = menu_item(&view, "复制", move |this, window, cx| {
+                this.api_resource_form(ResourceOperation::Copy(copy.clone()), window, cx);
+            });
+            let delete = id.clone();
+            let remove = menu_item(&view, "删除", move |this, window, cx| {
+                this.api_resource_action(ResourceAction::Delete, delete.clone(), window, cx);
+            });
+            let Some(kind) = kind else {
+                let source = id.clone();
+                let rename = id.clone();
+                return menu
+                    .item(duplicate.icon(Icon::new(assets::IconName::Copy)))
+                    .item(
+                        menu_item(&view, "移动", move |this, window, cx| {
+                            this.api_resource_form(
+                                ResourceOperation::Move(source.clone()),
+                                window,
+                                cx,
+                            );
+                        })
+                        .icon(Icon::new(assets::IconName::Shuffle)),
+                    )
+                    .item(
+                        menu_item(&view, "重命名", move |this, window, cx| {
+                            this.api_resource_form(
+                                ResourceOperation::Rename(rename.clone()),
+                                window,
+                                cx,
+                            );
+                        })
+                        .icon(Icon::new(assets::IconName::SquarePen)),
+                    )
+                    .item(remove.icon(Icon::new(assets::IconName::Trash)));
+            };
+            let parent = id.clone();
+            let mut menu = menu.item(menu_item(&view, "新建请求", move |this, window, cx| {
+                this.api_new_request(Some(parent.clone()), window, cx);
+            }));
+            if kind == ContainerKind::Project {
                 let parent = id.clone();
-                menu = menu.item(menu_item(&view, "新建请求", move |this, window, cx| {
-                    this.api_new_request(Some(parent.clone()), window, cx);
+                menu = menu.item(menu_item(&view, "新建服务", move |this, window, cx| {
+                    this.api.selected_container = Some(parent.clone());
+                    this.api_resource_form(
+                        ResourceOperation::Create(ContainerKind::Service),
+                        window,
+                        cx,
+                    );
                 }));
-                if kind == Some(ContainerKind::Project) {
-                    let parent = id.clone();
-                    menu = menu.item(menu_item(&view, "新建服务", move |this, window, cx| {
-                        this.api.selected_container = Some(parent.clone());
-                        this.api_resource_form(
-                            ResourceOperation::Create(ContainerKind::Service),
-                            window,
-                            cx,
-                        );
-                    }));
-                }
-                menu = menu.separator();
             }
             let edit = id.clone();
-            menu = menu.item(menu_item(
-                &view,
-                if kind == Some(ContainerKind::Project) {
-                    "重命名 / 说明"
-                } else {
-                    "重命名 / 移动"
-                },
-                move |this, window, cx| {
-                    this.api_resource_form(ResourceOperation::Edit(edit.clone()), window, cx);
-                },
-            ));
-            let copy = id.clone();
-            menu = menu.item(menu_item(&view, "复制", move |this, window, cx| {
-                this.api_resource_form(ResourceOperation::Copy(copy.clone()), window, cx);
-            }));
             let export = id.clone();
-            menu = menu.item(menu_item(&view, "导出", move |this, window, cx| {
-                this.api.export_ids = vec![export.clone()];
-                this.api_open_page(Page::Export, window, cx);
-            }));
-            if kind.is_some() {
-                let run = id.clone();
-                menu = menu.item(
+            let run = id.clone();
+            menu.separator()
+                .item(menu_item(
+                    &view,
+                    if kind == ContainerKind::Project {
+                        "重命名 / 说明"
+                    } else {
+                        "重命名 / 移动"
+                    },
+                    move |this, window, cx| {
+                        this.api_resource_form(ResourceOperation::Edit(edit.clone()), window, cx);
+                    },
+                ))
+                .item(duplicate)
+                .item(menu_item(&view, "导出", move |this, window, cx| {
+                    this.api.export_ids = vec![export.clone()];
+                    this.api_open_page(Page::Export, window, cx);
+                }))
+                .item(
                     menu_item(&view, "执行全部请求", move |this, window, cx| {
                         this.api_resource_action(ResourceAction::Run, run.clone(), window, cx);
                     })
                     .disabled(busy),
-                );
-            }
-            let delete = id.clone();
-            menu = menu
+                )
                 .separator()
-                .item(menu_item(&view, "删除", move |this, window, cx| {
-                    this.api_resource_action(ResourceAction::Delete, delete.clone(), window, cx);
-                }));
-            if active_request {
-                let close = id.clone();
-                menu = menu.separator().item(menu_item(
-                    &view,
-                    "关闭请求",
-                    move |this, window, cx| {
-                        this.api_close_tab(&close, window, cx);
-                    },
-                ));
-            }
-            menu
+                .item(remove)
         }
     }
     pub(crate) fn api_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -555,7 +570,7 @@ impl Workbench {
                         this.api.page = Page::Requests;
                         cx.notify();
                     } else {
-                        this.api_open_request(&open, window, cx);
+                        this.api_open_request(&open, None, window, cx);
                     }
                 }));
             if let Some(kind) = kind {
@@ -652,9 +667,13 @@ impl Workbench {
         let (title, height, width) = if let Some(form) = &self.api.resource {
             (
                 match form.operation {
-                    ResourceOperation::SaveAs(_) => tr("另存为"),
+                    ResourceOperation::SaveAs(_) | ResourceOperation::SaveHistoryAs(_) => {
+                        tr("另存为")
+                    }
                     ResourceOperation::Copy(_) => "复制资源",
                     ResourceOperation::Edit(_) => "资源设置",
+                    ResourceOperation::Move(_) => tr("移动请求"),
+                    ResourceOperation::Rename(_) => tr("重命名请求"),
                     ResourceOperation::Create(ContainerKind::Project) => "新建项目",
                     ResourceOperation::Create(ContainerKind::Service) => "新建服务",
                 },
@@ -1032,9 +1051,19 @@ impl Workbench {
             .flex()
             .flex_col()
             .text_size(ui_px(12.))
-            .bg(p.panel)
-            .child(self.api_project_bar(p, cx));
-        let content = self.api_request_view(cx);
+            .bg(p.panel);
+        let selected = self
+            .api
+            .selected_history
+            .as_ref()
+            .and_then(|id| self.api.saved.history.iter().find(|entry| &entry.id == id));
+        let content = if let Some((detail, entry)) = self.api.history_detail.as_ref().zip(selected)
+        {
+            self.api_history_detail_view(detail, entry, p, cx)
+        } else {
+            root = root.child(self.api_project_bar(p, cx));
+            self.api_request_view(cx)
+        };
         root = root.child(div().flex_1().min_h_0().min_w_0().child(content));
         if !self.api_modal_open() && !self.api.message.is_empty() {
             root = root.child(
@@ -1202,8 +1231,7 @@ impl Workbench {
             return div().into_any_element();
         };
         let p = Palette::new(self.workspace.dark);
-        let id = r.id.clone();
-        let menu_request = id.clone();
+        let menu_request = r.id.clone();
         let button_width = px(112.);
         let view = cx.entity().downgrade();
         let save = DropdownButton::new("api-request-more")
@@ -1215,8 +1243,8 @@ impl Workbench {
             .button(
                 api_action_button("api-save-request", tr("保存"), assets::IconName::Save)
                     .tooltip(tr("保存当前请求和响应到请求库"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api_save_request(&id, None, window, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.api_save_request(window, cx);
                     })),
             )
             .dropdown_menu(move |menu, _, _| {
@@ -2386,7 +2414,7 @@ impl Workbench {
                         ))
                         .small()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api_open_request(&id, window, cx)
+                            this.api_open_request(&id, None, window, cx)
                         })),
                 );
                 for verdict in &step.verdicts {
@@ -2684,7 +2712,7 @@ impl Workbench {
                     request.method = "POST".into();
                 }
             }
-            self.api_open_request(id, window, cx);
+            self.api_open_request(id, None, window, cx);
         }
     }
     fn api_follow_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2707,7 +2735,7 @@ impl Workbench {
                 r.body.kind = BodyKind::None;
                 r.set_url(url.as_str());
             }
-            self.api_open_request(&id, window, cx);
+            self.api_open_request(&id, None, window, cx);
             Ok(())
         })();
         self.api.result(result);
@@ -2725,13 +2753,24 @@ impl Workbench {
             panel()
                 .id("api-resource-form")
                 .overflow_y_scroll()
-                .child(labeled(
-                    tr("名称"),
-                    api_input(&form.name).id("api-resource-name").small(),
-                ))
-                .when(
-                    form.parents.len() > 1 || form.parents.first().is_some_and(Option::is_some),
-                    |body| body.child(labeled(tr("所在目录"), Select::new(&form.parent))),
+                .when_some(form.name.as_ref(), |body, name| {
+                    body.child(labeled(
+                        "名称",
+                        api_input(name).id("api-resource-name").small(),
+                    ))
+                })
+                .when_some(
+                    form.parent.as_ref().filter(|_| {
+                        form.parents.len() > 1 || form.parents.first().is_some_and(Option::is_some)
+                    }),
+                    |body, parent| {
+                        body.child(
+                            div()
+                                .id("api-resource-parent")
+                                .test_support()
+                                .child(labeled("所在目录", Select::new(parent))),
+                        )
+                    },
                 )
                 .when_some(
                     form.description.as_ref().filter(|_| !new_project),
@@ -2764,6 +2803,138 @@ impl Workbench {
                     ),
             );
         body.child(actions).into_any_element()
+    }
+    fn api_history_detail_view(
+        &self,
+        detail: &HistoryDetail,
+        entry: &api::History,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let response = entry
+            .output
+            .as_ref()
+            .and_then(|output| output.response.as_ref());
+        let url = response
+            .map(|r| r.url.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&entry.request.url);
+        let mut tabs = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .border_b_1()
+            .border_color(p.border);
+        for (i, (section, label)) in HistorySection::TABS.into_iter().enumerate() {
+            let id = entry.id.clone();
+            tabs = tabs.child(
+                api_button(("api-history-section", i))
+                    .ghost()
+                    .label(tr(label))
+                    .selected(detail.section == section)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.api_show_history_detail(&id, section, window, cx)
+                    })),
+            );
+        }
+        let save_id = entry.id.clone();
+        div()
+            .id("api-history-detail")
+            .test_support()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .child(
+                        div()
+                            .id("api-history-request-name")
+                            .test_support()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(entry.request.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("api-history-badge")
+                            .test_support()
+                            .flex_none()
+                            .rounded_md()
+                            .px_2()
+                            .text_size(ui_px(11.))
+                            .bg(p.tint)
+                            .text_color(p.accent)
+                            .child(tr("历史请求")),
+                    )
+                    .child(div().flex_1()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .bg(p.soft)
+                    .child(method_badge(&entry.request.method, p, self.workspace.dark))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(url.to_owned()),
+                    )
+                    .child(
+                        api_action_button("api-history-save-as", "另存为", assets::IconName::Save)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.api_resource_form(
+                                    ResourceOperation::SaveHistoryAs(save_id.clone()),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .text_color(p.muted)
+                    .child(entry.timestamp.clone())
+                    .child(
+                        entry
+                            .status
+                            .map(|s| {
+                                response
+                                    .map(|r| format!("{s} {}", r.status_text))
+                                    .unwrap_or_else(|| s.to_string())
+                            })
+                            .unwrap_or_else(|| tr("未收到响应").into()),
+                    )
+                    .child(format!("{} ms", entry.duration_ms))
+                    .child(tr(&entry.outcome).to_string()),
+            )
+            .child(tabs)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(Editor::new(&detail.content).readonly(true).size_full()),
+            )
+            .into_any_element()
     }
     fn api_history_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
@@ -2817,10 +2988,10 @@ impl Workbench {
         let mut group = String::new();
         let mut count = 0;
         for (i, entry) in self.api.saved.history.iter().enumerate() {
-            let address = self
-                .api
-                .history_responses
-                .get(&entry.id)
+            let address = entry
+                .output
+                .as_ref()
+                .and_then(|o| o.response.as_ref())
                 .map(|r| r.url.as_str())
                 .unwrap_or(&entry.request.url);
             if !query.is_empty()
@@ -2858,7 +3029,8 @@ impl Workbench {
                 group = origin;
             }
             let open = entry.id.clone();
-            let remove = entry.id.clone();
+            let original = entry.request.id.clone();
+            let history_id = entry.id.clone();
             let view = cx.entity().downgrade();
             let color: Hsla = match entry.status {
                 Some(200..=399) => rgb(if self.workspace.dark {
@@ -2925,7 +3097,12 @@ impl Workbench {
                             .items_center()
                             .gap_2()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.api_restore_history(&open, window, cx)
+                                this.api_show_history_detail(
+                                    &open,
+                                    HistorySection::Body,
+                                    window,
+                                    cx,
+                                )
                             }))
                             .child(method_badge(&entry.request.method, p, self.workspace.dark))
                             .child(
@@ -2979,8 +3156,25 @@ impl Workbench {
                             .small()
                             .ghost()
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                let remove = remove.clone();
+                                let open = history_id.clone();
+                                let original = original.clone();
+                                let restore = history_id.clone();
+                                let remove = history_id.clone();
                                 menu.item(menu_item(
+                                    &view,
+                                    "打开原请求",
+                                    move |this, window, cx| {
+                                        this.api_open_request(&original, Some(&open), window, cx);
+                                    },
+                                ))
+                                .item(menu_item(
+                                    &view,
+                                    "恢复为新请求",
+                                    move |this, window, cx| {
+                                        this.api_restore_history(&restore, window, cx);
+                                    },
+                                ))
+                                .item(menu_item(
                                     &view,
                                     "删除记录",
                                     move |this, window, cx| {
@@ -3315,7 +3509,7 @@ impl Workbench {
         settings_card(p)
             .id("api-settings-form")
             .test_support()
-            .child(settings_card_title(tr("请求默认值")))
+            .child(settings_card_title(tr("API 请求默认值")))
             .child(labeled(
                 tr("HTTP 方法（逗号分隔，可添加自定义方法）"),
                 api_input(&self.api.setting_methods).id("api-setting-methods"),

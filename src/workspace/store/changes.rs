@@ -1,3 +1,4 @@
+use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, Workspace, api_requests};
 use crate::{api::SavedApi, database::SavedDatabase, models::ModelCatalog};
 use anyhow::{Context, Result, ensure};
@@ -162,6 +163,7 @@ impl WorkspaceChanges {
                 &clean,
                 path,
             )?;
+            changes.history_snapshots(previous.map(|w| &w.api), &next.api, path)?;
         }
         for (table, rows) in after.0 {
             let mut old = before.0.remove(&table).unwrap_or_default();
@@ -250,7 +252,12 @@ impl WorkspaceChanges {
             if previous.remove(r.id.as_str()) == Some((r, output)) {
                 continue;
             }
-            let bytes = api_requests::seal(path, r, output.map(|o| o.as_ref()))?;
+            let bytes = api_requests::seal(
+                path,
+                SnapshotKey::Request(&r.id),
+                r,
+                output.map(|o| o.as_ref()),
+            )?;
             self.0.push(Operation {
                 table,
                 key: vec![r.id.clone()],
@@ -261,6 +268,51 @@ impl WorkspaceChanges {
             self.0.push(Operation {
                 table,
                 key: vec![id.to_owned()],
+                fields: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn history_snapshots(
+        &mut self,
+        old: Option<&SavedApi>,
+        next: &SavedApi,
+        path: &Path,
+    ) -> Result<()> {
+        let table = table!(api_history_snapshots, "history_id", "ciphertext");
+        let mut previous: BTreeMap<_, _> = old
+            .into_iter()
+            .flat_map(|api| &api.history)
+            .filter(|h| h.output.is_some())
+            .map(|h| (h.id.as_str(), h))
+            .collect();
+        for entry in &next.history {
+            let Some(output) = &entry.output else {
+                continue;
+            };
+            if previous
+                .remove(entry.id.as_str())
+                .is_some_and(|old| old.output == entry.output && old.request == entry.request)
+            {
+                continue;
+            }
+            let bytes = api_requests::seal(
+                path,
+                SnapshotKey::History(&entry.id),
+                &entry.request,
+                Some(output),
+            )?;
+            self.0.push(Operation {
+                table,
+                key: vec![entry.id.clone()],
+                fields: Some(vec![Value::Blob(bytes)]),
+            });
+        }
+        for id in previous.into_keys() {
+            self.0.push(Operation {
+                table,
+                key: vec![id.into()],
                 fields: None,
             });
         }
