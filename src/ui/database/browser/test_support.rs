@@ -44,6 +44,23 @@ pub(super) fn double_click(
     h.settle(cx);
 }
 
+pub(super) fn object_list_row(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (&'static str, usize) {
+    h.update(cx, |view, _, _| {
+        let connection = &view.database.connections[view.database.index().unwrap()];
+        let row = connection
+            .browse
+            .listed_nodes()
+            .iter()
+            .position(|node| node.object.name() == name)
+            .unwrap_or_else(|| panic!("missing object in the list: {name}"));
+        ("database-object-list-row", row)
+    })
+}
+
 pub(in crate::ui::database) fn open_sql_folders(
     h: &Harness,
     cx: &mut TestAppContext,

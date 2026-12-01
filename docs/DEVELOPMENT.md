@@ -120,16 +120,16 @@ cargo test --test database_integration --locked -- --ignored
 cargo test --bin devkit --locked -- --ignored
 ```
 
-单独验收 PostgreSQL 表的 CSV、TSV 和 Excel 导入导出时，使用两份新建的可丢弃 PostgreSQL 数据库。测试从树与对象列表打开右键菜单，验证跨库整表往返、Excel 类型和精度、重复键回滚及导出失败保留原文件。
+单独验收 PostgreSQL 表的 CSV、TSV 和 Excel 导入导出时，使用两份新建的可丢弃 PostgreSQL 数据库。测试从对象列表打开右键菜单，验证跨库整表往返、Excel 类型和精度、重复键回滚及导出失败保留原文件。
 
 ```powershell
 cargo test --bin devkit --locked browser::transfer::tests -- --ignored
 ```
 
-单独验收 MySQL 或 MariaDB 的三种表文件格式时，配置可新建和删除测试库的独立实例。这两个用例覆盖树与对象列表、完整表往返、取消和重复键回滚。界面用例还检查不支持事务的表引擎。
+单独验收 MySQL 或 MariaDB 的三种表文件格式时，配置可新建和删除测试库的独立实例。这两个用例覆盖对象列表、整表往返、取消和重复键回滚。界面用例还检查不支持事务的表引擎。
 
 ```powershell
-cargo test --bin devkit --locked mysql_table_files_use_tree_and_object_menus_and_roll_back_errors -- --ignored
+cargo test --bin devkit --locked mysql_table_files_use_object_list_menus_and_roll_back_errors -- --ignored
 cargo test --test database_integration --locked mysql_navicat_catalog_filters_copies_transfers_and_dumps -- --ignored
 ```
 

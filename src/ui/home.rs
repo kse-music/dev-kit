@@ -28,21 +28,6 @@ impl Workbench {
                     .child(self.home_workspaces(p, cx))
                     .child(Self::home_shortcuts(p, cx)),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .px_6()
-                    .py_3()
-                    .text_size(ui_px(11.))
-                    .text_color(p.muted)
-                    .child(Icon::new(assets::IconName::ShieldCheck).size(px(14.)))
-                    .child(tr("工具数据在本地处理")),
-            )
             .into_any_element()
     }
 

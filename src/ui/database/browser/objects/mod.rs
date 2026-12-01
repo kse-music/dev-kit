@@ -6,7 +6,10 @@ pub(super) use editor::CatalogEditor;
 pub(super) use form::object_form;
 
 use super::*;
+use gpui_kit::base::InteractiveElementExt;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::scroll::ScrollableElement;
 
 pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
     match kind {
@@ -18,70 +21,10 @@ pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
 }
 
 impl ConnectionBrowser {
-    fn listed_nodes(&self, queries: &BTreeMap<usize, SqlDraft>) -> &[Node] {
-        let Some(selected) = &self.selected else {
-            return &[];
-        };
-        let parent = match selected {
-            Object::Table(table) => match &table.schema {
-                Some(schema) => Object::pg_tables(&table.database, schema),
-                None => {
-                    let views = Object::Folder {
-                        database: table.database.clone(),
-                        section: Section::Views,
-                    };
-                    let keys = Object::Folder {
-                        database: table.database.clone(),
-                        section: Section::Keys,
-                    };
-                    if Node::find(&self.nodes, &keys).is_some() {
-                        keys
-                    } else if Node::find(&self.nodes, &views)
-                        .is_some_and(|folder| Node::find(&folder.children, selected).is_some())
-                    {
-                        views
-                    } else {
-                        Object::Database(table.database.clone())
-                    }
-                }
-            },
-            Object::Query {
-                database, index, ..
-            } => {
-                if let Some(schema) = queries.get(index).and_then(|draft| draft.schema.clone()) {
-                    Object::PgFolder {
-                        database: database.clone(),
-                        schema,
-                        section: Section::Queries,
-                    }
-                } else {
-                    Object::Folder {
-                        database: database.clone(),
-                        section: Section::Queries,
-                    }
-                }
-            }
-            Object::PgRelation { table, section } => Object::PgFolder {
-                database: table.database.clone(),
-                schema: table.schema.clone().unwrap_or_default(),
-                section: section.clone(),
-            },
-            Object::PgFunction {
-                database, schema, ..
-            } => Object::PgFolder {
-                database: database.clone(),
-                schema: schema.clone(),
-                section: Section::Functions,
-            },
-            Object::CatalogItem {
-                database, section, ..
-            } => Object::Folder {
-                database: database.clone(),
-                section: section.clone(),
-            },
-            other => other.clone(),
-        };
-        let Some(node) = Node::find(&self.nodes, &parent) else {
+    pub(super) fn listed_nodes(&self) -> &[Node] {
+        let connection_queries = Object::connection_queries();
+        let selected = self.selected.as_ref().unwrap_or(&connection_queries);
+        let Some(node) = Node::find(&self.nodes, selected) else {
             return &[];
         };
         match node.children.as_slice() {
@@ -114,33 +57,156 @@ impl ConnectionBrowser {
     }
 }
 
-fn column_width(label: &str) -> f32 {
+const MIN_OBJECT_COLUMN_WIDTH: u16 = 48;
+const OBJECT_COLUMN_FONT_SIZE: f32 = 12.;
+const OBJECT_COLUMN_PADDING: Rems = rems(0.5);
+const OBJECT_NAME_ICON: Pixels = px(14.);
+const OBJECT_NAME_GAP: Rems = rems(0.25);
+
+fn default_column_width(label: &str) -> u16 {
     match label {
-        "名称" | "注释" => 230.,
-        "修改日期" => 160.,
-        "行" | "文档数" => 76.,
-        _ => 110.,
+        "名称" | "注释" => 230,
+        "修改日期" => 160,
+        "行" | "文档数" => 76,
+        _ => 110,
+    }
+}
+
+struct ObjectColumnDrag {
+    connection: String,
+    label: &'static str,
+}
+
+impl Node {
+    fn object_list_value(&self, column: usize, details_offset: usize) -> &str {
+        match column {
+            0 => self.object.name(),
+            _ if matches!(self.object, Object::Schema { .. }) => "模式",
+            _ => self
+                .details
+                .get(column - 1 + details_offset)
+                .map_or("", String::as_str),
+        }
     }
 }
 
 impl Workbench {
+    fn resize_object_column(
+        &mut self,
+        event: &DragMoveEvent<ObjectColumnDrag>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(index), Some((x, width))) = (
+            self.database.index(),
+            self.database.object_column_resize_origin,
+        ) else {
+            return;
+        };
+        let drag = event.drag(cx);
+        if self.database.connections[index].profile.id != drag.connection {
+            return;
+        }
+        self.set_object_column_width(
+            index,
+            drag.label,
+            width + event.event.position.x - x,
+            window,
+            cx,
+        );
+    }
+
+    fn fit_object_column(
+        &mut self,
+        column: usize,
+        label: &'static str,
+        details_offset: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.database.index() else {
+            return;
+        };
+        let connection = &self.database.connections[index];
+        let rows = if connection.main.connected {
+            connection.browse.listed_nodes()
+        } else {
+            &[]
+        };
+        let font = font(WORKBENCH_FONT_FAMILY);
+        let font_size = ui_px(OBJECT_COLUMN_FONT_SIZE);
+        let measure = |text: &str| {
+            text.lines()
+                .map(|line| {
+                    let run = TextRun {
+                        len: line.len(),
+                        font: font.clone(),
+                        color: black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    window
+                        .text_system()
+                        .shape_line(line.into(), font_size, &[run], None)
+                        .width()
+                })
+                .fold(Pixels::ZERO, Pixels::max)
+        };
+        let rem_size = window.rem_size();
+        let icon_space = if column == 0 {
+            OBJECT_NAME_ICON + OBJECT_NAME_GAP.to_pixels(rem_size)
+        } else {
+            Pixels::ZERO
+        };
+        let content_width = rows
+            .iter()
+            .map(|node| measure(node.object_list_value(column, details_offset)) + icon_space)
+            .fold(measure(label), Pixels::max);
+        let width = content_width + OBJECT_COLUMN_PADDING.to_pixels(rem_size) * 2. + px(1.);
+        self.set_object_column_width(index, label, px(width.as_f32().ceil()), window, cx);
+    }
+
+    fn set_object_column_width(
+        &mut self,
+        index: usize,
+        label: &'static str,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let width = width
+            .as_f32()
+            .round()
+            .clamp(f32::from(MIN_OBJECT_COLUMN_WIDTH), f32::from(u16::MAX))
+            as u16;
+        let widths = &mut self.database.connections[index].object_column_widths;
+        if widths
+            .get(label)
+            .copied()
+            .unwrap_or_else(|| default_column_width(label))
+            != width
+        {
+            widths.insert(label.to_owned(), width);
+            self.schedule_save(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(in crate::ui) fn database_objects_center(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
         let connection = self.database.index().map(|i| &self.database.connections[i]);
         let online = connection.filter(|c| c.main.connected);
         let kind = connection.map(|c| c.profile.config.kind());
+        let connection_queries = Object::connection_queries();
+        let selected =
+            online.map(|c| (c, c.browse.selected.as_ref().unwrap_or(&connection_queries)));
         let schemas = online.is_some_and(|c| {
             kind == Some(DriverKind::Postgres)
                 && matches!(c.browse.selected, Some(Object::Database(_)))
         });
-        let section = online.and_then(|c| match c.browse.selected.as_ref()? {
-            Object::Folder { section, .. }
-            | Object::PgFolder { section, .. }
-            | Object::PgRelation { section, .. }
-            | Object::CatalogItem { section, .. } => Some(section),
-            Object::PgFunction { .. } => Some(&Section::Functions),
-            Object::Query { .. } => Some(&Section::Queries),
-            Object::Table(table) if c.mongo_is_view(table) => Some(&Section::Views),
+        let section = selected.and_then(|(_, object)| match object {
+            Object::Folder { section, .. } | Object::PgFolder { section, .. } => Some(section),
             _ => None,
         });
         let names_only = matches!(
@@ -162,11 +228,13 @@ impl Workbench {
             };
             let node = Node::find(&c.browse.nodes, folder)?;
             if node.loading {
-                Some(("正在加载目录…".to_owned(), palette.muted))
+                Some(("正在加载目录…".to_owned(), palette.muted, None))
             } else {
-                node.error
-                    .clone()
-                    .map(|error| (error, rgb(0xd06470).into()))
+                node.error.as_ref().map(|error| {
+                    let retry = (!folder.can_expand_in_tree())
+                        .then(|| (c.profile.id.clone(), folder.clone(), node.id));
+                    (error.clone(), rgb(0xd06470).into(), retry)
+                })
             }
         });
         let columns = if kind == Some(DriverKind::Mysql) && section == Some(&Section::Functions) {
@@ -198,24 +266,77 @@ impl Workbench {
         } else {
             kind.map_or(&["名称", "类型"][..], DriverKind::object_columns)
         };
-        let width = columns.iter().map(|c| column_width(c)).sum::<f32>();
+        let details_offset =
+            usize::from(kind == Some(DriverKind::Mongodb) && section == Some(&Section::Views));
+        let widths: Vec<_> = columns
+            .iter()
+            .map(|&label| {
+                let width = connection
+                    .and_then(|c| c.object_column_widths.get(label).copied())
+                    .unwrap_or_else(|| default_column_width(label));
+                px(f32::from(width.max(MIN_OBJECT_COLUMN_WIDTH)))
+            })
+            .collect();
+        let width = widths.iter().copied().sum::<Pixels>();
         let header = div()
             .flex()
             .flex_none()
             .border_b_1()
             .border_color(palette.border)
-            .children(columns.iter().map(|&label| {
-                div()
-                    .w(px(column_width(label)))
-                    .flex_none()
-                    .border_r_1()
-                    .border_color(palette.border)
-                    .px_2()
-                    .py_1()
-                    .text_size(ui_px(12.))
-                    .child(Label::new(label))
-            }));
-        let count = online.map_or(0, |c| c.browse.listed_nodes(&c.saved_queries).len());
+            .children(
+                columns
+                    .iter()
+                    .zip(&widths)
+                    .enumerate()
+                    .map(|(i, (&label, &width))| {
+                        div()
+                            .id(("database-object-column", i))
+                            .test_support()
+                            .relative()
+                            .w(width)
+                            .flex_none()
+                            .when(connection.is_none(), |cell| {
+                                cell.border_r_1().border_color(palette.border)
+                            })
+                            .px(OBJECT_COLUMN_PADDING)
+                            .py_1()
+                            .text_size(ui_px(OBJECT_COLUMN_FONT_SIZE))
+                            .child(Label::new(label).text_ellipsis())
+                            .when_some(connection, |cell, connection| {
+                                cell.child(
+                                    resize_handle(
+                                        ("database-object-column-resize", i),
+                                        Axis::Horizontal,
+                                    )
+                                    .inside(HandleEdge::Trailing)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                            this.database.object_column_resize_origin =
+                                                Some((event.position.x, width));
+                                        }),
+                                    )
+                                    .on_double_click(cx.listener(move |this, _, window, cx| {
+                                        this.fit_object_column(
+                                            i,
+                                            label,
+                                            details_offset,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .on_drag(
+                                        ObjectColumnDrag {
+                                            connection: connection.profile.id.clone(),
+                                            label,
+                                        },
+                                        |_, _, _, cx| cx.new(|_| Empty),
+                                    ),
+                                )
+                            })
+                    }),
+            );
+        let count = online.map_or(0, |c| c.browse.listed_nodes().len());
         let section = section.cloned();
         let list = uniform_list(
             "database-object-list",
@@ -225,14 +346,13 @@ impl Workbench {
                     return Vec::new();
                 };
                 let connection = &this.database.connections[index];
-                let nodes = connection.browse.listed_nodes(&connection.saved_queries);
+                let nodes = connection.browse.listed_nodes();
                 let palette = Palette::new(this.workspace.dark);
                 range
                     .filter_map(|i| {
                         let node = nodes.get(i)?;
                         let object = node.object.clone();
-                        let name_editor =
-                            this.table_name_editor(connection, &object, TableSurface::List, cx);
+                        let name_editor = this.table_name_editor(connection, &object, cx);
                         let editing = name_editor.is_some();
                         let schema = matches!(object, Object::Schema { .. });
                         let selected = connection.browse.list_selection.as_ref() == Some(&object);
@@ -258,52 +378,55 @@ impl Workbench {
                                 .cursor_pointer()
                                 .child(
                                     div()
-                                        .w(px(column_width("名称")))
+                                        .id(("database-object-cell", 0usize))
+                                        .test_support()
+                                        .w(widths[0])
                                         .flex_none()
                                         .flex()
                                         .items_center()
-                                        .gap_1()
-                                        .px_2()
+                                        .overflow_hidden()
+                                        .gap(OBJECT_NAME_GAP)
+                                        .px(OBJECT_COLUMN_PADDING)
                                         .child(
                                             Icon::new(icon)
-                                                .size(px(14.))
+                                                .size(OBJECT_NAME_ICON)
                                                 .text_color(palette.accent),
                                         )
                                         .child(name_editor.unwrap_or_else(|| {
                                             div()
                                                 .min_w_0()
                                                 .text_ellipsis()
-                                                .text_size(ui_px(12.))
-                                                .child(node.object.name().to_owned())
+                                                .text_size(ui_px(OBJECT_COLUMN_FONT_SIZE))
+                                                .child(
+                                                    node.object_list_value(0, details_offset)
+                                                        .to_owned(),
+                                                )
                                                 .into_any_element()
                                         })),
                                 )
-                                .children(columns[1..].iter().enumerate().map(|(i, label)| {
-                                    let value = if schema {
-                                        "模式"
-                                    } else {
-                                        let offset = usize::from(
-                                            connection.profile.config.kind() == DriverKind::Mongodb
-                                                && section.as_ref() == Some(&Section::Views),
-                                        );
-                                        node.details.get(i + offset).map_or("", String::as_str)
-                                    };
+                                .children(widths[1..].iter().enumerate().map(|(i, &width)| {
                                     div()
-                                        .w(px(column_width(label)))
+                                        .id(("database-object-cell", i + 1))
+                                        .test_support()
+                                        .w(width)
                                         .flex_none()
-                                        .px_2()
+                                        .px(OBJECT_COLUMN_PADDING)
                                         .text_ellipsis()
-                                        .text_size(ui_px(12.))
-                                        .child(value.to_owned())
+                                        .text_size(ui_px(OBJECT_COLUMN_FONT_SIZE))
+                                        .child(
+                                            node.object_list_value(i + 1, details_offset)
+                                                .to_owned(),
+                                        )
                                 }))
                                 .when(!editing, |row| {
                                     row.on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {
                                             if let Some(index) = this.database.index() {
                                                 this.database.objects_focus.focus(window, cx);
-                                                this.database.connections[index]
-                                                    .browse
-                                                    .list_selection = Some(object.clone());
+                                                let browse =
+                                                    &mut this.database.connections[index].browse;
+                                                browse.rename = None;
+                                                browse.list_selection = Some(object.clone());
                                                 if event.click_count() == 2 {
                                                     this.open_list_selection(
                                                         TableMode::Data,
@@ -325,8 +448,9 @@ impl Workbench {
                                         false,
                                         cx,
                                     ),
-                                    Object::Table(table) => TableTarget::new(connection, table)
-                                        .with_menu(row, TableSurface::List, cx),
+                                    Object::Table(table) => {
+                                        TableTarget::new(connection, table).with_menu(row, cx)
+                                    }
                                     Object::CatalogItem { .. }
                                         if connection.profile.config.kind()
                                             == DriverKind::Sqlite =>
@@ -339,13 +463,7 @@ impl Workbench {
                                     } if connection.profile.config.kind()
                                         == DriverKind::Mongodb =>
                                     {
-                                        this.mongo_function_menu(
-                                            row,
-                                            connection,
-                                            &node.object,
-                                            TableSurface::List,
-                                            cx,
-                                        )
+                                        this.mongo_function_menu(row, connection, &node.object, cx)
                                     }
                                     Object::Schema { .. }
                                     | Object::CatalogItem { .. }
@@ -368,11 +486,10 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .child(list);
-        let selected_node = online
-            .and_then(|c| Some((c, Node::find(&c.browse.nodes, c.browse.selected.as_ref()?)?)));
+        let selected_node =
+            selected.and_then(|(c, object)| Some((c, Node::find(&c.browse.nodes, object)?)));
         let query_toolbar = selected_node.and_then(|(connection, node)| {
             let parent = match &node.object {
-                Object::Query { index, .. } => query_parent(connection.saved_queries.get(index)?),
                 object @ (Object::Folder {
                     section: Section::Queries,
                     ..
@@ -444,47 +561,76 @@ impl Workbench {
             .track_focus(&self.database.objects_focus)
             .key_context("DatabaseTableBrowser")
             .on_action(cx.listener(|this, _: &RenameDatabaseTable, window, cx| {
-                if !this.query_shortcut(TableSurface::List, false, window, cx) {
-                    this.rename_selected_table(TableSurface::List, window, cx);
+                if !this.query_shortcut(false, window, cx) {
+                    this.rename_selected_table(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &DeleteDatabaseTable, window, cx| {
-                if !this.query_shortcut(TableSurface::List, true, window, cx)
-                    && !this.mysql_delete_shortcut(TableSurface::List, window, cx)
+                if !this.query_shortcut(true, window, cx) && !this.mysql_delete_shortcut(window, cx)
                 {
-                    this.delete_selected_table(TableSurface::List, window, cx);
+                    this.delete_selected_table(window, cx);
                 }
             }))
             .child(self.database_pages(cx))
             .children(query_toolbar)
             .children(catalog_toolbar)
             .children(mongo_toolbar)
-            .when_some(folder_status, |body, (message, color)| {
+            .when_some(folder_status, |body, (message, color, retry)| {
                 body.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .px_2()
                         .py_1()
                         .text_size(ui_px(12.))
                         .text_color(color)
-                        .child(message),
+                        .child(message)
+                        .when_some(retry, |status, (id, object, node_id)| {
+                            status.child(
+                                Button::new(SharedString::from(format!(
+                                    "database-retry-{node_id}"
+                                )))
+                                .label(tr("重试"))
+                                .small()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.load_database_catalog(
+                                            id.clone(),
+                                            Some(object.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                        }),
                 )
             })
             .child(
                 div()
-                    .id("database-objects")
-                    .test_support()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_x_scroll()
                     .child(
                         div()
+                            .id("database-objects")
+                            .test_support()
                             .size_full()
-                            .min_w(px(width))
-                            .flex()
-                            .flex_col()
-                            .child(header)
-                            .child(list_body),
-                    ),
+                            .overflow_x_scroll()
+                            .track_scroll(&self.database.objects_scroll)
+                            .on_drag_move(cx.listener(Self::resize_object_column))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .min_w(width)
+                                    .flex()
+                                    .flex_col()
+                                    .child(header)
+                                    .child(list_body),
+                            ),
+                    )
+                    .horizontal_scrollbar(&self.database.objects_scroll),
             )
             .when_some(
                 connection.filter(|c| c.main.error || (!c.main.connected && c.main.busy)),
@@ -524,9 +670,37 @@ impl Workbench {
             return;
         };
         let id = connection.profile.id.clone();
+        let kind = connection.profile.config.kind();
         match object {
             Object::Table(table) => self.open_database_table_mode(id, table, mode, window, cx),
-            _ => self.toggle_database_object(id, object, true, window, cx),
+            Object::Query { index: query, .. } => self.open_sql_query(index, query, window, cx),
+            Object::PgRelation { table, .. } => self.open_database_table(id, table, window, cx),
+            Object::PgFunction {
+                database,
+                signature,
+                ..
+            } => {
+                self.show_pg_function(&id, &database, &signature, window, cx);
+            }
+            Object::CatalogItem {
+                ref section,
+                ref name,
+                ..
+            } if kind == DriverKind::Sqlite => {
+                self.open_sqlite_item(&id, section, name, window, cx);
+            }
+            Object::CatalogItem { .. } if kind == DriverKind::Mongodb => {
+                self.design_mongo_catalog(&id, object, window, cx);
+            }
+            Object::CatalogItem {
+                database,
+                section,
+                procedure,
+                name,
+            } => {
+                self.open_mysql_item(&id, &database, &section, procedure, &name, window, cx);
+            }
+            object => self.select_database_object(id, object, true, window, cx),
         }
     }
 }

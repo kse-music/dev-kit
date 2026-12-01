@@ -174,7 +174,6 @@ impl DatabaseConnection {
         let target = TableTarget::new(self, &mongo_target("", ""));
         let show_system = !self.browse.mongo_show_system;
         self.mongo_create_database_item(view, menu.separator())
-            .item(self.new_query_item(view, &self.profile.config.database()))
             .item(
                 tree_menu_item(
                     view,
@@ -345,7 +344,6 @@ impl TableTarget {
         &self,
         view: &WeakEntity<Workbench>,
         entity: &Entity<Workbench>,
-        surface: TableSurface,
         menu: PopupMenu,
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
@@ -433,7 +431,7 @@ impl TableTarget {
                     "重命名集合",
                     I::SquarePen,
                     move |this, window, cx| {
-                        this.start_table_rename(rename.clone(), surface, window, cx);
+                        this.start_table_rename(rename.clone(), window, cx);
                     },
                 )
                 .action(Box::new(RenameDatabaseTable))
@@ -541,7 +539,6 @@ impl Workbench {
         row: impl ContextMenuExt + IntoElement + 'static,
         connection: &DatabaseConnection,
         object: &Object,
-        surface: TableSurface,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = connection.profile.id.clone();
@@ -552,16 +549,8 @@ impl Workbench {
         row.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |wb, _, w, cx| {
-                surface.focus(&wb.database).focus(w, cx);
-                if matches!(surface, TableSurface::Tree) {
-                    wb.toggle_database_object(
-                        selection_id.clone(),
-                        selection.clone(),
-                        false,
-                        w,
-                        cx,
-                    );
-                } else if let Some(index) = wb.database.connection_index(&selection_id) {
+                wb.database.objects_focus.focus(w, cx);
+                if let Some(index) = wb.database.connection_index(&selection_id) {
                     wb.database.connections[index].browse.list_selection = Some(selection.clone());
                     cx.notify();
                 }

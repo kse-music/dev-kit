@@ -1,6 +1,7 @@
 use super::ProtectedPassword;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -314,6 +315,7 @@ pub struct SavedDatabase {
     pub groups: Vec<ConnectionGroup>,
     pub queries: std::collections::BTreeMap<String, Vec<SqlDraft>>,
     pub protected_passwords: std::collections::BTreeMap<String, ProtectedPassword>,
+    pub object_column_widths: BTreeMap<String, BTreeMap<String, u16>>,
     pub table_widths: std::collections::BTreeMap<String, Vec<TableColumnWidths>>,
 }
 #[derive(Clone, Debug, PartialEq)]

@@ -1,5 +1,7 @@
 use super::super::{DatabasePage, Node, Object, Section, TableRef};
-use crate::ui::database::browser::test_support::choose_query_database;
+use crate::ui::database::browser::test_support::{
+    choose_query_database, double_click, object_list_row,
+};
 use crate::ui::database::test_support::{
     choose_connection_menu, choose_tree_menu, nosql_crud_server, save_named_query,
 };
@@ -414,7 +416,9 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
 }
 
 #[gpui_kit::test]
-fn connection_query_folder_stays_first_and_saves_to_the_selected_database(cx: &mut TestAppContext) {
+fn connection_queries_use_the_objects_page_and_save_to_the_selected_database(
+    cx: &mut TestAppContext,
+) {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     let fixture = nosql_crud_server::MongoFixture::new();
     let id = "mongo-query-folders";
@@ -433,15 +437,16 @@ fn connection_query_folder_stays_first_and_saves_to_the_selected_database(cx: &m
     });
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
-    let (folder, database) = h.update(cx, |wb, _, _| {
+    let database = h.update(cx, |wb, window, _| {
         let nodes = &wb.database.connections[0].browse.nodes;
         assert_eq!(nodes[0].object, Object::connection_queries());
         assert!(nodes[0].children.is_empty());
+        assert!(window.try_find(nodes[0].element_id()).is_none());
         let db = Node::find(nodes, &Object::Database("test".into())).unwrap();
-        (nodes[0].element_id(), db.element_id())
+        db.element_id()
     });
     choose_tree_menu(&h, cx, database, "打开数据库");
-    h.click(cx, folder.clone());
+    h.click(cx, ("database-connection", 0usize));
     h.click(cx, "object-new-query");
     h.update(cx, |wb, w, cx| {
         let connection = &wb.database.connections[0];
@@ -465,11 +470,9 @@ fn connection_query_folder_stays_first_and_saves_to_the_selected_database(cx: &m
     save_named_query(&h, cx, "连接查询");
     h.click(cx, ("sql-query-close", 0usize));
     choose_connection_menu(&h, cx, 0, "刷新");
-    h.click(cx, folder.clone());
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计查询");
     h.update(cx, |wb, _, cx| {
         let connection = &wb.database.connections[0];
-        assert_eq!(connection.browse.nodes[0].element_id(), folder);
         assert_eq!(
             connection.query_tabs[&0].editor.read(cx).value().as_ref(),
             r#"{"ping":1}"#
@@ -497,7 +500,7 @@ fn connection_query_folder_stays_first_and_saves_to_the_selected_database(cx: &m
         );
     });
     h.click(cx, "query-save");
-    h.update(cx, |wb, _, _| {
+    h.update(cx, |wb, window, _| {
         let connection = &wb.database.connections[0];
         let nodes = &connection.browse.nodes;
         assert_eq!(nodes[0].object, Object::connection_queries());
@@ -510,6 +513,7 @@ fn connection_query_folder_stays_first_and_saves_to_the_selected_database(cx: &m
             },
         )
         .unwrap();
+        assert!(window.find(db_queries.element_id()).visible());
         assert_eq!(
             db_queries.children[0].object,
             super::super::query_object(0, &connection.saved_queries[&0])
@@ -623,8 +627,8 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
         procedure: false,
         name: "fixture_function".into(),
     };
-    find(cx, &function);
-    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计函数");
+    let function_row = object_list_row(&h, cx, function.name());
+    double_click(&h, cx, function_row);
     h.update(cx, |_, w, _| {
         assert!(w.find("catalog-definition-editor").visible())
     });
@@ -640,7 +644,7 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn protected_mongo_collection_keeps_disabled_actions_in_tree_and_list(cx: &mut TestAppContext) {
+fn protected_mongo_collection_keeps_disabled_actions_in_list(cx: &mut TestAppContext) {
     use crate::ui::database::test_support::check_disabled_item;
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     let server = nosql_crud_server::MongoFixture::new();
@@ -665,7 +669,6 @@ fn protected_mongo_collection_keeps_disabled_actions_in_tree_and_list(cx: &mut T
         }));
         let entry = node.element_id();
         root.children = c.mongo_sections("test", vec![node]);
-        root.children[0].expanded = true;
         c.browse.selected = Some(root.children[0].object.clone());
         c.browse.nodes.push(root);
         v.database.active = Some(c.profile.id.clone());
@@ -673,6 +676,7 @@ fn protected_mongo_collection_keeps_disabled_actions_in_tree_and_list(cx: &mut T
         entry
     });
     h.click(cx, ("module", 1usize));
+    h.update(cx, |_, window, _| assert!(window.try_find(entry).is_none()));
     for label in [
         "重命名集合",
         "清空集合",
@@ -680,7 +684,6 @@ fn protected_mongo_collection_keeps_disabled_actions_in_tree_and_list(cx: &mut T
         "设计集合",
         "导入数据…",
     ] {
-        check_disabled_item(&h, cx, entry.clone(), label);
         check_disabled_item(&h, cx, ("database-object-list-row", 0usize), label);
     }
     h.update(cx, |v, _, _| {
@@ -1119,34 +1122,8 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
     assert_eq!(exported.as_array().unwrap().len(), 2);
 
-    let (source, disclosure) = h.update(cx, |view, _, _| {
-        let nodes = &view.database.connections[0].browse.nodes;
-        let folder = Node::find(
-            nodes,
-            &Object::Folder {
-                database: "workbench_menu".into(),
-                section: Section::Collections,
-            },
-        )
-        .unwrap();
-        let source = Node::find(
-            &folder.children,
-            &Object::Table(TableRef {
-                database: "workbench_menu".into(),
-                schema: None,
-                name: "second".into(),
-            }),
-        )
-        .unwrap()
-        .element_id();
-        let disclosure = (!folder.expanded)
-            .then(|| gpui_kit::SharedString::from(format!("database-disclosure-{}", folder.id)));
-        (source, disclosure)
-    });
-    if let Some(disclosure) = disclosure {
-        h.click(cx, disclosure);
-    }
-    choose_tree_menu(&h, cx, source.clone(), "设计集合");
+    let source = object_list_row(&h, cx, "second");
+    choose_tree_menu(&h, cx, source, "设计集合");
     h.update(cx, |view, window, _| {
         let table = view.active_database_table_mut().unwrap();
         assert_eq!(table.object.name, "second");

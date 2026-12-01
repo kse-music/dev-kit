@@ -17,7 +17,7 @@ pub(in crate::ui::database::browser) fn query_object(id: usize, draft: &SqlDraft
     }
 }
 
-pub(in crate::ui::database::browser) fn query_parent(draft: &SqlDraft) -> Object {
+fn query_parent(draft: &SqlDraft) -> Object {
     match &draft.schema {
         Some(schema) => Object::PgFolder {
             database: draft.database.clone(),
@@ -85,16 +85,8 @@ impl DatabaseConnection {
                 Object::Query { index, .. } => index,
                 _ => usize::MAX,
             });
-            folder.expanded = true;
         }
         let same_parent = previous_parent.as_ref() == Some(&parent);
-        if old.is_some() && self.browse.selected == old {
-            self.browse.selected = if same_parent {
-                Some(object.clone())
-            } else {
-                previous_parent
-            };
-        }
         if old.is_some() && self.browse.list_selection == old {
             self.browse.list_selection = same_parent.then_some(object);
         }
@@ -271,22 +263,21 @@ impl Workbench {
         row.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
-                let Some(index) = (if tree {
-                    this.database.select_connection(&selection_id)
-                } else {
-                    this.database.connection_index(&selection_id)
-                }) else {
-                    return;
-                };
                 if tree {
                     this.database.tree_focus.focus(window, cx);
-                    this.database.connections[index].browse.selected = Some(selected.clone());
-                } else {
+                    this.select_database_object(
+                        selection_id.clone(),
+                        selected.clone(),
+                        false,
+                        window,
+                        cx,
+                    );
+                } else if let Some(index) = this.database.connection_index(&selection_id) {
                     this.database.objects_focus.focus(window, cx);
+                    this.database.connections[index].browse.list_selection =
+                        matches!(selected, Object::Query { .. }).then(|| selected.clone());
+                    cx.notify();
                 }
-                this.database.connections[index].browse.list_selection =
-                    matches!(selected, Object::Query { .. }).then(|| selected.clone());
-                cx.notify();
             }),
         )
         .context_menu(move |menu, _, cx| {
@@ -338,23 +329,18 @@ impl Workbench {
 
     pub(in crate::ui::database::browser) fn query_shortcut(
         &mut self,
-        surface: TableSurface,
         delete: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !surface.focus(&self.database).is_focused(window) {
+        if !self.database.objects_focus.is_focused(window) {
             return false;
         }
         let Some(index) = self.database.index() else {
             return false;
         };
         let connection = &self.database.connections[index];
-        let selected = match surface {
-            TableSurface::Tree => &connection.browse.selected,
-            TableSurface::List => &connection.browse.list_selection,
-        };
-        let Some(Object::Query { index: query, .. }) = selected else {
+        let Some(Object::Query { index: query, .. }) = &connection.browse.list_selection else {
             return false;
         };
         let (id, query) = (connection.profile.id.clone(), *query);
@@ -428,9 +414,6 @@ impl Workbench {
         let parent = query_parent(&draft);
         if let Some(folder) = Node::find_mut(&mut c.browse.nodes, &parent) {
             folder.children.retain(|node| node.object != object);
-        }
-        if c.browse.selected.as_ref() == Some(&object) {
-            c.browse.selected = Node::find(&c.browse.nodes, &parent).map(|_| parent);
         }
         if c.browse.list_selection.as_ref() == Some(&object) {
             c.browse.list_selection = None;

@@ -332,9 +332,6 @@ impl Workbench {
                         {
                             browse.page = DatabasePage::Objects;
                         }
-                        if browse.selected.as_ref() == Some(&object) {
-                            browse.selected = Some(folder.clone());
-                        }
                         if browse.list_selection.as_ref() == Some(&object) {
                             browse.list_selection = None;
                         }

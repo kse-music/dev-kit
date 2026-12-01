@@ -2,13 +2,14 @@ use super::{
     BrowseRequest, Browser, ConnectionConfig, ConnectionProfile, DatabaseConnection, Format,
     Module, Node, Object, ServerConfig, Session, TableRef, Tool, Transfer,
 };
+use crate::ui::database::browser::test_support::object_list_row;
 use crate::ui::database::test_support::{choose_connection_menu, choose_tree_menu};
 use crate::ui::database::test_support::{
     choose_transfer_format, finish_transfer, review_transfer_import, save_transfer_export,
 };
 use crate::ui::test_support::Harness;
 use futures::executor::block_on;
-use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+use gpui_kit::TestAppContext;
 use std::fs;
 
 #[gpui_kit::test]
@@ -86,31 +87,11 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
     choose_tree_menu(&h, cx, schema_id, "打开模式");
     let folder = Object::pg_tables(&database, schema);
     let folder_id = find(cx, &folder);
-    cx.update_window(h.window.into(), |_, window, cx| {
-        window.double_click(folder_id, cx)
-    })
-    .unwrap();
-    h.settle(cx);
-    let source = find(
-        cx,
-        &Object::Table(TableRef {
-            database: database.clone(),
-            schema: Some(schema.into()),
-            name: "source".into(),
-        }),
-    );
-    let destination_row = h.update(cx, |view, _, _| {
-        let tree = &view.database.connections[0].browse.nodes;
-        let list = &Node::find(tree, &folder).unwrap().children;
-        (
-            "database-object-list-row",
-            list.iter()
-                .position(|node| node.object.name() == "destination")
-                .unwrap(),
-        )
-    });
+    h.click(cx, folder_id);
+    let source = object_list_row(&h, cx, "source");
+    let destination_row = object_list_row(&h, cx, "destination");
     let exported = h.directory.path().join("exported.xlsx");
-    choose_tree_menu(&h, cx, source.clone(), "导出数据…");
+    choose_tree_menu(&h, cx, source, "导出数据…");
     choose_transfer_format(&h, cx, "pg-transfer-xlsx");
     save_transfer_export(&h, cx, &exported);
     let mut workbook: Xlsx<_> = calamine::open_workbook(&exported).unwrap();
@@ -230,7 +211,7 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
 
 #[gpui_kit::test]
 #[ignore = "requires two disposable PostgreSQL databases"]
-fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut TestAppContext) {
+fn real_postgres_table_files_round_trip_from_object_list(cx: &mut TestAppContext) {
     let value = |name| std::env::var(format!("DEVKIT_TEST_POSTGRES_{name}")).unwrap();
     let default_db = value("DATABASE");
     let target_db = value("OTHER_DATABASE");
@@ -276,7 +257,6 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
         schema: Some("文件测试".into()),
         name: name.into(),
     };
-    let source = Object::Table(table("源\"表"));
     let h = Harness::new(cx, Tool::Base64, "");
     h.update(cx, |view, window, cx| {
         let mut connection = DatabaseConnection::new(
@@ -308,15 +288,11 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
     let schema_id = find(cx, &schema);
     choose_tree_menu(&h, cx, schema_id, "打开模式");
     let tables = find(cx, &Object::pg_tables(&target_db, "文件测试"));
-    cx.update_window(h.window.into(), |_, window, cx| {
-        window.double_click(tables, cx)
-    })
-    .unwrap();
-    h.settle(cx);
+    h.click(cx, tables);
 
     let path = h.directory.path().join("export.csv");
-    let source_id = find(cx, &source);
-    choose_tree_menu(&h, cx, source_id.clone(), "导出数据…");
+    let source_row = object_list_row(&h, cx, "源\"表");
+    choose_tree_menu(&h, cx, source_row, "导出数据…");
     choose_transfer_format(&h, cx, "pg-transfer-csv");
     save_transfer_export(&h, cx, &path);
     let exported = fs::read_to_string(&path).unwrap();
@@ -324,23 +300,7 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
     assert!(exported.contains(r#""中文,""双引号""""#));
     assert!(exported.contains("\n2,\"\",,\n") && exported.contains("\n3,,\"\",\n"));
 
-    let list_row = |cx: &mut TestAppContext, name: &str| {
-        h.update(cx, |view, _, _| {
-            let folder = Node::find(
-                &view.database.connections[0].browse.nodes,
-                &Object::pg_tables(&target_db, "文件测试"),
-            )
-            .unwrap();
-            (
-                "database-object-list-row",
-                folder
-                    .children
-                    .iter()
-                    .position(|node| node.object.name() == name)
-                    .unwrap(),
-            )
-        })
-    };
+    let list_row = |cx: &mut TestAppContext, name: &str| object_list_row(&h, cx, name);
     let import = |cx: &mut TestAppContext, target, format, path: &std::path::Path| {
         choose_tree_menu(&h, cx, target, "导入数据…");
         choose_transfer_format(&h, cx, format);
@@ -364,7 +324,7 @@ fn real_postgres_table_files_round_trip_from_both_right_click_menus(cx: &mut Tes
     h.update(cx, |view, _, _| assert_eq!(view.status, "已导入 153 行"));
 
     let tsv = h.directory.path().join("export.tsv");
-    choose_tree_menu(&h, cx, source_id, "导出数据…");
+    choose_tree_menu(&h, cx, source_row, "导出数据…");
     choose_transfer_format(&h, cx, "pg-transfer-tsv");
     save_transfer_export(&h, cx, &tsv);
     let tsv_row = list_row(cx, "tsv_target");

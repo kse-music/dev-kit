@@ -41,9 +41,9 @@ use devkit::database::catalog::mysql_catalog::{
 };
 use editing::{CellEditor, TableDraft};
 use objects::{CatalogClass, CatalogEditor, object_form, object_icon};
-use queries::{query_object, query_parent};
+use queries::query_object;
 use redis::{RedisFilter, RedisFilterControls};
-use table_actions::{TableRename, TableSurface, TableTarget};
+use table_actions::{TableRename, TableTarget};
 
 const TREE_ROW_HEIGHT: Pixels = px(20.);
 
@@ -222,18 +222,15 @@ fn connection_menu(
         DriverKind::Postgres => connection
             .pg_catalog_menu(view, menu, None, None, cx)
             .separator()
-            .item(connection.new_query_item(view, &connection.profile.config.database()))
             .item(connection.sql_script_item(view, None))
             .item(connection.catalog_refresh_item(view, None)),
         DriverKind::Sqlite => connection.sqlite_database_menu(view, menu.separator(), None),
         DriverKind::Redis => menu
             .separator()
-            .item(connection.new_query_item(view, &connection.profile.config.database()))
             .item(connection.catalog_refresh_item(view, None)),
         DriverKind::Elasticsearch => {
             let id = connection.profile.id.clone();
             menu.separator()
-                .item(connection.new_query_item(view, ""))
                 .item(
                     tree_menu_item(
                         view,
@@ -327,6 +324,14 @@ pub(super) enum Object {
     Table(TableRef),
 }
 impl Object {
+    fn can_expand_in_tree(&self) -> bool {
+        matches!(self, Self::Database(_) | Self::Schema { .. })
+    }
+
+    fn is_navigation_item(&self) -> bool {
+        self.can_expand_in_tree() || matches!(self, Self::Folder { .. } | Self::PgFolder { .. })
+    }
+
     fn connection_queries() -> Self {
         Self::Folder {
             database: String::new(),
@@ -487,7 +492,11 @@ impl Node {
     }
     fn collapse(&mut self) {
         self.expanded = false;
-        for child in &mut self.children {
+        for child in self
+            .children
+            .iter_mut()
+            .filter(|child| child.object.can_expand_in_tree())
+        {
             child.collapse();
         }
     }
@@ -518,7 +527,8 @@ impl DatabaseConnection {
 
     fn new_query_item(&self, view: &WeakEntity<Workbench>, database: &str) -> PopupMenuItem {
         let id = self.profile.id.clone();
-        let disabled = self.main.working() || self.browse.changing_database(database);
+        let disabled =
+            !self.main.connected || self.main.working() || self.browse.changing_database(database);
         let generation = self.generation;
         let database = database.to_owned();
         tree_menu_item(
@@ -533,11 +543,7 @@ impl DatabaseConnection {
                 if c.generation != generation || c.main.working() {
                     return;
                 }
-                if c.main.connected {
-                    this.new_sql_query(&id, &database, window, cx);
-                } else {
-                    this.connect_database_then(&id, Some(database.clone()), window, cx);
-                }
+                this.new_sql_query(&id, &database, window, cx);
             },
         )
         .disabled(disabled)
@@ -990,8 +996,7 @@ impl Workbench {
         else {
             return;
         };
-        connection.main.tab_order = (connection.profile.config.kind() == DriverKind::Elasticsearch)
-            .then(|| self.database.tab_orders.allocate());
+        connection.main.tab_order = None;
         connection.browse = ConnectionBrowser {
             expanded: true,
             nodes: vec![connection.connection_queries()],
@@ -1271,8 +1276,6 @@ impl Workbench {
                                                     }
                                             ) {
                                                 *child = old;
-                                            } else {
-                                                child.expanded = old.expanded;
                                             }
                                         }
                                     }
@@ -1284,7 +1287,6 @@ impl Workbench {
                                             .position(|previous| previous.object == child.object)
                                         {
                                             let previous = &mut node.children[i];
-                                            child.expanded = previous.expanded;
                                             if matches!(
                                                 child.object,
                                                 Object::Folder {
@@ -1370,11 +1372,11 @@ impl Workbench {
         self.persist(cx);
         cx.notify();
     }
-    fn toggle_database_object(
+    fn select_database_object(
         &mut self,
         id: String,
         object: Object,
-        double: bool,
+        toggle: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1383,65 +1385,17 @@ impl Workbench {
         };
         let connection = &mut self.database.connections[index];
         connection.browse.selected = Some(object.clone());
-        connection.browse.list_selection = matches!(
-            object,
-            Object::Table(_)
-                | Object::Query { .. }
-                | Object::CatalogItem { .. }
-                | Object::PgRelation { .. }
-                | Object::PgFunction { .. }
-        )
-        .then(|| object.clone());
+        connection.browse.list_selection = None;
+        connection.browse.rename = None;
         connection.browse.page = DatabasePage::Objects;
-        match &object {
-            Object::Query { index: query, .. } if double => {
-                self.open_sql_query(index, *query, window, cx)
+        if let Some(node) = Node::find_mut(&mut connection.browse.nodes, &object) {
+            let expandable = object.can_expand_in_tree();
+            if expandable && toggle {
+                node.expanded = !node.loaded || !node.expanded;
             }
-            Object::Table(table) if double => {
-                self.open_database_table(id, table.clone(), window, cx)
+            if (!expandable || node.expanded) && !node.loaded && !node.loading {
+                self.load_database_catalog(id, Some(object), window, cx);
             }
-            Object::PgRelation { table, .. } if double => {
-                self.open_database_table(id, table.clone(), window, cx)
-            }
-            Object::CatalogItem {
-                database,
-                section,
-                procedure,
-                name,
-            } if double => {
-                if connection.profile.config.kind() == DriverKind::Sqlite {
-                    self.open_sqlite_item(&id, section, name, window, cx);
-                } else if connection.profile.config.kind() == DriverKind::Mongodb {
-                    self.design_mongo_catalog(&id, object, window, cx);
-                } else {
-                    self.open_mysql_item(&id, database, section, *procedure, name, window, cx);
-                }
-            }
-            Object::PgFunction {
-                database,
-                signature,
-                ..
-            } if double => {
-                self.show_pg_function(&id, database, signature, window, cx);
-            }
-            Object::Database(_)
-            | Object::Schema { .. }
-            | Object::Folder { .. }
-            | Object::PgFolder { .. } => {
-                if let Some(node) = Node::find_mut(&mut connection.browse.nodes, &object) {
-                    if double {
-                        node.expanded = !node.loaded || !node.expanded;
-                    }
-                    if (node.expanded
-                        || matches!(object, Object::Folder { .. } | Object::PgFolder { .. }))
-                        && !node.loaded
-                        && !node.loading
-                    {
-                        self.load_database_catalog(id, Some(object), window, cx);
-                    }
-                }
-            }
-            _ => {}
         }
         cx.notify();
     }
@@ -1465,7 +1419,7 @@ impl Workbench {
         }
         if open {
             let object = node.object.clone();
-            self.toggle_database_object(connection_id.to_owned(), object, true, window, cx);
+            self.select_database_object(connection_id.to_owned(), object, true, window, cx);
         } else {
             node.loaded = false;
             node.expanded = false;
@@ -2386,30 +2340,21 @@ impl Workbench {
                 },
             ),
             Object::Schema { .. } => (assets::IconName::FolderOpen, palette.accent),
-            Object::Folder { section, .. }
-            | Object::PgFolder { section, .. }
-            | Object::PgRelation { section, .. }
-            | Object::CatalogItem { section, .. } => (section.icon(), palette.accent),
-            Object::Query { .. } => (Section::Queries.icon(), palette.accent),
-            Object::PgFunction { .. } => (Section::Functions.icon(), palette.accent),
-            Object::Table(_) => (object_icon(kind), palette.accent),
-        };
-        let has_arrow = match object {
-            Object::Database(_) | Object::Schema { .. } => node.loaded && !node.children.is_empty(),
-            Object::Folder { .. } | Object::PgFolder { .. } => {
-                !node.loaded || !node.children.is_empty()
+            Object::Folder { section, .. } | Object::PgFolder { section, .. } => {
+                (section.icon(), palette.accent)
             }
-            Object::Table(_)
-            | Object::CatalogItem { .. }
-            | Object::Query { .. }
-            | Object::PgRelation { .. }
-            | Object::PgFunction { .. } => false,
+            _ => unreachable!("only navigation items are rendered in the database tree"),
         };
+        let expandable = object.can_expand_in_tree();
+        let has_arrow = expandable
+            && node.loaded
+            && node
+                .children
+                .iter()
+                .any(|child| child.object.is_navigation_item());
         let selected = self.database.selected_group.is_none()
             && self.database.active.as_ref() == Some(&id)
             && connection.browse.selected.as_ref() == Some(&object);
-        let name_editor = self.table_name_editor(connection, &object, TableSurface::Tree, cx);
-        let editing = name_editor.is_some();
         let mut body = div().flex().flex_col().child(
             div()
                 .id(node.element_id())
@@ -2460,7 +2405,7 @@ impl Workbench {
                                         move |this, event: &ClickEvent, window, cx| {
                                             cx.stop_propagation();
                                             if event.click_count() == 1 {
-                                                this.toggle_database_object(
+                                                this.select_database_object(
                                                     id.clone(),
                                                     object.clone(),
                                                     true,
@@ -2474,15 +2419,14 @@ impl Workbench {
                         }),
                 )
                 .child(Icon::new(icon).size(px(15.)).text_color(color))
-                .child(name_editor.unwrap_or_else(|| {
+                .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .text_size(ui_px(12.))
                         .text_ellipsis()
-                        .child(name.to_owned())
-                        .into_any_element()
-                }))
+                        .child(name.to_owned()),
+                )
                 .when(redis_database, |row| {
                     row.child(
                         div()
@@ -2497,67 +2441,31 @@ impl Workbench {
                             ),
                     )
                 })
-                .when(!editing, |row| {
-                    row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.database.tree_focus.focus(window, cx);
-                        this.toggle_database_object(
-                            id.clone(),
-                            object.clone(),
-                            event.click_count() == 2,
-                            window,
-                            cx,
-                        );
-                    }))
-                })
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.database.tree_focus.focus(window, cx);
+                    this.select_database_object(
+                        id.clone(),
+                        object.clone(),
+                        event.click_count() == 2,
+                        window,
+                        cx,
+                    );
+                }))
                 .map(|row| {
-                    if editing {
-                        return row.into_any_element();
-                    }
                     if matches!(
                         node.object,
-                        Object::Query { .. }
-                            | Object::Folder {
-                                section: Section::Queries,
-                                ..
-                            }
-                            | Object::PgFolder {
-                                section: Section::Queries,
-                                ..
-                            }
+                        Object::Folder {
+                            section: Section::Queries,
+                            ..
+                        } | Object::PgFolder {
+                            section: Section::Queries,
+                            ..
+                        }
                     ) {
                         return self.query_object_menu(row, connection, &node.object, true, cx);
                     }
-                    if let Object::Table(table) = &node.object {
-                        return TableTarget::new(connection, table).with_menu(
-                            row,
-                            TableSurface::Tree,
-                            cx,
-                        );
-                    }
-                    if kind == DriverKind::Sqlite
-                        && matches!(
-                            node.object,
-                            Object::Folder { .. } | Object::CatalogItem { .. }
-                        )
-                    {
+                    if kind == DriverKind::Sqlite && matches!(node.object, Object::Folder { .. }) {
                         return self.sqlite_object_menu(row, connection, node, true, cx);
-                    }
-                    if kind == DriverKind::Mongodb
-                        && matches!(
-                            node.object,
-                            Object::CatalogItem {
-                                section: Section::Functions,
-                                ..
-                            }
-                        )
-                    {
-                        return self.mongo_function_menu(
-                            row,
-                            connection,
-                            &node.object,
-                            TableSurface::Tree,
-                            cx,
-                        );
                     }
                     if matches!(
                         node.object,
@@ -2569,14 +2477,7 @@ impl Workbench {
                     {
                         return self.mysql_folder_menu(row, connection, node, true, cx);
                     }
-                    if matches!(
-                        node.object,
-                        Object::Schema { .. }
-                            | Object::CatalogItem { .. }
-                            | Object::PgFolder { .. }
-                            | Object::PgRelation { .. }
-                            | Object::PgFunction { .. }
-                    ) {
+                    if matches!(node.object, Object::Schema { .. } | Object::PgFolder { .. }) {
                         return self.pg_object_menu(row, connection, node, true, cx);
                     }
                     if matches!(
@@ -2602,7 +2503,7 @@ impl Workbench {
                         let row = row.on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, _, window, cx| {
-                                this.toggle_database_object(
+                                this.select_database_object(
                                     id.clone(),
                                     object.clone(),
                                     false,
@@ -2621,7 +2522,7 @@ impl Workbench {
                         let row = row.on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, _, window, cx| {
-                                this.toggle_database_object(
+                                this.select_database_object(
                                     id.clone(),
                                     selected.clone(),
                                     false,
@@ -2647,7 +2548,7 @@ impl Workbench {
                     row.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _, window, cx| {
-                            this.toggle_database_object(
+                            this.select_database_object(
                                 select_id.clone(),
                                 object.clone(),
                                 false,
@@ -2736,7 +2637,7 @@ impl Workbench {
                     .into_any_element()
                 }),
         );
-        if node.expanded {
+        if expandable && node.expanded {
             if node.loading {
                 body = body.child(
                     div()
@@ -2991,22 +2892,31 @@ impl Workbench {
                         .child(error.clone()),
                 );
             }
+            let connection_queries = Object::connection_queries();
             let mut visible: Vec<_> = connection
                 .browse
                 .nodes
                 .iter()
                 .filter(|node| {
-                    connection.profile.config.kind() != DriverKind::Mongodb
-                        || connection.browse.mongo_show_system
-                        || !mongodb::system_database(node.object.name())
+                    node.object.is_navigation_item()
+                        && node.object != connection_queries
+                        && (connection.profile.config.kind() != DriverKind::Mongodb
+                            || connection.browse.mongo_show_system
+                            || !mongodb::system_database(node.object.name()))
                 })
                 .rev()
                 .map(|node| (node, 1))
                 .collect();
             while let Some((node, depth)) = visible.pop() {
                 body = body.child(self.database_node(connection, node, depth, cx));
-                if node.expanded {
-                    visible.extend(node.children.iter().rev().map(|child| (child, depth + 1)));
+                if node.object.can_expand_in_tree() && node.expanded {
+                    visible.extend(
+                        node.children
+                            .iter()
+                            .rev()
+                            .filter(|child| child.object.is_navigation_item())
+                            .map(|child| (child, depth + 1)),
+                    );
                 }
             }
         }
@@ -3312,19 +3222,6 @@ impl Workbench {
                     .id("database-connections")
                     .test_support()
                     .track_focus(&self.database.tree_focus)
-                    .key_context("DatabaseTableBrowser")
-                    .on_action(cx.listener(|this, _: &RenameDatabaseTable, window, cx| {
-                        if !this.query_shortcut(TableSurface::Tree, false, window, cx) {
-                            this.rename_selected_table(TableSurface::Tree, window, cx);
-                        }
-                    }))
-                    .on_action(cx.listener(|this, _: &DeleteDatabaseTable, window, cx| {
-                        if !this.query_shortcut(TableSurface::Tree, true, window, cx)
-                            && !this.mysql_delete_shortcut(TableSurface::Tree, window, cx)
-                        {
-                            this.delete_selected_table(TableSurface::Tree, window, cx);
-                        }
-                    }))
                     .flex_1()
                     .min_h_0()
                     .flex()

@@ -379,9 +379,11 @@ impl DatabaseConnection {
                     .disabled(!self.mysql_drop_available(&db, cx)),
                 );
         }
-        menu.separator()
-            .item(self.new_query_item(view, database.unwrap_or_default()))
-            .item(self.sql_script_item(view, database))
+        menu = menu.separator();
+        if let Some(database) = database {
+            menu = menu.item(self.new_query_item(view, database));
+        }
+        menu.item(self.sql_script_item(view, database))
             .item(self.catalog_refresh_item(view, database))
     }
 
@@ -489,7 +491,7 @@ impl Workbench {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if tree {
-                    this.toggle_database_object(
+                    this.select_database_object(
                         selection_id.clone(),
                         selection.clone(),
                         false,

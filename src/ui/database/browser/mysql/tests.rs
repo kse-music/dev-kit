@@ -2,6 +2,7 @@ use super::{
     Cell, ConnectionConfig, ConnectionProfile, DatabaseConnection, Module, Node, Object, Section,
     ServerConfig, Session, TableRef, Tool,
 };
+use crate::ui::database::browser::test_support::object_list_row;
 use crate::ui::database::test_support::{
     choose_connection_menu, choose_tree_menu, enter_catalog_definition, save_named_query,
     save_new_catalog_object,
@@ -280,7 +281,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 #[ignore = "requires a disposable local MySQL or MariaDB server"]
-fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut TestAppContext) {
+fn mysql_table_files_use_object_list_menus_and_roll_back_errors(cx: &mut TestAppContext) {
     use devkit::database::catalog::quote_identifier;
     use std::fs;
     let value = |name| std::env::var(format!("DEVKIT_TEST_MYSQL_{name}")).unwrap();
@@ -355,31 +356,9 @@ fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut Tes
         section: Section::Tables,
     };
     let folder_id = find(cx, &folder);
-    cx.update_window(h.window.into(), |_, window, cx| {
-        window.double_click(folder_id, cx)
-    })
-    .unwrap();
-    h.settle(cx);
-    let source = find(
-        cx,
-        &Object::Table(TableRef {
-            database: db.clone(),
-            schema: None,
-            name: "export_source".into(),
-        }),
-    );
-    let row = |cx: &mut TestAppContext, name: &str| {
-        h.update(cx, |view, _, _| {
-            let tree = &view.database.connections[0].browse.nodes;
-            let rows = &Node::find(tree, &folder).unwrap().children;
-            (
-                "database-object-list-row",
-                rows.iter()
-                    .position(|node| node.object.name() == name)
-                    .unwrap(),
-            )
-        })
-    };
+    h.click(cx, folder_id);
+    let row = |cx: &mut TestAppContext, name: &str| object_list_row(&h, cx, name);
+    let source = row(cx, "export_source");
     let target = row(cx, "import_target");
     let choose_import = |cx: &mut TestAppContext, target, format, path: &std::path::Path| {
         choose_tree_menu(&h, cx, target, "导入数据…");
@@ -393,7 +372,7 @@ fn mysql_table_files_use_tree_and_object_menus_and_roll_back_errors(cx: &mut Tes
         ("pg-transfer-xlsx", "xlsx"),
     ] {
         let path = h.directory.path().join(format!("data.{extension}"));
-        choose_tree_menu(&h, cx, source.clone(), "导出数据…");
+        choose_tree_menu(&h, cx, source, "导出数据…");
         choose_transfer_format(&h, cx, format);
         save_transfer_export(&h, cx, &path);
         h.update(cx, |view, _, _| assert_eq!(view.status, "表数据已导出"));

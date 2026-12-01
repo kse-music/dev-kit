@@ -72,8 +72,12 @@ impl DatabaseConnection {
         menu: PopupMenu,
         database: Option<&str>,
     ) -> PopupMenu {
-        menu.item(self.new_query_item(view, "main"))
-            .item(self.sql_script_item(view, database))
+        let menu = if let Some(database) = database {
+            menu.item(self.new_query_item(view, database))
+        } else {
+            menu
+        };
+        menu.item(self.sql_script_item(view, database))
             .item(self.catalog_refresh_item(view, database))
     }
 
@@ -343,7 +347,7 @@ impl Workbench {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if tree {
-                    this.toggle_database_object(id.clone(), selected.clone(), false, window, cx);
+                    this.select_database_object(id.clone(), selected.clone(), false, window, cx);
                 } else if let Some(i) = this.database.connection_index(&id) {
                     this.database.connections[i].browse.list_selection = Some(selected.clone());
                     this.database.objects_focus.focus(window, cx);

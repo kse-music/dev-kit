@@ -5,24 +5,8 @@ use super::*;
 use devkit::database::catalog::TableChange;
 use gpui_kit::component::WindowExt;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TableSurface {
-    Tree,
-    List,
-}
-
-impl TableSurface {
-    pub(super) fn focus(self, database: &DatabaseState) -> &FocusHandle {
-        match self {
-            Self::Tree => &database.tree_focus,
-            Self::List => &database.objects_focus,
-        }
-    }
-}
-
 pub(super) struct TableRename {
     table: TableRef,
-    surface: TableSurface,
     name: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -66,7 +50,6 @@ impl TableTarget {
     pub(super) fn with_menu(
         self,
         row: impl ContextMenuExt + IntoElement + 'static,
-        surface: TableSurface,
         cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
@@ -78,17 +61,11 @@ impl TableTarget {
                     return;
                 }
                 let object = Object::Table(target.table.clone());
-                surface.focus(&this.database).focus(window, cx);
-                if surface == TableSurface::Tree {
-                    this.toggle_database_object(
-                        target.connection.clone(),
-                        object,
-                        false,
-                        window,
-                        cx,
-                    );
-                } else if let Some(index) = this.database.connection_index(&target.connection) {
-                    this.database.connections[index].browse.list_selection = Some(object);
+                this.database.objects_focus.focus(window, cx);
+                if let Some(index) = this.database.connection_index(&target.connection) {
+                    let browse = &mut this.database.connections[index].browse;
+                    browse.rename = None;
+                    browse.list_selection = Some(object);
                     cx.notify();
                 }
             }),
@@ -108,8 +85,7 @@ impl TableTarget {
             let mongo = kind == DriverKind::Mongodb;
             let mongo_view = mongo && connection.mongo_is_view(&self.table);
             if mongo && !mongo_view {
-                return self
-                    .mongo_regular_collection_menu(&view, &entity, surface, menu, window, cx);
+                return self.mongo_regular_collection_menu(&view, &entity, menu, window, cx);
             }
             let open = match kind {
                 DriverKind::Mongodb if mongo_view => "打开视图",
@@ -154,9 +130,7 @@ impl TableTarget {
                         &view,
                         "重命名表",
                         assets::IconName::SquarePen,
-                        move |this, window, cx| {
-                            this.start_table_rename(target.clone(), surface, window, cx)
-                        },
+                        move |this, window, cx| this.start_table_rename(target.clone(), window, cx),
                     )
                     .action(Box::new(RenameDatabaseTable))
                     .disabled(disabled),
@@ -353,25 +327,15 @@ impl ConnectionBrowser {
 }
 
 impl Workbench {
-    fn focused_changeable_table(
-        &self,
-        surface: TableSurface,
-        window: &Window,
-    ) -> Option<TableTarget> {
-        if !surface.focus(&self.database).is_focused(window)
-            || (surface == TableSurface::Tree && self.database.selected_group.is_some())
-        {
+    fn focused_changeable_table(&self, window: &Window) -> Option<TableTarget> {
+        if !self.database.objects_focus.is_focused(window) {
             return None;
         }
         let connection = &self.database.connections[self.database.index()?];
         if !connection.main.connected {
             return None;
         }
-        let selected = match surface {
-            TableSurface::Tree => &connection.browse.selected,
-            TableSurface::List => &connection.browse.list_selection,
-        }
-        .as_ref()?;
+        let selected = connection.browse.list_selection.as_ref()?;
         let Object::Table(table) = &Node::find(&connection.browse.nodes, selected)?.object else {
             return None;
         };
@@ -383,24 +347,14 @@ impl Workbench {
         Some(TableTarget::new(connection, table))
     }
 
-    pub(super) fn rename_selected_table(
-        &mut self,
-        surface: TableSurface,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.focused_changeable_table(surface, window) {
-            self.start_table_rename(target, surface, window, cx);
+    pub(super) fn rename_selected_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.focused_changeable_table(window) {
+            self.start_table_rename(target, window, cx);
         }
     }
 
-    pub(super) fn delete_selected_table(
-        &mut self,
-        surface: TableSurface,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.focused_changeable_table(surface, window) {
+    pub(super) fn delete_selected_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.focused_changeable_table(window) {
             self.prompt_table_change(target, TableChange::Drop, window, cx);
         }
     }
@@ -408,7 +362,6 @@ impl Workbench {
     pub(super) fn start_table_rename(
         &mut self,
         target: TableTarget,
-        surface: TableSurface,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -424,12 +377,8 @@ impl Workbench {
             return;
         }
         let index = self.database.connection_index(&target.connection).unwrap();
-        if surface == TableSurface::Tree {
-            self.toggle_database_object(target.connection.clone(), object, false, window, cx);
-        } else {
-            self.database.selected_group = None;
-            self.database.connections[index].browse.list_selection = Some(object);
-        }
+        self.database.selected_group = None;
+        self.database.connections[index].browse.list_selection = Some(object);
         let name =
             cx.new(|cx| InputState::new(window, cx).default_value(target.table.name.clone()));
         let table = target.table.clone();
@@ -455,7 +404,7 @@ impl Workbench {
                     let new_name = input.read(cx).value().to_string();
                     if new_name == target.table.name {
                         this.database.connections[index].browse.rename = None;
-                        surface.focus(&this.database).focus(window, cx);
+                        this.database.objects_focus.focus(window, cx);
                         cx.notify();
                         return;
                     }
@@ -483,7 +432,6 @@ impl Workbench {
         });
         self.database.connections[index].browse.rename = Some(TableRename {
             table,
-            surface,
             name,
             _subscription: subscription,
         });
@@ -494,13 +442,10 @@ impl Workbench {
         &self,
         connection: &DatabaseConnection,
         object: &Object,
-        surface: TableSurface,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let edit = connection.browse.rename.as_ref()?;
-        if edit.surface != surface
-            || !matches!(object, Object::Table(table) if table == &edit.table)
-        {
+        if !matches!(object, Object::Table(table) if table == &edit.table) {
             return None;
         }
         let id = connection.profile.id.clone();
@@ -513,7 +458,7 @@ impl Workbench {
                 .on_action(cx.listener(move |this, _: &CloseOverlay, window, cx| {
                     if let Some(index) = this.database.connection_index(&id) {
                         this.database.connections[index].browse.rename = None;
-                        surface.focus(&this.database).focus(window, cx);
+                        this.database.objects_focus.focus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -814,18 +759,22 @@ impl Workbench {
                     let previous = browse.page;
                     browse.remove_design(key);
                     if !close_after_save && previous == DatabasePage::NewTable(key) {
-                        browse.selected = Some(Object::Table(target.table.clone()));
-                        browse.list_selection = browse.selected.clone();
-                        for object in [
-                            Object::Folder {
+                        browse.selected = Some(match &target.table.schema {
+                            Some(schema) => Object::pg_tables(&target.table.database, schema),
+                            None => Object::Folder {
                                 database: target.table.database.clone(),
-                                section: Section::Tables,
+                                section: if kind == DriverKind::Mongodb {
+                                    Section::Collections
+                                } else {
+                                    Section::Tables
+                                },
                             },
-                            parent.clone(),
-                        ] {
-                            if let Some(node) = Node::find_mut(&mut browse.nodes, &object) {
-                                node.expanded = true;
-                            }
+                        });
+                        browse.list_selection = Some(Object::Table(target.table.clone()));
+                        if parent.can_expand_in_tree()
+                            && let Some(node) = Node::find_mut(&mut browse.nodes, &parent)
+                        {
+                            node.expanded = true;
                         }
                     }
                     this.load_database_catalog(target.connection.clone(), Some(parent), window, cx);
@@ -880,27 +829,20 @@ impl Workbench {
                     }
                 }
                 let old = Object::Table(target.table.clone());
-                let rename_focus = if matches!(change, TableChange::Rename(_)) {
-                    browse
-                        .rename
-                        .take()
-                        .filter(|editor| editor.name.read(cx).focus_handle(cx).is_focused(window))
-                        .map(|e| e.surface)
-                } else {
-                    None
-                };
-                for selection in [&mut browse.selected, &mut browse.list_selection] {
-                    if selection.as_ref() == Some(&old) {
-                        match &change {
-                            TableChange::Drop => *selection = None,
-                            TableChange::Rename(name) => {
-                                *selection = Some(Object::Table(TableRef {
-                                    name: name.clone(),
-                                    ..target.table.clone()
-                                }))
-                            }
-                            _ => {}
+                let restore_list_focus = matches!(change, TableChange::Rename(_))
+                    && browse.rename.take().is_some_and(|editor| {
+                        editor.name.read(cx).focus_handle(cx).is_focused(window)
+                    });
+                if browse.list_selection.as_ref() == Some(&old) {
+                    match &change {
+                        TableChange::Drop => browse.list_selection = None,
+                        TableChange::Rename(name) => {
+                            browse.list_selection = Some(Object::Table(TableRef {
+                                name: name.clone(),
+                                ..target.table.clone()
+                            }));
                         }
+                        _ => {}
                     }
                 }
                 if change == TableChange::Drop
@@ -910,8 +852,8 @@ impl Workbench {
                     browse.selected = Some(parent.clone());
                 }
                 this.status = format!("{label}完成 · {}", target.table.label());
-                if let Some(surface) = rename_focus {
-                    surface.focus(&this.database).focus(window, cx);
+                if restore_list_focus {
+                    this.database.objects_focus.focus(window, cx);
                 }
                 this.status_error = false;
                 this.load_database_catalog(target.connection.clone(), Some(parent), window, cx);

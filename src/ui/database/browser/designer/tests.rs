@@ -1,5 +1,5 @@
 use crate::ui::database::browser::test_support::{
-    add_connection, enter_name, open_sql_folders, press,
+    add_connection, enter_name, object_list_row, open_sql_folders, press,
 };
 use crate::ui::database::browser::{Node, Object};
 use crate::ui::database::test_support::{choose_connection_menu, choose_tree_menu};
@@ -626,14 +626,7 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
             h.click(cx, "new-table-save");
             h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
             h.click(cx, ("database-close-table", 0usize));
-            let target = h.update(cx, |v, _, _| {
-                Node::find(
-                    &v.database.connections[0].browse.nodes,
-                    &Object::Table(table.clone()),
-                )
-                .unwrap()
-                .element_id()
-            });
+            let target = object_list_row(&h, cx, &table.name);
             choose_tree_menu(&h, cx, target, "设计表");
             tab(cx, 1);
             open_picker(&h, cx, "design-object-definition");

@@ -1,6 +1,6 @@
 use super::super::{Node, Object, Section, TableMode, TableRef};
 use crate::ui::database::browser::test_support::{
-    add_connection, double_click, enter_name, open_sql_folders, press,
+    add_connection, double_click, enter_name, object_list_row, open_sql_folders, press,
 };
 use crate::ui::database::test_support::{choose_connection_menu, choose_tree_menu};
 use crate::ui::database::{ConnectionConfig, ConnectionProfile, DatabaseConnection, ServerConfig};
@@ -19,7 +19,7 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     add_connection(&h, cx, "inline");
     h.click(cx, ("module", 1usize));
-    let (first, second, folder_id) = h.update(cx, |v, _, cx| {
+    let folder_id = h.update(cx, |v, _, cx| {
         let connection = &mut v.database.connections[0];
         connection.main.connected = true;
         connection.browse.expanded = true;
@@ -37,28 +37,24 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
             })
             .collect();
         db.children = connection.sql_sections("demo", tables);
-        let folder = &mut db.children[0];
-        folder.expanded = true;
-        let ids = (
-            folder.children[0].element_id(),
-            folder.children[1].element_id(),
-            folder.element_id(),
-        );
+        let folder = &db.children[0];
+        let id = folder.element_id();
         connection.browse.selected = Some(folder.object.clone());
         connection.browse.nodes.push(db);
         cx.notify();
-        ids
+        id
     });
     h.settle(cx);
-    let row = ("database-object-list-row", 1usize);
+    let first = ("database-object-list-row", 0usize);
+    let second = ("database-object-list-row", 1usize);
     let edit = "database-table-rename-input";
-    choose_tree_menu(&h, cx, first.clone(), "清空表");
+    choose_tree_menu(&h, cx, first, "清空表");
     let (title, detail) = h.confirmation(cx).unwrap();
     assert_eq!(title, "清空表");
     assert!(detail.contains("demo / first") && detail.contains("全部记录"));
     h.answer_confirmation(cx, "取消");
     h.settle(cx);
-    h.click(cx, first.clone());
+    h.click(cx, first);
     press(&h, cx, "delete");
     assert!(h.confirmation(cx).unwrap().1.contains("demo / first"));
     assert!(!cx.has_pending_prompt());
@@ -67,7 +63,7 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     press(&h, cx, "escape");
     h.settle(cx);
     assert!(h.confirmation(cx).is_none());
-    h.click(cx, row);
+    h.click(cx, second);
     press(&h, cx, "delete");
     assert!(h.confirmation(cx).unwrap().1.contains("demo / second"));
     press(&h, cx, "delete");
@@ -76,7 +72,7 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     assert!(!h.confirmation(cx).is_some());
     press(&h, cx, "f2");
     h.update(cx, |_, w, _| {
-        assert!(w.find(edit).path().contains(&row.into()));
+        assert!(w.find(edit).path().contains(&second.into()));
         assert!(w.try_find("table-action-name").is_none());
     });
     cx.update_window(h.window.into(), |_, w, cx| w.input("replacement", cx))
@@ -93,11 +89,11 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
         assert!(v.database.connections[0].browse.rename.is_none());
         assert!(!v.status_error);
     });
-    choose_tree_menu(&h, cx, first.clone(), "重命名表");
+    choose_tree_menu(&h, cx, first, "重命名表");
     h.update(cx, |_, w, _| {
-        assert!(w.find(edit).path().contains(&first.clone().into()))
+        assert!(w.find(edit).path().contains(&first.into()))
     });
-    h.click(cx, second.clone());
+    h.click(cx, second);
     h.update(cx, |v, _, _| {
         assert!(v.database.connections[0].browse.rename.is_none())
     });
@@ -397,30 +393,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
             });
             h.click(cx, id);
         }
-        let row = |cx: &mut TestAppContext, name: &str| {
-            h.update(cx, |view, _, _| {
-                let parent =
-                    Node::find(&view.database.connections[0].browse.nodes, &parent).unwrap();
-                (
-                    "database-object-list-row",
-                    parent
-                        .children
-                        .iter()
-                        .position(|n| n.object.name() == name)
-                        .unwrap(),
-                )
-            })
-        };
-        let tree = |cx: &mut TestAppContext, name: &str| {
-            h.update(cx, |view, _, _| {
-                Node::find(
-                    &view.database.connections[0].browse.nodes,
-                    &Object::Table(table(name)),
-                )
-                .unwrap()
-                .element_id()
-            })
-        };
+        let row = |cx: &mut TestAppContext, name: &str| object_list_row(&h, cx, name);
         if postgres {
             let index_name = format!("menu_{}", uuid::Uuid::new_v4().simple());
             sql(format!(
@@ -505,8 +478,8 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
             "3"
         );
         // Reusing the destination must fail without replacing either table.
-        let source_tree = tree(cx, &name);
-        choose_tree_menu(&h, cx, source_tree, "复制表");
+        let source_row = row(cx, &name);
+        choose_tree_menu(&h, cx, source_row, "复制表");
         cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
             .unwrap();
         h.settle(cx);
@@ -634,8 +607,8 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
                 renamed
             );
         });
-        let id = tree(cx, &renamed);
-        choose_tree_menu(&h, cx, id.clone(), "清空表");
+        let id = row(cx, &renamed);
+        choose_tree_menu(&h, cx, id, "清空表");
         assert!(h.confirmation(cx).unwrap().1.contains(&renamed));
         h.answer_confirmation(cx, "取消");
         h.settle(cx);
@@ -657,8 +630,8 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         assert!(menu_prompt.1.contains(&table(&renamed).label()));
         h.answer_confirmation(cx, "取消");
         h.settle(cx);
-        let original_tree = tree(cx, &name);
-        h.click(cx, original_tree);
+        let original_row = row(cx, &name);
+        h.click(cx, original_row);
         press(&h, cx, "delete");
         assert!(
             h.confirmation(cx)

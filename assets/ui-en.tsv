@@ -307,7 +307,6 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 全部工具	All tools
 常用工具	Common tools
 开发工作台	Developer Workbench
-工具数据在本地处理	Tool data is processed locally.
 没有匹配的工具，试试其他关键词。	No matching tools. Try another search.
 查找工具、管理数据库连接、调试 API。	Find tools, manage database connections, and test APIs.
 搜索工具…	Search tools…

@@ -124,11 +124,10 @@ impl TableTarget {
 impl Workbench {
     pub(in crate::ui::database::browser) fn mysql_delete_shortcut(
         &mut self,
-        surface: TableSurface,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !surface.focus(&self.database).is_focused(w) {
+        if !self.database.objects_focus.is_focused(w) {
             return false;
         }
         let Some(index) = self.database.index() else {
@@ -138,16 +137,12 @@ impl Workbench {
         if connection.profile.config.kind() != DriverKind::Mysql {
             return false;
         }
-        let selected = match surface {
-            TableSurface::Tree => &connection.browse.selected,
-            TableSurface::List => &connection.browse.list_selection,
-        };
         let Some(Object::CatalogItem {
             database,
             section,
             procedure,
             name,
-        }) = selected
+        }) = &connection.browse.list_selection
         else {
             return false;
         };
@@ -323,9 +318,6 @@ impl Workbench {
                 match result {
                     Ok(BrowseReply::TableChanged) => {
                         let (folder, object) = target.mysql_object(kind);
-                        if browse.selected.as_ref() == Some(&object) {
-                            browse.selected = Some(folder.clone());
-                        }
                         if browse.list_selection.as_ref() == Some(&object) {
                             browse.list_selection = None;
                         }

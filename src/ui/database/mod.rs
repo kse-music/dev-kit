@@ -306,6 +306,7 @@ struct DatabaseConnection {
     generation: u64,
     description: String,
     browse: browser::ConnectionBrowser,
+    object_column_widths: BTreeMap<String, u16>,
     table_widths: Vec<TableColumnWidths>,
     drafts: BTreeMap<usize, SqlDraft>,
     saved_queries: BTreeMap<usize, SqlDraft>,
@@ -427,6 +428,7 @@ impl DatabaseConnection {
             generation: 0,
             description: String::new(),
             browse: Default::default(),
+            object_column_widths: BTreeMap::new(),
             table_widths: Vec::new(),
             drafts: BTreeMap::new(),
             saved_queries: BTreeMap::new(),
@@ -492,6 +494,8 @@ pub(super) struct DatabaseState {
     group_editor: Option<browser::GroupEditor>,
     group_focus: FocusHandle,
     tree_scroll: ScrollHandle,
+    objects_scroll: ScrollHandle,
+    object_column_resize_origin: Option<(Pixels, Pixels)>,
     tabs_scroll: ScrollHandle,
     tab_orders: TabOrders,
     last_revealed_tab_order: std::cell::Cell<Option<u64>>,
@@ -523,6 +527,10 @@ impl DatabaseState {
                 let protected_password = saved.protected_passwords.remove(&profile.id);
                 let mut connection = DatabaseConnection::new(profile, window, cx);
                 connection.protected_password = protected_password;
+                connection.object_column_widths = saved
+                    .object_column_widths
+                    .remove(&connection.profile.id)
+                    .unwrap_or_default();
                 connection.table_widths = saved
                     .table_widths
                     .remove(&connection.profile.id)
@@ -559,6 +567,8 @@ impl DatabaseState {
             group_editor: None,
             group_focus: cx.focus_handle(),
             tree_scroll: ScrollHandle::new(),
+            objects_scroll: ScrollHandle::new(),
+            object_column_resize_origin: None,
             tabs_scroll: ScrollHandle::new(),
             tab_orders: TabOrders::default(),
             last_revealed_tab_order: std::cell::Cell::default(),
@@ -577,6 +587,17 @@ impl DatabaseState {
                 .collect(),
             active_connection: self.active.clone(),
             groups: self.groups.clone(),
+            object_column_widths: self
+                .connections
+                .iter()
+                .filter(|connection| !connection.object_column_widths.is_empty())
+                .map(|connection| {
+                    (
+                        connection.profile.id.clone(),
+                        connection.object_column_widths.clone(),
+                    )
+                })
+                .collect(),
             table_widths: self
                 .connections
                 .iter()
@@ -1244,6 +1265,8 @@ impl Workbench {
             reopen = connection.main.connected;
             if profile.config.kind() != connection.profile.config.kind() {
                 let mut replacement = DatabaseConnection::new(profile, window, cx);
+                replacement.object_column_widths =
+                    std::mem::take(&mut connection.object_column_widths);
                 replacement.saved_queries = std::mem::take(&mut connection.saved_queries);
                 replacement.next_query = connection.next_query;
                 *connection = replacement;
@@ -1330,15 +1353,6 @@ impl Workbench {
         cx.notify();
     }
     fn connect_database(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.connect_database_then(id, None, window, cx);
-    }
-    fn connect_database_then(
-        &mut self,
-        id: &str,
-        query_database: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
@@ -1400,11 +1414,6 @@ impl Workbench {
                 }
                 if connection.main.connected {
                     this.start_database_browser(&id, window, cx);
-                    if let Some(database) = query_database
-                        && this.database.active.as_deref() == Some(&id)
-                    {
-                        this.new_sql_query(&id, &database, window, cx);
-                    }
                 }
                 cx.notify();
             });

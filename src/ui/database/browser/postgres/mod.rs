@@ -104,7 +104,7 @@ impl Workbench {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if tree {
-                    this.toggle_database_object(
+                    this.select_database_object(
                         selection_id.clone(),
                         selection.clone(),
                         false,

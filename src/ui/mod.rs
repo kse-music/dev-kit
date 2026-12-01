@@ -72,6 +72,7 @@ actions!(
 );
 
 type ChoiceState = SelectState<Vec<SharedString>>;
+const WORKBENCH_FONT_FAMILY: &str = "Microsoft YaHei UI";
 const DATABASE_SIDEBAR_EDGE_INSET: Pixels = px(4.);
 const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1440.), px(940.));
 const MIN_WINDOW_SIZE: Size<Pixels> = size(px(1050.), px(700.));
@@ -1006,7 +1007,7 @@ impl Render for Workbench {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .font_family("Microsoft YaHei UI")
+            .font_family(WORKBENCH_FONT_FAMILY)
             .text_size(ui_px(13.))
             .text_color(p.text)
             .bg(p.background)

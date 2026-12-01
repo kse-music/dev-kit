@@ -467,6 +467,13 @@ fn database(rows: &mut Rows, db: &SavedDatabase) -> Result<()> {
             )?;
         }
     }
+    for (id, widths) in &db.object_column_widths {
+        rows.add(
+            table!(db_object_widths, "connection_id", "widths"),
+            vec![id.clone()],
+            params![json(widths)?],
+        )?;
+    }
     for (id, tables) in &db.table_widths {
         for (pos, t) in tables.iter().enumerate() {
             let r = &t.table;

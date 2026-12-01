@@ -1,7 +1,7 @@
 mod actions;
 mod view;
 use actions::query_name;
-pub(super) use actions::{query_object, query_parent};
+pub(super) use actions::query_object;
 
 use super::*;
 use gpui_kit::component::WindowExt;
