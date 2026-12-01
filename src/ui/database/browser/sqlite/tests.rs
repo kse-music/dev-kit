@@ -1176,9 +1176,8 @@ fn sqlite_new_connection_opens_existing_file_for_writes(cx: &mut TestAppContext)
     h.click(cx, "database-form-sqlite-browse");
     h.choose_path(cx, &path);
     h.click(cx, "database-test");
-    h.update(cx, |v, window, cx| {
+    h.update(cx, |v, _, cx| {
         let f = v.database.form.as_ref().unwrap();
-        assert!(window.try_find("database-form-sqlite-readonly").is_none());
         assert!(!f.error && f.message.contains("读写"), "{}", f.message);
         let (profile, secret) = f.values(cx).unwrap();
         assert_eq!(profile.name, "本地 样本");
@@ -1225,18 +1224,19 @@ fn sqlite_new_connection_opens_existing_file_for_writes(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppContext) {
-    use super::{ConnectionProfile, DatabaseConnection};
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
 
     let h = Harness::new(cx, Tool::Base64, "");
     let path = h.directory.path().join("本地 样本.sqlite3");
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO items VALUES (1,'一'),(2,'二'); CREATE VIEW recent AS SELECT * FROM items WHERE id=2; CREATE INDEX labels ON items(name); CREATE TRIGGER inserted AFTER INSERT ON items BEGIN SELECT 1; END;").unwrap();
-    let profile: ConnectionProfile = serde_json::from_value(serde_json::json!({
-        "id": "legacy-sqlite",
-        "name": "本地 样本",
-        "config": { "driver": "sqlite", "settings": { "path": path, "read_only": true } }
-    }))
-    .unwrap();
+    let profile = ConnectionProfile {
+        id: "local-sqlite".into(),
+        name: "本地 样本".into(),
+        config: ConnectionConfig::Sqlite(SqliteConfig { path: path.clone() }),
+        command: String::new(),
+        group: None,
+    };
     h.update(cx, |view, window, cx| {
         view.database
             .connections
@@ -1252,10 +1252,9 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
         );
     });
     h.click(cx, "database-form-save");
-    assert!(
-        saved_connection_config(&h)["settings"]
-            .get("read_only")
-            .is_none()
+    assert_eq!(
+        saved_connection_config(&h)["settings"],
+        serde_json::json!({"path": path})
     );
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, o: &Object| {

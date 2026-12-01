@@ -1,4 +1,4 @@
-use super::{DATABASE_FILE, State, Store, connect, revision, schema_version};
+use super::{DATABASE_FILE, State, Store, check_schema, connect, revision};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
     OpenFlags, TransactionBehavior,
@@ -16,10 +16,9 @@ use tempfile::{NamedTempFile, TempPath};
 pub(super) struct Location(PathBuf);
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Locator {
     directory: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    relative_directory: Option<PathBuf>,
 }
 
 impl Location {
@@ -49,19 +48,7 @@ impl Location {
         let Some(locator) = self.read_locator()? else {
             return Ok(None);
         };
-        let directory = match locator.relative_directory {
-            Some(relative) => {
-                ensure!(
-                    relative
-                        .components()
-                        .all(|part| matches!(part, std::path::Component::Normal(_))),
-                    "数据目录设置无效"
-                );
-                self.0.join(relative)
-            }
-            None => locator.directory,
-        };
-        Ok(Some(directory.join(DATABASE_FILE)))
+        Ok(Some(locator.directory.join(DATABASE_FILE)))
     }
 
     fn read_locator(&self) -> Result<Option<Locator>> {
@@ -91,156 +78,18 @@ impl Location {
     }
 
     fn save(&self, directory: &Path) -> Result<()> {
-        self.write_locator(&Locator {
-            directory: directory.to_owned(),
-            relative_directory: None,
-        })
-    }
-
-    fn write_locator(&self, locator: &Locator) -> Result<()> {
         fs::create_dir_all(&self.0).context("创建配置目录失败")?;
         let mut file = NamedTempFile::new_in(&self.0)?;
-        serde_json::to_writer(&mut file, locator)?;
+        serde_json::to_writer(
+            &mut file,
+            &Locator {
+                directory: directory.to_owned(),
+            },
+        )?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
         file.persist(self.locator()).map_err(|error| error.error)?;
         Ok(())
-    }
-}
-
-#[cfg(windows)]
-pub(super) fn legacy_windows_config(config: &Path) -> PathBuf {
-    config.with_file_name("DevKit").join("config")
-}
-
-#[cfg(windows)]
-pub(super) fn normalize_windows_config(config: &Path) -> Result<()> {
-    use std::os::windows::fs::MetadataExt;
-
-    let source = legacy_windows_config(config);
-    if !source.try_exists()? {
-        return Ok(());
-    }
-    let previous = Location::new(source.clone());
-    let next = Location::new(config.to_owned());
-    if next.default_path().try_exists()? || next.locator().try_exists()? {
-        return Ok(());
-    }
-    ensure!(!config.try_exists()?, "新的配置目录已存在");
-    let parent = source.parent().context("原配置目录无效")?;
-    const REPARSE_POINT: u32 = 0x400;
-    for path in [config.parent().context("新配置目录无效")?, parent, &source] {
-        let metadata = fs::symlink_metadata(path)?;
-        ensure!(
-            metadata.is_dir() && metadata.file_attributes() & REPARSE_POINT == 0,
-            "配置目录不能通过重解析点迁移"
-        );
-    }
-
-    if let Some(mut locator) = previous.read_locator()?
-        && locator.relative_directory.is_none()
-    {
-        let relative = locator
-            .directory
-            .strip_prefix(&source)
-            .ok()
-            .map(Path::to_owned)
-            .or_else(|| {
-                locator
-                    .directory
-                    .canonicalize()
-                    .ok()?
-                    .strip_prefix(source.canonicalize().ok()?)
-                    .ok()
-                    .map(Path::to_owned)
-            });
-        if let Some(relative) = relative {
-            // Keep the custom path inside the configuration directory usable across the rename.
-            locator.relative_directory = Some(relative);
-            previous.write_locator(&locator)?;
-        }
-    }
-
-    if let Err(error) = fs::rename(&source, config) {
-        // Another startup can finish the migration between the existence checks and the rename.
-        if config.is_dir() && !source.try_exists()? {
-            return Ok(());
-        }
-        return Err(error).context("迁移原配置目录失败");
-    }
-    if let Err(error) = fs::remove_dir(parent)
-        && !matches!(
-            error.kind(),
-            ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound
-        )
-    {
-        log::warn!("无法移除旧的空配置目录：{error}");
-    }
-    Ok(())
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalizing_config_preserves_existing_files_and_a_nested_data_directory() {
-        let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("config");
-        let legacy = legacy_windows_config(&config);
-        let custom = legacy.join("自定义数据");
-        let tools = legacy.join("local-model-tools");
-        fs::create_dir_all(&custom).unwrap();
-        fs::create_dir(&tools).unwrap();
-        fs::write(tools.join("fixture.txt"), b"tool").unwrap();
-        fs::write(legacy.join("workspace.json"), b"backup").unwrap();
-        let mut workspace = super::super::Workspace::default();
-        workspace.dark = false;
-        Store::at(custom.join(DATABASE_FILE))
-            .save(&workspace)
-            .unwrap();
-        Location::new(legacy.clone()).save(&custom).unwrap();
-
-        normalize_windows_config(&config).unwrap();
-        normalize_windows_config(&config).unwrap();
-        let store = Store::in_config_dir(config.clone());
-        assert_eq!(store.data_directory(), config.join("自定义数据"));
-        assert_eq!(store.load().unwrap(), workspace);
-        assert_eq!(fs::read(config.join("workspace.json")).unwrap(), b"backup");
-        assert_eq!(
-            fs::read(store.local_tools_directory().join("fixture.txt")).unwrap(),
-            b"tool"
-        );
-        assert!(!legacy.parent().unwrap().exists());
-    }
-
-    #[test]
-    fn normalizing_config_preserves_external_storage_and_respects_existing_destination() {
-        let root = tempfile::tempdir().unwrap();
-        let external = tempfile::tempdir().unwrap();
-        let config = root.path().join("config");
-        let legacy = legacy_windows_config(&config);
-        let workspace = super::super::Workspace::default();
-        Store::at(external.path().join(DATABASE_FILE))
-            .save(&workspace)
-            .unwrap();
-        Location::new(legacy.clone()).save(external.path()).unwrap();
-
-        fs::create_dir(&config).unwrap();
-        fs::write(config.join("keep.txt"), b"existing").unwrap();
-        assert!(normalize_windows_config(&config).is_err());
-        assert_eq!(fs::read(config.join("keep.txt")).unwrap(), b"existing");
-        assert_eq!(
-            Store::in_config_dir(legacy.clone()).load().unwrap(),
-            workspace
-        );
-
-        let alternate = root.path().join("alternate");
-        fs::rename(&config, alternate).unwrap();
-        normalize_windows_config(&config).unwrap();
-        let store = Store::in_config_dir(config);
-        assert_eq!(store.data_directory(), external.path());
-        assert_eq!(store.load().unwrap(), workspace);
     }
 }
 
@@ -314,7 +163,7 @@ fn move_workspace(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .context("无法锁定当前工作区")?;
     location.check_current(source)?;
-    schema_version(&tx)?;
+    check_schema(&tx)?;
     ensure!(
         revision(&tx)? == expected,
         "工作区已被其他实例修改，请重新启动 DevKit"

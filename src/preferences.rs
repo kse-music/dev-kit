@@ -31,8 +31,7 @@ impl ColorPalette {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GeneralPreferences {
     pub palette: Option<ColorPalette>,
     pub language: Language,

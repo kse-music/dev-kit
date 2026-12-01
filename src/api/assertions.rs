@@ -150,11 +150,6 @@ pub fn from_talend(value: &Value) -> Result<Assertion> {
     let operator = Operator::ALL
         .into_iter()
         .find(|op| op.talend() == comparison)
-        .or(if comparison == "LegacyContains" {
-            Some(Operator::Contains)
-        } else {
-            None
-        })
         .context("未知 Talend 断言运算符")?;
     Ok(Assertion {
         target,

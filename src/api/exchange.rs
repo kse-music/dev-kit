@@ -103,12 +103,74 @@ pub fn import(source: &str) -> Result<ImportReport> {
             || !report.api.environments.is_empty(),
         "导入内容没有可用资源"
     );
-    if report.api.normalize_hierarchy()? {
+    if organize_import(&mut report.api, &report.format)? {
         report
             .warnings
             .push("已按项目 / 服务文件夹 / 请求整理资源层级，保留全部请求".into());
     }
     Ok(report)
+}
+fn organize_import(api: &mut SavedApi, format: &str) -> Result<bool> {
+    api.validate_links()?;
+    let previous = api.containers.clone();
+    for container in &mut api.containers {
+        let mut ancestry = vec![container.clone()];
+        while let Some(parent) = ancestry.last().and_then(|c| c.parent.as_ref()) {
+            ancestry.push(previous.iter().find(|c| &c.id == parent).unwrap().clone());
+        }
+        if ancestry.len() == 1 {
+            container.kind = ContainerKind::Project;
+        } else {
+            container.kind = ContainerKind::Service;
+            container.parent = Some(ancestry.last().unwrap().id.clone());
+            if ancestry.len() > 2 {
+                container.name = ancestry[..ancestry.len() - 1]
+                    .iter()
+                    .rev()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+            }
+        }
+    }
+    for i in 0..api.containers.len() {
+        let current = &api.containers[i];
+        let old = &previous[i];
+        if current.name == old.name && current.parent == old.parent {
+            continue;
+        }
+        let base = current.name.clone();
+        let mut suffix = 2;
+        while api.containers.iter().enumerate().any(|(j, other)| {
+            i != j
+                && other.parent == api.containers[i].parent
+                && other.name == api.containers[i].name
+        }) {
+            api.containers[i].name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+    }
+    if api.requests.iter().any(|r| r.parent.is_none()) {
+        let mut project = Container {
+            name: format!("{format} 导入"),
+            ..Container::default()
+        };
+        let mut suffix = 2;
+        while api
+            .containers
+            .iter()
+            .any(|c| c.parent.is_none() && c.name == project.name)
+        {
+            project.name = format!("{format} 导入 ({suffix})");
+            suffix += 1;
+        }
+        for request in api.requests.iter_mut().filter(|r| r.parent.is_none()) {
+            request.parent = Some(project.id.clone());
+        }
+        api.containers.push(project);
+    }
+    api.validate()?;
+    Ok(api.containers != previous)
 }
 fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Result<()> {
     let entity = node.get("entity").unwrap_or(node);
@@ -193,33 +255,10 @@ fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Re
                 serde_json::from_value(native.clone()).context("DevKit 请求扩展损坏")?;
             restored.id = request.id.clone();
             restored.parent = request.parent.clone();
-            if native.get("private").and_then(Value::as_bool) == Some(true) {
-                // Older exports marked these requests as session-only.
-                restored = Request {
-                    id: restored.id,
-                    name: restored.name,
-                    parent: restored.parent,
-                    ..Request::default()
-                };
-            }
-            if !matches!(
-                native.pointer("/auth/kind").and_then(Value::as_str),
-                None | Some("none")
-            ) {
-                report.warnings.push(format!(
-                    "{}：认证配置需要在请求头或查询参数中手动填写",
-                    restored.name
-                ));
-            }
             request = restored;
         } else {
             for assertion in list(entity, "assertions") {
-                match if assertion.get("target").is_some() {
-                    serde_json::from_value::<Assertion>(assertion.clone())
-                        .map_err(anyhow::Error::from)
-                } else {
-                    super::assertions::from_talend(assertion)
-                } {
+                match super::assertions::from_talend(assertion) {
                     Ok(a) => request.assertions.push(a),
                     _ => report.warnings.push(format!(
                         "{}：包含未识别的 Talend 断言，需在导入前核对",
@@ -1060,9 +1099,32 @@ mod tests {
         assert_ne!(target.containers[0].name, target.containers[2].name);
     }
     #[test]
+    fn nested_postman_folders_are_imported_under_the_collection_project() {
+        let source = json!({
+            "info": {"name": "Example"},
+            "item": [{
+                "name": "Outer",
+                "item": [{
+                    "name": "Inner",
+                    "item": [{"name": "Items", "request": "https://example.test/items"}]
+                }]
+            }]
+        });
+        let report = import(&source.to_string()).unwrap();
+        report.api.validate().unwrap();
+        assert_eq!(
+            report.api.path(&report.api.requests[0]),
+            ["Example", "Outer / Inner", "Items"]
+        );
+        assert!(!report.warnings.is_empty());
+    }
+
+    #[test]
     fn standard_talend_query_and_assertions_work_without_native_extensions() {
         let mut api = SavedApi::default();
+        let project = Container::default();
         let mut request = Request {
+            parent: Some(project.id.clone()),
             url: "https://example.test/items".into(),
             query: vec![Field {
                 name_encoded: false,
@@ -1076,7 +1138,7 @@ mod tests {
             .headers
             .push(Field::new("Accept", "application/json"));
         api.requests.push(request);
-        api.normalize_hierarchy().unwrap();
+        api.containers.push(project);
         let mut wire: Value = serde_json::from_str(&export(&api, None).unwrap()).unwrap();
         let entity = wire["entities"][0]["children"][0]["entity"]
             .as_object_mut()

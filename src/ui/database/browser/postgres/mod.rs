@@ -18,7 +18,6 @@ impl DatabaseConnection {
         database: &str,
         mut schemas: Vec<Node>,
     ) -> Vec<Node> {
-        self.migrate_sql_draft(database);
         let mut queries = Node::new(Object::Folder {
             database: database.into(),
             section: Section::Queries,

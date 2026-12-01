@@ -74,7 +74,7 @@ pub struct ToolMemory {
     pub diff_sizes: Option<[f32; 2]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowSize {
     pub width: f32,
     pub height: f32,

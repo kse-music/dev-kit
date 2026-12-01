@@ -196,7 +196,7 @@ pub struct Body {
     pub binary: Option<Vec<u8>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Request {
     pub id: String,
     pub name: String,
@@ -209,7 +209,6 @@ pub struct Request {
     pub raw_headers: Option<String>,
     pub body: Body,
     pub assertions: Vec<assertions::Assertion>,
-    /// Preserve explicit Cookie opt-outs from existing request definitions.
     #[serde(skip_serializing_if = "cookie_jar_enabled")]
     pub cookies: bool,
 }
@@ -360,11 +359,9 @@ pub fn query_string(fields: &[Field]) -> String {
 pub enum ContainerKind {
     #[default]
     Project,
-    #[serde(alias = "scenario")]
     Service,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Container {
     pub id: String,
     pub name: String,
@@ -383,15 +380,14 @@ impl Default for Container {
         }
     }
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Environment {
     pub id: String,
     pub name: String,
     pub variables: Vec<Field>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub methods: Vec<String>,
     pub follow_redirects: bool,
@@ -408,11 +404,11 @@ where
     D: serde::Deserializer<'de>,
 {
     let view = String::deserialize(deserializer)?;
-    Ok(if Settings::RESPONSE_VIEWS.contains(&view.as_str()) {
-        view
+    if Settings::RESPONSE_VIEWS.contains(&view.as_str()) {
+        Ok(view)
     } else {
-        Settings::RESPONSE_VIEWS[0].into()
-    })
+        Err(serde::de::Error::custom("默认响应视图无效"))
+    }
 }
 
 impl Default for Settings {
@@ -427,7 +423,7 @@ impl Default for Settings {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct History {
     pub id: String,
     pub timestamp: String,
@@ -435,14 +431,11 @@ pub struct History {
     pub status: Option<u16>,
     pub duration_ms: u64,
     pub outcome: String,
-    #[serde(skip)]
-    pub output: Option<Arc<RequestOutput>>,
+    pub output: Arc<RequestOutput>,
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedApi {
     pub requests: Vec<Request>,
-    #[serde(skip)]
     pub request_outputs: BTreeMap<String, Arc<RequestOutput>>,
     pub containers: Vec<Container>,
     pub environments: Vec<Environment>,
@@ -451,9 +444,7 @@ pub struct SavedApi {
     pub open_tabs: Vec<String>,
     pub history: Vec<History>,
     pub settings: Settings,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub request_pane_height: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub response_headers_width: Option<f32>,
 }
 impl SavedApi {
@@ -474,19 +465,7 @@ impl SavedApi {
                 field.scrub();
             }
         }
-        for entry in &mut out.history {
-            if entry.output.take().is_some() {
-                // New executions keep their entire request in the protected snapshot.
-                entry.request = Request {
-                    id: std::mem::take(&mut entry.request.id),
-                    ..Request::default()
-                };
-            } else {
-                let original = entry.request.clone();
-                entry.request = original.disk_snapshot();
-                preserve_references(&original, &mut entry.request, &names);
-            }
-        }
+        out.history.clear();
         out
     }
     pub fn current_environment(&self) -> Option<&Environment> {
@@ -543,87 +522,6 @@ impl SavedApi {
             }
         }
         Ok(())
-    }
-    /// Migrate older free-form trees without dropping requests.
-    pub fn normalize_hierarchy(&mut self) -> Result<bool> {
-        self.validate_links()?;
-        let previous = self.clone();
-        for container in &mut self.containers {
-            let mut ancestry = vec![container.clone()];
-            while let Some(parent) = ancestry.last().and_then(|c| c.parent.as_ref()) {
-                ancestry.push(
-                    previous
-                        .containers
-                        .iter()
-                        .find(|c| &c.id == parent)
-                        .unwrap()
-                        .clone(),
-                );
-            }
-            if ancestry.len() == 1 {
-                container.kind = ContainerKind::Project;
-            } else {
-                container.kind = ContainerKind::Service;
-                container.parent = Some(ancestry.last().unwrap().id.clone());
-                if ancestry.len() > 2 {
-                    container.name = ancestry[..ancestry.len() - 1]
-                        .iter()
-                        .rev()
-                        .map(|c| c.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" / ");
-                }
-            }
-        }
-        for i in 0..self.containers.len() {
-            let current = &self.containers[i];
-            let old = &previous.containers[i];
-            if current.name == old.name && current.parent == old.parent {
-                continue;
-            }
-            let base = current.name.clone();
-            let mut suffix = 2;
-            while self.containers.iter().enumerate().any(|(j, other)| {
-                i != j
-                    && other.parent == self.containers[i].parent
-                    && other.name == self.containers[i].name
-            }) {
-                self.containers[i].name = format!("{base} ({suffix})");
-                suffix += 1;
-            }
-        }
-        if self.requests.iter().any(|r| r.parent.is_none()) {
-            let mut project = Container {
-                name: "历史请求".into(),
-                ..Container::default()
-            };
-            let mut suffix = 2;
-            while self
-                .containers
-                .iter()
-                .any(|c| c.parent.is_none() && c.name == project.name)
-            {
-                project.name = format!("历史请求 ({suffix})");
-                suffix += 1;
-            }
-            for request in self.requests.iter_mut().filter(|r| r.parent.is_none()) {
-                request.parent = Some(project.id.clone());
-            }
-            self.containers.push(project);
-        }
-        self.validate()?;
-        let changed = self.containers.len() != previous.containers.len()
-            || self
-                .containers
-                .iter()
-                .zip(&previous.containers)
-                .any(|(a, b)| a.kind != b.kind || a.parent != b.parent || a.name != b.name)
-            || self
-                .requests
-                .iter()
-                .zip(&previous.requests)
-                .any(|(a, b)| a.parent != b.parent);
-        Ok(changed)
     }
     pub fn validate(&self) -> Result<()> {
         self.validate_links()?;
@@ -921,19 +819,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_response_view_defaults_fall_back_to_pretty() {
-        for (view, expected) in [
-            ("hex", "pretty"),
-            ("links", "pretty"),
-            ("raw", "raw"),
-            ("preview", "preview"),
-        ] {
-            let settings: Settings = serde_json::from_value(serde_json::json!({
-                "response_view": view
-            }))
-            .unwrap();
-            assert_eq!(settings.response_view, expected);
+    fn settings_round_trip_the_available_default_views() {
+        for view in Settings::RESPONSE_VIEWS {
+            let settings = Settings {
+                response_view: view.into(),
+                ..Settings::default()
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(serde_json::from_value::<Settings>(value).unwrap(), settings);
         }
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["response_view"] = "hex".into();
+        assert!(serde_json::from_value::<Settings>(value).is_err());
     }
 
     #[test]
@@ -963,46 +860,15 @@ mod tests {
             (&project.id, Some(service.id.clone())),
             (&project.id, Some(other_project.id.clone())),
         ] {
-            let before = serde_json::to_value(&api).unwrap();
+            let before = api.clone();
             assert!(api.move_resource(resource, parent).is_err());
-            assert_eq!(serde_json::to_value(&api).unwrap(), before);
+            assert_eq!(api, before);
         }
         let mut nested = service.clone();
         nested.id = id();
         nested.parent = Some(service.id.clone());
         api.containers.push(nested);
         assert!(api.validate().is_err());
-    }
-    #[test]
-    fn legacy_hierarchy_migration_preserves_requests_and_open_tabs() {
-        let mut api: SavedApi = serde_json::from_value(serde_json::json!({
-            "containers": [
-                {"id":"project", "name":"P", "kind":"project"},
-                {"id":"folder", "name":"A", "kind":"service", "parent":"project"},
-                {"id":"legacy", "name":"B", "kind":"scenario", "parent":"folder", "order":["get"]}
-            ],
-            "requests": [
-                {"id":"get", "name":"Get", "parent":"legacy", "url":"https://example.test"},
-                {"id":"loose", "name":"Loose", "url":"${\"P\".\"A\".\"B\".\"Get\".\"response\".\"body\"}"}
-            ],
-            "active_request":"get", "open_tabs":["get", "loose"]
-        })).unwrap();
-        assert!(api.normalize_hierarchy().unwrap());
-        api.validate().unwrap();
-        assert_eq!(api.requests.len(), 2);
-        assert_eq!(api.requests[0].parent.as_deref(), Some("legacy"));
-        assert_eq!(api.path(&api.requests[0]), ["P", "A / B", "Get"]);
-        assert_eq!(api.path(&api.requests[1]), ["历史请求", "Loose"]);
-        assert_eq!(
-            api.requests[1].url,
-            "${\"P\".\"A\".\"B\".\"Get\".\"response\".\"body\"}"
-        );
-        assert_eq!(api.active_request.as_deref(), Some("get"));
-        assert_eq!(api.open_tabs, ["get", "loose"]);
-        let once = serde_json::to_value(&api).unwrap();
-        assert!(!once.to_string().contains("scenario"));
-        assert!(!api.normalize_hierarchy().unwrap());
-        assert_eq!(serde_json::to_value(&api).unwrap(), once);
     }
     #[test]
     fn snapshot_and_resource_operations() {
@@ -1023,7 +889,7 @@ mod tests {
         };
         let request_id = r.id.clone();
         api.requests.push(r);
-        let snapshot = serde_json::to_string(&api.disk_snapshot()).unwrap();
+        let snapshot = serde_json::to_string(&api.disk_snapshot().requests).unwrap();
         for secret in ["PASSWORD", "TOKEN", "BEARER", "BODY_SECRET"] {
             assert!(!snapshot.contains(secret), "{secret}");
         }
@@ -1080,7 +946,7 @@ mod tests {
             "Bearer ${credentials}"
         );
         assert!(
-            !serde_json::to_string(&snapshot)
+            !serde_json::to_string(&(&snapshot.requests, &snapshot.environments[0].variables))
                 .unwrap()
                 .contains("PRIVATE_VALUE")
         );
@@ -1107,17 +973,12 @@ mod tests {
         assert_eq!(copied.url, api.requests[1].url);
     }
     #[test]
-    fn old_request_fields_drop_retired_options_but_keep_sensitive_values_protected() {
+    fn request_snapshot_redacts_explicit_and_encoded_sensitive_fields() {
         let mut request: Request = serde_json::from_value(serde_json::json!({
-            "id": "legacy",
+            "id": "example",
             "name": "Example",
-            "description": "Old notes",
             "method": "POST",
             "url": "https://example.test",
-            "auth": {"kind": "basic", "username": "example"},
-            "private": false,
-            "follow_redirects": true,
-            "timeout_ms": 10,
             "cookies": false,
             "query": [{"name":"%74oken","name_encoded":true,"value":"SYNTHETIC_TOKEN"}],
             "headers": [{"name":"X-Internal","secret":true,"value":"SYNTHETIC_CUSTOM"}]
@@ -1125,16 +986,7 @@ mod tests {
         .unwrap();
         request.headers[0].value = "UPDATED_CUSTOM".into();
         let saved = serde_json::to_value(request.disk_snapshot()).unwrap();
-        for key in [
-            "description",
-            "auth",
-            "private",
-            "follow_redirects",
-            "timeout_ms",
-        ] {
-            assert!(saved.get(key).is_none(), "{key}");
-        }
-        assert_eq!(saved["id"], "legacy");
+        assert_eq!(saved["id"], "example");
         assert_eq!(saved["method"], "POST");
         assert_eq!(saved["url"], "https://example.test/");
         assert_eq!(saved["cookies"], false);
@@ -1156,7 +1008,9 @@ mod tests {
         api.requests.push(Request{body:Body{kind:BodyKind::Json,text:r#"{"password":"${password}","token":"LITERAL_SECRET","nested":{"password":"${password}"}}"#.into(),..Body::default()},..Request::default()});
         let snapshot = api.disk_snapshot();
         assert!(snapshot.requests[0].body.text.contains("${password}"));
-        let serialized = serde_json::to_string(&snapshot).unwrap();
+        let serialized =
+            serde_json::to_string(&(&snapshot.requests, &snapshot.environments[0].variables))
+                .unwrap();
         assert!(!serialized.contains("LITERAL_SECRET"));
         assert!(!serialized.contains("SESSION_VALUE"));
         api.requests[0].body.text = r#"{"password":"UNFINISHED_SECRET""#.into();

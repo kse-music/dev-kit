@@ -638,7 +638,6 @@ impl DatabaseConnection {
     }
 
     fn sql_sections(&mut self, database: &str, tables: Vec<Node>) -> Vec<Node> {
-        self.migrate_sql_draft(database);
         let mut tables = tables;
         let sections: &[Section] = if self.profile.config.kind() == DriverKind::Sqlite {
             &[
@@ -678,21 +677,6 @@ impl DatabaseConnection {
                 node
             })
             .collect()
-    }
-
-    fn migrate_sql_draft(&mut self, database: &str) {
-        let configured = self.profile.config.database();
-        if !self.profile.command.is_empty() && (configured.is_empty() || configured == database) {
-            let command = std::mem::take(&mut self.profile.command);
-            let draft = SqlDraft {
-                database: database.into(),
-                schema: None,
-                command,
-                ..SqlDraft::default()
-            };
-            let id = self.insert_query(draft.clone());
-            self.saved_queries.insert(id, draft);
-        }
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -256,7 +256,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
                 .iter()
                 .map(|draft| draft.id)
                 .collect::<Vec<_>>(),
-            [Some(1), Some(2), Some(3)]
+            [1, 2, 3]
         );
         assert_eq!(saved.queries[id][2].command, saved.queries[id][0].command);
         wb.database = super::DatabaseState::new(saved, w, cx);

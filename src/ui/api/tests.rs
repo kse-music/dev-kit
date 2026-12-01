@@ -364,15 +364,14 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
                 status,
                 duration_ms: 1200,
                 outcome: "完成".into(),
-                output: (i == 1).then(|| {
-                    std::sync::Arc::new(devkit::api::RequestOutput {
-                        response: Some(devkit::api::Response {
-                            status: 404,
-                            ..Default::default()
-                        }),
+                output: devkit::api::RequestOutput {
+                    response: status.map(|status| devkit::api::Response {
+                        status,
                         ..Default::default()
-                    })
-                }),
+                    }),
+                    ..Default::default()
+                }
+                .into(),
             });
         }
         view.api.saved.active_request.clone().unwrap()
@@ -1127,13 +1126,17 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
     h.click(cx, ("module", 2usize));
     h.update(cx, |view, _, _| {
         view.api.saved.history.push(devkit::api::History {
-            id: "legacy-history".into(),
+            id: "failed-execution".into(),
             timestamp: "2026-11-15T10:00:00Z".into(),
             request: devkit::api::Request::default(),
             status: None,
             duration_ms: 0,
             outcome: "未发送".into(),
-            output: None,
+            output: devkit::api::RequestOutput {
+                error: Some("合成请求超时".into()),
+                ..Default::default()
+            }
+            .into(),
         });
     });
     page(&h, cx, 1);
@@ -1147,7 +1150,7 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
                 .content
                 .read(cx)
                 .value()
-                .contains("旧版历史")
+                .contains("合成请求超时")
         );
     });
     choose_menu(&h, cx, ("api-history-more", 0usize), "打开原请求");
@@ -1801,10 +1804,10 @@ fn failed_send_never_displays_an_earlier_successful_response(cx: &mut TestAppCon
         assert!(view.api.responses.is_empty());
         assert!(view.api.output.read(cx).value().is_empty());
         let disk = view.store.load().unwrap().api;
-        let failure = disk.history[0].output.as_ref().unwrap();
+        let failure = disk.history[0].output.as_ref();
         assert!(failure.response.is_none());
         assert_eq!(failure.error, view.api.steps[0].error);
-        assert!(disk.history[1].output.as_ref().unwrap().response.is_some());
+        assert!(disk.history[1].output.as_ref().response.is_some());
     });
 }
 
@@ -2296,7 +2299,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
     assert_eq!(first.request, request);
     assert_eq!(second.request.id, request.id);
     assert_eq!(second.request.query[0].value, "2");
-    let first_output = first.output.as_ref().unwrap();
+    let first_output = first.output.as_ref();
     assert!(first_output.verdicts[0].passed);
     let echo = first_output.response.as_ref().unwrap();
     assert_eq!(echo.status, 200);
@@ -2305,7 +2308,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
     assert!(echo.sent_headers.iter().any(
         |f| f.name.eq_ignore_ascii_case("authorization") && f.value == request.headers[0].value
     ));
-    let binary = second.output.as_ref().unwrap().response.as_ref().unwrap();
+    let binary = second.output.as_ref().response.as_ref().unwrap();
     assert_eq!(binary.body, [0, 255, 13, 10, 128, 42]);
     assert_eq!(binary.media_type(), "application/octet-stream");
     assert_eq!(binary.url, server.url("/binary?page=2"));
@@ -2413,7 +2416,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
     assert_ne!(copy.id, original.id);
     assert_eq!(copy.name, "第一次响应");
     assert_eq!(copy.url, request.url);
-    assert_eq!(saved_copy.request_outputs[&copy.id], *first_output);
+    assert_eq!(saved_copy.request_outputs[&copy.id].as_ref(), first_output);
     assert_eq!(saved_copy.history, saved.history);
     assert_eq!(server.requests.lock().unwrap().len(), 2);
 }

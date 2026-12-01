@@ -90,34 +90,32 @@ impl DriverKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub user: String,
     pub database: String,
-    #[serde(default)]
     pub tls: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MongoConfig {
     pub host: String,
     pub port: u16,
     pub user: String,
     pub database: String,
     pub auth_database: String,
-    #[serde(default)]
     pub tls: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RedisConfig {
     pub host: String,
     pub port: u16,
     pub user: String,
-    #[serde(default)]
     pub database: u32,
-    #[serde(default)]
     pub topology: RedisTopology,
-    #[serde(default)]
     pub tls: bool,
 }
 
@@ -195,14 +193,15 @@ impl std::fmt::Display for RedisNode {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ElasticsearchConfig {
     pub host: String,
     pub port: u16,
     pub user: String,
-    #[serde(default)]
     pub tls: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SqliteConfig {
     pub path: std::path::PathBuf,
 }
@@ -292,55 +291,42 @@ impl ConnectionConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConnectionProfile {
     pub id: String,
     pub name: String,
     pub config: ConnectionConfig,
-    #[serde(default)]
+    /// Elasticsearch requests are edited in the connection's HTTP tab.
     pub command: String,
-    #[serde(default)]
     pub group: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConnectionGroup {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub collapsed: bool,
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedDatabase {
-    #[serde(default)]
     pub sidebar_auto_hide: bool,
-    #[serde(default)]
     pub connections: Vec<ConnectionProfile>,
-    #[serde(default)]
     pub active_connection: Option<String>,
-    #[serde(default)]
     pub groups: Vec<ConnectionGroup>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub queries: std::collections::BTreeMap<String, Vec<SqlDraft>>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub protected_passwords: std::collections::BTreeMap<String, ProtectedPassword>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub table_widths: std::collections::BTreeMap<String, Vec<TableColumnWidths>>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TableColumnWidths {
     pub table: super::catalog::TableRef,
     pub widths: std::collections::BTreeMap<String, u16>,
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SqlDraft {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: usize,
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_at: Option<chrono::DateTime<chrono::Utc>>,
     pub database: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
     pub command: String,
 }

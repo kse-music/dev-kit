@@ -126,7 +126,6 @@ API Key 格式无效	Invalid API key format
 历史操作	History actions
 历史请求	Historical request
 打开原请求	Open original request
-旧版历史仅保存了执行摘要。	Only the execution summary was saved for this older entry.
 已另存到请求库	Saved to the request repository
 响应操作	Response actions
 复制正文	Copy body

@@ -18,7 +18,7 @@ DevKit is a local-first desktop workbench built with Rust and GPUI Kit. It bring
 | Workbench | Home screen with tool search, dedicated workspaces, multiple tabs, draft retention and manual recovery, light and dark themes, and cancellable background tasks |
 | Settings and models | Themes, Chinese and English interface options, adjustable sidebar and font size, OpenAI-compatible model registration, and local Codex and Claude Code setup |
 
-See the [API guide (Simplified Chinese)](docs/API.md) for feature details and compatibility.
+See the [API guide (Simplified Chinese)](docs/API.md) for usage and supported import formats.
 
 ## Getting Started
 
@@ -52,7 +52,7 @@ Use release builds for everyday use and debug builds for development. DevKit use
 
 DevKit stores tool drafts, database connection settings and saved queries, API requests and history, model configurations, and workbench preferences in `workspace.sqlite3`. The database starts in the system's user configuration directory. Change its location under **Settings → Preferences → Data and storage**. Each save commits the changed records together. Saving an API request captures the current request and its output. DevKit encrypts sensitive request values and the full output at rest. On Windows, the current user's system key protects API snapshots and database connection passwords. JWT inputs and results, database query results, API cookie sessions, and private environment variable values are kept in memory for the current run.
 
-Database operations connect to the servers you configure. API requests and URL imports contact the specified address when you initiate them. Markdown and HTML previews fetch remote images referenced in the content. The About page queries GitHub Releases when you check for updates. Other tool conversions and calculations run locally. See the [data and network access guide (Simplified Chinese)](docs/USAGE.md#数据与联网) for storage, migration, and network behavior.
+Database operations connect to the servers you configure. API requests and URL imports contact the specified address when you initiate them. Markdown and HTML previews fetch remote images referenced in the content. The About page queries GitHub Releases when you check for updates. Other tool conversions and calculations run locally. See the [data and network access guide (Simplified Chinese)](docs/USAGE.md#数据与联网) for storage and network behavior.
 
 ## Repository Layout
 
@@ -85,5 +85,4 @@ The project guides are in Simplified Chinese.
 - Tools, shortcuts, database operations, and data storage in the [User Guide](docs/USAGE.md)
 - Setup, validation, database testing, temporary files, and what to commit in the [Development Guide](docs/DEVELOPMENT.md)
 - Module responsibilities, dependencies, and extension boundaries in the [Architecture Guide](docs/ARCHITECTURE.md)
-- Past test results, compatibility trade-offs, and known limitations in the [Validation Records](docs/ACCEPTANCE.md)
 - Rules for changes and coding agent collaboration in the [Repository Conventions](AGENTS.md)

@@ -3,8 +3,8 @@ use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests};
 use crate::{
     api::{Container, Environment, History, Request},
     database::{
-        ConnectionGroup, ConnectionProfile, ProtectedPassword, SqlDraft, TableColumnWidths,
-        catalog::TableRef,
+        ConnectionGroup, ConnectionProfile, DriverKind, ProtectedPassword, SqlDraft,
+        TableColumnWidths, catalog::TableRef,
     },
     models::RemoteModel,
 };
@@ -51,7 +51,7 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(db: &Connection, path: &Path, version: i64) -> Result<Workspace> {
+pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.active_tab = r.get("active_tab")?;
@@ -66,9 +66,7 @@ pub(super) fn workspace(db: &Connection, path: &Path, version: i64) -> Result<Wo
         w.general.sidebar_width = r.get("sidebar_width")?;
         w.general.font_scale = r.get("font_scale")?;
         w.general.clamp_sizes();
-        if version >= 2 {
-            w.shortcuts = json(r, "shortcuts")?;
-        }
+        w.shortcuts = json(r, "shortcuts")?;
         if let Some(width) = r.get("window_width")? {
             w.window_size = Some(WindowSize {
                 width,
@@ -116,14 +114,14 @@ pub(super) fn workspace(db: &Connection, path: &Path, version: i64) -> Result<Wo
         w.models.remote.push(RemoteModel {
             id: r.get("id")?,
             name: r.get("name")?,
-            registered_at: timestamp(r, "registered_at")?,
+            registered_at: r.get::<_, String>("registered_at")?.parse()?,
             config: json(r, "config")?,
             protected_key: blob(r, "protected_key")?,
         });
         Ok(())
     })?;
     database(db, &mut w.database)?;
-    api(db, path, version, &mut w.api)?;
+    api(db, path, &mut w.api)?;
     Ok(w)
 }
 
@@ -149,6 +147,10 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
             config: json(r, "config")?,
             command: r.get("command")?,
         };
+        ensure!(
+            c.config.kind() == DriverKind::Elasticsearch || c.command.is_empty(),
+            "连接中的请求草稿与驱动类型不符"
+        );
         if let Some(p) = blob(r, "password")? {
             saved
                 .protected_passwords
@@ -166,7 +168,7 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
                 .entry(r.get("connection_id")?)
                 .or_default()
                 .push(SqlDraft {
-                    id: Some(usize::try_from(r.get::<_, i64>("query_id")?)?),
+                    id: usize::try_from(r.get::<_, i64>("query_id")?)?,
                     name: r.get("name")?,
                     modified_at: timestamp(r, "modified_at")?,
                     database: r.get("database_name")?,
@@ -199,7 +201,7 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
     )
 }
 
-fn api(db: &Connection, path: &Path, version: i64, saved: &mut crate::api::SavedApi) -> Result<()> {
+fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result<()> {
     one(db, "api_state", |r| {
         saved.active_request = r.get("active_request")?;
         saved.active_environment = r.get("active_environment")?;
@@ -270,35 +272,29 @@ fn api(db: &Connection, path: &Path, version: i64, saved: &mut crate::api::Saved
             Ok(())
         },
     )?;
-    let history_sql = if version >= 3 {
-        "SELECT h.*, s.ciphertext FROM api_history h LEFT JOIN api_history_snapshots s ON s.history_id=h.id ORDER BY h.position"
-    } else {
-        "SELECT *, NULL AS ciphertext FROM api_history ORDER BY position"
-    };
-    each(db, history_sql, |r| {
-        let id: String = r.get("id")?;
-        let request: Request = json(r, "request")?;
-        let (request, output) = if let Some(ciphertext) = r.get("ciphertext")? {
+    each(
+        db,
+        "SELECT h.*, s.ciphertext FROM api_history h LEFT JOIN api_history_snapshots s ON s.history_id=h.id ORDER BY h.position",
+        |r| {
+            let id: String = r.get("id")?;
+            let summary: Request = json(r, "request")?;
+            let ciphertext = r
+                .get::<_, Option<Vec<u8>>>("ciphertext")?
+                .context("执行历史缺少快照")?;
             let (request, output) =
-                api_requests::open(path, SnapshotKey::History(&id), &request.id, ciphertext)
+                api_requests::open(path, SnapshotKey::History(&id), &summary.id, ciphertext)
                     .context("恢复 API 执行历史失败")?;
-            (
+            saved.history.push(History {
+                id,
+                timestamp: r.get("timestamp")?,
                 request,
-                Some(Arc::new(output.context("执行历史快照缺少结果")?)),
-            )
-        } else {
-            (request, None)
-        };
-        saved.history.push(History {
-            id,
-            timestamp: r.get("timestamp")?,
-            request,
-            output,
-            status: r.get("status")?,
-            duration_ms: u64::try_from(r.get::<_, i64>("duration_ms")?)?,
-            outcome: r.get("outcome")?,
-        });
-        Ok(())
-    })?;
+                output: Arc::new(output.context("执行历史快照缺少结果")?),
+                status: r.get("status")?,
+                duration_ms: u64::try_from(r.get::<_, i64>("duration_ms")?)?,
+                outcome: r.get("outcome")?,
+            });
+            Ok(())
+        },
+    )?;
     saved.validate()
 }

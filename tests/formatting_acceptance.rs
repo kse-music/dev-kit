@@ -7,13 +7,9 @@ use serde_json::Value;
 use std::sync::{Arc, atomic::AtomicBool};
 
 #[test]
-fn original_html_acceptance_120_cases() {
+fn html_formatting_matches_the_expected_layout_and_is_stable() {
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/formatting-acceptance.json")).unwrap();
-    // These 33 layouts were checked against the original output in an actual
-    // HTML DOM: elements, attributes, text, pre/textarea and embedded contents.
-    let layouts: Value =
-        serde_json::from_str(include_str!("fixtures/native-html-layout.json")).unwrap();
     let mut engine = Engine::new();
     for case in cases {
         let v = &case["request"];
@@ -34,10 +30,7 @@ fn original_html_acceptance_120_cases() {
             continue;
         }
         let text = result.unwrap_or_else(|e| panic!("{name}: {e:#}")).text;
-        let expected = layouts
-            .get(name)
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| case["expected"]["text"].as_str().unwrap());
+        let expected = case["expected"]["text"].as_str().unwrap();
         assert_eq!(text, expected, "{name}");
         let mut again = request.clone();
         again.input = text.clone();

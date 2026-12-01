@@ -350,12 +350,9 @@ impl Workbench {
                 let delete_id = id.clone();
                 let registered = model
                     .registered_at
-                    .map(|date| {
-                        date.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M:%S")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| tr("未知").into());
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string();
                 settings_card(p)
                     .child(
                         div()

@@ -15,8 +15,7 @@ use std::{
     },
 };
 
-/// The original marked configuration treats soft line breaks as visible breaks.
-/// Share one sanitized document between native preview and PDF export.
+/// Render visible line breaks in the sanitized document used by preview and PDF export.
 pub fn markdown_html(source: &str) -> String {
     let parser = pulldown_cmark::Parser::new_ext(
         source,
@@ -55,7 +54,7 @@ pub fn markdown_html(source: &str) -> String {
         .clean(&html)
         .to_string();
     // Both native text layout and the PDF engine omit HTML form controls.
-    // Task checkboxes are disabled in the original, so paint their visible state.
+    // Render task checkbox states as glyphs.
     regex::Regex::new(r"<input\b[^>]*>")
         .unwrap()
         .replace_all(&html, |c: &regex::Captures| {
@@ -647,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn original_mermaid_acceptance_34_cases() {
+    fn mermaid_renders_the_fixture_diagrams() {
         let cases: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../tests/fixtures/mermaid-acceptance.json"))
                 .unwrap();

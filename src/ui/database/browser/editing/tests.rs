@@ -761,7 +761,7 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
                 id: "editing".into(),
                 name: "数据编辑验收".into(),
                 config,
-                command: "SELECT 123".into(),
+                command: String::new(),
                 group: None,
             };
             let mut connection = DatabaseConnection::new(profile, window, cx);

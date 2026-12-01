@@ -32,7 +32,7 @@ pub(in crate::ui::database::browser) fn query_parent(draft: &SqlDraft) -> Object
 }
 
 impl DatabaseConnection {
-    pub(in crate::ui::database::browser) fn insert_query(&mut self, draft: SqlDraft) -> usize {
+    pub(in crate::ui::database::browser) fn insert_query(&mut self, mut draft: SqlDraft) -> usize {
         while self.drafts.iter().any(|(&id, other)| {
             other.database == draft.database
                 && other.schema == draft.schema
@@ -42,6 +42,7 @@ impl DatabaseConnection {
         }
         let id = self.next_query;
         self.next_query += 1;
+        draft.id = id;
         self.drafts.insert(id, draft);
         id
     }
@@ -301,31 +302,6 @@ impl Workbench {
                 return connection.query_item_menu(&view, menu, index);
             }
             let menu = menu.item(connection.query_new_item(&view, object.clone()));
-            let menu = if object == Object::connection_queries()
-                && matches!(
-                    connection.profile.config.kind(),
-                    DriverKind::Mongodb | DriverKind::Redis
-                )
-                && !connection.profile.command.trim().is_empty()
-            {
-                let id = id.clone();
-                menu.item(tree_menu_item(
-                    &view,
-                    "恢复旧命令草稿",
-                    assets::IconName::FileCode,
-                    move |wb, w, cx| {
-                        let Some(index) = wb.database.connection_index(&id) else {
-                            return;
-                        };
-                        let profile = &wb.database.connections[index].profile;
-                        let database = profile.config.database();
-                        let command = profile.command.clone();
-                        wb.new_database_query_with_text(&id, &database, None, command, w, cx);
-                    },
-                ))
-            } else {
-                menu
-            };
             let refresh_id = id.clone();
             let folder = object.clone();
             let id = id.clone();
@@ -437,7 +413,7 @@ impl Workbench {
             .queries
             .get_mut(id)
             .unwrap()
-            .retain(|draft| draft.id != Some(query));
+            .retain(|draft| draft.id != query);
         if saved.queries[id].is_empty() {
             saved.queries.remove(id);
         }
@@ -663,11 +639,10 @@ impl Workbench {
                 && query_name(i, other) == name),
             "此目录已有同名查询"
         );
-        record.id = Some(query);
         record.name = Some(name.clone());
         let mut saved = self.database.snapshot();
         let records = saved.queries.entry(id.to_owned()).or_default();
-        if let Some(existing) = records.iter_mut().find(|d| d.id == Some(query)) {
+        if let Some(existing) = records.iter_mut().find(|d| d.id == query) {
             *existing = record.clone();
         } else {
             records.push(record.clone());

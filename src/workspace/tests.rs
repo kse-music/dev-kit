@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 
 #[test]
-fn version_one_workspace_keeps_existing_data_when_shortcuts_are_saved() {
+fn shortcuts_round_trip_without_changing_tool_drafts() {
     use crate::preferences::{Shortcut, Shortcuts};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
@@ -13,16 +13,8 @@ fn version_one_workspace_keeps_existing_data_when_shortcuts_are_saved() {
     original.active_tab = Some(draft.id.clone());
     original.tabs.push(draft);
     store.save(&original).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE api_history_snapshots; ALTER TABLE workspace_state DROP COLUMN shortcuts; PRAGMA user_version=1;")
-        .unwrap();
-    let version = || {
-        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap()
-    };
     let mut loaded = store.load().unwrap();
     assert_eq!(loaded, original);
-    assert_eq!(version(), 1);
     loaded
         .shortcuts
         .set(
@@ -31,7 +23,6 @@ fn version_one_workspace_keeps_existing_data_when_shortcuts_are_saved() {
         )
         .unwrap();
     store.save(&loaded).unwrap();
-    assert_eq!(version(), 3);
     assert_eq!(Store::at(path.clone()).load().unwrap(), loaded);
     loaded.shortcuts = Shortcuts::default();
     store.save(&loaded).unwrap();
@@ -39,36 +30,21 @@ fn version_one_workspace_keeps_existing_data_when_shortcuts_are_saved() {
 }
 
 #[test]
-fn version_two_history_keeps_legacy_summaries_and_protects_new_executions() {
+fn execution_history_requires_an_encrypted_snapshot() {
     use crate::api::{Field, History, Request, RequestOutput, Response};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let store = Store::at(path.clone());
     let mut workspace = Workspace::default();
-    let legacy = History {
-        id: "old-execution".into(),
-        timestamp: "old timestamp".into(),
+    let mut entry = History {
+        id: "execution".into(),
+        timestamp: "2026-01-01T00:00:00Z".into(),
         request: Request::default(),
         status: Some(204),
         duration_ms: 5,
         outcome: "通过".into(),
-        output: None,
+        output: Default::default(),
     };
-    workspace.api.history.push(legacy.clone());
-    store.save(&workspace).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE api_history_snapshots; PRAGMA user_version=2;")
-        .unwrap();
-    let mut loaded = store.load().unwrap();
-    assert_eq!(loaded.api.history, [legacy.clone()]);
-    assert_eq!(
-        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        2
-    );
-
-    let mut entry = legacy.clone();
-    entry.id = "new-execution".into();
     entry.request.body.kind = crate::api::BodyKind::Text;
     entry.request.body.text = "SYNTHETIC_HISTORY_INPUT".into();
     entry
@@ -76,26 +52,24 @@ fn version_two_history_keeps_legacy_summaries_and_protects_new_executions() {
         .headers
         .push(Field::new("Authorization", "SYNTHETIC_HISTORY_AUTH"));
     entry.request.raw_headers = Some("Authorization:   SYNTHETIC_HISTORY_AUTH".into());
-    entry.output = Some(
-        RequestOutput {
-            response: Some(Response {
-                status: 204,
-                headers: vec![
-                    ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_1".into()),
-                    ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_2".into()),
-                ],
-                body: b"SYNTHETIC_HISTORY_BODY".to_vec(),
-                ..Default::default()
-            }),
+    entry.output = RequestOutput {
+        response: Some(Response {
+            status: 204,
+            headers: vec![
+                ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_1".into()),
+                ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_2".into()),
+            ],
+            body: b"SYNTHETIC_HISTORY_BODY".to_vec(),
             ..Default::default()
-        }
-        .into(),
-    );
-    loaded.api.history.insert(0, entry.clone());
-    store.save(&loaded).unwrap();
+        }),
+        ..Default::default()
+    }
+    .into();
+    workspace.api.history.push(entry.clone());
+    store.save(&workspace).unwrap();
     assert_eq!(
         Store::at(path.clone()).load().unwrap().api.history,
-        [entry, legacy.clone()]
+        [entry.clone()]
     );
     let bytes = fs::read(&path).unwrap();
     let public = String::from_utf8_lossy(&bytes);
@@ -107,6 +81,7 @@ fn version_two_history_keeps_legacy_summaries_and_protects_new_executions() {
     ] {
         assert!(!public.contains(marker));
     }
+    let db = rusqlite::Connection::open(&path).unwrap();
     let count = || {
         db.query_row("SELECT count(*) FROM api_history_snapshots", [], |r| {
             r.get::<_, i64>(0)
@@ -114,10 +89,30 @@ fn version_two_history_keeps_legacy_summaries_and_protects_new_executions() {
         .unwrap()
     };
     assert_eq!(count(), 1);
-    loaded.api.history.remove(0);
-    store.save(&loaded).unwrap();
+    workspace.api.history.clear();
+    store.save(&workspace).unwrap();
     assert_eq!(count(), 0);
-    assert_eq!(Store::at(path).load().unwrap().api.history, [legacy]);
+    assert!(
+        Store::at(path.clone())
+            .load()
+            .unwrap()
+            .api
+            .history
+            .is_empty()
+    );
+
+    workspace.api.history.push(entry);
+    store.save(&workspace).unwrap();
+    db.execute("DELETE FROM api_history_snapshots", []).unwrap();
+    let store = Store::at(path);
+    assert!(
+        store
+            .load()
+            .unwrap_err()
+            .to_string()
+            .contains("执行历史缺少快照")
+    );
+    assert!(store.save(&Workspace::default()).is_err());
 }
 
 #[test]
@@ -423,19 +418,29 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
 fn ordered_connections_queries_widths_and_api_history_round_trip() {
     use crate::{
         api,
-        database::{ConnectionProfile, SqlDraft, TableColumnWidths, catalog::TableRef},
+        database::{
+            ConnectionConfig, ConnectionProfile, SqlDraft, SqliteConfig, TableColumnWidths,
+            catalog::TableRef,
+        },
     };
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
     let mut w = Workspace::default();
     w.models.local.claude = true;
     for id in ["second", "first"] {
-        let c:ConnectionProfile=serde_json::from_value(serde_json::json!({"id":id,"name":"Database","config":{"driver":"sqlite","settings":{"path":"sample.db"}}})).unwrap();
-        w.database.connections.push(c);
+        w.database.connections.push(ConnectionProfile {
+            id: id.into(),
+            name: "Database".into(),
+            config: ConnectionConfig::Sqlite(SqliteConfig {
+                path: "sample.db".into(),
+            }),
+            command: String::new(),
+            group: None,
+        });
         w.database.queries.insert(
             id.into(),
             vec![SqlDraft {
-                id: Some(7),
+                id: 7,
                 name: Some("同名查询".into()),
                 database: id.into(),
                 command: format!("SELECT '{id}'"),
@@ -470,7 +475,7 @@ fn ordered_connections_queries_widths_and_api_history_round_trip() {
         status: Some(204),
         duration_ms: 4,
         outcome: "ok".into(),
-        output: None,
+        output: Default::default(),
     });
     store.save(&w).unwrap();
     assert_eq!(store.load().unwrap(), w);

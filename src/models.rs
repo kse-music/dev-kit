@@ -13,26 +13,23 @@ use zeroize::Zeroizing;
 
 pub mod local;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelCatalog {
     pub remote: Vec<RemoteModel>,
     pub local: local::Authorization,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RemoteModel {
     pub id: String,
     pub name: String,
-    #[serde(default)]
-    pub registered_at: Option<DateTime<Utc>>,
+    pub registered_at: DateTime<Utc>,
     pub config: RemoteConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) protected_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteConfig {
     pub base_url: String,
     pub model: String,
@@ -209,7 +206,7 @@ impl RemoteEdit {
         Ok(RemoteModel {
             id,
             name: self.name,
-            registered_at: old.map_or_else(|| Some(Utc::now()), |model| model.registered_at),
+            registered_at: old.map_or_else(Utc::now, |model| model.registered_at),
             config: self.config,
             protected_key,
         })
@@ -440,13 +437,11 @@ mod tests {
             let endpoint = edit(base_url, "").config.endpoint().unwrap();
             assert_eq!(endpoint.as_str(), format!("{base_url}/chat/completions"));
         }
-        let mut config: RemoteConfig = serde_json::from_value(serde_json::json!({
-            "base_url": "http://example.test/v1",
-            "model": "fixture-model",
-            "allow_http": true,
-        }))
-        .unwrap();
-        assert_eq!(config.base_url, "http://example.test/v1");
+        let mut config = RemoteConfig {
+            base_url: "http://example.test/v1".into(),
+            model: "fixture-model".into(),
+            ..Default::default()
+        };
         assert_eq!(
             config.endpoint().unwrap().as_str(),
             "http://example.test/v1/chat/completions"

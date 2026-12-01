@@ -49,7 +49,7 @@ cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --lib --target-di
 可按范围执行的回归：
 
 ```powershell
-# 旧实现对照样本
+# 原生工具输入与输出
 cargo test --test native_regression --locked
 
 # HTML 格式化与保留内容的对照样本
@@ -77,7 +77,7 @@ cargo test --test nosql_editing --locked
 cargo test --bin devkit api::tests --locked
 ```
 
-合成样本保存在 `tests/fixtures/` 并随仓库提交，其中的密钥和密文仅用于测试。文档测试和 GPUI 流程会将可复核产物分别写入 `.work/native-document-qa/` 和 `.work/native-ui-qa/`。历史视觉验收及限制见[验收记录](ACCEPTANCE.md)；自动测试不能替代真实桌面交互检查。
+合成样本保存在 `tests/fixtures/` 并随仓库提交，其中的密钥和密文仅用于测试。文档测试和 GPUI 流程会将可复核产物分别写入 `.work/native-document-qa/` 和 `.work/native-ui-qa/`。涉及系统窗口行为时，使用下方的独立桌面验收入口。
 
 API 测试只绑定 `127.0.0.1` 随机端口，不访问业务接口；`tests/fixtures/api-tls-identity.json` 是合成、自签名、不受信任的 TLS 身份，仅用来验证拒绝不受信任证书。测试不安装证书或修改系统信任库。`tests/support/api_server.rs` 同时供集成测试和手工验收入口使用。受限沙箱若禁止回环连接，需在允许本地网络的环境执行；不能把沙箱网络失败写成目标行为已验证。
 
@@ -150,7 +150,7 @@ cargo run --example native_dialog_qa --release --locked -- --real-sql --compact
 
 # 对已提交的合成输入生成离线对照结果
 New-Item -ItemType Directory -Force .work/acceptance-probe | Out-Null
-cargo run --example acceptance_probe --locked -- tests/fixtures/legacy.json .work/acceptance-probe/results.json .work/acceptance-probe/exports
+cargo run --example acceptance_probe --locked -- tests/fixtures/native-tools.json .work/acceptance-probe/results.json .work/acceptance-probe/exports
 ```
 
 原生窗口入口使用独立工作空间，不读取或覆盖用户草稿；导入、保存及导出时，把人工选择的文件也放在 `.work/<任务名>/`。PDF 内容和布局需要检查时，提取文本并渲染页面复核，脚本及结果留在该目录。

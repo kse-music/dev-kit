@@ -1,9 +1,6 @@
 use super::ConnectionProfile;
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProtectedPassword(pub(crate) String);
 
 impl ProtectedPassword {
@@ -61,9 +58,7 @@ fn binding(profile: &ConnectionProfile) -> Result<Vec<u8>> {
         profile.config.database(),
         auth_database,
     ))?;
-    if let ConnectionConfig::Redis(redis) = &profile.config
-        && !matches!(redis.topology, crate::database::RedisTopology::Standalone)
-    {
+    if let ConnectionConfig::Redis(redis) = &profile.config {
         binding.extend(serde_json::to_vec(&redis.topology)?);
     }
     Ok(binding)

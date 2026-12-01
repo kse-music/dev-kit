@@ -170,6 +170,7 @@ fn activity_rail_shows_menu_labels_only_on_hover(cx: &mut TestAppContext) {
         window.painted_quads().iter().any(|quad| {
             quad.background == background
                 && quad.bounds.left() > rail.right()
+                && quad.bounds.left() < rail.right() + px(24.).scale(window.scale_factor())
                 && quad.bounds.size.height < px(36.).scale(window.scale_factor())
         })
     };

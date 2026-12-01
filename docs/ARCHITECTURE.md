@@ -1,18 +1,18 @@
 # 架构说明
 
-DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格式化、Schema、Mermaid 及文档导出均由 Rust 实现；构建和运行不依赖 Node.js、浏览器或 JavaScript 运行时。HTML 中的脚本只作为格式化输入，不会执行。
+DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格式化、Mermaid 及文档导出均由 Rust 实现；构建和运行不依赖 Node.js、浏览器或 JavaScript 运行时。HTML 中的脚本只作为格式化输入，不会执行。
 
 ## 模块职责
 
 - `src/ui/mod.rs`：GPUI Kit 工作台入口，负责模块切换、窗口生命周期和工作空间保存。`src/ui/tools/` 管理工具标签、编辑器、工具执行和文件操作。
-- `src/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。工作区数据库 v2 保存自定义按键，v1 按默认键读取，在下次写入变更时于同一事务中升级。
+- `src/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/catalog.rs`：工具目录、选项与动作契约。
-- `src/workspace.rs` 定义工作区模型。`src/workspace/store.rs` 通过独立的 SQLite 连接恢复工作区，比较上次提交的对象并在同一事务中写入变更，修订号用于检测多实例的保存冲突。`src/workspace/schema.sql` 定义表结构。`src/workspace/api_requests.rs` 分别按请求 ID 保护手动保存的请求、按执行历史 ID 保护每次自动保存的请求和输出。v3 在写入时升级旧工作区，保留已有历史摘要。
+- `src/workspace.rs` 定义工作区模型。`src/workspace/store.rs` 通过独立的 SQLite 连接恢复工作区，比较上次提交的对象并在同一事务中写入变更，修订号用于检测多实例的保存冲突。`src/workspace/schema.sql` 定义表结构。`src/workspace/api_requests.rs` 分别按请求 ID 保护手动保存的请求、按执行历史 ID 保护每次自动保存的请求和输出。每条执行历史包含加密的请求与结果。
 - `src/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/preferences.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/models.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
-- `src/api.rs`：API 请求、输出、资源树、环境变量与历史，负责项目层级迁移、资源移动、复制及脱敏。
+- `src/api.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
 - `src/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
 - `src/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
 - `src/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
@@ -45,9 +45,9 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `vendor/accesskit_windows/`：固定版本的 Windows 无障碍适配器补丁，将已销毁窗口的坐标查询转换为 UI Automation 的元素失效错误，保留上游许可证和原生回归。
 - `vendor/gpui-pre-windows/`：固定版本的 Windows 平台生命周期补丁，在窗口销毁前释放原生资源，并避免重复销毁及退出后焦点回调。
 
-主要 Rust 库包括 serde_json、serde_yaml_ng、toml、roxmltree、markup_fmt、malva、dprint-plugin-typescript 和 similar。嵌入 HTML 的脚本仅作为文本交给 Rust 解析器格式化。原 HTML 格式化器无法解析的嵌入语法会保留原文。
+主要 Rust 库包括 serde_json、serde_yaml_ng、toml、roxmltree、markup_fmt、malva、dprint-plugin-typescript 和 similar。嵌入 HTML 的脚本仅作为文本交给 Rust 解析器格式化。无法解析的嵌入语法保留原文。
 
-数据库的连接配置按驱动使用带类型标签的数据，各驱动实现自己的会话、命令执行与取消操作。连接列表和任务回调复用通用生命周期，编辑器语言与连接字段由驱动决定。Redis 保存单机、集群或哨兵拓扑，旧配置按单机读取并保留原库号。集群客户端按槽路由，浏览按主节点维护扫描游标，Lua 编辑使用与目标键同槽的临时键。哨兵在建连时发现主节点。MongoDB 单独保存认证库，Elasticsearch 不保存数据库名。新驱动取消或网络故障后丢弃整个后台运行时/连接，服务端明确拒绝的命令允许修正后继续执行；不自动重放写入。
+数据库的连接配置按驱动使用带类型标签的数据，各驱动实现自己的会话、命令执行与取消操作。连接列表和任务回调复用通用生命周期，编辑器语言与连接字段由驱动决定。Redis 保存单机、集群或哨兵拓扑。集群客户端按槽路由，浏览按主节点维护扫描游标，Lua 编辑使用与目标键同槽的临时键。哨兵在建连时发现主节点。MongoDB 单独保存认证库，Elasticsearch 不保存数据库名。MongoDB、Redis 和 Elasticsearch 在取消或网络故障后丢弃整个后台运行时/连接，服务端明确拒绝的命令允许修正后继续执行；不自动重放写入。
 
 MongoDB 使用一个后台执行线程的 Tokio 运行时，让驱动监控在命令线程空闲时继续处理心跳和连接池事件；不能随命令等待暂停运行时，否则流式监控会在空闲后超时。Redis 和 Elasticsearch 保持各自的当前线程运行时。
 
@@ -59,4 +59,4 @@ NoSQL 数据编辑复用公共暂存/提交生命周期，使用完整文档或�
 
 PostgreSQL 表文件传输由 `src/ui/database/browser/transfer/mod.rs` 处理格式选择、系统文件窗口和导入确认，`src/database/postgres/transfer/mod.rs` 使用独立浏览会话分块执行客户端 COPY。导入在事务内按文件列名匹配目标字段，导出在完整读取后原子替换文件。服务端类型和约束错误保留 SQLSTATE，界面提示省略原始载荷。`src/database/postgres/transfer/xlsx.rs` 按单元格读取第一张工作表并复用 COPY 导入，导出逐行写入工作簿。
 
-兼容回归保留了 53 个原实现样本，另有 120 个 HTML 对照样本及 34 个 Mermaid 语法/内容样本。HTML 对照包含原版的成功/失败行为和嵌入脚本/样式。33 个 HTML 排版差异已用浏览器核对 DOM 与保留内容。完整范围、修复及限制见 [验收记录](ACCEPTANCE.md)。
+工具回归覆盖编码、格式化、文本比较、Mermaid 渲染与文档导出。运行方式见[开发指南](DEVELOPMENT.md#验证)。

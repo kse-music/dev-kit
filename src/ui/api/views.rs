@@ -2811,10 +2811,7 @@ impl Workbench {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let response = entry
-            .output
-            .as_ref()
-            .and_then(|output| output.response.as_ref());
+        let response = entry.output.response.as_ref();
         let url = response
             .map(|r| r.url.as_str())
             .filter(|s| !s.is_empty())
@@ -2990,8 +2987,8 @@ impl Workbench {
         for (i, entry) in self.api.saved.history.iter().enumerate() {
             let address = entry
                 .output
+                .response
                 .as_ref()
-                .and_then(|o| o.response.as_ref())
                 .map(|r| r.url.as_str())
                 .unwrap_or(&entry.request.url);
             if !query.is_empty()

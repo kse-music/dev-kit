@@ -154,12 +154,12 @@ fn request_bytes_bodies_headers_global_redirects_and_cookies() {
             .text()
             .contains("cookie: sid=synthetic")
     );
-    let legacy_opt_out = Request {
+    let cookie_opt_out = Request {
         cookies: false,
         ..cookies.clone()
     };
     assert!(
-        !execute(&session, &legacy_opt_out)
+        !execute(&session, &cookie_opt_out)
             .text()
             .contains("sid=synthetic")
     );

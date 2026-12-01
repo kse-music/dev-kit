@@ -1,5 +1,5 @@
 use super::test_support::*;
-use super::{Cell, DatabaseState, IndexPath, Store, Tool};
+use super::{Cell, ConnectionConfig, DatabaseState, IndexPath, Store, Tool};
 use crate::ui::test_support::Harness;
 use gpui_kit::TestAppContext;
 use gpui_kit::{AppContext, px, size, test::TestWindowExt};
@@ -246,17 +246,17 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
 }
 
 #[gpui_kit::test]
-fn legacy_redis_profile_preserves_its_database_and_switches_topologies(cx: &mut TestAppContext) {
+fn standalone_redis_preserves_its_database_and_switches_topologies(cx: &mut TestAppContext) {
     use super::{ConnectionConfig, ConnectionProfile, DatabaseConnection, RedisTopology};
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));
     h.update(cx, |view, window, cx| {
         let profile = ConnectionProfile {
-            id: "legacy".into(), name: "legacy".into(), command: "".into(), group: None,
-            config: serde_json::from_str(r#"{"driver":"redis","settings":{"host":"127.0.0.1","port":6379,"user":"","database":7,"tls":true}}"#).unwrap(),
+            id: "standalone".into(), name: "standalone".into(), command: "".into(), group: None,
+            config: serde_json::from_str(r#"{"driver":"redis","settings":{"host":"127.0.0.1","port":6379,"user":"","database":7,"topology":{"mode":"standalone"},"tls":true}}"#).unwrap(),
         };
         view.database.connections.push(DatabaseConnection::new(profile, window, cx));
-        view.open_database_form(Some("legacy"), None, window, cx);
+        view.open_database_form(Some("standalone"), None, window, cx);
         let form = view.database.form.as_ref().unwrap();
         assert_eq!(form.redis_mode(cx), "单机");
         assert_eq!(form.values(cx).unwrap().0.config.database(), "7");
@@ -283,7 +283,7 @@ fn legacy_redis_profile_preserves_its_database_and_switches_topologies(cx: &mut 
     }
     h.update(cx, |view, window, cx| {
         view.save_database_form(window, cx);
-        view.open_database_form(Some("legacy"), None, window, cx);
+        view.open_database_form(Some("standalone"), None, window, cx);
         let form = view.database.form.as_ref().unwrap();
         let ConnectionConfig::Redis(config) = form.values(cx).unwrap().0.config else {
             panic!()
@@ -371,7 +371,7 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
                 .update(cx, |state, cx| state.set_value("synthetic", window, cx));
             let (profile, password) = form.values(cx).unwrap();
             assert_eq!(password, "SYNTHETIC_NOSQL_SECRET");
-            let saved = serde_json::to_string(&profile).unwrap();
+            let saved = serde_json::to_string(&profile.config).unwrap();
             assert!(!saved.contains("SYNTHETIC_NOSQL_SECRET"));
             assert!(!saved.contains("auth_database") || index == 2);
             if index == 4 {
@@ -389,9 +389,10 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
                 let (anonymous, secret) = form.values(cx).unwrap();
                 assert!(secret.is_empty() && anonymous.config.endpoint().2.is_empty());
             }
-            let loaded: super::ConnectionProfile = serde_json::from_str(&saved).unwrap();
-            assert_eq!(loaded.config.kind(), DriverKind::ALL[index]);
-            let connection = super::DatabaseConnection::new(loaded, window, cx);
+            let config: ConnectionConfig = serde_json::from_str(&saved).unwrap();
+            assert_eq!(config, profile.config);
+            assert_eq!(config.kind(), DriverKind::ALL[index]);
+            let connection = super::DatabaseConnection::new(profile, window, cx);
             assert!(connection.password.is_empty());
             assert_eq!(
                 connection.main.editor.read(cx).language_name().as_ref(),

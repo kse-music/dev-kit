@@ -10,7 +10,7 @@ CREATE TABLE workspace_state (
     module TEXT NOT NULL, active_tab TEXT REFERENCES tool_tabs(id) DEFERRABLE INITIALLY DEFERRED,
     dark INTEGER NOT NULL, follow_system_theme INTEGER NOT NULL, palette TEXT, language TEXT NOT NULL,
     sidebar_width INTEGER NOT NULL, font_scale INTEGER NOT NULL, window_width REAL, window_height REAL,
-    shortcuts TEXT NOT NULL DEFAULT '{}',
+    shortcuts TEXT NOT NULL,
     CHECK ((window_width IS NULL) = (window_height IS NULL))
 );
 CREATE TABLE db_groups (
@@ -72,10 +72,9 @@ CREATE TABLE api_state (
     settings TEXT NOT NULL, request_pane_height REAL, response_headers_width REAL
 );
 CREATE TABLE remote_models (
-    id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, registered_at TEXT,
+    id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, registered_at TEXT NOT NULL,
     config TEXT NOT NULL, protected_key BLOB
 );
 CREATE TABLE local_model_auth (
     id INTEGER PRIMARY KEY CHECK(id=1), codex INTEGER NOT NULL, claude INTEGER NOT NULL
 );
-PRAGMA user_version = 3;

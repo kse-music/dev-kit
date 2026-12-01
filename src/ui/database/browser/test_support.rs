@@ -7,7 +7,7 @@ pub(super) fn add_connection(h: &Harness, cx: &mut TestAppContext, id: &str) {
         let profile = ConnectionProfile {
             id: id.into(),
             name: id.into(),
-            command: format!("SELECT '{id}' AS draft"),
+            command: String::new(),
             group: None,
             config: ConnectionConfig::Mysql(ServerConfig {
                 host: "127.0.0.1".into(),

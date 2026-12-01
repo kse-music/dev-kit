@@ -22,8 +22,9 @@ fn request(v: &Value) -> Request {
     }
 }
 #[test]
-fn captured_legacy_behaviors() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/legacy.json")).unwrap();
+fn native_tool_input_and_output() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/native-tools.json")).unwrap();
     let mut engine = Engine::new();
     let mut failures = Vec::new();
     for case in &cases {

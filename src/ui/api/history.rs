@@ -24,8 +24,8 @@ impl HistorySection {
 
     fn text(self, entry: &api::History) -> Result<String> {
         let request = &entry.request;
-        let output = entry.output.as_deref();
-        let response = output.and_then(|o| o.response.as_ref());
+        let output = &entry.output;
+        let response = output.response.as_ref();
         Ok(match self {
             Self::Params => format!(
                 "{} {}\n\n{}",
@@ -57,12 +57,12 @@ impl HistorySection {
             },
             Self::Assertions => serde_json::to_string_pretty(&serde_json::json!({
                 "assertions": request.assertions,
-                "results": output.map(|o| &o.verdicts),
+                "results": output.verdicts,
             }))?,
             Self::Body | Self::ResponseHeaders | Self::SentHeaders => match response {
-                None if output.is_none() => tr("旧版历史仅保存了执行摘要。").into(),
                 None => output
-                    .and_then(|o| o.error.clone())
+                    .error
+                    .clone()
                     .unwrap_or_else(|| tr("未收到响应").into()),
                 Some(r) if self == Self::ResponseHeaders => r
                     .headers

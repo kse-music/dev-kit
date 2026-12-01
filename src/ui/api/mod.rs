@@ -1303,7 +1303,7 @@ impl Workbench {
                 let output = history
                     .as_ref()
                     .and_then(|id| self.api.saved.history.iter().find(|h| &h.id == id))
-                    .and_then(|h| h.output.clone());
+                    .map(|h| h.output.clone());
                 let mut saved = self.api.snapshot();
                 saved.requests.push(*request);
                 saved.open_tabs.push(id.clone());
@@ -1742,11 +1742,11 @@ impl Workbench {
                                     id: api::id(),
                                     timestamp: chrono::Local::now().to_rfc3339(),
                                     request: step.request.clone(),
-                                    output: Some(Arc::new(api::RequestOutput {
+                                    output: Arc::new(api::RequestOutput {
                                         response: step.response.clone(),
                                         verdicts: step.verdicts.clone(),
                                         error: step.error.clone(),
-                                    })),
+                                    }),
                                     status: step.response.as_ref().map(|r| r.status),
                                     duration_ms: step
                                         .response
@@ -2111,10 +2111,8 @@ impl Workbench {
                     request.id = api::id();
                     request.name = name.context("请求名称不能为空")?;
                     request.parent = parent;
-                    if let Some(output) = &entry.output {
-                        next.request_outputs
-                            .insert(request.id.clone(), output.clone());
-                    }
+                    next.request_outputs
+                        .insert(request.id.clone(), entry.output.clone());
                     next.requests.push(request);
                     self.api_write_requests(next).context("另存为请求失败")?;
                     self.api_close_overlay();

@@ -1,6 +1,10 @@
 use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, Workspace, api_requests};
-use crate::{api::SavedApi, database::SavedDatabase, models::ModelCatalog};
+use crate::{
+    api::{History, Request, SavedApi},
+    database::{DriverKind, SavedDatabase},
+    models::ModelCatalog,
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{
@@ -152,10 +156,10 @@ impl WorkspaceChanges {
             );
             let clean = next.api.disk_snapshot();
             let old_clean = previous.map(|w| w.api.disk_snapshot());
-            if let Some(old) = &old_clean {
-                api(&mut before, old)?;
+            if let Some((old, old_clean)) = previous.zip(old_clean.as_ref()) {
+                api(&mut before, old_clean, &old.api.history)?;
             }
-            api(&mut after, &clean)?;
+            api(&mut after, &clean, &next.api.history)?;
             changes.snapshots(
                 previous.map(|w| &w.api),
                 old_clean.as_ref(),
@@ -284,13 +288,9 @@ impl WorkspaceChanges {
         let mut previous: BTreeMap<_, _> = old
             .into_iter()
             .flat_map(|api| &api.history)
-            .filter(|h| h.output.is_some())
             .map(|h| (h.id.as_str(), h))
             .collect();
         for entry in &next.history {
-            let Some(output) = &entry.output else {
-                continue;
-            };
             if previous
                 .remove(entry.id.as_str())
                 .is_some_and(|old| old.output == entry.output && old.request == entry.request)
@@ -301,7 +301,7 @@ impl WorkspaceChanges {
                 path,
                 SnapshotKey::History(&entry.id),
                 &entry.request,
-                Some(output),
+                Some(&entry.output),
             )?;
             self.0.push(Operation {
                 table,
@@ -425,6 +425,10 @@ fn database(rows: &mut Rows, db: &SavedDatabase) -> Result<()> {
         "连接凭据缺少对应连接"
     );
     for (pos, c) in db.connections.iter().enumerate() {
+        ensure!(
+            c.config.kind() == DriverKind::Elasticsearch || c.command.is_empty(),
+            "连接中的请求草稿与驱动类型不符"
+        );
         rows.add(
             table!(
                 db_connections,
@@ -444,7 +448,7 @@ fn database(rows: &mut Rows, db: &SavedDatabase) -> Result<()> {
     }
     for (id, drafts) in &db.queries {
         for (pos, d) in drafts.iter().enumerate() {
-            let query_id = d.id.context("查询标识缺失")?;
+            let query_id = d.id;
             rows.add(
                 table!(
                     db_queries,
@@ -503,7 +507,7 @@ fn models(rows: &mut Rows, m: &ModelCatalog) -> Result<()> {
             params![
                 i64::try_from(pos)?,
                 model.name,
-                model.registered_at.map(|t| t.to_rfc3339()),
+                model.registered_at.to_rfc3339(),
                 json(&model.config)?,
                 blob(model.protected_key.as_deref())?
             ],
@@ -512,7 +516,7 @@ fn models(rows: &mut Rows, m: &ModelCatalog) -> Result<()> {
     Ok(())
 }
 
-fn api(rows: &mut Rows, api: &SavedApi) -> Result<()> {
+fn api(rows: &mut Rows, api: &SavedApi, history: &[History]) -> Result<()> {
     rows.add(
         table!(
             api_state,
@@ -581,7 +585,11 @@ fn api(rows: &mut Rows, api: &SavedApi) -> Result<()> {
             params![i64::try_from(pos)?],
         )?;
     }
-    for (pos, h) in api.history.iter().enumerate() {
+    for (pos, h) in history.iter().enumerate() {
+        let summary = Request {
+            id: h.request.id.clone(),
+            ..Request::default()
+        };
         rows.add(
             table!(
                 api_history,
@@ -592,7 +600,7 @@ fn api(rows: &mut Rows, api: &SavedApi) -> Result<()> {
             params![
                 i64::try_from(pos)?,
                 h.timestamp,
-                json(&h.request)?,
+                json(&summary)?,
                 h.status,
                 i64::try_from(h.duration_ms)?,
                 h.outcome

@@ -518,14 +518,7 @@ impl DatabaseState {
         let connections: Vec<_> = saved
             .connections
             .into_iter()
-            .map(|mut profile| {
-                if profile
-                    .group
-                    .as_ref()
-                    .is_some_and(|id| !groups.iter().any(|group| &group.id == id))
-                {
-                    profile.group = None;
-                }
+            .map(|profile| {
                 let drafts = saved.queries.remove(&profile.id).unwrap_or_default();
                 let protected_password = saved.protected_passwords.remove(&profile.id);
                 let mut connection = DatabaseConnection::new(profile, window, cx);
@@ -534,11 +527,7 @@ impl DatabaseState {
                     .table_widths
                     .remove(&connection.profile.id)
                     .unwrap_or_default();
-                connection.drafts = drafts
-                    .into_iter()
-                    .enumerate()
-                    .map(|(position, draft)| (draft.id.unwrap_or(position), draft))
-                    .collect();
+                connection.drafts = drafts.into_iter().map(|draft| (draft.id, draft)).collect();
                 connection.saved_queries = connection.drafts.clone();
                 connection.next_query = connection
                     .drafts
@@ -547,18 +536,11 @@ impl DatabaseState {
                 connection
             })
             .collect();
-        let active = saved
-            .active_connection
-            .filter(|id| {
-                connections
-                    .iter()
-                    .any(|connection| &connection.profile.id == id)
-            })
-            .or_else(|| {
-                connections
-                    .first()
-                    .map(|connection| connection.profile.id.clone())
-            });
+        let active = saved.active_connection.or_else(|| {
+            connections
+                .first()
+                .map(|connection| connection.profile.id.clone())
+        });
         Self {
             sidebar_auto_hide: saved.sidebar_auto_hide,
             sidebar_open: false,
@@ -623,13 +605,7 @@ impl DatabaseState {
                 .map(|c| {
                     (
                         c.profile.id.clone(),
-                        c.saved_queries
-                            .iter()
-                            .map(|(&id, draft)| SqlDraft {
-                                id: Some(id),
-                                ..draft.clone()
-                            })
-                            .collect(),
+                        c.saved_queries.values().cloned().collect(),
                     )
                 })
                 .collect(),
@@ -1243,7 +1219,9 @@ impl Workbench {
                 "请先保存或关闭该连接中有未保存修改的查询。"
             );
             profile.group = existing.profile.group.clone();
-            if profile.config.kind() == existing.profile.config.kind() {
+            if profile.config.kind() == DriverKind::Elasticsearch
+                && existing.profile.config.kind() == DriverKind::Elasticsearch
+            {
                 profile.command = existing.profile.command.clone();
             }
             saved.connections[index] = profile.clone();
