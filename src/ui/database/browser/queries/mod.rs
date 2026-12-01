@@ -506,7 +506,7 @@ impl Workbench {
             dialog
                 .centered()
                 .overlay_closable(false)
-                .title("保存查询修改？")
+                .title(tr("保存查询修改？"))
                 .child(format!("「{name}」有未保存的修改。"))
                 .on_ok(|_, _, _| false)
                 .footer(
@@ -516,18 +516,20 @@ impl Workbench {
                         .gap_2()
                         .child(
                             Button::new("query-close-cancel")
-                                .label("取消")
+                                .label(tr("取消"))
                                 .on_click(|_, w, cx| w.close_dialog(cx)),
                         )
-                        .child(Button::new("query-close-discard").label("不保存").on_click(
-                            move |_, w, cx| {
-                                w.close_dialog(cx);
-                                let _ = discard.update(cx, |wb, cx| {
-                                    wb.finish_close_query(&discard_id, query, cx)
-                                });
-                            },
-                        ))
-                        .child(Button::new("query-close-save").label("保存").on_click(
+                        .child(
+                            Button::new("query-close-discard")
+                                .label(tr("不保存"))
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    let _ = discard.update(cx, |wb, cx| {
+                                        wb.finish_close_query(&discard_id, query, cx)
+                                    });
+                                }),
+                        )
+                        .child(Button::new("query-close-save").label(tr("保存")).on_click(
                             move |_, w, cx| {
                                 w.close_dialog(cx);
                                 let _ = save.update(cx, |wb, cx| {
@@ -606,11 +608,11 @@ impl Workbench {
                 palette.background
             })
             .cursor_pointer()
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .child(if dirty { format!("{label} *") } else { label }),
-            )
+            .child(div().text_size(ui_px(12.)).child(if dirty {
+                format!("{label} *")
+            } else {
+                label
+            }))
             .child(
                 Button::new(("sql-query-close", query))
                     .small()

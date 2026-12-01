@@ -214,7 +214,7 @@ impl Workbench {
             .py_1()
             .child(
                 Button::new("object-open-query")
-                    .label("设计查询")
+                    .label(tr("设计查询"))
                     .icon(Icon::new(assets::IconName::SquarePen).size(px(14.)))
                     .small()
                     .ghost()
@@ -229,7 +229,7 @@ impl Workbench {
             )
             .child(
                 Button::new("object-new-query")
-                    .label("新建查询")
+                    .label(tr("新建查询"))
                     .icon(Icon::new(assets::IconName::CirclePlus).size(px(14.)))
                     .small()
                     .ghost()
@@ -240,7 +240,7 @@ impl Workbench {
             )
             .child(
                 Button::new("object-delete-query")
-                    .label("删除查询")
+                    .label(tr("删除查询"))
                     .icon(Icon::new(assets::IconName::Trash).size(px(14.)))
                     .small()
                     .ghost()
@@ -580,7 +580,7 @@ impl Workbench {
                         .gap_1()
                         .id("query-name")
                         .test_support()
-                        .child("查询名称")
+                        .child(tr("查询名称"))
                         .child(Input::new(&input)),
                 )
                 .when(!rename, |dialog| {

@@ -184,7 +184,7 @@ impl Workbench {
                 .map(IndexPath::new);
             cx.new(|cx| SelectState::new(schemas, chosen, window, cx))
         });
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("表名"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("表名")));
         let key = connection.browse.next_design;
         connection.browse.next_design += 1;
         connection.browse.designs.insert(

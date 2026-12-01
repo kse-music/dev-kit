@@ -18,6 +18,7 @@
 | 数据库 | MySQL / MariaDB、PostgreSQL、SQLite 本地文件、MongoDB、Redis、Elasticsearch 连接与命令执行；目录浏览、SQL 表设计与管理、MongoDB 集合与索引管理及 JSON 导入导出、分页、界面增删改与暂存提交、SQL 事务提交、连接分组 |
 | API | HTTP/HTTPS 请求、环境变量、历史、JSONPath/XPath 断言、项目/服务文件夹及批量执行；Talend / Postman / OpenAPI / HAR 导入与 Talend 仓库导出 |
 | 工作台 | 默认首页与工具搜索、独立模块工作区、多标签、草稿保留与手动恢复、深浅主题、后台任务与取消 |
+| 设置与模型 | 主题、简体中文与英文界面选项、可调侧栏宽度和字号、OpenAI 兼容模型注册及本地 Codex 和 Claude Code 配置 |
 
 API 功能和兼容边界见 [API 使用说明](docs/API.md)。
 

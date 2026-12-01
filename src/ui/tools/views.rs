@@ -27,13 +27,13 @@ impl Workbench {
                         .id(("tool-group", index))
                         .test_support()
                         .role(Role::Heading)
-                        .aria_label(group)
+                        .aria_label(tr(group))
                         .px_2()
                         .pt_5()
                         .pb_2()
-                        .text_size(px(10.))
+                        .text_size(ui_px(10.))
                         .text_color(p.muted)
-                        .child(group),
+                        .child(tr(group)),
                 );
             }
             let active = self.workspace.module == Module::Tools
@@ -54,7 +54,7 @@ impl Workbench {
                     .bg(if active { p.tint } else { p.background })
                     .text_color(if active { p.accent } else { p.text })
                     .child(Icon::new(tool_icon(tool)).size(px(14.)))
-                    .child(div().text_size(px(12.)).child(tool.name()))
+                    .child(div().text_size(ui_px(12.)).child(tr(tool.name())))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_tool(tool, window, cx)),
                     ),
@@ -66,9 +66,9 @@ impl Workbench {
                     .p_3()
                     .border_t_1()
                     .border_color(p.border)
-                    .text_size(px(10.))
+                    .text_size(ui_px(10.))
                     .text_color(p.muted)
-                    .child("工具草稿自动保存在本机"),
+                    .child(tr("工具草稿自动保存在本机")),
             )
             .into_any_element()
     }
@@ -90,11 +90,11 @@ impl Workbench {
             let label = if self.tabs.iter().filter(same_tool).count() > 1 {
                 format!(
                     "{} · {}",
-                    tab.draft.tool.name(),
+                    tr(tab.draft.tool.name()),
                     self.tabs[..=index].iter().filter(same_tool).count()
                 )
             } else {
-                tab.draft.tool.name().to_string()
+                tr(tab.draft.tool.name()).to_string()
             };
             let active = self.workspace.module == Module::Tools
                 && self.workspace.active_tab.as_ref() == Some(&tab.draft.id);
@@ -122,7 +122,7 @@ impl Workbench {
                     .text_color(if active { p.text } else { p.muted })
                     .cursor_pointer()
                     .child(Icon::new(tool_icon(tab.draft.tool)).size(px(13.)))
-                    .child(div().text_size(px(11.)).child(label))
+                    .child(div().text_size(ui_px(11.)).child(label))
                     .when(tab.busy, |el| {
                         el.child(div().text_color(p.accent).child("…"))
                     })
@@ -190,11 +190,11 @@ impl Workbench {
                 continue;
             }
             let button = Button::new(format!("tool-action-{action}"))
-                .label(if action == "fullscreen" && self.preview_expanded {
+                .label(tr(if action == "fullscreen" && self.preview_expanded {
                     "退出全屏"
                 } else {
                     label
-                })
+                }))
                 .small()
                 .disabled(tab.busy)
                 .on_click(
@@ -211,7 +211,7 @@ impl Workbench {
             preview_actions = preview_actions.child(
                 Button::new("mermaid-export")
                     .small()
-                    .label("导出")
+                    .label(tr("导出"))
                     .dropdown_caret(true)
                     .disabled(tab.busy || !tab.preview_ready)
                     .dropdown_menu(move |mut menu, _, _| {
@@ -232,9 +232,14 @@ impl Workbench {
             );
         }
         if tab.busy {
-            actions = actions.child(Button::new("cancel-job").label("取消").small().on_click(
-                cx.listener(|this, _, window, cx| this.run_action("cancel", window, cx)),
-            ));
+            actions = actions.child(
+                Button::new("cancel-job")
+                    .label(tr("取消"))
+                    .small()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.run_action("cancel", window, cx)),
+                    ),
+            );
         }
         let bar = div()
             .id("tool-toolbar")
@@ -271,7 +276,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().text_color(p.muted).text_size(px(11.)).child(label))
+                        .child(div().text_color(p.muted).text_size(ui_px(11.)).child(label))
                         .child(field)
                 }))
             })
@@ -286,6 +291,7 @@ impl Workbench {
         secondary: bool,
         cx: &mut Context<Self>,
     ) -> Button {
+        let label = tr(label);
         Button::new(id)
             .icon(Icon::new(assets::IconName::Eraser))
             .tooltip(label)
@@ -317,6 +323,7 @@ impl Workbench {
             ]
             .into_iter()
             .map(|(id, action, label, icon)| {
+                let label = tr(label);
                 Button::new(id)
                     .icon(Icon::new(icon))
                     .accessibility_label(label)
@@ -353,7 +360,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.muted)
                     .child(label),
             )
@@ -528,7 +535,7 @@ impl Workbench {
                     .min_h_0()
                     .overflow_y_scroll()
                     .font_family("Cascadia Code")
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .children(elements),
             )
             .into_any_element()
@@ -594,7 +601,7 @@ impl Workbench {
                 if input_limited {
                     "输入（部分预览）"
                 } else {
-                    tool.input_label()
+                    tr(tool.input_label())
                 },
                 Some(input_actions),
                 p,
@@ -614,8 +621,8 @@ impl Workbench {
                         div().flex_none().child(
                             Button::new("tool-action-pdf")
                                 .icon(Icon::new(assets::IconName::Download))
-                                .tooltip("导出 PDF")
-                                .accessibility_label("导出 PDF")
+                                .tooltip(tr("导出 PDF"))
+                                .accessibility_label(tr("导出 PDF"))
                                 .small()
                                 .ghost()
                                 .disabled(tab.busy || tab.live.is_some())
@@ -636,7 +643,7 @@ impl Workbench {
                         .when(output_limited, |preview| {
                             preview
                                 .text_color(p.muted)
-                                .child("文档预览过大，可导出 PDF")
+                                .child(tr("文档预览过大，可导出 PDF"))
                         })
                         .when(!output_limited, |preview| {
                             preview.child(TextView::html(
@@ -659,9 +666,9 @@ impl Workbench {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .text_color(p.muted)
-                                .child("图表预览"),
+                                .child(tr("图表预览")),
                         )
                         .child(Button::new("zoom-out").label("−").small().ghost().on_click(
                             cx.listener(|this, _, _, cx| {
@@ -729,7 +736,7 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .text_color(p.muted)
-                        .child("输入 Mermaid 源码查看预览")
+                        .child(tr("输入 Mermaid 源码查看预览"))
                         .into_any_element()
                 });
                 pane.into_any_element()
@@ -740,7 +747,7 @@ impl Workbench {
                     if secondary_limited {
                         "修改后文本（部分预览）"
                     } else {
-                        tool.secondary_label()
+                        tr(tool.secondary_label())
                     },
                     Some(
                         div()
@@ -875,11 +882,11 @@ impl Workbench {
                         .gap_3()
                         .items_center()
                         .justify_center()
-                        .child(div().text_size(px(22.)).child("开始一个本地任务"))
+                        .child(div().text_size(ui_px(22.)).child(tr("开始一个本地任务")))
                         .child(
                             div()
                                 .text_color(p.muted)
-                                .child("从左侧选择工具，或按 Ctrl K 搜索"),
+                                .child(tr("从左侧选择工具，或按 Ctrl K 搜索")),
                         ),
                 )
                 .into_any_element();
@@ -899,7 +906,7 @@ impl Workbench {
                     .py_1()
                     .border_t_1()
                     .border_color(p.border)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(if tab.error {
                         rgb(0xe58b98).into()
                     } else {

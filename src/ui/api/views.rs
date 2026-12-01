@@ -11,7 +11,7 @@ fn menu_item(
     action: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
 ) -> PopupMenuItem {
     let view = view.clone();
-    PopupMenuItem::new(label.to_string()).on_click(move |_, window, cx| {
+    PopupMenuItem::new(tr(label).to_string()).on_click(move |_, window, cx| {
         let _ = view.update(cx, |this, cx| action(this, window, cx));
     })
 }
@@ -38,10 +38,11 @@ fn api_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
         .h(px(28.))
-        .text_size(px(12.))
+        .text_size(ui_px(12.))
         .flex_none()
 }
 fn api_action_button(id: &'static str, label: &'static str, icon: assets::IconName) -> Button {
+    let label = tr(label);
     api_button(id)
         .w(px(80.))
         .h(px(32.))
@@ -51,13 +52,13 @@ fn api_action_button(id: &'static str, label: &'static str, icon: assets::IconNa
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .child(Icon::new(icon).size(px(13.)))
                 .child(label),
         )
 }
 fn api_input(state: &Entity<InputState>) -> Input {
-    Input::new(state).small().h_7().text_size(px(12.))
+    Input::new(state).small().h_7().text_size(ui_px(12.))
 }
 fn api_list_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
@@ -66,23 +67,23 @@ fn api_list_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
             .flex_1()
             .min_w_0()
             .text_left()
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .text_ellipsis()
             .child(label),
     )
 }
 fn section_title(label: &str, p: Palette) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(ui_px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.muted)
-        .child(label.to_string())
+        .child(tr(label).to_string())
 }
 fn hint(label: &str, p: Palette) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(ui_px(11.))
         .text_color(p.muted)
-        .child(label.to_string())
+        .child(tr(label).to_string())
 }
 fn labeled(label: &str, control: impl IntoElement) -> AnyElement {
     div()
@@ -90,7 +91,7 @@ fn labeled(label: &str, control: impl IntoElement) -> AnyElement {
         .flex_col()
         .gap_1()
         .min_w_0()
-        .child(div().text_size(px(11.)).child(label.to_string()))
+        .child(div().text_size(ui_px(11.)).child(tr(label).to_string()))
         .child(control)
         .into_any_element()
 }
@@ -199,8 +200,8 @@ fn request_row_delete(id: impl Into<ElementId>) -> Button {
         .w(px(28.))
         .ghost()
         .icon(Icon::new(assets::IconName::Trash).size(px(14.)))
-        .accessibility_label("删除")
-        .tooltip("删除")
+        .accessibility_label(tr("删除"))
+        .tooltip(tr("删除"))
 }
 fn method_badge(method: &str, p: Palette, dark: bool) -> Div {
     let color: Hsla = match method {
@@ -216,7 +217,7 @@ fn method_badge(method: &str, p: Palette, dark: bool) -> Div {
         .rounded_sm()
         .bg(color.opacity(0.1))
         .text_color(color)
-        .text_size(px(10.))
+        .text_size(ui_px(10.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_center()
         .child(method.to_string())
@@ -242,7 +243,7 @@ impl Workbench {
             .min_w_0()
             .h(px(32.))
             .rounded_md()
-            .text_size(px(11.))
+            .text_size(ui_px(11.))
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -260,9 +261,9 @@ impl Workbench {
     fn api_repository_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         api_button("api-repository-more")
-            .accessibility_label("请求库操作")
+            .accessibility_label(tr("请求库操作"))
             .icon(Icon::new(assets::IconName::EllipsisVertical))
-            .tooltip("请求库操作")
+            .tooltip(tr("请求库操作"))
             .small()
             .ghost()
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -305,7 +306,7 @@ impl Workbench {
         api_button(trigger)
             .accessibility_label(format!("{name}的更多操作"))
             .icon(Icon::new(assets::IconName::EllipsisVertical))
-            .tooltip("更多操作")
+            .tooltip(tr("更多操作"))
             .ghost()
             .dropdown_menu_with_anchor(Anchor::TopRight, self.api_resource_popup(id, cx))
             .into_any_element()
@@ -462,9 +463,9 @@ impl Workbench {
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("我的请求库"),
+                        .child(tr("我的请求库")),
                 )
                 .child(self.api_repository_menu(cx)),
         );
@@ -481,9 +482,9 @@ impl Workbench {
             tree = tree.child(
                 div()
                     .p_3()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.muted)
-                    .child("暂无项目，通过右侧菜单或工作区新建项目"),
+                    .child(tr("暂无项目，通过右侧菜单或工作区新建项目")),
             );
         }
         let query = self.api.search.read(cx).value().to_lowercase();
@@ -590,7 +591,7 @@ impl Workbench {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .text_ellipsis()
                     .child(name.to_owned()),
             );
@@ -750,7 +751,7 @@ impl Workbench {
                     .max_h_full()
                     .rounded_lg()
                     .bg(p.panel)
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .text_color(p.text)
                     .border_1()
                     .border_color(p.border)
@@ -771,15 +772,15 @@ impl Workbench {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(16.))
+                                    .text_size(ui_px(16.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
                             )
                             .child(
                                 api_button("api-modal-close")
                                     .icon(Icon::new(assets::IconName::Close))
-                                    .accessibility_label("关闭弹窗")
-                                    .tooltip("关闭（Esc）")
+                                    .accessibility_label(tr("关闭弹窗"))
+                                    .tooltip(tr("关闭（Esc）"))
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -807,7 +808,7 @@ impl Workbench {
                                 .flex_none()
                                 .max_h(px(60.))
                                 .overflow_y_scroll()
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .text_color(if self.api.error {
                                     rgb(0xe58b98).into()
                                 } else {
@@ -868,7 +869,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().text_size(px(12.)).child(description));
+            .child(div().text_size(ui_px(12.)).child(description));
         if matches!(action, ResourceAction::Curl) {
             body = body.child(
                 div()
@@ -884,14 +885,12 @@ impl Workbench {
                 .justify_end()
                 .gap_2()
                 .when(!leaving, |row| {
-                    row.child(
-                        api_button("api-action-cancel")
-                            .label("取消")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.api_close_overlay();
-                                this.api.focus(window, cx);
-                            })),
-                    )
+                    row.child(api_button("api-action-cancel").label(tr("取消")).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.api_close_overlay();
+                            this.api.focus(window, cx);
+                        }),
+                    ))
                 })
                 .child(
                     api_button("api-action-confirm")
@@ -925,7 +924,7 @@ impl Workbench {
                 .when(leaving, |row| {
                     row.child(
                         api_button("api-close-save")
-                            .label("保存并继续")
+                            .label(tr("保存并继续"))
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.api_finish_navigation(true, window, cx);
@@ -944,7 +943,7 @@ impl Workbench {
             .min_w_0()
             .flex()
             .flex_col()
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .bg(p.panel);
         let mut environment = div()
             .id("api-active-environments")
@@ -966,14 +965,14 @@ impl Workbench {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.muted)
-                    .child("运行环境"),
+                    .child(tr("运行环境")),
             );
         if !self.api.saved.environments.is_empty() {
             environment = environment.child(
                 api_button("api-env-none")
-                    .label("无环境")
+                    .label(tr("无环境"))
                     .small()
                     .ghost()
                     .selected(self.api.saved.active_environment.is_none())
@@ -1012,7 +1011,7 @@ impl Workbench {
                     .flex_none()
                     .px_3()
                     .py_1()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(if self.api.error {
                         rgb(0xe58b98).into()
                     } else {
@@ -1068,7 +1067,7 @@ impl Workbench {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_size(px(24.))
+                                        .text_size(ui_px(24.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(if self.api.saved.containers.is_empty() {
                                             "先创建你的 API 项目"
@@ -1078,12 +1077,12 @@ impl Workbench {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(ui_px(12.))
                                         .text_color(p.muted)
                                         .text_center()
-                                        .child(
+                                        .child(tr(
                                             "项目下可创建请求和服务文件夹，通过各行右侧菜单管理",
-                                        ),
+                                        )),
                                 ),
                         )
                         .child(
@@ -1093,7 +1092,7 @@ impl Workbench {
                                 .child(
                                     api_button("api-empty-new-project")
                                         .icon(Icon::new(assets::IconName::Plus))
-                                        .label("新建项目")
+                                        .label(tr("新建项目"))
                                         .primary()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.api_resource_form(
@@ -1107,7 +1106,7 @@ impl Workbench {
                                 .child(
                                     api_button("api-empty-import")
                                         .icon(Icon::new(assets::IconName::Upload))
-                                        .label("导入集合")
+                                        .label(tr("导入集合"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.api_open_page(Page::Import, window, cx);
                                         })),
@@ -1116,10 +1115,10 @@ impl Workbench {
                         .child(
                             div()
                                 .mt_2()
-                                .text_size(px(10.))
+                                .text_size(ui_px(10.))
                                 .text_color(p.muted)
                                 .text_center()
-                                .child("支持 Talend · Postman · OpenAPI · HAR"),
+                                .child(tr("支持 Talend · Postman · OpenAPI · HAR")),
                         ),
                 )
                 .into_any_element();
@@ -1141,7 +1140,7 @@ impl Workbench {
         {
             nav = nav.child(
                 api_button(("api-request-section", i))
-                    .label(section)
+                    .label(tr(section))
                     .small()
                     .ghost()
                     .rounded_none()
@@ -1179,8 +1178,8 @@ impl Workbench {
             .with_size(px(32.))
             .menu_accessibility_label("保存与请求操作")
             .button(
-                api_action_button("api-save-request", "保存", assets::IconName::Save)
-                    .tooltip("保存当前请求和响应到请求库")
+                api_action_button("api-save-request", tr("保存"), assets::IconName::Save)
+                    .tooltip(tr("保存当前请求和响应到请求库"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.api_save_request(&id, window, cx);
                     })),
@@ -1200,9 +1199,9 @@ impl Workbench {
             .bg(p.tint)
             .menu_accessibility_label("发送操作")
             .button(
-                api_action_button("api-send", "发送", assets::IconName::Send)
+                api_action_button("api-send", tr("发送"), assets::IconName::Send)
                     .text_color(if busy { p.muted } else { p.accent })
-                    .tooltip("发送请求 · Ctrl Enter")
+                    .tooltip(tr("发送请求 · Ctrl Enter"))
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.run_api(window, cx))),
             )
@@ -1240,7 +1239,7 @@ impl Workbench {
                         div().flex_1().min_w_0().child(
                             api_input(&e.name)
                                 .id("api-request-name")
-                                .aria_label("请求名称")
+                                .aria_label(tr("请求名称"))
                                 .h_8(),
                         ),
                     )
@@ -1275,7 +1274,7 @@ impl Workbench {
                                 div().flex_1().min_w_0().child(
                                     api_input(&e.url)
                                         .id("api-request-url")
-                                        .aria_label("请求地址")
+                                        .aria_label(tr("请求地址"))
                                         .h_8(),
                                 ),
                             ),
@@ -1362,10 +1361,10 @@ impl Workbench {
                 request_field_columns(
                     kind == "environment",
                     div(),
-                    section_title("名称", p)
+                    section_title(tr("名称"), p)
                         .id(("api-field-column", 0usize))
                         .test_support(),
-                    section_title("值", p)
+                    section_title(tr("值"), p)
                         .id(("api-field-column", 1usize))
                         .test_support(),
                     div(),
@@ -1469,7 +1468,7 @@ impl Workbench {
                         .label(if field.file { "文件" } else { "文本" })
                         .ghost()
                         .selected(field.file)
-                        .tooltip("切换字段类型")
+                        .tooltip(tr("切换字段类型"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.api_edit_row(kind, i, "file", window, cx)
                         })),
@@ -1491,7 +1490,7 @@ impl Workbench {
                         .small()
                         .ghost()
                         .selected(field.sensitive())
-                        .tooltip("私密值仅在当前会话保留")
+                        .tooltip(tr("私密值仅在当前会话保留"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.api_edit_row(kind, i, "secret", window, cx)
                         })),
@@ -1549,7 +1548,7 @@ impl Workbench {
             .gap_2()
             .child(
                 div().flex_1().min_w_0().child(labeled(
-                    "上传文件",
+                    tr("上传文件"),
                     api_list_button(("api-form-pick", i), filename)
                         .w_full()
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1558,11 +1557,11 @@ impl Workbench {
                 )),
             )
             .child(div().flex_1().min_w_0().child(labeled(
-                "发送文件名",
+                tr("发送文件名"),
                 api_input(&r.filename).id(("api-form-filename", i)),
             )))
             .child(div().flex_1().min_w_0().child(labeled(
-                "媒体类型",
+                tr("媒体类型"),
                 api_input(&r.content_type).id(("api-form-content-type", i)),
             )))
     }
@@ -1686,7 +1685,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(request_section_toolbar(
-                section_title("请求头 · Raw", p),
+                section_title(tr("请求头 · Raw"), p),
                 self.api_headers_toggle(cx),
                 p,
             ))
@@ -1699,12 +1698,12 @@ impl Workbench {
     }
     fn api_headers_toggle(&self, cx: &mut Context<Self>) -> Button {
         api_button("api-toggle-raw-headers")
-            .w(px(84.))
-            .label(if self.api.editor.as_ref().is_some_and(|e| e.raw) {
+            .min_w(px(84.))
+            .label(tr(if self.api.editor.as_ref().is_some_and(|e| e.raw) {
                 "切换表格"
             } else {
                 "切换 Raw"
-            })
+            }))
             .small()
             .on_click(cx.listener(|this, _, window, cx| {
                 let previous = this
@@ -1770,7 +1769,7 @@ impl Workbench {
             .when(text, |actions| {
                 actions.child(
                     api_button("api-format-body")
-                        .label("格式化")
+                        .label(tr("格式化"))
                         .ghost()
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(r) = this.api.request() {
@@ -1793,7 +1792,7 @@ impl Workbench {
             })
             .child(
                 api_button("api-body-private")
-                    .label("正文私密")
+                    .label(tr("正文私密"))
                     .ghost()
                     .selected(r.body.secret)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1810,7 +1809,7 @@ impl Workbench {
             });
         let content = match r.body.kind {
             BodyKind::None => request_section_list("api-empty-body")
-                .child(hint("此请求没有正文", p).px_2().py_3())
+                .child(hint(tr("此请求没有正文"), p).px_2().py_3())
                 .into_any_element(),
             BodyKind::Urlencoded | BodyKind::Multipart => div()
                 .flex_1()
@@ -1848,7 +1847,7 @@ impl Workbench {
                                         this.api_pick_upload(None, window, cx)
                                     })),
                             )
-                            .child(hint("保存时保留所选文件的路径", p)),
+                            .child(hint(tr("保存时保留所选文件的路径"), p)),
                     )
                     .into_any_element()
             }
@@ -1863,12 +1862,12 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(section_title("正文类型", p).flex_none())
+                    .child(section_title(tr("正文类型"), p).flex_none())
                     .child(
                         div().w(px(156.)).min_w_0().child(
                             Select::new(&e.body_kind)
                                 .id("api-body-kind")
-                                .accessibility_label("正文类型")
+                                .accessibility_label(tr("正文类型"))
                                 .small()
                                 .h_7(),
                         ),
@@ -1886,7 +1885,7 @@ impl Workbench {
         let p = Palette::new(self.workspace.dark);
         let mut list = request_section_list("api-assertions-scroll");
         if e.assertions.is_empty() {
-            list = list.child(hint("暂无断言", p).px_2().py_3());
+            list = list.child(hint(tr("暂无断言"), p).px_2().py_3());
         } else {
             list = list.child(
                 assertion_columns(
@@ -1930,23 +1929,23 @@ impl Workbench {
                     [
                         Select::new(&a.target)
                             .id(("api-assert-target", i))
-                            .accessibility_label("目标")
+                            .accessibility_label(tr("目标"))
                             .small()
                             .h_7()
                             .into_any_element(),
                         Select::new(&a.operator)
                             .id(("api-assert-operator", i))
-                            .accessibility_label("运算符")
+                            .accessibility_label(tr("运算符"))
                             .small()
                             .h_7()
                             .into_any_element(),
                         api_input(&a.selector)
                             .id(("api-assert-selector", i))
-                            .aria_label("选择器（Header 名称、JSONPath 或 XPath）")
+                            .aria_label(tr("选择器（Header 名称、JSONPath 或 XPath）"))
                             .into_any_element(),
                         api_input(&a.expected)
                             .id(("api-assert-expected", i))
-                            .aria_label("预期值")
+                            .aria_label(tr("预期值"))
                             .into_any_element(),
                     ],
                     request_row_delete(("api-assert-delete", i)).on_click(cx.listener(
@@ -1989,7 +1988,7 @@ impl Workbench {
                         )
                         .child(
                             api_button(("api-actual-copy", i))
-                                .label("复制实际值")
+                                .label(tr("复制实际值"))
                                 .ghost()
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -1999,7 +1998,7 @@ impl Workbench {
                         )
                         .child(
                             api_button(("api-actual-use", i))
-                                .label("用作预期值")
+                                .label(tr("用作预期值"))
                                 .ghost()
                                 .on_click(cx.listener(move |_, _, window, cx| {
                                     expected.update(cx, |s, cx| {
@@ -2097,9 +2096,9 @@ impl Workbench {
             .border_color(p.border)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("响应"),
+                    .child(tr("响应")),
             );
         if let Some(r) = response {
             let color = if (200..400).contains(&r.status) {
@@ -2123,15 +2122,16 @@ impl Workbench {
                         .rounded_md()
                         .bg(Hsla::from(color).opacity(0.1))
                         .text_color(color)
-                        .text_size(px(10.))
+                        .text_size(ui_px(10.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("{} {}", r.status, r.status_text)),
                 )
-                .child(div().text_size(px(10.)).text_color(p.muted).child(format!(
-                    "{} ms · {} B",
-                    r.duration_ms,
-                    r.body.len()
-                )));
+                .child(
+                    div()
+                        .text_size(ui_px(10.))
+                        .text_color(p.muted)
+                        .child(format!("{} ms · {} B", r.duration_ms, r.body.len())),
+                );
         }
         let view = cx.entity().downgrade();
         let disabled = response.is_none();
@@ -2144,8 +2144,8 @@ impl Workbench {
                 api_button("api-response-copy")
                     .icon(Icon::new(assets::IconName::Copy))
                     .w(px(28.))
-                    .accessibility_label("复制正文")
-                    .tooltip("复制正文")
+                    .accessibility_label(tr("复制正文"))
+                    .tooltip(tr("复制正文"))
                     .ghost()
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.api_copy_response_body(cx))),
@@ -2183,9 +2183,9 @@ impl Workbench {
             )
             .child(
                 api_button("api-response-more")
-                    .accessibility_label("响应操作")
+                    .accessibility_label(tr("响应操作"))
                     .icon(Icon::new(assets::IconName::EllipsisVertical))
-                    .tooltip("响应操作")
+                    .tooltip(tr("响应操作"))
                     .ghost()
                     .disabled(disabled)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -2216,7 +2216,7 @@ impl Workbench {
                     .gap_2()
                     .border_b_1()
                     .border_color(p.border)
-                    .child(div().flex_none().child(section_title("正文", p)))
+                    .child(div().flex_none().child(section_title(tr("正文"), p)))
                     .child(views)
                     .child(actions),
             )
@@ -2285,12 +2285,12 @@ impl Workbench {
                 .gap_2()
                 .text_color(p.muted)
                 .child(Icon::new(assets::IconName::Inbox).size(px(24.)))
-                .child(div().text_size(px(12.)).child(message.to_string()))
+                .child(div().text_size(ui_px(12.)).child(message.to_string()))
                 .when(!self.api.busy && message == "等待发送请求", |el| {
                     el.child(
                         div()
-                            .text_size(px(10.))
-                            .child("点击发送或按 Ctrl Enter，在这里查看响应"),
+                            .text_size(ui_px(10.))
+                            .child(tr("点击发送或按 Ctrl Enter，在这里查看响应")),
                     )
                 })
                 .into_any_element();
@@ -2320,7 +2320,7 @@ impl Workbench {
                         })),
                 );
                 for verdict in &step.verdicts {
-                    list = list.child(div().text_size(px(11.)).child(format!(
+                    list = list.child(div().text_size(ui_px(11.)).child(format!(
                         "{} · 实际 {} · 预期 {} · {}",
                         if verdict.passed { "✓" } else { "×" },
                         api::assertions::display(&verdict.actual),
@@ -2398,7 +2398,7 @@ impl Workbench {
             }
             return div()
                 .p_3()
-                .child("图片预览不可用，可用正文栏的下载按钮保存原始响应。")
+                .child(tr("图片预览不可用，可用正文栏的下载按钮保存原始响应。"))
                 .into_any_element();
         }
         let mut content = div()
@@ -2561,7 +2561,7 @@ impl Workbench {
                 .py_2()
                 .overflow_y_scroll()
                 .font_family("Consolas")
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .children(response.into_iter().flat_map(|response| {
                     response.headers.iter().map(|(name, value)| {
                         div()
@@ -2648,28 +2648,26 @@ impl Workbench {
         };
         let new_project =
             form.id.is_none() && form.copy_from.is_none() && form.kind == ContainerKind::Project;
-        let body = panel()
-            .id("api-resource-form")
-            .overflow_y_scroll()
-            .child(labeled(
-                "名称",
-                api_input(&form.name).id("api-resource-name").small(),
-            ))
-            .when(
-                form.parents.len() > 1 || form.parents.first().is_some_and(Option::is_some),
-                |body| body.child(labeled("所在目录", Select::new(&form.parent))),
-            )
-            .when_some(
-                form.description.as_ref().filter(|_| !new_project),
-                |body, description| {
-                    body.child(
-                        div()
-                            .id("api-resource-description")
-                            .test_support()
-                            .child(labeled("说明", Editor::new(description).small().h(px(80.)))),
-                    )
-                },
-            );
+        let body =
+            panel()
+                .id("api-resource-form")
+                .overflow_y_scroll()
+                .child(labeled(
+                    tr("名称"),
+                    api_input(&form.name).id("api-resource-name").small(),
+                ))
+                .when(
+                    form.parents.len() > 1 || form.parents.first().is_some_and(Option::is_some),
+                    |body| body.child(labeled(tr("所在目录"), Select::new(&form.parent))),
+                )
+                .when_some(
+                    form.description.as_ref().filter(|_| !new_project),
+                    |body, description| {
+                        body.child(div().id("api-resource-description").test_support().child(
+                            labeled(tr("说明"), Editor::new(description).small().h(px(80.))),
+                        ))
+                    },
+                );
         let actions = div()
             .flex_none()
             .flex()
@@ -2677,7 +2675,7 @@ impl Workbench {
             .gap_2()
             .child(
                 api_button("api-resource-dismiss")
-                    .label("取消")
+                    .label(tr("取消"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.api_close_overlay();
                         this.api.focus(window, cx);
@@ -2686,7 +2684,7 @@ impl Workbench {
             )
             .child(
                 api_button("api-resource-save")
-                    .label("保存")
+                    .label(tr("保存"))
                     .primary()
                     .on_click(
                         cx.listener(|this, _, window, cx| this.api_save_resource(window, cx)),
@@ -2714,15 +2712,15 @@ impl Workbench {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("请求历史"),
+                            .child(tr("请求历史")),
                     )
                     .child(
                         api_button("api-history-more")
                             .icon(Icon::new(assets::IconName::EllipsisVertical))
-                            .accessibility_label("历史操作")
-                            .tooltip("历史操作")
+                            .accessibility_label(tr("历史操作"))
+                            .tooltip(tr("历史操作"))
                             .small()
                             .ghost()
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -2779,7 +2777,7 @@ impl Workbench {
                         .pb_2()
                         .border_b_1()
                         .border_color(p.border)
-                        .text_size(px(10.))
+                        .text_size(ui_px(10.))
                         .text_color(p.muted)
                         .text_ellipsis()
                         .child(origin.clone()),
@@ -2866,7 +2864,7 @@ impl Workbench {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(ui_px(12.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_ellipsis()
                                             .child(path),
@@ -2879,19 +2877,19 @@ impl Workbench {
                                             .child(
                                                 div()
                                                     .flex_1()
-                                                    .text_size(px(10.))
+                                                    .text_size(ui_px(10.))
                                                     .text_color(color)
                                                     .child(status),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(10.))
+                                                    .text_size(ui_px(10.))
                                                     .text_color(p.muted)
                                                     .child(duration),
                                             ),
                                     )
                                     .child(
-                                        div().text_size(px(9.)).text_color(p.muted).child(
+                                        div().text_size(ui_px(9.)).text_color(p.muted).child(
                                             entry
                                                 .timestamp
                                                 .get(..19)
@@ -2926,7 +2924,7 @@ impl Workbench {
             );
         }
         if count == 0 {
-            list = list.child(div().p_4().text_size(px(12.)).text_color(p.muted).child(
+            list = list.child(div().p_4().text_size(ui_px(12.)).text_color(p.muted).child(
                 if query.is_empty() {
                     "暂无请求历史"
                 } else {
@@ -2956,10 +2954,10 @@ impl Workbench {
             .bg(p.background)
             .border_r_1()
             .border_color(p.border)
-            .child(section_title("环境列表", p))
+            .child(section_title(tr("环境列表"), p))
             .child(
                 api_button("api-env-new")
-                    .label("＋ 新建环境")
+                    .label(tr("＋ 新建环境"))
                     .small()
                     .on_click(cx.listener(|this, _, window, cx| {
                         let env = api::Environment {
@@ -3019,7 +3017,7 @@ impl Workbench {
                     .border_b_1()
                     .border_color(p.border)
                     .child(labeled(
-                        "环境名称",
+                        tr("环境名称"),
                         api_input(&e.name).id("api-env-name").small(),
                     )),
             );
@@ -3042,7 +3040,7 @@ impl Workbench {
                     .gap_2()
                     .child(
                         api_button("api-env-delete")
-                            .label("删除")
+                            .label(tr("删除"))
                             .small()
                             .danger()
                             .disabled(!self.api.saved.environments.iter().any(|e| e.id == id))
@@ -3061,7 +3059,7 @@ impl Workbench {
                     )
                     .child(
                         api_button("api-env-save")
-                            .label("保存")
+                            .label(tr("保存"))
                             .small()
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| this.api_save_environment(cx))),
@@ -3070,8 +3068,8 @@ impl Workbench {
         } else {
             detail = detail.child(
                 panel()
-                    .child(section_title("配置运行环境", p))
-                    .child(hint("从左侧选择环境，或新建环境来管理变量。", p)),
+                    .child(section_title(tr("配置运行环境"), p))
+                    .child(hint(tr("从左侧选择环境，或新建环境来管理变量。"), p)),
             );
         }
         root.child(detail).into_any_element()
@@ -3087,7 +3085,7 @@ impl Workbench {
             .rounded_md()
             .bg(p.background)
             .overflow_y_scroll()
-            .text_size(px(11.));
+            .text_size(ui_px(11.));
         if let Some(report) = &self.api.import {
             preview = preview.child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
                 "{}：{} 个请求、{} 个目录、{} 个环境",
@@ -3103,14 +3101,17 @@ impl Workbench {
                 preview = preview.child(div().text_color(rgb(0xe4b76a)).child(warning.clone()));
             }
         } else {
-            preview = preview.child(section_title("导入预览", p)).child(hint(
-                "选择文件、读取 URL，或在左侧粘贴集合内容，再点击“预览导入”。",
+            preview = preview.child(section_title(tr("导入预览"), p)).child(hint(
+                tr("选择文件、读取 URL，或在左侧粘贴集合内容，再点击“预览导入”。"),
                 p,
             ));
         }
         let root = panel()
             .size_full()
-            .child(hint("支持 Talend · Postman · Swagger · OpenAPI · HAR", p))
+            .child(hint(
+                tr("支持 Talend · Postman · Swagger · OpenAPI · HAR"),
+                p,
+            ))
             .child(
                 div()
                     .flex()
@@ -3119,7 +3120,7 @@ impl Workbench {
                     .gap_2()
                     .child(
                         api_button("api-import-file")
-                            .label("选择文件")
+                            .label(tr("选择文件"))
                             .small()
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.api_file_import(window, cx)),
@@ -3132,7 +3133,7 @@ impl Workbench {
                     )
                     .child(
                         api_button("api-import-fetch")
-                            .label("读取 URL")
+                            .label(tr("读取 URL"))
                             .small()
                             .disabled(self.api.busy)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3162,7 +3163,7 @@ impl Workbench {
                     .gap_2()
                     .child(
                         api_button("api-import-preview")
-                            .label("预览导入")
+                            .label(tr("预览导入"))
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| this.api_import_preview(cx))),
                     )
@@ -3183,7 +3184,7 @@ impl Workbench {
                     .child(div().flex_1())
                     .child(
                         api_button("api-import-apply")
-                            .label("确认导入")
+                            .label(tr("确认导入"))
                             .primary()
                             .small()
                             .disabled(self.api.import.is_none())
@@ -3201,14 +3202,14 @@ impl Workbench {
         let body =
             panel()
                 .size_full()
-                .child(hint("导出为 Talend v6 仓库 JSON，敏感值会被移除。", p))
+                .child(hint(tr("导出为 Talend v6 仓库 JSON，敏感值会被移除。"), p))
                 .child(
                     div()
                         .flex()
                         .gap_2()
                         .child(
                             api_button("api-export-all")
-                                .label("导出全部")
+                                .label(tr("导出全部"))
                                 .small()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     match api::exchange::export(&this.api.saved, None) {
@@ -3307,11 +3308,11 @@ impl Workbench {
             .flex_col()
             .gap_3()
             .child(labeled(
-                "HTTP 方法（逗号分隔，可添加自定义方法）",
+                tr("HTTP 方法（逗号分隔，可添加自定义方法）"),
                 api_input(&self.api.setting_methods).id("api-setting-methods"),
             ))
             .child(div().w(px(220.)).child(labeled(
-                "默认超时（毫秒）",
+                tr("默认超时（毫秒）"),
                 api_input(&self.api.setting_timeout).id("api-setting-timeout"),
             )))
             .child(
@@ -3330,7 +3331,7 @@ impl Workbench {
                         this.api_settings_result(result, cx);
                     })),
             );
-        body = body.child(section_title("默认响应视图", p));
+        body = body.child(section_title(tr("默认响应视图"), p));
         let mut views = div().flex().gap_2();
         for (i, view) in api::Settings::RESPONSE_VIEWS.into_iter().enumerate() {
             views = views.child(
@@ -3354,9 +3355,9 @@ impl Workbench {
                 .p_3()
                 .rounded_md()
                 .bg(p.background)
-                .child(hint("TLS 证书验证始终开启，请求不会自动重试。", p))
+                .child(hint(tr("TLS 证书验证始终开启，请求不会自动重试。"), p))
                 .child(hint(
-                    "请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。",
+                    tr("请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。"),
                     p,
                 )),
         );
@@ -3375,14 +3376,14 @@ impl Workbench {
                                 .id("api-settings-feedback")
                                 .aria_label(message.clone())
                                 .test_support()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_color(if *error { p.text } else { p.accent })
                                 .child(message.clone())
                         })),
                 )
                 .child(
                     api_button("api-setting-save")
-                        .label("保存方法和超时")
+                        .label(tr("保存方法和超时"))
                         .primary()
                         .on_click(cx.listener(|this, _, window, cx| {
                             let result = (|| -> Result<()> {
@@ -3424,12 +3425,15 @@ impl Workbench {
         let body = panel()
             .size_full()
             .child(hint(
-                "独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。",
+                tr("独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。"),
                 p,
             ))
-            .child(labeled("站点地址", api_input(&self.api.cookie_url).small()))
             .child(labeled(
-                "Cookie（Set-Cookie 格式，例如 session=…; Path=/）",
+                tr("站点地址"),
+                api_input(&self.api.cookie_url).small(),
+            ))
+            .child(labeled(
+                tr("Cookie（Set-Cookie 格式，例如 session=…; Path=/）"),
                 api_input(&self.api.cookie_value).small(),
             ))
             .child(
@@ -3438,7 +3442,7 @@ impl Workbench {
                     .gap_2()
                     .child(
                         api_button("api-cookie-add")
-                            .label("添加 Cookie")
+                            .label(tr("添加 Cookie"))
                             .primary()
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3459,7 +3463,7 @@ impl Workbench {
                     )
                     .child(
                         api_button("api-cookie-clear")
-                            .label("清空全部 Cookie")
+                            .label(tr("清空全部 Cookie"))
                             .ghost()
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3483,7 +3487,7 @@ impl Workbench {
             .gap_2()
             .child(section_title(&format!("当前会话 · {}", entries.len()), p));
         if entries.is_empty() {
-            list = list.child(hint("暂无 Cookie，可手动添加或从请求响应中接收。", p));
+            list = list.child(hint(tr("暂无 Cookie，可手动添加或从请求响应中接收。"), p));
         }
         for (origin, value) in entries {
             let name = value.split('=').next().unwrap_or_default();
@@ -3492,7 +3496,7 @@ impl Workbench {
                     .py_2()
                     .border_b_1()
                     .border_color(p.border)
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .child(format!("{origin} · {name}=••••••")),
             );
         }

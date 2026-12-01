@@ -199,19 +199,18 @@ fn settings_follow_system_theme_and_can_switch_back_to_a_fixed_theme(cx: &mut Te
         assert!(!cx.global::<Theme>().mode.is_dark());
     });
     h.click(cx, ("module", Module::Settings as usize));
-    let follow_system = ("settings-theme", 2usize);
     h.update(cx, |view, window, _| {
-        assert!(window.find(follow_system).visible());
+        assert!(window.find("settings-theme").visible());
         assert_eq!(view.theme_preference(), None);
     });
 
-    h.click(cx, ("settings-theme", 0usize));
+    h.select(cx, "settings-theme", -2);
     h.update(cx, |view, window, cx| {
         assert!(!view.store.load().unwrap().follow_system_theme);
         view.system_appearance_changed(WindowAppearance::Dark, window, cx);
         assert!(!view.workspace.dark);
     });
-    h.click(cx, follow_system);
+    h.select(cx, "settings-theme", 2);
     let saved = h.directory.path().join("workspace.json");
     let selected_preference = std::fs::read(&saved).unwrap();
     h.update(cx, |view, _, _| {
@@ -282,7 +281,7 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
             assert_eq!(label.bounds().left(), button.bounds().left() + label_inset);
         }
     });
-    h.click(cx, ("settings-theme", 0usize));
+    h.select(cx, "settings-theme", -3);
     h.click(cx, "settings-copy-workspace-path");
     h.update(cx, |view, _, cx| {
         assert!(!view.workspace.dark);

@@ -192,13 +192,13 @@ impl Workbench {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .text_size(px(18.))
+                                            .text_size(ui_px(18.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child("DevKit"),
                                     )
                                     .child(
                                         div().text_color(p.muted).child(
-                                            "本地优先的开发者桌面工作台，提供数据处理、文档预览、数据库管理和 API 调试。",
+                                            tr("本地优先的开发者桌面工作台，提供数据处理、文档预览、数据库管理和 API 调试。"),
                                         ),
                                     ),
                             ),
@@ -237,7 +237,7 @@ impl Workbench {
                     .border_1()
                     .border_color(p.border)
                     .p_4()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("软件更新"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("软件更新")))
                     .when_some(feedback, |panel, (text, error)| {
                         panel.child(
                             div()
@@ -266,7 +266,7 @@ impl Workbench {
                                 row.child(
                                     Button::new("settings-about-cancel-check")
                                         .small()
-                                        .label("取消")
+                                        .label(tr("取消"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.release_check = ReleaseCheck::Idle;
                                             cx.notify();
@@ -300,7 +300,12 @@ fn about_detail(id: &'static str, label: &'static str, value: String, p: Palette
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_size(px(12.)).text_color(p.muted).child(label))
+        .child(
+            div()
+                .text_size(ui_px(12.))
+                .text_color(p.muted)
+                .child(tr(label)),
+        )
         .child(
             div()
                 .id(id)
@@ -315,7 +320,7 @@ fn release_link(id: &'static str, label: &'static str, url: String) -> Button {
     Button::new(id)
         .small()
         .icon(Icon::new(assets::IconName::ArrowUpRight))
-        .label(label)
+        .label(tr(label))
         .on_click(move |_, _, cx| cx.open_url(&url))
 }
 

@@ -63,6 +63,7 @@ fn table_icon_button(
     label: impl Into<SharedString>,
 ) -> Button {
     let label = label.into();
+    let label = SharedString::from(tr(label.as_ref()).to_owned());
     Button::new(id)
         .small()
         .ghost()
@@ -78,7 +79,7 @@ fn tree_menu_item(
     action: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
 ) -> PopupMenuItem {
     let view = view.clone();
-    PopupMenuItem::new(label.to_owned())
+    PopupMenuItem::new(tr(label).to_owned())
         .icon(Icon::new(icon))
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| action(this, window, cx));
@@ -2179,7 +2180,7 @@ impl Workbench {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(name)
-                .placeholder("分组名称")
+                .placeholder(tr("分组名称"))
         });
         let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
             if !this
@@ -2493,7 +2494,7 @@ impl Workbench {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .text_ellipsis()
                         .child(name.to_owned())
                         .into_any_element()
@@ -2504,7 +2505,7 @@ impl Workbench {
                             .id("redis-database-key-count")
                             .test_support()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .text_color(palette.muted)
                             .child(
                                 node.redis_key_count
@@ -2757,9 +2758,9 @@ impl Workbench {
                     div()
                         .pl(px(26. + depth as f32 * 14.))
                         .py_1()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(palette.muted)
-                        .child("正在加载…"),
+                        .child(tr("正在加载…")),
                 );
             }
             if let Some(error) = &node.error {
@@ -2768,12 +2769,12 @@ impl Workbench {
                 body = body.child(
                     div()
                         .pl(px(20. + depth as f32 * 14.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(rgb(0xe58b98))
                         .child(error.clone())
                         .child(
                             Button::new(SharedString::from(format!("database-retry-{}", node.id)))
-                                .label("重试")
+                                .label(tr("重试"))
                                 .small()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.load_database_catalog(
@@ -2865,7 +2866,7 @@ impl Workbench {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .text_ellipsis()
                         .child(connection.profile.name.clone()),
                 )
@@ -2992,16 +2993,16 @@ impl Workbench {
                 body = body.child(
                     div()
                         .pl_5()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(palette.muted)
-                        .child("正在加载数据库…"),
+                        .child(tr("正在加载数据库…")),
                 );
             }
             if let Some(error) = &connection.browse.error {
                 body = body.child(
                     div()
                         .pl_4()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(rgb(0xe58b98))
                         .child(error.clone()),
                 );
@@ -3192,7 +3193,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .child(group.name.clone()),
             )
             .on_mouse_down(
@@ -3283,7 +3284,13 @@ impl Workbench {
                     .gap_1()
                     .border_b_1()
                     .border_color(palette.border)
-                    .child(div().flex_1().min_w_0().text_ellipsis().child("数据库连接"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(tr("数据库连接")),
+                    )
                     .child(
                         table_icon_button(
                             "database-collapse-all",
@@ -3309,7 +3316,7 @@ impl Workbench {
                     Input::new(&self.database.search)
                         .id("database-connection-search")
                         .small()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .prefix(Icon::new(assets::IconName::Search).size(px(13.)))
                         .cleanable(true),
                 ),
@@ -3349,9 +3356,9 @@ impl Workbench {
                                 .id("database-search-empty")
                                 .test_support()
                                 .p_2()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_color(palette.muted)
-                                .child("没有匹配的连接或分组"),
+                                .child(tr("没有匹配的连接或分组")),
                         )
                     })
                     .child(
@@ -3488,7 +3495,7 @@ impl Workbench {
                     .small()
                     .flex_none()
                     .h_auto()
-                    .label("对象")
+                    .label(tr("对象"))
                     .when(page == DatabasePage::Objects, |button| {
                         button.selected(true)
                     })
@@ -3617,11 +3624,11 @@ impl Workbench {
                 .child(
                     Label::new(label)
                         .min_w_0()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .text_ellipsis(),
                 )
                 .when(pending, |el| {
-                    el.child(div().flex_none().text_size(px(12.)).child("*"))
+                    el.child(div().flex_none().text_size(ui_px(12.)).child("*"))
                 })
                 .child(
                     Button::new(close_id)
@@ -3682,11 +3689,11 @@ impl Workbench {
                         .py_3()
                         .border_b_1()
                         .border_color(palette.border)
-                        .child(div().text_size(px(17.)).child(table.object.name.clone()))
+                        .child(div().text_size(ui_px(17.)).child(table.object.name.clone()))
                         .child(
                             div()
                                 .mt_1()
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .text_color(palette.muted)
                                 .child(format!(
                                     "{} · {}",
@@ -3717,7 +3724,7 @@ impl Workbench {
                                     Button::new("database-table-find")
                                         .small()
                                         .ghost()
-                                        .label("筛选 & 排序")
+                                        .label(tr("筛选 & 排序"))
                                         .icon(Icon::new(assets::IconName::Search).size(px(14.)))
                                         .when(show, |button| {
                                             button.custom(
@@ -3797,14 +3804,20 @@ impl Workbench {
             }
         }
         if let Some(notice) = &table.notice {
-            body = body.child(div().px_3().py_1().text_size(px(12.)).child(notice.clone()));
+            body = body.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_size(ui_px(12.))
+                    .child(notice.clone()),
+            );
         }
         if let Some(error) = &table.error {
             body = body.child(
                 div()
                     .px_3()
                     .py_2()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .text_color(rgb(0xe58b98))
                     .child(error.clone()),
             );
@@ -3816,7 +3829,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .text_color(palette.muted)
-                .child("正在读取表…")
+                .child(tr("正在读取表…"))
                 .into_any_element()
         } else if table.grid.read(cx).delegate().data.columns.is_empty() {
             div()
@@ -3825,7 +3838,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .text_color(palette.muted)
-                .child("暂无可显示的内容")
+                .child(tr("暂无可显示的内容"))
                 .into_any_element()
         } else {
             let horizontal = table.grid.read(cx).horizontal_scroll_handle.clone();
@@ -3928,7 +3941,7 @@ impl Workbench {
                             .child(
                                 div()
                                     .px_1()
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .text_color(palette.muted)
                                     .child(format!(
                                         "第 {} 页 · {range} · 每页 {TABLE_PAGE_SIZE} 行",
@@ -4122,7 +4135,7 @@ impl Workbench {
             .small()
             .ghost()
             .icon(Icon::new(assets::IconName::Columns2).size(px(14.)))
-            .label("列")
+            .label(tr("列"))
             .disabled(table.busy || table.grid.read(cx).delegate().data.columns.is_empty())
             .dropdown_menu(move |menu, window, cx| {
                 let Some(state) = grid.upgrade() else {
@@ -4242,7 +4255,7 @@ impl Workbench {
                 el.child(
                     div()
                         .text_color(rgb(0xe58b98))
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .child(editor.error.clone()),
                 )
             })

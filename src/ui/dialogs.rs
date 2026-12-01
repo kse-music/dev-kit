@@ -99,9 +99,9 @@ pub(super) fn save_changes(
             .title(
                 div()
                     .id("confirm-title")
-                    .aria_label("确认")
+                    .aria_label(tr("确认"))
                     .test_support()
-                    .child("确认"),
+                    .child(tr("确认")),
             )
             .child(
                 div()

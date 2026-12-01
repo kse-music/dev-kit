@@ -63,7 +63,7 @@ pub(in crate::ui::database::browser) fn object_form(
             let value = unique.clone();
             dialog = dialog.child(
                 Checkbox::new("mongo-index-unique")
-                    .label("唯一索引")
+                    .label(tr("唯一索引"))
                     .checked(unique.get())
                     .on_click(move |checked, window, _| {
                         value.set(*checked);

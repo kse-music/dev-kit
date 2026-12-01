@@ -588,7 +588,7 @@ impl Workbench {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(name.clone())
-                .placeholder("名称")
+                .placeholder(tr("名称"))
         });
         let view = cx.entity().downgrade();
         let structure_only = matches!(

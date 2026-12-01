@@ -627,13 +627,17 @@ impl Workbench {
                         )
                     })
                     .child(div().flex_1())
-                    .child(div().px_2().text_size(px(12.)).text_color(p.muted).child(
-                        if let Some(schema) = &editor.table.schema {
-                            format!("{} / {}.{schema}", c.profile.name, editor.table.database)
-                        } else {
-                            format!("{} / {}", c.profile.name, editor.table.database)
-                        },
-                    )),
+                    .child(
+                        div()
+                            .px_2()
+                            .text_size(ui_px(12.))
+                            .text_color(p.muted)
+                            .child(if let Some(schema) = &editor.table.schema {
+                                format!("{} / {}.{schema}", c.profile.name, editor.table.database)
+                            } else {
+                                format!("{} / {}", c.profile.name, editor.table.database)
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -659,7 +663,7 @@ impl Workbench {
                             Button::new("catalog-advanced-tab")
                                 .ghost()
                                 .small()
-                                .label("高级")
+                                .label(tr("高级"))
                                 .selected(editor.panel == Panel::Advanced)
                                 .on_click(cx.listener(move |wb, _, w, cx| {
                                     wb.catalog_panel(key, Panel::Advanced, w, cx)
@@ -686,7 +690,7 @@ impl Workbench {
                             .gap_3()
                             .px_2()
                             .py_1()
-                            .child("源集合或视图")
+                            .child(tr("源集合或视图"))
                             .child(
                                 div()
                                     .id("catalog-view-source")
@@ -694,8 +698,8 @@ impl Workbench {
                                     .w(px(250.))
                                     .child(
                                         Select::new(source)
-                                            .placeholder("选择源集合或视图")
-                                            .search_placeholder("搜索源集合或视图")
+                                            .placeholder(tr("选择源集合或视图"))
+                                            .search_placeholder(tr("搜索源集合或视图"))
                                             .disabled(editor.busy),
                                     ),
                             ),
@@ -742,7 +746,7 @@ impl Workbench {
                     div()
                         .px_2()
                         .py_1()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .text_color(if editor.error {
                             rgb(0xe58b98).into()
                         } else {

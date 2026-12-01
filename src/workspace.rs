@@ -8,6 +8,7 @@ use std::{
 };
 
 mod api_requests;
+pub(crate) mod protected;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Module {
@@ -97,6 +98,10 @@ pub struct Workspace {
     pub dark: bool,
     #[serde(default)]
     pub follow_system_theme: bool,
+    #[serde(default)]
+    pub general: crate::preferences::GeneralPreferences,
+    #[serde(default)]
+    pub models: crate::models::ModelCatalog,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_size: Option<WindowSize>,
     #[serde(default)]
@@ -138,6 +143,8 @@ impl Default for Workspace {
             module: Module::Home,
             dark: true,
             follow_system_theme: false,
+            general: crate::preferences::GeneralPreferences::reset_defaults(),
+            models: Default::default(),
             window_size: None,
             database: Default::default(),
             api: Default::default(),
@@ -264,6 +271,7 @@ impl Store {
                 .context("恢复已保存的 API 请求快照失败")?;
         }
         workspace.version = 3;
+        workspace.general.clamp_sizes();
         workspace
             .api
             .normalize_hierarchy()

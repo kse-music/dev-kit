@@ -2,12 +2,13 @@ use devkit::{
     catalog::{Field, TOOLS, Tool},
     documents,
     engine::{Engine, Output, Request},
+    preferences::{ColorPalette, GeneralPreferences},
     workspace::{Draft, Module, Store, WindowSize, Workspace},
 };
 use futures::channel::oneshot;
 use gpui_kit::base::{ElementExt, Placement};
 use gpui_kit::component::{
-    Disableable, Icon, IndexPath, Selectable, Sizable, Theme, ThemeMode,
+    Colorize, Disableable, Icon, IndexPath, Selectable, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
     input::{
         Editor, EditorState, Input, InputEvent, InputState, RangeDecoration,
@@ -36,10 +37,13 @@ mod about;
 mod api;
 mod database;
 mod dialogs;
+mod display;
 mod home;
+mod model_settings;
 mod settings;
 mod tab_menu;
 mod tools;
+use display::{bilingual, tool_matches, tr, ui_px};
 use settings::SettingsCategory;
 use tools::Tab;
 #[cfg(test)]
@@ -130,6 +134,9 @@ pub struct Workbench {
     api: api::ApiState,
     settings_category: SettingsCategory,
     settings_feedback: Option<(String, bool)>,
+    tool_sidebar_layout: Entity<ResizableState>,
+    appearance_controls: settings::AppearanceControls,
+    model_settings: model_settings::ModelSettings,
     release_check: about::ReleaseCheck,
     database_close_prompt: bool,
     worker: mpsc::Sender<Job>,
@@ -158,6 +165,9 @@ struct Palette {
 }
 impl Palette {
     fn new(dark: bool) -> Self {
+        if let Some(palette) = display::custom_palette(dark) {
+            return palette;
+        }
         let color = |light, dark_color| rgb(if dark { dark_color } else { light }).into();
         Self {
             background: color(0xf5f7fa, 0x14191f),
@@ -180,6 +190,29 @@ fn apply_theme(dark: bool, window: &mut Window, cx: &mut App) {
     };
     Theme::change(mode, Some(window), cx);
     Theme::update(cx, |theme| {
+        theme.font_size = ui_px(16.);
+        theme.mono_font_size = ui_px(13.);
+        if let Some(p) = display::custom_palette(dark) {
+            let colors = &mut theme.colors;
+            colors.background = p.panel;
+            colors.foreground = p.text;
+            colors.input = p.border;
+            colors.border = p.border;
+            colors.muted = p.soft;
+            colors.muted_foreground = p.muted;
+            colors.primary = p.accent;
+            colors.primary_foreground = if dark { p.background } else { p.panel };
+            colors.primary_hover = p.accent.opacity(0.86);
+            colors.primary_active = p.accent.opacity(0.75);
+            colors.secondary = p.soft;
+            colors.secondary_hover = p.tint;
+            colors.secondary_active = p.tint;
+            colors.secondary_foreground = p.text;
+            colors.accent = p.tint;
+            colors.accent_foreground = p.text;
+            colors.popover = p.panel.mix_oklab(p.accent, 0.08);
+            colors.popover_foreground = p.text;
+        }
         theme.focus_ring = false;
         theme.colors.ring = theme.colors.input;
     });
@@ -237,6 +270,11 @@ impl Workbench {
         if workspace.follow_system_theme {
             workspace.dark = ThemeMode::from(window.appearance()).is_dark();
         }
+        let mut appearance = workspace.general;
+        if workspace.follow_system_theme {
+            appearance.palette = None;
+        }
+        display::activate(appearance);
         apply_theme(workspace.dark, window, cx);
         let (worker, receiver) = mpsc::channel::<Job>();
         let (document_worker, document_receiver) = mpsc::channel::<DocumentJob>();
@@ -271,9 +309,9 @@ impl Workbench {
                     let _ = job.response.send(result);
                 }
             })?;
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索工具…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索工具…")));
         let home_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索工具，例如 JSON、Base64、文本比较")
+            InputState::new(window, cx).placeholder(tr("搜索工具，例如 JSON、Base64、文本比较"))
         });
         let subscriptions = vec![
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -285,7 +323,8 @@ impl Workbench {
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         let query = this.search.read(cx).value().to_lowercase();
-                        if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
+                        if let Some(&tool) = TOOLS.iter().find(|tool| tool_matches(**tool, &query))
+                        {
                             this.open_tool(tool, window, cx);
                         }
                     }
@@ -299,7 +338,9 @@ impl Workbench {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         let query = this.home_search.read(cx).value().trim().to_lowercase();
                         if !query.is_empty() {
-                            if let Some(&tool) = TOOLS.iter().find(|tool| tool.matches(&query)) {
+                            if let Some(&tool) =
+                                TOOLS.iter().find(|tool| tool_matches(**tool, &query))
+                            {
                                 this.open_tool(tool, window, cx);
                             }
                         }
@@ -311,6 +352,9 @@ impl Workbench {
         let drafts = workspace.tabs.clone();
         let database = database::DatabaseState::new(workspace.database.clone(), window, cx);
         let api = api::ApiState::new(workspace.api.clone(), window, cx);
+        let (appearance_controls, appearance_subscriptions) =
+            settings::AppearanceControls::new(&workspace, window, cx);
+        let model_settings = model_settings::ModelSettings::new(window, cx);
         let mut this = Self {
             workspace,
             store,
@@ -320,6 +364,9 @@ impl Workbench {
             api,
             settings_category: SettingsCategory::General,
             settings_feedback: None,
+            tool_sidebar_layout: cx.new(|_| ResizableState::default()),
+            appearance_controls,
+            model_settings,
             release_check: about::ReleaseCheck::default(),
             database_close_prompt: false,
             worker,
@@ -327,7 +374,10 @@ impl Workbench {
             focus: cx.focus_handle(),
             search,
             home_search,
-            _subscriptions: subscriptions,
+            _subscriptions: subscriptions
+                .into_iter()
+                .chain(appearance_subscriptions)
+                .collect(),
             command_open: false,
             status,
             status_error,
@@ -356,6 +406,9 @@ impl Workbench {
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.guard_api_close(window, cx) || !self.guard_database_close(window, cx) {
             return false;
+        }
+        if self.autosave.take().is_some() {
+            self.persist(cx);
         }
         self.remember_window_size(window);
         true
@@ -518,12 +571,29 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if preference == self.theme_preference() {
+        self.set_appearance_theme(preference, None, window, cx);
+    }
+    fn set_appearance_theme(
+        &mut self,
+        preference: Option<ThemeMode>,
+        palette: Option<ColorPalette>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if preference == self.theme_preference() && palette == self.workspace.general.palette {
             return;
         }
         self.workspace.follow_system_theme = preference.is_none();
+        self.workspace.general.palette = palette;
+        display::activate(self.workspace.general);
         let mode = preference.unwrap_or_else(|| window.appearance().into());
-        self.set_dark_theme(mode.is_dark(), window, cx);
+        if mode.is_dark() == self.workspace.dark {
+            apply_theme(self.workspace.dark, window, cx);
+        } else {
+            self.set_dark_theme(mode.is_dark(), window, cx);
+        }
+        self.appearance_controls
+            .sync_theme(&self.workspace, window, cx);
         self.persist(cx);
         cx.notify();
     }
@@ -584,7 +654,7 @@ impl Workbench {
             .rounded_sm()
             .bg(palette.soft)
             .text_color(palette.muted)
-            .text_size(px(10.))
+            .text_size(ui_px(10.))
             .child(label.into())
             .into_any_element()
     }
@@ -615,7 +685,7 @@ impl Workbench {
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(15.))
+                    .text_size(ui_px(15.))
                     .child("DevKit"),
             )
             .into_any_element();
@@ -639,7 +709,7 @@ impl Workbench {
             (Module::Http, assets::IconName::Send),
         ];
         let mut module_button = |(module, icon): (Module, assets::IconName)| {
-            let label = module.name();
+            let label = tr(module.name());
             let active = self.workspace.module == module;
             Button::new(("module", module as usize))
                 .ghost()
@@ -712,9 +782,9 @@ impl Workbench {
         for (index, &tool) in TOOLS
             .iter()
             .enumerate()
-            .filter(|(_, tool)| tool.matches(&query))
+            .filter(|(_, tool)| tool_matches(**tool, &query))
         {
-            let label = SharedString::from(format!("{}　·　{}", tool.name(), tool.group()));
+            let label = SharedString::from(format!("{}　·　{}", tr(tool.name()), tr(tool.group())));
             list = list.child(
                 Button::new(("command-tool", index))
                     .accessibility_label(label.clone())
@@ -785,10 +855,10 @@ impl Workbench {
                             .px_4()
                             .py_2()
                             .text_color(p.muted)
-                            .text_size(px(10.))
+                            .text_size(ui_px(10.))
                             .border_t_1()
                             .border_color(p.border)
-                            .child("工具草稿自动保存在本机"),
+                            .child(tr("工具草稿自动保存在本机")),
                     ),
             )
             .into_any_element()
@@ -807,7 +877,14 @@ fn tool_icon(tool: Tool) -> assets::IconName {
     }
 }
 impl Render for Workbench {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut appearance = self.workspace.general;
+        if self.workspace.follow_system_theme {
+            appearance.palette = None;
+        }
+        display::activate(appearance);
+        window.set_rem_size(ui_px(16.));
+        let sidebar_width = px(f32::from(appearance.sidebar_width));
         let p = Palette::new(self.workspace.dark);
         if self.preview_expanded {
             if let Some(index) = self.index() {
@@ -836,6 +913,8 @@ impl Render for Workbench {
             self.home(cx)
         } else if self.workspace.module == Module::Settings {
             self.settings(cx)
+        } else if self.workspace.module == Module::Tools {
+            self.resizable_sidebar("tools-split", self.explorer(cx), self.center(cx), cx)
         } else if self.workspace.module == Module::Database && self.database.sidebar_auto_hide {
             let open = self.database.sidebar_open;
             div()
@@ -868,7 +947,7 @@ impl Render for Workbench {
                         .sizes()
                         .first()
                         .copied()
-                        .unwrap_or(px(220.));
+                        .unwrap_or(sidebar_width);
                     area.child(
                         div()
                             .absolute()
@@ -891,27 +970,26 @@ impl Render for Workbench {
                 })
                 .into_any_element()
         } else {
-            h_resizable(("workspace-layout", self.workspace.module as usize))
-                .when(self.workspace.module == Module::Database, |layout| {
-                    layout.with_state(&self.database.sidebar_layout)
-                })
-                .child(
-                    resizable_panel()
-                        .size(px(if self.workspace.module == Module::Http {
-                            252.
-                        } else {
-                            220.
-                        }))
-                        .when(self.workspace.module == Module::Http, |panel| {
-                            panel.size_range(px(228.)..px(380.)).fixed()
-                        })
-                        .when(self.workspace.module == Module::Database, |panel| {
-                            panel.size_range(px(160.)..Pixels::MAX)
-                        })
-                        .child(self.explorer(cx)),
-                )
-                .child(resizable_panel().child(self.center(cx)))
-                .into_any_element()
+            h_resizable((
+                "workspace-layout",
+                self.workspace.module as usize * 512 + usize::from(appearance.sidebar_width),
+            ))
+            .when(self.workspace.module == Module::Database, |layout| {
+                layout.with_state(&self.database.sidebar_layout)
+            })
+            .child(
+                resizable_panel()
+                    .size(sidebar_width)
+                    .when(self.workspace.module == Module::Http, |panel| {
+                        panel.size_range(px(200.)..px(401.)).fixed()
+                    })
+                    .when(self.workspace.module == Module::Database, |panel| {
+                        panel.size_range(px(160.)..Pixels::MAX)
+                    })
+                    .child(self.explorer(cx)),
+            )
+            .child(resizable_panel().child(self.center(cx)))
+            .into_any_element()
         };
         div()
             .id("devkit-workbench")
@@ -923,7 +1001,7 @@ impl Render for Workbench {
             .flex_col()
             .overflow_hidden()
             .font_family("Microsoft YaHei UI")
-            .text_size(px(13.))
+            .text_size(ui_px(13.))
             .text_color(p.text)
             .bg(p.background)
             .on_action(cx.listener(Self::open_command))
@@ -950,7 +1028,7 @@ impl Render for Workbench {
                     .bg(p.soft)
                     .border_t_1()
                     .border_color(p.border)
-                    .text_size(px(10.))
+                    .text_size(ui_px(10.))
                     .text_color(if self.status_error {
                         rgb(0xe58b98).into()
                     } else {
@@ -958,21 +1036,20 @@ impl Render for Workbench {
                     })
                     .child(if self.status.is_empty() {
                         match self.workspace.module {
-                            Module::Home => "● 首页".into(),
-                            Module::Settings => "● 设置".into(),
-                            module => format!("● {}工作区", module.name()),
+                            Module::Home | Module::Settings => format!("● {}", tr(self.workspace.module.name())),
+                            module => bilingual(&format!("● {}工作区", module.name()), &format!("● {} workspace", tr(module.name()))).to_owned(),
                         }
                     } else {
                         self.status.clone()
                     })
                     .child(div().flex_1())
-                    .child(match self.workspace.module {
+                    .child(tr(match self.workspace.module {
                         Module::Home | Module::Tools | Module::Settings => "本地优先",
                         Module::Database => {
                             "MySQL / MariaDB · PostgreSQL · SQLite · MongoDB · Redis · Elasticsearch"
                         }
                         Module::Http => "HTTP / HTTPS · 本地 API 工作区",
-                    }),
+                    })),
             )
             .when_some(sidebar_bounds, |workbench, sidebar_bounds| {
                 // Normal views sit below this listener and deferred context menus sit above it.

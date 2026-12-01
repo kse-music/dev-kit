@@ -526,7 +526,7 @@ impl Workbench {
                         .small()
                         .ghost()
                         .icon(Icon::new(assets::IconName::CirclePlus))
-                        .label("新建集合")
+                        .label(tr("新建集合"))
                         .disabled(!connection.catalog_scope_ready(Some(database)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_new_collection_design(&target, window, cx);
@@ -1175,7 +1175,7 @@ impl Workbench {
             )
             .child(
                 Button::new("mongo-view-document")
-                    .label("查看文档…")
+                    .label(tr("查看文档…"))
                     .small()
                     .disabled(document.is_none() || table.busy)
                     .on_click(cx.listener(move |_, _, window, cx| {
@@ -1188,7 +1188,7 @@ impl Workbench {
                                 .default_value(document.clone())
                         });
                         window.open_dialog(cx, move |dialog, _, _| {
-                            dialog.centered().title("查看文档").child(
+                            dialog.centered().title(tr("查看文档")).child(
                                 div()
                                     .id("mongo-document-preview")
                                     .test_support()
@@ -1249,7 +1249,7 @@ impl Workbench {
                         Button::new("mongo-find")
                             .small()
                             .primary()
-                            .label("应用筛选和排序")
+                            .label(tr("应用筛选和排序"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let Some(find) =
@@ -1276,7 +1276,7 @@ impl Workbench {
                         Button::new("mongo-find-reset")
                             .small()
                             .ghost()
-                            .label("清除")
+                            .label(tr("清除"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_mongo_find(&reset, Find::default(), window, cx);
@@ -1284,7 +1284,7 @@ impl Workbench {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .text_color(palette.muted)
                             .child("Extended JSON"),
                     ),

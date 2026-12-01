@@ -79,7 +79,7 @@ pub(super) fn designer_tab(
         .cursor_pointer()
         .px_2()
         .py_1()
-        .text_size(px(12.))
+        .text_size(ui_px(12.))
         .border_r_1()
         .border_color(p.border)
         .when(active, |tab| tab.bg(p.panel).text_color(p.accent))
@@ -451,7 +451,7 @@ impl Workbench {
             let input = cx.new(|cx| {
                 let state = InputState::new(window, cx).default_value(value);
                 if kind == CellKind::DefaultValue {
-                    state.placeholder("如 0、'待处理' 或 CURRENT_TIMESTAMP")
+                    state.placeholder(tr("如 0、'待处理' 或 CURRENT_TIMESTAMP"))
                 } else {
                     state
                 }
@@ -697,7 +697,7 @@ impl Workbench {
                 div()
                     .when(!sql_body, |d| d.text_ellipsis())
                     .when(has_picker, |d| d.flex_1().min_w_0())
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .child(kind.value(&s.draft, row).to_owned()),
             )
             .when(has_picker, |d| {
@@ -960,7 +960,7 @@ impl Workbench {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .child(header)
                     .child(
                         div()
@@ -1013,11 +1013,12 @@ impl Workbench {
                                 )
                                 .when(tab.error.is_some(), |d| {
                                     d.child(
-                                        Button::new("design-retry").small().label("重试").on_click(
-                                            cx.listener(|this, _, w, cx| {
+                                        Button::new("design-retry")
+                                            .small()
+                                            .label(tr("重试"))
+                                            .on_click(cx.listener(|this, _, w, cx| {
                                                 this.refresh_database_table(0, w, cx)
-                                            }),
-                                        ),
+                                            })),
                                     )
                                 }),
                         )
@@ -1149,10 +1150,10 @@ impl Workbench {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .border_b_1()
                     .border_color(p.border)
-                    .child("表名")
+                    .child(tr("表名"))
                     .child(
                         div().id("new-table-name").test_support().w(px(210.)).child(
                             Input::new(&d.name)
@@ -1161,7 +1162,7 @@ impl Workbench {
                         ),
                     )
                     .when_some(d.schema.as_ref(), |r, sch| {
-                        r.child("模式").child(
+                        r.child(tr("模式")).child(
                             div()
                                 .id("new-table-schema")
                                 .test_support()
@@ -1179,8 +1180,8 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .text_size(px(12.))
-                    .child("表注释")
+                    .text_size(ui_px(12.))
+                    .child(tr("表注释"))
                     .child(div().h(px(32.)).border_1().border_color(p.border).child(
                         self.field_input(
                             s,
@@ -1216,12 +1217,17 @@ impl Workbench {
                             Button::new("copy-design-sql")
                                 .ghost()
                                 .small()
-                                .label("复制")
+                                .label(tr("复制"))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                                 }),
                         )
-                        .child(div().font_family("Consolas").text_size(px(12.)).child(sql))
+                        .child(
+                            div()
+                                .font_family("Consolas")
+                                .text_size(ui_px(12.))
+                                .child(sql),
+                        )
                         .into_any_element()
                 }
                 5 => self.table_options_editor(s, kind, busy || read_only, cx),
@@ -1232,8 +1238,8 @@ impl Workbench {
                 div()
                     .px_2()
                     .py_1()
-                    .text_size(px(12.))
-                    .child("此表结构为只读"),
+                    .text_size(ui_px(12.))
+                    .child(tr("此表结构为只读")),
             )
         })
         .when_some(error.as_ref(), |r, e| {
@@ -1257,10 +1263,10 @@ impl Workbench {
                             .h(px(32.))
                             .gap_2()
                             .px_2()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .border_t_1()
                             .border_color(p.border)
-                            .child("生成表达式")
+                            .child(tr("生成表达式"))
                             .child(self.field_input(
                                 s,
                                 i,
@@ -1278,7 +1284,7 @@ impl Workbench {
                             .when(kind == DriverKind::Sqlite, |row| {
                                 row.child(
                                     Checkbox::new("sqlite-generated-virtual")
-                                        .label("VIRTUAL（读取时计算）")
+                                        .label(tr("VIRTUAL（读取时计算）"))
                                         .checked(s.draft.fields[i].sqlite_virtual)
                                         .disabled(busy)
                                         .on_click(cx.listener(move |this, value, _, cx| {

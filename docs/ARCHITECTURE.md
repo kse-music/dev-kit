@@ -8,6 +8,8 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/catalog.rs`：工具目录、选项与动作契约。
 - `src/workspace.rs`：工作空间持久化、旧版数据兼容和敏感内容隔离。`src/workspace/api_requests.rs` 加密保存 API 请求和显式保存的响应快照，密文与工作空间一起原子替换。
+- `src/preferences.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
+- `src/models.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
 - `src/api.rs`：API 请求、输出、资源树、环境变量与历史，负责项目层级迁移、资源移动、复制及脱敏。
 - `src/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
 - `src/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。

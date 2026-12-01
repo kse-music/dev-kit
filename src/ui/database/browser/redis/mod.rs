@@ -33,7 +33,7 @@ pub(super) struct RedisFilterControls {
 impl RedisFilterControls {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workbench>) -> Self {
         let pattern =
-            cx.new(|cx| InputState::new(window, cx).placeholder("键名通配符，例如 session:*"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("键名通配符，例如 session:*")));
         let kind = cx.new(|cx| {
             let names = [
                 "全部类型",
@@ -274,7 +274,7 @@ impl Workbench {
                             Button::new("redis-apply-filter")
                                 .small()
                                 .primary()
-                                .label("应用筛选")
+                                .label(tr("应用筛选"))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let Some((connection, table)) = this.redis_active_table(token)

@@ -212,7 +212,7 @@ impl Workbench {
                     .border_color(palette.border)
                     .px_2()
                     .py_1()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .child(Label::new(label))
             }));
         let count = online.map_or(0, |c| c.browse.listed_nodes(&c.saved_queries).len());
@@ -273,7 +273,7 @@ impl Workbench {
                                             div()
                                                 .min_w_0()
                                                 .text_ellipsis()
-                                                .text_size(px(12.))
+                                                .text_size(ui_px(12.))
                                                 .child(node.object.name().to_owned())
                                                 .into_any_element()
                                         })),
@@ -293,7 +293,7 @@ impl Workbench {
                                         .flex_none()
                                         .px_2()
                                         .text_ellipsis()
-                                        .text_size(px(12.))
+                                        .text_size(ui_px(12.))
                                         .child(value.to_owned())
                                 }))
                                 .when(!editing, |row| {
@@ -464,7 +464,7 @@ impl Workbench {
                     div()
                         .px_2()
                         .py_1()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .text_color(color)
                         .child(message),
                 )
@@ -493,7 +493,7 @@ impl Workbench {
                         div()
                             .px_2()
                             .py_1()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(if c.main.error {
                                 rgb(0xd06470).into()
                             } else {

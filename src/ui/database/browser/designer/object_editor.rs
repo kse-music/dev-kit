@@ -375,7 +375,7 @@ impl Workbench {
                             .h(px(32.))
                             .border_b_1()
                             .border_color(p.border)
-                            .child(div().w(px(132.)).px_2().text_size(px(12.)).child(label))
+                            .child(div().w(px(132.)).px_2().text_size(ui_px(12.)).child(label))
                             .child(self.field_input(
                                 s,
                                 0,
@@ -388,7 +388,7 @@ impl Workbench {
                             .child(
                                 div()
                                     .px_2()
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .text_color(p.muted)
                                     .child(hint),
                             )
@@ -550,7 +550,7 @@ impl Workbench {
             .size_full()
             .flex()
             .flex_col()
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .child(
                 div()
                     .id("design-object-scroll")
@@ -565,7 +565,7 @@ impl Workbench {
                     .px_2()
                     .py_1()
                     .text_color(p.muted)
-                    .child("当前服务器不支持为单个检查约束设置“不强制实施”。"),
+                    .child(tr("当前服务器不支持为单个检查约束设置“不强制实施”。")),
             );
         }
         if g == ItemGroup::Trigger
@@ -578,7 +578,7 @@ impl Workbench {
                         .py_1()
                         .border_t_1()
                         .border_color(p.border)
-                        .child("执行定义"),
+                        .child(tr("执行定义")),
                 )
                 .child(div().h(px(145.)).child(self.field_input(
                     s,

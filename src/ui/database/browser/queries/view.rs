@@ -47,7 +47,7 @@ fn tool_button(id: &'static str, icon: assets::IconName, label: &'static str) ->
         .h(px(25.))
         .flex_none()
         .icon(Icon::new(icon).size(px(14.)))
-        .label(label)
+        .label(tr(label))
 }
 
 fn context_field(
@@ -77,7 +77,7 @@ fn context_field(
             div()
                 .min_w_0()
                 .text_ellipsis()
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .child(value),
         )
 }
@@ -121,7 +121,7 @@ impl Workbench {
                             .size(px(14.))
                             .text_color(palette.accent),
                     )
-                    .child(div().text_size(px(12.)).child("代码段")),
+                    .child(div().text_size(ui_px(12.)).child(tr("代码段"))),
             )
             .child(
                 div()
@@ -149,13 +149,13 @@ impl Workbench {
                                     .hover(|row| row.bg(palette.tint))
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(ui_px(12.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(label),
+                                            .child(tr(label)),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(ui_px(11.))
                                             .text_color(palette.muted)
                                             .text_ellipsis()
                                             .child(code.replace('\n', " ")),
@@ -222,7 +222,7 @@ impl Workbench {
             .test_support()
             .child(
                 tool_button("query-save", assets::IconName::Save, "保存")
-                    .tooltip("保存查询 · Ctrl S")
+                    .tooltip(tr("保存查询 · Ctrl S"))
                     .disabled(query.is_none() || pane.working())
                     .on_click(cx.listener(|this, _, w, cx| this.save_active_query(w, cx))),
             )
@@ -302,7 +302,7 @@ impl Workbench {
                                         .small()
                                         .h(px(24.))
                                         .placeholder(placeholder)
-                                        .search_placeholder("搜索数据库")
+                                        .search_placeholder(tr("搜索数据库"))
                                         .disabled(
                                             pane.working()
                                                 || (!pane.connected && !waiting_for_database),
@@ -333,7 +333,7 @@ impl Workbench {
                     row.child(
                         Button::new("sql-reconnect")
                             .small()
-                            .label("连接查询")
+                            .label(tr("连接查询"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(index) = this.database.index() {
                                     this.connect_sql_query(index, i, window, cx);
@@ -410,7 +410,7 @@ impl Workbench {
                     .bg(p.background)
                     .border_t_1()
                     .border_color(p.border)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.muted)
                     .child(
                         div()
@@ -462,7 +462,7 @@ impl Workbench {
                     Button::new("database-result-info")
                         .small()
                         .ghost()
-                        .label("信息")
+                        .label(tr("信息"))
                         .selected(pane.selected_result.is_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(pane) = this.active_command_pane(query) {
@@ -540,13 +540,13 @@ impl Workbench {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .text_color(palette.muted)
                             .child(status),
                     )
                     .child(
                         Button::new("database-copy-cell")
-                            .label("复制单元格")
+                            .label(tr("复制单元格"))
                             .small()
                             .disabled(pane.grid.read(cx).selected_cell().is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -574,7 +574,7 @@ impl Workbench {
                     )
                     .child(
                         Button::new("database-copy-result")
-                            .label("复制结果")
+                            .label(tr("复制结果"))
                             .small()
                             .disabled(result.columns.is_empty())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -603,7 +603,7 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .text_color(palette.muted)
-                        .child("语句执行成功"),
+                        .child(tr("语句执行成功")),
                 );
             } else {
                 results = results.child(
@@ -611,7 +611,7 @@ impl Workbench {
                         DataTable::new(&pane.grid)
                             .stripe(true)
                             .small()
-                            .accessibility_label("查询结果"),
+                            .accessibility_label(tr("查询结果")),
                     ),
                 );
             }
@@ -623,7 +623,7 @@ impl Workbench {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_2()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .child(pane.message.clone()),
             );
         }

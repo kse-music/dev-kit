@@ -1,3 +1,4 @@
+use super::tr;
 use gpui_kit::{
     App, Window,
     component::menu::{PopupMenu, PopupMenuItem},
@@ -25,7 +26,7 @@ pub(super) fn tab_close_menu(
     ] {
         let close_tab = close_tab.clone();
         menu = menu.item(
-            PopupMenuItem::new(label)
+            PopupMenuItem::new(tr(label))
                 .disabled(disabled)
                 .on_click(move |_, window, cx| close_tab(close, window, cx)),
         );

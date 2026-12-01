@@ -485,7 +485,7 @@ impl DesignPicker {
 impl Render for DesignPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(cx.global::<Theme>().mode.is_dark());
-        let mut root = div().flex().flex_col().gap_2().text_size(px(13.));
+        let mut root = div().flex().flex_col().gap_2().text_size(ui_px(13.));
         let multi = self.pick.multiple();
         let index = self.pick == PickKind::IndexFields;
         let mysql_prefix = index && self.driver == DriverKind::Mysql;
@@ -494,7 +494,9 @@ impl Render for DesignPicker {
         match (&self.sqlite_keys, &self.choices) {
             (Some(input), _) => {
                 root = root
-                    .child("输入以逗号分隔的索引字段或表达式，可包含 COLLATE 和排序方向。")
+                    .child(tr(
+                        "输入以逗号分隔的索引字段或表达式，可包含 COLLATE 和排序方向。",
+                    ))
                     .child(
                         div()
                             .id("sqlite-index-keys-input")
@@ -502,7 +504,7 @@ impl Render for DesignPicker {
                             .child(Input::new(input).w_full()),
                     );
             }
-            (None, None) => root = root.child("正在读取数据库目录…"),
+            (None, None) => root = root.child(tr("正在读取数据库目录…")),
             (None, Some(Err(e))) => root = root.child(format!("{e:#}")),
             (None, Some(Ok(c))) => {
                 if mysql_prefix {
@@ -515,7 +517,7 @@ impl Render for DesignPicker {
                             self.prefix_inputs.entry(i).or_insert_with(|| {
                                 cx.new(|cx| {
                                     InputState::new(window, cx)
-                                        .placeholder("整列")
+                                        .placeholder(tr("整列"))
                                         .default_value(
                                             key.options
                                                 .prefix
@@ -571,7 +573,7 @@ impl Render for DesignPicker {
                                 .into_any_element()
                         }
                     }))
-                    .when(c.available == 0, |d| d.child("没有可选项"));
+                    .when(c.available == 0, |d| d.child(tr("没有可选项")));
                 let pane = |title: &'static str| {
                     div()
                         .flex_1()
@@ -640,8 +642,8 @@ impl Render for DesignPicker {
                                         .ghost()
                                         .xsmall()
                                         .icon(assets::IconName::ArrowUp)
-                                        .accessibility_label("上移字段")
-                                        .tooltip("上移")
+                                        .accessibility_label(tr("上移字段"))
+                                        .tooltip(tr("上移"))
                                         .disabled(pos == 0)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.move_key(pos, pos.saturating_sub(1), cx)
@@ -652,8 +654,8 @@ impl Render for DesignPicker {
                                         .ghost()
                                         .xsmall()
                                         .icon(assets::IconName::ArrowDown)
-                                        .accessibility_label("下移字段")
-                                        .tooltip("下移")
+                                        .accessibility_label(tr("下移字段"))
+                                        .tooltip(tr("下移"))
                                         .disabled(pos + 1 == c.selected.len())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.move_key(pos, pos + 1, cx)
@@ -664,8 +666,8 @@ impl Render for DesignPicker {
                                         .ghost()
                                         .xsmall()
                                         .icon(assets::IconName::X)
-                                        .accessibility_label("移除字段")
-                                        .tooltip("移除")
+                                        .accessibility_label(tr("移除字段"))
+                                        .tooltip(tr("移除"))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.toggle(i, cx)),
                                         ),
@@ -686,10 +688,10 @@ impl Render for DesignPicker {
                                     .items_center()
                                     .gap_1()
                                     .text_color(p.muted)
-                                    .child(div().flex_1().child("已选字段"))
-                                    .child(div().w(px(58.)).text_center().child("排序"))
+                                    .child(div().flex_1().child(tr("已选字段")))
+                                    .child(div().w(px(58.)).text_center().child(tr("排序")))
                                     .when(mysql_prefix, |h| {
-                                        h.child(div().w(px(72.)).child("前缀长度"))
+                                        h.child(div().w(px(72.)).child(tr("前缀长度")))
                                     })
                                     .child(div().w(px(76.)));
                                 div()
@@ -728,7 +730,7 @@ impl Render for DesignPicker {
                     d.child(
                         Button::new("sqlite-index-edit-keys")
                             .small()
-                            .label("编辑表达式…")
+                            .label(tr("编辑表达式…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let keys = match &this.choices {
                                     Some(Ok(choices)) => {
@@ -738,7 +740,7 @@ impl Render for DesignPicker {
                                 };
                                 let input = cx.new(|cx| {
                                     InputState::new(window, cx)
-                                        .placeholder("如 lower(name), created_at DESC")
+                                        .placeholder(tr("如 lower(name), created_at DESC"))
                                         .default_value(keys)
                                 });
                                 input.update(cx, |input, cx| input.focus(window, cx));
@@ -751,7 +753,7 @@ impl Render for DesignPicker {
                 .child(
                     Button::new("picker-cancel")
                         .small()
-                        .label("取消")
+                        .label(tr("取消"))
                         .on_click(|_, w, cx| w.close_dialog(cx)),
                 )
                 .when(multi, |d| {
@@ -759,7 +761,7 @@ impl Render for DesignPicker {
                         Button::new("picker-apply")
                             .small()
                             .primary()
-                            .label("确定")
+                            .label(tr("确定"))
                             .disabled(
                                 self.sqlite_keys.is_none() && !matches!(self.choices, Some(Ok(_))),
                             )

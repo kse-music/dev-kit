@@ -102,6 +102,23 @@ impl Harness {
         self.click_with_button(cx, id, MouseButton::Left);
     }
 
+    pub(super) fn select(&self, cx: &mut TestAppContext, id: &'static str, offset: i32) {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.within(id).click("input", cx);
+        })
+        .unwrap();
+        self.settle(cx);
+        cx.update_window(self.window.into(), |_, window, cx| {
+            let direction = if offset < 0 { "up" } else { "down" };
+            for _ in 0..offset.unsigned_abs() {
+                window.press(direction, cx);
+            }
+            window.press("enter", cx);
+        })
+        .unwrap();
+        self.settle(cx);
+    }
+
     pub(super) fn click_with_button(
         &self,
         cx: &mut TestAppContext,

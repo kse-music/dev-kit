@@ -188,7 +188,7 @@ impl Workbench {
                     Editor::new(&design.rule)
                         .h(px(235.))
                         .disabled(!editable)
-                        .aria_label("集合验证器"),
+                        .aria_label(tr("集合验证器")),
                 )
                 .into_any_element()
         } else {

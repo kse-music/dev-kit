@@ -1084,7 +1084,7 @@ impl Workbench {
             )
             .child(
                 table_icon_button("database-table-revert", assets::IconName::Undo2, "撤销暂存")
-                    .tooltip("撤销暂存 · 仅清除本地改动")
+                    .tooltip(tr("撤销暂存 · 仅清除本地改动"))
                     .disabled(table.busy || !table.data_pending())
                     .on_click(cx.listener(|this, _, _, cx| this.revert_database_rows(cx))),
             )
@@ -1092,7 +1092,7 @@ impl Workbench {
                 actions.child(
                     div()
                         .px_1()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .child(format!("已暂存 {pending} 行")),
                 )
             })
@@ -1119,7 +1119,7 @@ impl Workbench {
             .small()
             .ghost()
             .icon(Icon::new(assets::IconName::SquarePen).size(px(14.)))
-            .label("单元格编辑器")
+            .label(tr("单元格编辑器"))
             .disabled(
                 table.busy
                     || table.uncertain
@@ -1161,7 +1161,7 @@ impl Workbench {
                 _ => None,
             };
             if let Some(hint) = hint.filter(|_| table.editor.is_some()) {
-                toolbar = toolbar.child(div().px_3().py_1().text_size(px(11.)).child(hint));
+                toolbar = toolbar.child(div().px_3().py_1().text_size(ui_px(11.)).child(hint));
             }
             let hint = draft.metadata.read_only_reason.as_deref().or_else(|| {
                 draft
@@ -1175,7 +1175,7 @@ impl Workbench {
                     div()
                         .px_3()
                         .py_1()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .child(hint.to_string()),
                 );
             }
@@ -1288,7 +1288,7 @@ impl Workbench {
                             .child(
                                 Button::new("database-cell-apply")
                                     .small()
-                                    .label("暂存单元格")
+                                    .label(tr("暂存单元格"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.apply_database_cell(cx);
                                     })),
@@ -1296,7 +1296,7 @@ impl Workbench {
                             .child(
                                 Button::new("database-cell-cancel")
                                     .small()
-                                    .label("取消编辑")
+                                    .label(tr("取消编辑"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.cancel_database_cell(cx);
                                         cx.notify();
@@ -1313,7 +1313,7 @@ impl Workbench {
                                         Button::new(("database-redis-type", index))
                                             .small()
                                             .label(kind)
-                                            .tooltip("选择类型；暂存后为新键填入可编辑示例值")
+                                            .tooltip(tr("选择类型；暂存后为新键填入可编辑示例值"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if let Some(page) = this.active_database_table_mut()
                                                 {
@@ -1334,13 +1334,13 @@ impl Workbench {
                         )
                     })
                     .when_some(format_hint, |body, hint| {
-                        body.child(div().text_size(px(11.)).child(hint))
+                        body.child(div().text_size(ui_px(11.)).child(hint))
                     })
                     .child(
                         Editor::new(value)
                             .h(px(if kind.language() == "sql" { 82. } else { 150. }))
                             .disabled(!matches!(editor.mode, ValueMode::Value | ValueMode::Hex))
-                            .aria_label("单元格值"),
+                            .aria_label(tr("单元格值")),
                     ),
             );
         }

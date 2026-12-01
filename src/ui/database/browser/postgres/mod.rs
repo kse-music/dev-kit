@@ -591,7 +591,7 @@ impl Workbench {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(initial)
-                .placeholder("名称")
+                .placeholder(tr("名称"))
         });
         let view = cx.entity().downgrade();
         let title = label.trim_end_matches('…');

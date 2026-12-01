@@ -1,4 +1,324 @@
 use super::*;
+use devkit::preferences::{FONT_STOPS, Language, SIDEBAR_WIDTH};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
+
+const THEMES: [(Option<ThemeMode>, Option<ColorPalette>, &str); 7] = [
+    (Some(ThemeMode::Light), None, "浅色"),
+    (Some(ThemeMode::Dark), None, "深色"),
+    (None, None, "跟随系统"),
+    (Some(ThemeMode::Dark), Some(ColorPalette::Ion), "离子蓝"),
+    (Some(ThemeMode::Light), Some(ColorPalette::Wisteria), "紫藤"),
+    (Some(ThemeMode::Dark), Some(ColorPalette::InkGold), "墨金"),
+    (Some(ThemeMode::Light), Some(ColorPalette::WarmSand), "暖砂"),
+];
+const LANGUAGES: [Language; 2] = [Language::Chinese, Language::English];
+
+pub(super) struct AppearanceControls {
+    theme: Entity<ChoiceState>,
+    language: Entity<ChoiceState>,
+    width: Entity<SliderState>,
+    scale: Entity<SliderState>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ColorPalette, GeneralPreferences, Language, Module, Palette, SettingsCategory, Workspace,
+    };
+    use crate::ui::test_support::Harness;
+    use gpui_kit::{
+        AppContext, TestAppContext, component::Theme, point, px, size, test::TestWindowExt,
+    };
+
+    #[gpui_kit::test]
+    fn general_preferences_apply_and_reopen_then_reset_only_general(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::default();
+        workspace.models.local.claude = true;
+        let mut h = Harness::with_workspace(cx, workspace);
+        h.click(cx, ("module", Module::Settings as usize));
+        h.select(cx, "settings-theme", 1);
+        h.select(cx, "settings-language", 1);
+        h.click(cx, ("settings-font-preset", 4usize));
+        let width_slider = h.update(cx, |view, _, _| {
+            ("slider", view.appearance_controls.width.entity_id())
+        });
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let width = window.find(width_slider).bounds().size.width;
+            window.click_at(width_slider, point(width * 0.65, px(8.)), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            assert_eq!(window.rem_size(), px(23.2));
+            assert!(!view.workspace.dark);
+            assert_eq!(
+                cx.global::<Theme>().colors.primary,
+                Palette::new(false).accent
+            );
+            assert_eq!(
+                window
+                    .find(("settings-category", SettingsCategory::Models as usize))
+                    .label(),
+                Some("Model Management")
+            );
+            let saved = view.store.load().unwrap();
+            assert_eq!(
+                saved.general,
+                GeneralPreferences {
+                    palette: Some(ColorPalette::Wisteria),
+                    language: Language::English,
+                    sidebar_width: 330,
+                    font_scale: 145
+                }
+            );
+        });
+        h = h.reopen(cx);
+        h.click(cx, ("module", Module::Tools as usize));
+        h.update(cx, |_, window, _| {
+            assert_eq!(window.rem_size(), px(23.2));
+            // The scroll area excludes the sidebar's one-pixel border.
+            assert_eq!(
+                window.find("tools-explorer").bounds().size.width + px(1.),
+                px(330.)
+            );
+        });
+        h.click(cx, ("module", Module::Settings as usize));
+        h.click(cx, "settings-general-reset");
+        h.update(cx, |view, window, _| {
+            let saved = view.store.load().unwrap();
+            assert_eq!(saved.general, GeneralPreferences::reset_defaults());
+            assert!(saved.dark && saved.models.local.claude);
+            assert_eq!(
+                window
+                    .find(("settings-category", SettingsCategory::Models as usize))
+                    .label(),
+                Some("模型管理")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn settings_sidebar_shares_tool_width_and_centers_the_two_column_page(cx: &mut TestAppContext) {
+        use devkit::preferences::DEFAULT_SIDEBAR_WIDTH;
+
+        let h = Harness::with_workspace(cx, Workspace::default());
+        cx.simulate_window_resize(h.window.into(), size(px(1440.), px(940.)));
+        let tool = ("module", Module::Tools as usize);
+        let settings = ("module", Module::Settings as usize);
+        h.click(cx, tool);
+        let tools_width = h.update(cx, |_, window, _| {
+            window.find("tools-explorer").bounds().size.width + px(1.)
+        });
+        assert_eq!(tools_width, px(f32::from(DEFAULT_SIDEBAR_WIDTH)));
+        h.click(cx, settings);
+        let (width_slider, scale_slider) = h.update(cx, |view, window, _| {
+            assert_eq!(
+                window.find("settings-navigation").bounds().size.width,
+                tools_width
+            );
+            (
+                ("slider", view.appearance_controls.width.entity_id()),
+                ("slider", view.appearance_controls.scale.entity_id()),
+            )
+        });
+        for target in [360., 224.] {
+            cx.update_window(h.window.into(), |_, window, cx| {
+                let nav = window.find("settings-navigation").bounds();
+                window.drag(
+                    point(nav.right(), nav.center().y),
+                    point(nav.left() + px(target), nav.center().y),
+                    cx,
+                );
+            })
+            .unwrap();
+            h.settle(cx);
+            h.update(cx, |view, window, _| {
+                assert_eq!(
+                    window.find("settings-navigation").bounds().size.width,
+                    px(target)
+                );
+                assert_eq!(
+                    view.store.load().unwrap().general.sidebar_width,
+                    target as u16
+                );
+                let page = window.find("settings-page").bounds();
+                let pane = window
+                    .find(("settings-content", SettingsCategory::General as usize))
+                    .bounds();
+                assert!((page.center().x - pane.center().x).abs() <= px(1.));
+                let theme = window.find("settings-theme").bounds();
+                let language = window.find("settings-language").bounds();
+                let width = window.find(width_slider).bounds();
+                let scale = window.find(scale_slider).bounds();
+                assert_eq!(theme.top(), language.top());
+                assert_eq!(theme.left(), width.left());
+                assert_eq!(language.left(), scale.left());
+                assert_eq!(width.top(), scale.top());
+                assert!(theme.right() < language.left());
+                assert!(theme.bottom() < width.top());
+                assert!(window.find(("settings-font-preset", 4usize)).visible());
+            });
+        }
+        h.click(cx, ("settings-category", SettingsCategory::About as usize));
+        h.update(cx, |_, window, _| {
+            let page = window.find("settings-page").bounds();
+            let pane = window
+                .find(("settings-content", SettingsCategory::About as usize))
+                .bounds();
+            assert!((page.center().x - pane.center().x).abs() <= px(1.));
+        });
+        h.click(cx, tool);
+        h.update(cx, |_, window, _| {
+            assert_eq!(
+                window.find("tools-explorer").bounds().size.width + px(1.),
+                px(224.)
+            );
+        });
+    }
+}
+
+fn font_position(percent: u16) -> f32 {
+    let index = FONT_STOPS
+        .partition_point(|stop| *stop <= percent)
+        .saturating_sub(1)
+        .min(3);
+    index as f32
+        + f32::from(percent - FONT_STOPS[index])
+            / f32::from(FONT_STOPS[index + 1] - FONT_STOPS[index])
+}
+
+fn font_percent(position: f32) -> u16 {
+    let index = (position.floor() as usize).min(3);
+    (f32::from(FONT_STOPS[index])
+        + (position - index as f32) * f32::from(FONT_STOPS[index + 1] - FONT_STOPS[index]))
+    .round() as u16
+}
+
+impl AppearanceControls {
+    pub(super) fn new(
+        workspace: &Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> (Self, [Subscription; 4]) {
+        let settings = workspace.general;
+        let theme = cx.new(|cx| {
+            SelectState::new(
+                Self::theme_labels(),
+                Some(Self::theme_index(workspace)),
+                window,
+                cx,
+            )
+        });
+        let language = cx.new(|cx| {
+            SelectState::new(
+                vec!["简体中文".into(), "English".into()],
+                Some(Self::language_index(settings.language)),
+                window,
+                cx,
+            )
+        });
+        let width = cx.new(|_| {
+            SliderState::new()
+                .min(f32::from(*SIDEBAR_WIDTH.start()))
+                .max(f32::from(*SIDEBAR_WIDTH.end()))
+                .default_value(f32::from(settings.sidebar_width))
+        });
+        let scale = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(4.)
+                .step(0.05)
+                .default_value(font_position(settings.font_scale))
+        });
+        let subscriptions = [
+            cx.subscribe_in(
+                &theme,
+                window,
+                |this, select, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                    if let Some(index) = select.read(cx).selected_index(cx) {
+                        let (preference, palette, _) = THEMES[index.row];
+                        this.set_appearance_theme(preference, palette, window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &language,
+                window,
+                |this, select, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                    if let Some(index) = select.read(cx).selected_index(cx) {
+                        this.set_interface_language(LANGUAGES[index.row], window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(&width, window, |this, _, event, window, cx| {
+                let (value, released) = slider_value(event);
+                if let SliderValue::Single(value) = value {
+                    this.resize_sidebar(value.round() as u16, cx);
+                    this.save_appearance_slider(released, window, cx);
+                }
+            }),
+            cx.subscribe_in(&scale, window, |this, _, event, window, cx| {
+                let (value, released) = slider_value(event);
+                if let SliderValue::Single(value) = value {
+                    this.scale_interface(font_percent(value), window, cx);
+                    this.save_appearance_slider(released, window, cx);
+                }
+            }),
+        ];
+        (
+            Self {
+                theme,
+                language,
+                width,
+                scale,
+            },
+            subscriptions,
+        )
+    }
+
+    fn theme_labels() -> Vec<SharedString> {
+        THEMES
+            .iter()
+            .map(|&(_, _, label)| tr(label).into())
+            .collect()
+    }
+
+    fn theme_index(workspace: &Workspace) -> IndexPath {
+        let mode = if workspace.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let preference = (!workspace.follow_system_theme).then_some(mode);
+        let palette = workspace
+            .general
+            .palette
+            .filter(|theme| preference.is_some() && theme.dark() == workspace.dark);
+        IndexPath::new(
+            THEMES
+                .iter()
+                .position(|&(entry, color, _)| entry == preference && color == palette)
+                .expect("appearance theme is available"),
+        )
+    }
+
+    fn language_index(language: Language) -> IndexPath {
+        IndexPath::new(usize::from(language == Language::English))
+    }
+
+    pub(super) fn sync_theme(&self, workspace: &Workspace, window: &mut Window, cx: &mut App) {
+        self.theme.update(cx, |state, cx| {
+            state.set_selected_index(Some(Self::theme_index(workspace)), window, cx)
+        });
+    }
+}
+
+fn slider_value(event: &SliderEvent) -> (SliderValue, bool) {
+    match *event {
+        SliderEvent::Change(value) => (value, false),
+        SliderEvent::Release(value) => (value, true),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsCategory {
@@ -7,25 +327,28 @@ pub(super) enum SettingsCategory {
     Api,
     Shortcuts,
     About,
+    Models,
 }
 
 impl SettingsCategory {
-    const ENTRIES: [(Self, assets::IconName); 5] = [
+    const ENTRIES: [(Self, assets::IconName); 6] = [
         (Self::General, assets::IconName::SlidersHorizontal),
         (Self::Database, assets::IconName::Database),
         (Self::Api, assets::IconName::Send),
+        (Self::Models, assets::IconName::Settings),
         (Self::Shortcuts, assets::IconName::Keyboard),
         (Self::About, assets::IconName::Info),
     ];
 
     fn label(self) -> &'static str {
-        match self {
+        tr(match self {
             Self::General => "通用",
             Self::Database => "数据库",
             Self::Api => "API",
             Self::Shortcuts => "快捷键",
             Self::About => "关于",
-        }
+            Self::Models => "模型管理",
+        })
     }
 }
 
@@ -35,13 +358,23 @@ fn setting_row(label: &'static str, detail: impl Into<SharedString>, p: Palette)
         .flex_col()
         .gap_1()
         .min_w_0()
-        .child(div().font_weight(FontWeight::MEDIUM).child(label))
+        .child(div().font_weight(FontWeight::MEDIUM).child(tr(label)))
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .text_color(p.muted)
                 .child(detail.into()),
         )
+}
+
+fn setting_slider_label(label: &'static str, value: String, p: Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(label)
+        .child(div().text_color(p.muted).child(value))
 }
 
 impl Workbench {
@@ -69,112 +402,214 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(super) fn resizable_sidebar(
+        &self,
+        id: &'static str,
+        sidebar: AnyElement,
+        page: AnyElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        h_resizable(id)
+            .with_state(&self.tool_sidebar_layout)
+            .on_resize(
+                cx.listener(|this, layout: &Entity<ResizableState>, window, cx| {
+                    let Some(width) = layout
+                        .read(cx)
+                        .sizes()
+                        .first()
+                        .map(|size| size.as_f32().round() as u16)
+                    else {
+                        return;
+                    };
+                    let width = width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end());
+                    if this.workspace.general.sidebar_width != width {
+                        this.resize_sidebar(width, cx);
+                        this.appearance_controls.width.update(cx, |slider, cx| {
+                            slider.set_value(f32::from(width), window, cx);
+                        });
+                        this.save_appearance_slider(true, window, cx);
+                    }
+                }),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(f32::from(self.workspace.general.sidebar_width)))
+                    .size_range(
+                        px(f32::from(*SIDEBAR_WIDTH.start()))..px(f32::from(*SIDEBAR_WIDTH.end())),
+                    )
+                    .child(sidebar),
+            )
+            .child(resizable_panel().child(page))
+            .into_any_element()
+    }
+
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let content = match self.settings_category {
-            SettingsCategory::General => self.general_settings(p, cx),
-            SettingsCategory::Database => self.database_settings(p, cx),
-            SettingsCategory::Api => self.api_settings_view(cx),
-            SettingsCategory::Shortcuts => Self::shortcut_settings(p),
-            SettingsCategory::About => self.about_settings(p, cx),
-        };
+        let page = self.settings_page(p, cx);
+        let navigation = self.settings_navigation(p, cx);
         div()
             .id("settings-workspace")
             .test_support()
             .size_full()
+            .child(self.resizable_sidebar("settings-split", navigation, page, cx))
+            .into_any_element()
+    }
+
+    fn settings_navigation(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("settings-navigation")
+            .test_support()
+            .size_full()
             .flex()
-            .bg(p.panel)
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .border_r_1()
+            .border_color(p.border)
+            .bg(p.background)
             .child(
                 div()
-                    .id("settings-navigation")
-                    .test_support()
-                    .w(px(176.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_3()
-                    .border_r_1()
-                    .border_color(p.border)
-                    .bg(p.background)
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_2()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("设置"),
-                    )
-                    .children(
-                        SettingsCategory::ENTRIES
-                            .into_iter()
-                            .map(|(category, icon)| {
-                                Button::new(("settings-category", category as usize))
-                                    .ghost()
-                                    .h(px(34.))
-                                    .w_full()
-                                    .px_2()
-                                    .accessibility_label(category.label())
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_start()
-                                            .gap_2()
-                                            .child(Icon::new(icon).size(px(16.)))
-                                            .child(
-                                                div()
-                                                    .id("settings-category-label")
-                                                    .test_support()
-                                                    .child(category.label()),
-                                            ),
-                                    )
-                                    .selected(self.settings_category == category)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.settings_category = category;
-                                        this.settings_feedback = None;
-                                        cx.notify();
-                                    }))
-                            }),
-                    ),
+                    .px_2()
+                    .pb_2()
+                    .text_size(ui_px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("设置")),
             )
-            .child(
-                div()
-                    .id(("settings-content", self.settings_category as usize))
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_6()
-                    .py_5()
-                    .child(
-                        div()
+            .children(
+                SettingsCategory::ENTRIES
+                    .into_iter()
+                    .map(|(category, icon)| {
+                        Button::new(("settings-category", category as usize))
+                            .ghost()
+                            .h(px(34.))
                             .w_full()
-                            .max_w(px(660.))
-                            .flex()
-                            .flex_col()
-                            .gap_4()
+                            .px_2()
+                            .accessibility_label(category.label())
                             .child(
                                 div()
-                                    .text_size(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.settings_category.label()),
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_start()
+                                    .gap_2()
+                                    .child(Icon::new(icon).size(px(16.)).flex_none())
+                                    .child(
+                                        div()
+                                            .id("settings-category-label")
+                                            .test_support()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .child(category.label()),
+                                    ),
                             )
-                            .child(content),
-                    ),
+                            .selected(self.settings_category == category)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_category = category;
+                                this.settings_feedback = None;
+                                cx.notify();
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn settings_page(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let category = self.settings_category;
+        let content = match category {
+            SettingsCategory::General => self.general_settings(p, cx),
+            SettingsCategory::Database => self.database_settings(p, cx),
+            SettingsCategory::Api => self.api_settings_view(cx),
+            SettingsCategory::Models => self.models_settings(p, cx),
+            SettingsCategory::Shortcuts => Self::shortcut_settings(p),
+            SettingsCategory::About => self.about_settings(p, cx),
+        };
+        div()
+            .id(("settings-content", category as usize))
+            .test_support()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px_6()
+            .py_5()
+            .bg(if category == SettingsCategory::General {
+                p.background
+            } else {
+                p.panel
+            })
+            .child(
+                div()
+                    .id("settings-page")
+                    .test_support()
+                    .w_full()
+                    .max_w(px(match category {
+                        SettingsCategory::General => 1100.,
+                        SettingsCategory::Models => 880.,
+                        _ => 680.,
+                    }))
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .when(category == SettingsCategory::General, |header| {
+                                header.pb_4().border_b_1().border_color(p.border)
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(ui_px(
+                                                if category == SettingsCategory::General {
+                                                    24.
+                                                } else {
+                                                    20.
+                                                },
+                                            ))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(category.label()),
+                                    )
+                                    .when(category == SettingsCategory::General, |row| {
+                                        row.child(
+                                            Button::new("settings-general-reset")
+                                                .small()
+                                                .label(tr("恢复默认"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.reset_general(window, cx)
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .when(category == SettingsCategory::General, |header| {
+                                header.child(
+                                    div().text_color(p.muted).child(tr("设置修改后自动保存。")),
+                                )
+                            }),
+                    )
+                    .child(content),
             )
             .into_any_element()
     }
 
     fn general_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let path = self.store.path().display().to_string();
-        let themes = [
-            (Some(ThemeMode::Light), "浅色", assets::IconName::Sun),
-            (Some(ThemeMode::Dark), "深色", assets::IconName::Moon),
-            (None, "跟随系统", assets::IconName::Monitor),
-        ];
+        let preferences = self.workspace.general;
+        let controls = &self.appearance_controls;
+        let theme = tr("外观主题");
+        let language = tr("界面语言");
+        let width = tr("侧边栏宽度");
+        let scale = tr("界面字号");
         div()
             .flex()
             .flex_col()
@@ -182,27 +617,92 @@ impl Workbench {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(setting_row("界面主题", "应用于整个工作台和文档预览", p))
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .border_1()
+                    .rounded_lg()
+                    .border_color(p.border)
+                    .bg(p.panel)
                     .child(
-                        div().flex().flex_none().gap_2().children(
-                            themes.into_iter().enumerate().map(
-                                |(index, (preference, label, icon))| {
-                                    let selected = self.theme_preference() == preference;
-                                    Button::new(("settings-theme", index))
-                                        .small()
-                                        .label(label)
-                                        .icon(Icon::new(icon))
-                                        .selected(selected)
-                                        .toggled(selected)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.set_theme_preference(preference, window, cx);
-                                        }))
-                                },
+                        div()
+                            .text_size(ui_px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("界面与运行")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_6()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_4()
+                                    .child(
+                                        div().flex().flex_col().gap_2().child(theme).child(
+                                            Select::new(&controls.theme)
+                                                .id("settings-theme")
+                                                .accessibility_label(theme)
+                                                .h(ui_px(34.))
+                                                .w_full(),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(setting_slider_label(
+                                                width,
+                                                format!("{} px", preferences.sidebar_width),
+                                                p,
+                                            ))
+                                            .child(
+                                                Slider::new(&controls.width)
+                                                    .accessibility_label(width)
+                                                    .bg(p.accent)
+                                                    .text_color(p.accent),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_4()
+                                    .child(
+                                        div().flex().flex_col().gap_2().child(language).child(
+                                            Select::new(&controls.language)
+                                                .id("settings-language")
+                                                .accessibility_label(language)
+                                                .h(ui_px(34.))
+                                                .w_full(),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(setting_slider_label(
+                                                scale,
+                                                format!("{}%", preferences.font_scale),
+                                                p,
+                                            ))
+                                            .child(
+                                                Slider::new(&controls.scale)
+                                                    .accessibility_label(scale)
+                                                    .bg(p.accent)
+                                                    .text_color(p.accent),
+                                            )
+                                            .child(self.font_presets(p, cx)),
+                                    ),
                             ),
-                        ),
                     ),
             )
             .child(
@@ -211,22 +711,152 @@ impl Workbench {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .pt_4()
                     .child(setting_row("本地工作空间文件", path.clone(), p))
                     .child(
                         Button::new("settings-copy-workspace-path")
                             .small()
                             .flex_none()
                             .icon(Icon::new(assets::IconName::Copy))
-                            .label("复制路径")
+                            .label(tr("复制路径"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                             }),
                     ),
             )
             .into_any_element()
+    }
+
+    fn font_presets(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_wrap().justify_between().gap_1().children(
+            FONT_STOPS
+                .into_iter()
+                .zip(["小", "标准", "大", "特大", "超大"])
+                .enumerate()
+                .map(|(index, (percent, label))| {
+                    let selected = self.workspace.general.font_scale == percent;
+                    Button::new(("settings-font-preset", index))
+                        .small()
+                        .ghost()
+                        .px_0()
+                        .toggled(selected)
+                        .accessibility_label(tr(label))
+                        .child(
+                            div()
+                                .text_size(px(13. * f32::from(percent) / 100.))
+                                .text_color(if selected { p.accent } else { p.muted })
+                                .child(tr(label)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.scale_interface(percent, window, cx);
+                            this.appearance_controls.scale.update(cx, |slider, cx| {
+                                slider.set_value(font_position(percent), window, cx);
+                            });
+                            this.persist(cx);
+                        }))
+                }),
+        )
+    }
+
+    fn save_appearance_slider(&mut self, released: bool, window: &Window, cx: &mut Context<Self>) {
+        if released {
+            self.autosave = None;
+            self.persist(cx);
+        } else {
+            self.schedule_save(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn resize_sidebar(&mut self, width: u16, cx: &mut Context<Self>) {
+        if self.workspace.general.sidebar_width == width {
+            return;
+        }
+        self.workspace.general.sidebar_width = width;
+        self.tool_sidebar_layout.update(cx, |state, cx| {
+            *state = ResizableState::default();
+            cx.notify();
+        });
+        self.database.sidebar_layout.update(cx, |state, cx| {
+            *state = ResizableState::default();
+            cx.notify();
+        });
+    }
+
+    fn scale_interface(&mut self, percent: u16, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.general.font_scale == percent {
+            return;
+        }
+        self.workspace.general.font_scale = percent;
+        let mut preferences = self.workspace.general;
+        if self.workspace.follow_system_theme {
+            preferences.palette = None;
+        }
+        display::activate(preferences);
+        apply_theme(self.workspace.dark, window, cx);
+        cx.notify();
+    }
+
+    fn set_interface_language(
+        &mut self,
+        language: Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.general.language == language {
+            return;
+        }
+        self.workspace.general.language = language;
+        self.refresh_translated_inputs(window, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    fn refresh_translated_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut preferences = self.workspace.general;
+        if self.workspace.follow_system_theme {
+            preferences.palette = None;
+        }
+        display::activate(preferences);
+        self.appearance_controls.theme.update(cx, |state, cx| {
+            state.set_items(AppearanceControls::theme_labels(), window, cx);
+            state.set_selected_index(
+                Some(AppearanceControls::theme_index(&self.workspace)),
+                window,
+                cx,
+            );
+        });
+        self.appearance_controls.language.update(cx, |state, cx| {
+            state.set_selected_index(
+                Some(AppearanceControls::language_index(preferences.language)),
+                window,
+                cx,
+            );
+        });
+        self.search.update(cx, |input, cx| {
+            input.set_placeholder(tr("搜索工具…"), window, cx)
+        });
+        self.home_search.update(cx, |input, cx| {
+            input.set_placeholder(tr("搜索工具，例如 JSON、Base64、文本比较"), window, cx)
+        });
+        self.refresh_model_localization(window, cx);
+        self.refresh_api_localization(window, cx);
+    }
+
+    fn reset_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = GeneralPreferences::reset_defaults();
+        self.resize_sidebar(defaults.sidebar_width, cx);
+        self.scale_interface(defaults.font_scale, window, cx);
+        self.workspace.general.language = defaults.language;
+        self.refresh_translated_inputs(window, cx);
+        self.set_appearance_theme(Some(ThemeMode::Dark), defaults.palette, window, cx);
+        self.appearance_controls.width.update(cx, |slider, cx| {
+            slider.set_value(f32::from(defaults.sidebar_width), window, cx)
+        });
+        self.appearance_controls.scale.update(cx, |slider, cx| {
+            slider.set_value(font_position(defaults.font_scale), window, cx)
+        });
+        self.persist(cx);
+        cx.notify();
     }
 
     fn database_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -237,7 +867,7 @@ impl Workbench {
             .gap_3()
             .child(setting_row(
                 "连接侧栏",
-                "鼠标移到活动栏与数据库工作区的交界处时展开侧栏，移出侧栏时自动收起",
+                tr("鼠标移到活动栏与数据库工作区的交界处时展开侧栏，移出侧栏时自动收起"),
                 p,
             ))
             .child(
@@ -246,7 +876,7 @@ impl Workbench {
                         |(auto_hide, label)| {
                             Button::new(("settings-database-sidebar", usize::from(auto_hide)))
                                 .small()
-                                .label(label)
+                                .label(tr(label))
                                 .selected(self.database.sidebar_auto_hide == auto_hide)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.set_database_sidebar_auto_hide(auto_hide, window, cx);
@@ -287,7 +917,7 @@ impl Workbench {
                         .py_2()
                         .border_b_1()
                         .border_color(p.border)
-                        .child(label)
+                        .child(tr(label))
                         .child(Self::badge(key, p))
                 }),
             )

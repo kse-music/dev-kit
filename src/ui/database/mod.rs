@@ -166,7 +166,7 @@ impl TableDelegate for ResultGrid {
             .when(self.table_data, |label| {
                 label
                     .text_ellipsis()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(Palette::new(cx.global::<Theme>().mode.is_dark()).text)
             })
@@ -215,7 +215,7 @@ impl TableDelegate for ResultGrid {
                 _ => gpui_kit::Hsla::transparent_black(),
             })
             .text_ellipsis()
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .text_color(if is_default || matches!(cell, Cell::Null) {
                 palette.muted
             } else {
@@ -507,7 +507,7 @@ impl DatabaseState {
     ) -> Self {
         let groups = saved.groups;
         let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索连接、分组、地址或用户…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索连接、分组、地址或用户…")));
         let search_subscription = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.database.search_collapsed_groups.clear();
@@ -1034,7 +1034,7 @@ impl Workbench {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(password_value)
-                .placeholder("连接密码")
+                .placeholder(tr("连接密码"))
                 .masked(true)
         });
         let database = input(server.database, "数据库名", window, cx);
@@ -1726,7 +1726,7 @@ impl Workbench {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .text_color(palette.muted)
                         .child(label),
                 )
@@ -1771,16 +1771,20 @@ impl Workbench {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(px(20.)).child(if form.editing.is_some() {
-                                "编辑数据库连接"
-                            } else {
-                                "新建数据库连接"
-                            }))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(20.))
+                                    .child(if form.editing.is_some() {
+                                        "编辑数据库连接"
+                                    } else {
+                                        "新建数据库连接"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ui_px(12.))
                                     .text_color(palette.muted)
-                                    .child("可先测试连接，再保存配置。"),
+                                    .child(tr("可先测试连接，再保存配置。")),
                             ),
                     )
                     .child(
@@ -1807,9 +1811,9 @@ impl Workbench {
                                             .gap_1()
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(ui_px(12.))
                                                     .text_color(palette.muted)
-                                                    .child("数据库类型"),
+                                                    .child(tr("数据库类型")),
                                             )
                                             .child(Select::new(&form.kind).disabled(form.testing)),
                                     )
@@ -1828,7 +1832,7 @@ impl Workbench {
                                         ))
                                         .child(
                                             Button::new("database-form-sqlite-browse")
-                                                .label("浏览…")
+                                                .label(tr("浏览…"))
                                                 .disabled(form.testing)
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.pick_sqlite_file(false, window, cx)
@@ -1836,7 +1840,7 @@ impl Workbench {
                                         )
                                         .child(
                                             Button::new("database-form-sqlite-create")
-                                                .label("新建文件…")
+                                                .label(tr("新建文件…"))
                                                 .disabled(form.testing)
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.pick_sqlite_file(true, window, cx)
@@ -1847,9 +1851,9 @@ impl Workbench {
                             .when(kind != DriverKind::Sqlite, |body| {
                                 body.child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(ui_px(12.))
                                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .child("连接地址"),
+                                        .child(tr("连接地址")),
                                 )
                                 .when(kind == DriverKind::Redis, |body| {
                                     body.child(
@@ -1861,9 +1865,9 @@ impl Workbench {
                                             .gap_1()
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(ui_px(12.))
                                                     .text_color(palette.muted)
-                                                    .child("连接模式"),
+                                                    .child(tr("连接模式")),
                                             )
                                             .child(
                                                 Select::new(&form.redis_mode)
@@ -1915,9 +1919,9 @@ impl Workbench {
                                                     .gap_1()
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.))
+                                                            .text_size(ui_px(12.))
                                                             .text_color(palette.muted)
-                                                            .child("哨兵认证"),
+                                                            .child(tr("哨兵认证")),
                                                     )
                                                     .child(
                                                         Select::new(&form.sentinel_auth)
@@ -1950,9 +1954,9 @@ impl Workbench {
                                                 .gap_1()
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.))
+                                                        .text_size(ui_px(12.))
                                                         .text_color(palette.muted)
-                                                        .child("验证"),
+                                                        .child(tr("验证")),
                                                 )
                                                 .child(Select::new(auth).disabled(form.testing)),
                                         )
@@ -2002,7 +2006,7 @@ impl Workbench {
                                 .mb_3()
                                 .id("database-form-message")
                                 .overflow_y_scroll()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_color(if form.error {
                                     rgb(0xe58b98).into()
                                 } else {
@@ -2034,13 +2038,15 @@ impl Workbench {
                                     })),
                             )
                             .child(div().flex_1())
-                            .child(Button::new("database-form-cancel").label("取消").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.database.close_form();
-                                    this.focus_current(window, cx);
-                                    cx.notify();
-                                }),
-                            ))
+                            .child(
+                                Button::new("database-form-cancel")
+                                    .label(tr("取消"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.database.close_form();
+                                        this.focus_current(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
                             .child(
                                 Button::new("database-form-save")
                                     .label(if reconnect {

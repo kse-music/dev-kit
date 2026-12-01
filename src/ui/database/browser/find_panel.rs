@@ -62,7 +62,7 @@ impl Condition {
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("输入值")
+                .placeholder(tr("输入值"))
                 .default_value(if matches!(value, Cell::Null) {
                     String::new()
                 } else {
@@ -184,7 +184,7 @@ impl FindEditors {
 pub(super) fn find_section(label: &'static str, palette: &Palette) -> Div {
     div().w_full().flex().flex_col().gap_1().child(
         div()
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.text)
             .child(label),
@@ -299,8 +299,8 @@ impl Workbench {
                         .size(px(13.))
                         .text_color(palette.accent),
                 )
-                .tooltip("添加筛选条件")
-                .accessibility_label("添加筛选条件")
+                .tooltip(tr("添加筛选条件"))
+                .accessibility_label(tr("添加筛选条件"))
                 .disabled(add_disabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.change_sql_panel(token, cx, |panel, cx| {
@@ -445,7 +445,7 @@ impl Workbench {
                             .ghost()
                             .ml_auto()
                             .icon(Icon::new(assets::IconName::X).size(px(14.)))
-                            .tooltip("移除条件")
+                            .tooltip(tr("移除条件"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.change_sql_panel(token, cx, |panel, _| {
@@ -460,8 +460,8 @@ impl Workbench {
                 div().flex().items_center().gap_2().child(add).child(
                     div()
                         .text_color(palette.muted)
-                        .text_size(px(12.))
-                        .child("点击 + 添加筛选条件"),
+                        .text_size(ui_px(12.))
+                        .child(tr("点击 + 添加筛选条件")),
                 ),
             );
         }
@@ -534,7 +534,7 @@ impl Workbench {
                             .with_size(px(23.))
                             .ghost()
                             .icon(Icon::new(assets::IconName::X).size(px(14.)))
-                            .tooltip("移除排序")
+                            .tooltip(tr("移除排序"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.change_sql_panel(token, cx, |panel, _| {
@@ -589,9 +589,9 @@ impl Workbench {
                     .id("table-filter-sort-title")
                     .test_support()
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("排序方式"),
+                    .child(tr("排序方式")),
             )
             .when_some(panel.editors.as_ref(), |row, editors| {
                 row.child(
@@ -624,8 +624,8 @@ impl Workbench {
                                 .size(px(13.))
                                 .text_color(palette.accent),
                         )
-                        .tooltip("添加排序规则")
-                        .accessibility_label("添加排序规则")
+                        .tooltip(tr("添加排序规则"))
+                        .accessibility_label(tr("添加排序规则"))
                         .disabled(disabled || default_sort.is_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(field) = &default_sort {
@@ -638,9 +638,9 @@ impl Workbench {
                 .child(sorts.when(panel.order.is_empty(), |row| {
                     row.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(palette.muted)
-                            .child("点击 + 添加排序规则"),
+                            .child(tr("点击 + 添加排序规则")),
                     )
                 }))
             });
@@ -682,10 +682,10 @@ impl Workbench {
                                 div()
                                     .id("table-filter-title")
                                     .test_support()
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text)
-                                    .child("筛选"),
+                                    .child(tr("筛选")),
                             )
                             .child(
                                 RadioGroup::horizontal("table-filter-mode")
@@ -722,7 +722,7 @@ impl Workbench {
                         Button::new("table-filter-apply")
                             .small()
                             .custom(apply_style)
-                            .label("应用筛选 & 排序")
+                            .label(tr("应用筛选 & 排序"))
                             .disabled(disabled || columns.is_empty())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some((_, table)) = this.mysql_active_page(token) {
@@ -750,9 +750,9 @@ impl Workbench {
                             div()
                                 .id("table-filter-edited")
                                 .test_support()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_color(palette.muted)
-                                .child("有未应用的更改"),
+                                .child(tr("有未应用的更改")),
                         )
                     })
                     .when(can_clear, |row| {
@@ -760,7 +760,7 @@ impl Workbench {
                             Button::new("mysql-reset-find")
                                 .small()
                                 .ghost()
-                                .label("清除")
+                                .label(tr("清除"))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.change_sql_panel(token, cx, |panel, cx| {

@@ -38,10 +38,10 @@ impl Workbench {
                     .gap_2()
                     .px_6()
                     .py_3()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.muted)
                     .child(Icon::new(assets::IconName::ShieldCheck).size(px(14.)))
-                    .child("工具数据在本地处理"),
+                    .child(tr("工具数据在本地处理")),
             )
             .into_any_element()
     }
@@ -72,14 +72,14 @@ impl Workbench {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(32.))
+                            .text_size(ui_px(32.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("开发工作台"),
+                            .child(tr("开发工作台")),
                     )
                     .child(
                         div()
                             .text_color(p.muted)
-                            .child("查找工具、管理数据库连接、调试 API。"),
+                            .child(tr("查找工具、管理数据库连接、调试 API。")),
                     )
                     .child(
                         div()
@@ -107,7 +107,7 @@ impl Workbench {
         let mut matches = TOOLS
             .iter()
             .copied()
-            .filter(move |tool| tool.matches(query))
+            .filter(move |tool| tool_matches(*tool, query))
             .peekable();
         div()
             .id("home-search-results")
@@ -127,12 +127,12 @@ impl Workbench {
                         .test_support()
                         .p_2()
                         .text_color(p.muted)
-                        .child("没有匹配的工具，试试其他关键词。"),
+                        .child(tr("没有匹配的工具，试试其他关键词。")),
                 )
             })
             .children(matches.map(|tool| {
                 Button::new(("home-result", tool as usize))
-                    .accessibility_label(tool.name())
+                    .accessibility_label(tr(tool.name()))
                     .ghost()
                     .w_full()
                     .child(
@@ -143,7 +143,7 @@ impl Workbench {
                             .items_center()
                             .gap_2()
                             .child(Icon::new(tool_icon(tool)).size(px(16.)))
-                            .child(div().min_w_0().text_ellipsis().child(tool.name())),
+                            .child(div().min_w_0().text_ellipsis().child(tr(tool.name()))),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_tool(tool, window, cx);
@@ -172,7 +172,7 @@ impl Workbench {
             .bg(rgb(if dark { 0x182230 } else { 0x21324c }))
             .text_color(rgb(0xe2ecfb))
             .font_family("Consolas")
-            .text_size(px(11.))
+            .text_size(ui_px(11.))
             .child(
                 div()
                     .flex()
@@ -265,14 +265,14 @@ impl Workbench {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(ui_px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("工作区"),
+                    .child(tr("工作区")),
             )
             .child(div().flex().gap_3().children(entries.into_iter().map(
                 |(module, icon, description, note, tint, accent)| {
                     Button::new(("home-module", module as usize))
-                        .accessibility_label(module.name())
+                        .accessibility_label(tr(module.name()))
                         .custom(card_style)
                         .flex_1()
                         .min_w_0()
@@ -317,15 +317,15 @@ impl Workbench {
                                         .gap_0p5()
                                         .child(
                                             div()
-                                                .text_size(px(15.))
+                                                .text_size(ui_px(15.))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child(module.name()),
+                                                .child(tr(module.name())),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(ui_px(12.))
                                                 .text_color(p.muted)
-                                                .child(description),
+                                                .child(tr(description)),
                                         ),
                                 )
                                 .child(
@@ -333,10 +333,10 @@ impl Workbench {
                                         .pt_2()
                                         .border_t_1()
                                         .border_color(p.border)
-                                        .text_size(px(11.))
+                                        .text_size(ui_px(11.))
                                         .text_color(p.muted)
                                         .text_ellipsis()
-                                        .child(note),
+                                        .child(tr(note)),
                                 ),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -358,13 +358,13 @@ impl Workbench {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(ui_px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("常用工具"),
+                            .child(tr("常用工具")),
                     )
                     .child(
                         Button::new("home-all-tools")
-                            .label("全部工具")
+                            .label(tr("全部工具"))
                             .child(Icon::new(assets::IconName::ArrowRight).size(px(14.)))
                             .ghost()
                             .small()
@@ -388,7 +388,7 @@ impl Workbench {
                             .into_iter()
                             .map(|tool| {
                                 Button::new(("home-tool", tool as usize))
-                                    .accessibility_label(tool.name())
+                                    .accessibility_label(tr(tool.name()))
                                     .ghost()
                                     .flex_1()
                                     .min_w_0()
@@ -406,7 +406,10 @@ impl Workbench {
                                                     .text_color(p.accent),
                                             )
                                             .child(
-                                                div().min_w_0().text_ellipsis().child(tool.name()),
+                                                div()
+                                                    .min_w_0()
+                                                    .text_ellipsis()
+                                                    .child(tr(tool.name())),
                                             ),
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {

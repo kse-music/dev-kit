@@ -211,7 +211,7 @@ impl Workbench {
                 Button::new("database-table-import")
                     .small()
                     .ghost()
-                    .label("导入…")
+                    .label(tr("导入…"))
                     .icon(Icon::new(assets::IconName::Upload).size(px(14.)))
                     .disabled(!import_enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {

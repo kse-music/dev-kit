@@ -360,7 +360,7 @@ impl Render for ScriptWindow {
                     .gap_2()
                     .child(
                         Button::new("script-general")
-                            .label("常规")
+                            .label(tr("常规"))
                             .selected(!self.show_log)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.show_log = false;
@@ -369,7 +369,7 @@ impl Render for ScriptWindow {
                     )
                     .child(
                         Button::new("script-messages")
-                            .label("消息日志")
+                            .label(tr("消息日志"))
                             .selected(self.show_log)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.show_log = true;
@@ -413,7 +413,7 @@ impl Render for ScriptWindow {
                         |d| {
                             d.child(
                                 Button::new("script-stop")
-                                    .label("停止")
+                                    .label(tr("停止"))
                                     .disabled(self.session.is_none() || self.stopping)
                                     .on_click(cx.listener(|s, _, w, cx| s.stop(w, cx))),
                             )
@@ -422,7 +422,7 @@ impl Render for ScriptWindow {
                             d.child(
                                 Button::new("script-start")
                                     .primary()
-                                    .label("开始")
+                                    .label(tr("开始"))
                                     .disabled(self.path.is_none())
                                     .on_click(cx.listener(|s, _, w, cx| s.start(w, cx))),
                             )
@@ -430,7 +430,7 @@ impl Render for ScriptWindow {
                     )
                     .child(
                         Button::new("script-close")
-                            .label("关闭")
+                            .label(tr("关闭"))
                             .disabled(self.busy)
                             .on_click(cx.listener(|s, _, w, _| {
                                 if !s.busy {

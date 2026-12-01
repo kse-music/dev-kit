@@ -97,13 +97,13 @@ impl Workbench {
                 .selected_value()
                 .is_some_and(|s| s.starts_with("IS "));
             dialog
-                .title("添加筛选条件")
+                .title(tr("添加筛选条件"))
                 .description(title.clone())
                 .show_cancel(true)
                 .cancel_text("取消")
                 .ok_text("应用")
                 .child(
-                    div().flex().flex_col().gap_1().child("字段").child(
+                    div().flex().flex_col().gap_1().child(tr("字段")).child(
                         div()
                             .id("mysql-filter-column")
                             .test_support()
@@ -111,7 +111,7 @@ impl Workbench {
                     ),
                 )
                 .child(
-                    div().flex().flex_col().gap_1().child("条件").child(
+                    div().flex().flex_col().gap_1().child(tr("条件")).child(
                         div()
                             .id("mysql-filter-op")
                             .test_support()
@@ -120,7 +120,7 @@ impl Workbench {
                 )
                 .when(!null, |dialog| {
                     dialog.child(
-                        div().flex().flex_col().gap_1().child("比较值").child(
+                        div().flex().flex_col().gap_1().child(tr("比较值")).child(
                             div()
                                 .id("mysql-filter-value")
                                 .test_support()

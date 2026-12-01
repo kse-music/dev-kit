@@ -20,7 +20,7 @@ impl Workbench {
                     Button::new("database-table-transaction-commit")
                         .small()
                         .ghost()
-                        .label("提交事务")
+                        .label(tr("提交事务"))
                         .icon(Icon::new(assets::IconName::Check).size(px(14.)))
                         .disabled(table.busy || table.uncertain)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -31,7 +31,7 @@ impl Workbench {
                     Button::new("database-table-transaction-rollback")
                         .small()
                         .ghost()
-                        .label("回滚事务")
+                        .label(tr("回滚事务"))
                         .icon(Icon::new(assets::IconName::Undo2).size(px(14.)))
                         .disabled(table.busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -43,7 +43,7 @@ impl Workbench {
                 Button::new("database-table-transaction-start")
                     .small()
                     .ghost()
-                    .label("开始事务")
+                    .label(tr("开始事务"))
                     .icon(Icon::new(assets::IconName::Play).size(px(14.)))
                     .disabled(!Self::table_transaction_available(connection, table))
                     .on_click(cx.listener(move |this, _, window, cx| {

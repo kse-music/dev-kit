@@ -217,7 +217,7 @@ impl Workbench {
                                     div()
                                         .id("sqlite-design-table-picker")
                                         .test_support()
-                                        .child(Select::new(&picker).placeholder("选择所属表")),
+                                        .child(Select::new(&picker).placeholder(tr("选择所属表"))),
                                 )
                                 .on_ok(|_, _, _| false)
                                 .footer(
@@ -227,12 +227,12 @@ impl Workbench {
                                         .gap_2()
                                         .child(
                                             Button::new("sqlite-design-table-cancel")
-                                                .label("取消")
+                                                .label(tr("取消"))
                                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                                         )
                                         .child(
                                             Button::new("sqlite-design-table-confirm")
-                                                .label("打开表设计")
+                                                .label(tr("打开表设计"))
                                                 .primary()
                                                 .on_click(move |_, window, cx| {
                                                     let Some(name) = state

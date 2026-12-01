@@ -257,15 +257,15 @@ impl Render for TransferWizard {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .text_color(palette.muted)
-                                    .child("记录范围"),
+                                    .child(tr("记录范围")),
                             )
                             .when(self.has_all_rows(), |row| {
                                 row.child(
                                     Button::new("transfer-scope-all")
                                         .small()
-                                        .label("全部记录")
+                                        .label(tr("全部记录"))
                                         .when(!self.current_page, |button| button.primary())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.choose_scope(false);
@@ -320,13 +320,13 @@ impl Render for TransferWizard {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(13.))
+                                    .text_size(ui_px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(label),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .text_color(palette.muted)
                                     .child(detail),
                             )
@@ -355,7 +355,7 @@ impl Render for TransferWizard {
                                 .rounded_md()
                                 .px_2()
                                 .py_2()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_ellipsis()
                                 .text_color(if self.path.is_some() {
                                     palette.text
@@ -376,7 +376,7 @@ impl Render for TransferWizard {
                         .child(
                             Button::new("transfer-browse")
                                 .small()
-                                .label("浏览…")
+                                .label(tr("浏览…"))
                                 .disabled(self.waiting)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.pick_path(window, cx)),
@@ -397,17 +397,17 @@ impl Render for TransferWizard {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .text_color(palette.muted)
                                     .child(if import { "源文件" } else { "输出文件" }),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(ui_px(13.))
                                     .text_ellipsis()
                                     .child(self.path.as_ref().unwrap().display().to_string()),
                             )
-                            .child(div().text_size(px(12.)).text_color(palette.muted).child(
+                            .child(div().text_size(ui_px(12.)).text_color(palette.muted).child(
                                 match (import, self.kind, self.current_page) {
                                     (true, DriverKind::Mongodb, _) => {
                                         "追加文档。遇到重复键或服务端错误时，已写入的文档会保留。"
@@ -428,10 +428,10 @@ impl Render for TransferWizard {
                             .py_1()
                             .bg(palette.soft)
                             .text_color(palette.muted)
-                            .text_size(px(12.))
-                            .child(div().flex_1().child("源文件字段"))
+                            .text_size(ui_px(12.))
+                            .child(div().flex_1().child(tr("源文件字段")))
                             .when(has_target, |header| {
-                                header.child(div().flex_1().child("目标字段"))
+                                header.child(div().flex_1().child(tr("目标字段")))
                             });
                         body.child(
                             div()
@@ -458,7 +458,7 @@ impl Render for TransferWizard {
                                                 .flex()
                                                 .px_2()
                                                 .py_1()
-                                                .text_size(px(12.))
+                                                .text_size(ui_px(12.))
                                                 .border_t_1()
                                                 .border_color(palette.border)
                                                 .child(
@@ -484,7 +484,7 @@ impl Render for TransferWizard {
                     .when(self.current_page, |body| {
                         body.child(
                             Checkbox::new("transfer-headings")
-                                .label("包含列标题")
+                                .label(tr("包含列标题"))
                                 .checked(self.headings)
                                 .on_click(cx.listener(|this, checked, _, cx| {
                                     this.headings = *checked;
@@ -502,7 +502,7 @@ impl Render for TransferWizard {
                     .border_1()
                     .border_color(palette.border)
                     .p_3()
-                    .text_size(px(13.))
+                    .text_size(ui_px(13.))
                     .text_color(if *error {
                         rgb(0xd77382).into()
                     } else {
@@ -522,7 +522,7 @@ impl Render for TransferWizard {
         if matches!(self.step, Step::File | Step::Review) {
             footer = footer.child(
                 Button::new("transfer-back")
-                    .label("上一步")
+                    .label(tr("上一步"))
                     .disabled(self.waiting)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.step = if this.step == Step::Review {
@@ -539,7 +539,7 @@ impl Render for TransferWizard {
             footer = footer.child(
                 Button::new("transfer-next")
                     .primary()
-                    .label("下一步")
+                    .label(tr("下一步"))
                     .disabled(self.waiting || (self.step == Step::File && self.path.is_none()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.step == Step::Format {
@@ -588,7 +588,7 @@ impl Render for TransferWizard {
                         .enumerate()
                         .map(|(i, label)| {
                             div()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_color(if i == step_index {
                                     palette.accent
                                 } else {
@@ -605,13 +605,13 @@ impl Render for TransferWizard {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(ui_px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(palette.muted)
                             .text_ellipsis()
                             .child(self.source.clone()),

@@ -230,7 +230,7 @@ impl Render for Console {
                     .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
                     .child(
                         Button::new("console-run")
-                            .label("运行")
+                            .label(tr("运行"))
                             .disabled(self.busy || self.session.is_none())
                             .on_click(cx.listener(|s, _, w, cx| s.run(w, cx))),
                     ),

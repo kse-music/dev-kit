@@ -418,7 +418,7 @@ impl Workbench {
                     .small()
                     .ghost()
                     .icon(Icon::new(assets::IconName::Save).text_color(rgb(0x377eb7)))
-                    .label("保存")
+                    .label(tr("保存"))
                     .disabled(!editable || (!dirty && new_key.is_none()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(key) = new_key {
@@ -495,7 +495,7 @@ impl Workbench {
                                 body.child(
                                     Button::new("mongo-design-retry")
                                         .small()
-                                        .label("重试")
+                                        .label(tr("重试"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.refresh_database_table(0, window, cx);
                                         })),
@@ -511,7 +511,7 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .when(part != 0, |body| body.overflow_y_scroll())
             .when(matches!(part, 1 | 2 | 3 | 6), |body| body.p_2());
         let empty = Value::Null;
@@ -607,7 +607,7 @@ impl Workbench {
                             .small()
                             .ghost()
                             .self_start()
-                            .label("复制")
+                            .label(tr("复制"))
                             .disabled(script.is_empty())
                             .on_click({
                                 let script = script.clone();
@@ -704,7 +704,7 @@ impl Workbench {
             .small()
             .ghost()
             .icon(Icon::new(assets::IconName::CirclePlus).text_color(rgb(0x449b48)))
-            .label("添加索引")
+            .label(tr("添加索引"))
             .disabled(!writable)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.append_mongo_index(token, IndexColumn::Name, window, cx);

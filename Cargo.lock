@@ -2021,6 +2021,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha1 0.10.7",
+ "sha2 0.10.9",
  "similar",
  "svg2pdf",
  "sxd-document",
@@ -2032,6 +2033,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -7840,6 +7842,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

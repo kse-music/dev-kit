@@ -1,0 +1,483 @@
+通用	General
+数据库	Database
+快捷键	Shortcuts
+关于	About
+设置	Settings
+模型管理	Model Management
+恢复默认	Restore defaults
+设置修改后自动保存。	Changes are saved automatically.
+界面与运行	Interface and appearance
+外观主题	Appearance theme
+浅色	Light
+深色	Dark
+跟随系统	System
+离子蓝	Ion Blue
+紫藤	Wisteria
+墨金	Ink Gold
+暖砂	Warm Sand
+界面语言	Interface language
+侧边栏宽度	Sidebar width
+界面字号	Interface font size
+小	Small
+标准	Standard
+大	Large
+特大	Extra large
+超大	Largest
+本地工作空间文件	Local workspace file
+复制路径	Copy path
+远程模型	Remote Models
+本地 CLI	Local CLI
+搜索模型 ID、名称或连接地址	Search by model ID, name, or URL
+刷新	Refresh
+注册模型	Register model
+尚未注册模型	No models registered
+没有匹配的模型	No matching models
+未知	Unknown
+编辑	Edit
+删除	Delete
+上下文窗口	Context window
+最大输出 Token	Maximum output tokens
+已配置 Key	Key configured
+未设置 Key	No key configured
+注册时间	Registered at
+编辑模型	Edit model
+OpenAI 兼容 API	OpenAI-compatible API
+模型名称	Model name
+Base URL（含服务要求的 /v1）	Base URL (including /v1 if required)
+模型 ID	Model ID
+API Key（留空保留已有 Key）	API key (leave blank to retain)
+Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are stored locally with encryption. Enter a new key or clear it when changing the URL.
+清除已保存的 Key	Clear stored key
+请先测试当前连接配置。	Test the current connection settings first.
+测试中…	Testing…
+测试连接	Test connection
+取消	Cancel
+保存模型	Save model
+连接测试通过	Connection test passed
+模型已保存	Model saved
+删除模型	Delete model
+将删除模型及其保存的 Key	Delete the model and its saved key
+模型已删除	Model deleted
+本地 CLI 使用各自已有的登录。授权后才检测登录状态。	Local CLIs use their existing sign-ins. Authorize each CLI to check its sign-in status.
+正在检测本地工具…	Checking local tools…
+未安装	Missing
+未授权	Unauthorized
+需要登录	Sign-in required
+已就绪	Ready
+检测失败	Check failed
+等待状态检测	Waiting for a status check
+正在下载…	Downloading…
+在终端运行 codex login 后刷新。	Run codex login in a terminal, then refresh.
+在终端运行 claude auth login 后刷新。	Run claude auth login in a terminal, then refresh.
+官方安装说明	Official setup guide
+下载安装	Download and install
+取消下载	Cancel download
+授权使用	Authorize
+撤销授权	Revoke authorization
+授权本地 CLI	Authorize local CLI
+允许 DevKit 使用本机已有登录。模型请求可能按该 CLI 账户计费。	Allow DevKit to use your existing sign-in. Model requests may be billed to that CLI account.
+CLI 安装完成	CLI installed
+已取消下载	Download canceled
+上下文窗口必须是整数	Context window must be an integer
+最大输出 Token 必须是整数	Maximum output tokens must be an integer
+请填写有效的模型 ID	Enter a valid model ID
+上下文窗口须为 1024–10000000 Token	Context window must be 1,024–10,000,000 tokens
+最大输出须为 256–8192 Token，且小于上下文窗口	Maximum output must be 256–8,192 tokens and below the context window
+模型 Base URL 无效	Invalid model base URL
+模型地址须使用 HTTP 或 HTTPS，且不得包含凭据、查询或片段	Use HTTP or HTTPS. Remove credentials, queries, and fragments from the URL.
+请填写有效的模型名称	Enter a valid model name
+API Key 格式无效	Invalid API key format
+不能同时替换和清除 API Key	Choose either to replace or to clear the API key
+更换地址时请重新输入或清除 API Key	Enter a new API key or clear the key when changing the URL
+请先测试当前连接，并在通过后五分钟内保存	Test the connection and save within five minutes of a successful test
+模型连接失败	Model connection failed
+读取模型响应失败	Could not read the model response
+模型返回的 JSON 格式无效	The model returned invalid JSON
+模型没有返回有效文本	The model did not return valid text
+保存模型配置失败	Could not save model settings
+
+本地优先的开发者桌面工作台，提供数据处理、文档预览、数据库管理和 API 调试。	Local-first developer workbench for data processing, document previews, database management, and API testing.
+请输入名称	Enter a name
+添加说明（可选）	Add a description (optional)
+值	Value
+响应	Response
+正文	Body
+说明	Description
+无环境	No environment
+格式化	Format
+运算符	Operator
+预期值	Expected value
+上传文件	Upload file
+关闭弹窗	Close dialog
+历史操作	History actions
+响应操作	Response actions
+复制正文	Copy body
+媒体类型	Media type
+导入集合	Import collection
+导出全部	Export all
+新建项目	New project
+暂无断言	No assertions
+更多操作	More actions
+正文私密	Private body
+正文类型	Body type
+环境列表	Environments
+环境名称	Environment name
+确认导入	Confirm import
+站点地址	Site address
+请求历史	Request history
+请求名称	Request name
+请求地址	Request URL
+运行环境	Environment
+预览导入	Preview import
+保存并继续	Save and continue
+发送文件名	Upload filename
+复制实际值	Copy actual value
+我的请求库	Request library
+用作预期值	Use as expected value
+请求库操作	Request library actions
+切换字段类型	Change field type
+读取 URL	Load URL
+配置运行环境	Configure environment
+默认响应视图	Default response view
+＋ 新建环境	+ New environment
+保存方法和超时	Save methods and timeout
+关闭（Esc）	Close (Esc)
+此请求没有正文	This request has no body.
+默认超时（毫秒）	Default timeout (ms)
+添加 Cookie	Add cookie
+请求头 · Raw	Request headers · Raw
+清空全部 Cookie	Clear all cookies
+私密值仅在当前会话保留	Private values last for the current session.
+保存时保留所选文件的路径	Saving retains the selected file path.
+保存当前请求和响应到请求库	Save the current request and response to the library
+发送请求 · Ctrl Enter	Send request · Ctrl+Enter
+从左侧选择环境，或新建环境来管理变量。	Select or create an environment to manage its variables.
+暂无项目，通过右侧菜单或工作区新建项目	Use the menu or workspace to create your first project.
+HTTP 方法（逗号分隔，可添加自定义方法）	HTTP methods (comma-separated, custom methods supported)
+TLS 证书验证始终开启，请求不会自动重试。	TLS certificate verification is always enabled. Requests run once.
+图片预览不可用，可用正文栏的下载按钮保存原始响应。	Image preview is unavailable. Download the original response from the body toolbar.
+暂无 Cookie，可手动添加或从请求响应中接收。	No cookies yet. Add one manually or receive one in a response.
+点击发送或按 Ctrl Enter，在这里查看响应	Send a request or press Ctrl+Enter to view its response here.
+项目下可创建请求和服务文件夹，通过各行右侧菜单管理	Create requests and service folders under projects. Use each row menu to manage them.
+导出为 Talend v6 仓库 JSON，敏感值会被移除。	Export as Talend v6 repository JSON with sensitive values redacted.
+独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。	Cookies belong to this app session and are cleared on exit.
+选择器（Header 名称、JSONPath 或 XPath）	Selector (header name, JSONPath, or XPath)
+选择文件、读取 URL，或在左侧粘贴集合内容，再点击“预览导入”。	Select a file, load a URL, or paste a collection, then select Preview import.
+支持 Talend · Postman · OpenAPI · HAR	Talend · Postman · OpenAPI · HAR
+请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。	Saving protects sensitive values and responses. Cookie sessions and private variables last for the current session.
+Cookie（Set-Cookie 格式，例如 session=…; Path=/）	Cookie (Set-Cookie format, for example session=…; Path=/)
+支持 Talend · Postman · Swagger · OpenAPI · HAR	Talend · Postman · Swagger · OpenAPI · HAR
+模式	Schema
+表名	Table name
+表注释	Table comment
+生成表达式	Generated expression
+此表结构为只读	This table definition is read-only.
+VIRTUAL（读取时计算）	VIRTUAL (computed on read)
+如 0、'待处理' 或 CURRENT_TIMESTAMP	For example 0, 'pending', or CURRENT_TIMESTAMP
+执行定义	Run definition
+当前服务器不支持为单个检查约束设置“不强制实施”。	This server does not support NOT ENFORCED on individual check constraints.
+上移	Move up
+下移	Move down
+排序	Sort
+整列	Entire column
+移除	Remove
+上移字段	Move field up
+下移字段	Move field down
+前缀长度	Prefix length
+已选字段	Selected fields
+移除字段	Remove field
+没有可选项	No available options
+编辑表达式…	Edit expression…
+正在读取数据库目录…	Reading database catalog…
+如 lower(name), created_at DESC	e.g. lower(name), created_at DESC
+输入以逗号分隔的索引字段或表达式，可包含 COLLATE 和排序方向。	Enter comma-separated index fields or expressions. COLLATE and sort direction are supported.
+单元格值	Cell value
+取消编辑	Cancel edit
+暂存单元格	Stage cell
+单元格编辑器	Cell editor
+撤销暂存 · 仅清除本地改动	Discard staged local edits
+选择类型；暂存后为新键填入可编辑示例值	Choose a type to stage an editable example value for the new key.
+清除	Clear
+筛选	Filter
+输入值	Enter a value
+排序方式	Sort direction
+移除排序	Remove sort rule
+移除条件	Remove condition
+添加排序规则	Add sort rule
+添加筛选条件	Add filter condition
+有未应用的更改	Unapplied changes
+应用筛选 & 排序	Apply filters and sorting
+点击 + 添加排序规则	Select + to add a sort rule.
+点击 + 添加筛选条件	Select + to add a filter condition.
+列	Column
+对象	Objects
+分组名称	Group name
+数据库连接	Database connections
+正在加载…	Loading…
+正在读取表…	Reading table…
+筛选 & 排序	Filter and sort
+暂无可显示的内容	No content to display
+正在加载数据库…	Loading database…
+没有匹配的连接或分组	No matching connections or groups
+添加索引	Add index
+选择	Select
+变更流前后镜像	Change stream pre- and post-images
+默认（simple）	Default (simple)
+集合验证器	Collection validator
+新建集合	New collection
+查看文档	View document
+查看文档…	View document…
+应用筛选和排序	Apply filters and sorting
+字段	Field
+条件	Condition
+比较值	Comparison value
+高级	Advanced
+源集合或视图	Source collection or view
+搜索源集合或视图	Search source collections or views
+选择源集合或视图	Select a source collection or view
+唯一索引	Unique index
+删除查询	Delete query
+新建查询	New query
+查询名称	Query name
+设计查询	Query designer
+不保存	Discard
+保存查询修改？	Save changes to the query?
+信息	Info
+代码段	Snippets
+复制结果	Copy result
+查询结果	Query results
+连接查询	Connection query
+复制单元格	Copy cell
+搜索数据库	Search databases
+语句执行成功	Statement executed successfully
+保存查询 · Ctrl S	Save query · Ctrl+S
+应用筛选	Apply filter
+键名通配符，例如 session:*	Key pattern, e.g. session:*
+常规	General
+开始	Start
+消息日志	Message log
+打开表设计	Open table designer
+选择所属表	Select owning table
+回滚事务	Roll back transaction
+开始事务	Start transaction
+提交事务	Commit transaction
+上一步	Back
+下一步	Next
+浏览…	Browse…
+全部记录	All records
+目标字段	Target field
+记录范围	Record range
+包含列标题	Include column headers
+源文件字段	Source field
+验证	Validation
+哨兵认证	Sentinel authentication
+连接密码	Connection password
+连接模式	Connection mode
+数据库类型	Database type
+新建文件…	New file…
+可先测试连接，再保存配置。	Test the connection before saving it.
+搜索连接、分组、地址或用户…	Search connections, groups, addresses, or users…
+全部工具	All tools
+常用工具	Common tools
+开发工作台	Developer Workbench
+工具数据在本地处理	Tool data is processed locally.
+没有匹配的工具，试试其他关键词。	No matching tools. Try another search.
+查找工具、管理数据库连接、调试 API。	Find tools, manage database connections, and test APIs.
+搜索工具…	Search tools…
+搜索工具或能力…	Search tools or capabilities…
+工具草稿自动保存在本机	Tool drafts are autosaved locally.
+搜索工具，例如 JSON、Base64、文本比较	Search tools, e.g. JSON, Base64, or text comparison
+鼠标移到活动栏与数据库工作区的交界处时展开侧栏，移出侧栏时自动收起	Reveal the sidebar at the workspace edge and hide it when the pointer leaves.
+图表预览	Diagram preview
+导出 PDF	Export PDF
+开始一个本地任务	Start a local task
+文档预览过大，可导出 PDF	This document is too large to preview. It can be exported as PDF.
+输入 Mermaid 源码查看预览	Enter Mermaid source to preview the diagram.
+从左侧选择工具，或按 Ctrl K 搜索	Select a tool on the left or press Ctrl+K to search.
+首页	Home
+工具	Tools
+工作区	Workspace
+本地优先	Local first
+API 调试	API testing
+JSON 格式化	JSON Formatter
+配置格式转换	Config Converter
+HTML 格式化	HTML Formatter
+文本比较	Text Comparison
+Markdown 编辑器	Markdown Editor
+Mermaid 编辑器	Mermaid Editor
+Base64 编解码	Base64 Codec
+JWT 解析	JWT Inspector
+开发	Developer tools
+转化器	Converters
+文本	Text
+原始文本	Original text
+修改后文本	Modified text
+源码	Source
+输入	Input
+输出	Output
+交换	Swap
+整理源码	Format source
+差异结果	Differences
+保存	Save
+发送	Send
+导出	Export
+返回	Back
+关闭	Close
+关闭右侧	Close tabs to the right
+关闭其它	Close other tabs
+全部关闭	Close all tabs
+确认	Confirm
+连接侧栏	Connection sidebar
+自动收起	Auto-hide
+固定	Pinned
+软件更新	Software updates
+检查更新	Check for updates
+检查中…	Checking…
+发布记录	Release history
+应用版本	Application version
+构建时间	Build time
+当前版本	Current version
+运行	Run
+停止	Stop
+打开	Open
+复制	Copy
+新建连接…	New connection…
+新建连接	New connection
+编辑连接	Edit connection
+打开连接	Connect
+关闭连接	Disconnect
+表	Tables
+视图	Views
+函数	Functions
+查询	Queries
+集合	Collections
+键	Keys
+索引	Indexes
+触发器	Triggers
+表空间	Tablespaces
+序列	Sequences
+数据库名	Database name
+用户名	Username
+密码	Password
+主机	Host
+端口	Port
+失败	Failed
+通过	Passed
+项目	Project
+环境管理	Manage environments
+API 设置	API settings
+工作区设置	Workspace settings
+重命名或移动	Rename or move
+关闭请求	Close request
+取消请求	Cancel request
+发送头	Sent headers
+响应头	Response headers
+暂无响应	No response
+未收到响应	No response received
+等待发送请求	Waiting to send a request
+正在等待本次响应…	Waiting for the response…
+查看 Hex	View hex
+添加请求头	Add header
+添加查询参数	Add query parameter
+添加表单字段	Add form field
+切换 Raw	Switch to Raw
+切换表格	Switch to table
+断言	Assertions
+另存为…	Save as…
+本地开发工具	Local developer tools
+
+
+名称	Name
+导入…	Import…
+导入预览	Import preview
+所在目录	Directory
+目标	Destination
+确定	OK
+连接地址	Endpoint
+选择文件	Choose file
+重试	Retry
+
+格式化、转换与编辑	Format, convert, and edit
+JSON · Base64 · 文本比较	JSON · Base64 · text comparison
+管理连接与执行查询	Manage connections and run queries
+MySQL · PostgreSQL · SQLite 等	MySQL · PostgreSQL · SQLite and more
+构建请求与调试接口	Build and test API requests
+请求库 · 环境 · 历史	Requests · environments · history
+固定显示	Pinned
+自动隐藏	Auto-hide
+在首页或工具工作区搜索工具	Search for tools from Home or the Tools workspace
+运行当前工具、数据库命令或 API 请求	Run the current tool, database command, or API request
+切换到当前深浅色的另一种固定主题	Switch between the fixed light and dark themes
+关闭弹层或取消当前编辑	Close the overlay or cancel the current edit
+在数据库查询编辑器中保存查询	Save a query in the database query editor
+重命名选中的表或连接分组	Rename the selected table or connection group
+刷新选中的连接分组	Refresh the selected connection group
+删除选中的表或连接分组	Delete the selected table or connection group
+暂存当前单元格编辑并移动到下一格或上一格	Stage the current cell edit and move to the next or previous cell
+搜索请求名称或 URL	Search requests by name or URL
+HTTP / HTTPS · 本地 API 工作区	HTTP / HTTPS · Local API workspace
+无正文	No body
+表单	Form
+二进制文件	Binary file
+状态码	Status code
+状态文本	Status text
+响应正文	Response body
+正文长度	Body length
+耗时	Duration
+等于	Equals
+不等于	Does not equal
+大于	Greater than
+大于等于	Greater than or equal to
+小于	Less than
+小于等于	Less than or equal to
+存在	Exists
+不存在	Does not exist
+长度等于	Length equals
+长度大于等于	Length is at least
+长度小于等于	Length is at most
+包含	Contains
+不包含	Does not contain
+正则匹配	Matches regex
+复制登录命令	Copy sign-in command
+在终端运行以下命令，登录后刷新。	Run this command in a terminal, then refresh after signing in.
+
+
+
+SELECT · 常量	SELECT · Constant
+SELECT · 读取记录	SELECT · Read records
+COUNT · 统计行数	COUNT · Count rows
+WHERE · 条件查询	WHERE · Filter records
+ping · 测试连接	ping · Test connection
+find · 查询文档	find · Find documents
+count · 统计文档	count · Count documents
+PING · 测试连接	PING · Test connection
+GET · 读取键	GET · Read key
+TTL · 查询过期时间	TTL · Time to live
+GET · 集群信息	GET · Cluster information
+CAT · 索引列表	CAT · List indexes
+SEARCH · 查询文档	SEARCH · Find documents
+退出全屏	Exit fullscreen
+全屏	Fullscreen
+复制源码	Copy source
+保存源码	Save source
+保存结果	Save result
+清空输入	Clear input
+清空原始文本	Clear original text
+清空修改后文本	Clear modified text
+新建请求	New request
+新建服务	New service
+运行结果	Run results
+清空历史	Clear history
+Cookie 管理	Manage cookies
+跟随重定向	Follow redirects
+放弃更改	Discard changes
+下载响应	Download response
+转请求体	Use as request body
+模型测试返回了工具调用	Model returned a tool call during the test
+模型测试响应超过 256 KiB	Model test response exceeded 256 KiB
+未找到本地 CLI	Local CLI not found
+本地 CLI 路径无法显示	The local CLI path cannot be displayed
+无法启动本地 CLI	Could not start the local CLI
+检测本地 CLI 登录超时	Local CLI sign-in check timed out
+
+

@@ -392,7 +392,7 @@ fn assertion(
     cx: &mut Context<Workbench>,
 ) -> AssertionRow {
     let target = choice(
-        Target::ALL.iter().map(|t| t.label().into()).collect(),
+        Target::ALL.iter().map(|t| tr(t.label()).into()).collect(),
         Target::ALL
             .iter()
             .position(|&t| t == value.target)
@@ -403,7 +403,7 @@ fn assertion(
         cx,
     );
     let operator = choice(
-        Operator::ALL.iter().map(|t| t.label().into()).collect(),
+        Operator::ALL.iter().map(|t| tr(t.label()).into()).collect(),
         Operator::ALL
             .iter()
             .position(|&t| t == value.operator)
@@ -453,7 +453,7 @@ impl RequestEditor {
             format!("{}?{}", request.url, query)
         };
         let body_kind = choice(
-            BodyKind::ALL.iter().map(|k| k.label().into()).collect(),
+            BodyKind::ALL.iter().map(|k| tr(k.label()).into()).collect(),
             BodyKind::ALL
                 .iter()
                 .position(|&k| k == request.body.kind)
@@ -632,7 +632,7 @@ impl ApiState {
             search: {
                 let search = input("", Change::General, &mut subscriptions, window, cx);
                 search.update(cx, |state, cx| {
-                    state.set_placeholder("搜索请求名称或 URL", window, cx)
+                    state.set_placeholder(tr("搜索请求名称或 URL"), window, cx)
                 });
                 search
             },
@@ -785,6 +785,20 @@ fn response_has_binary_body(response: &api::Response) -> bool {
 }
 
 impl Workbench {
+    pub(super) fn refresh_api_localization(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.api.search.update(cx, |state, cx| {
+            state.set_placeholder(tr("搜索请求名称或 URL"), window, cx)
+        });
+        if let Some(request) = self.api.request().cloned() {
+            self.api.editor = Some(RequestEditor::new(
+                &request,
+                &self.api.saved.settings.methods,
+                window,
+                cx,
+            ));
+        }
+    }
+
     fn api_show_header_suggestions(&mut self, input: EntityId) {
         self.api.header_suggestions = Some(HeaderSuggestions {
             input,
@@ -1852,7 +1866,7 @@ impl Workbench {
             kind,
             name: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("请输入名称")
+                    .placeholder(tr("请输入名称"))
                     .default_value(name)
             }),
             description: (!is_request).then(|| {
@@ -1860,7 +1874,7 @@ impl Workbench {
                     EditorState::new(window, cx)
                         .language("markdown")
                         .line_number(false)
-                        .placeholder("添加说明（可选）")
+                        .placeholder(tr("添加说明（可选）"))
                         .default_value(description)
                 })
             }),

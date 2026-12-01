@@ -63,7 +63,7 @@ impl CreationOptions {
         let max = cx.new(|cx| InputState::new(window, cx));
         let cluster_name = cx.new(|cx| InputState::new(window, cx).placeholder("_id_"));
         let expire_seconds = cx.new(|cx| InputState::new(window, cx));
-        let locale = cx.new(|cx| InputState::new(window, cx).placeholder("默认（simple）"));
+        let locale = cx.new(|cx| InputState::new(window, cx).placeholder(tr("默认（simple）")));
         let inputs = [&size, &max, &cluster_name, &expire_seconds, &locale]
             .into_iter()
             .map(|input| cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()))
@@ -446,7 +446,7 @@ impl Workbench {
             ))
             .child(
                 Checkbox::new("mongo-create-preimages")
-                    .label("变更流前后镜像")
+                    .label(tr("变更流前后镜像"))
                     .checked(preimages)
                     .disabled(!editable || (key.is_none() && existing_preimages.is_none()))
                     .on_click(cx.listener(move |this, checked: &bool, _, cx| {
@@ -510,7 +510,7 @@ impl Workbench {
                         Button::new("mongo-collation-locales")
                             .small()
                             .ghost()
-                            .label("选择")
+                            .label(tr("选择"))
                             .disabled(!editable)
                             .dropdown_menu(move |mut menu, _, _| {
                                 for (value, label) in [
