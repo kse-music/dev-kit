@@ -12,22 +12,19 @@ impl Object {
     }
 }
 
-impl DatabaseConnection {
-    pub(super) fn pg_database_nodes(
-        &mut self,
-        database: &str,
-        mut schemas: Vec<Node>,
-    ) -> Vec<Node> {
-        let mut queries = Node::new(Object::Folder {
-            database: database.into(),
-            section: Section::Queries,
-        });
-        queries.children = self.query_nodes(database);
-        queries.loaded = true;
-        schemas.push(queries);
-        schemas
-    }
+pub(super) fn schema_nodes(database: &str, names: Vec<String>) -> Vec<Node> {
+    names
+        .into_iter()
+        .map(|name| {
+            Node::new(Object::Schema {
+                database: database.into(),
+                name,
+            })
+        })
+        .collect()
+}
 
+impl DatabaseConnection {
     pub(super) fn pg_schema_nodes(
         &self,
         database: &str,
@@ -51,14 +48,7 @@ impl DatabaseConnection {
             });
             if section == Section::Queries {
                 node.loaded = true;
-                node.children = self
-                    .saved_queries
-                    .iter()
-                    .filter(|(_, draft)| {
-                        draft.database == database && draft.schema.as_deref() == Some(schema)
-                    })
-                    .map(|(&index, draft)| Node::query(index, draft))
-                    .collect();
+                node.children = self.saved_query_nodes(&node.object);
             }
             nodes.push(node);
         }
@@ -440,7 +430,6 @@ impl DatabaseConnection {
         database: &str,
         cx: &App,
     ) -> PopupMenu {
-        let menu = menu.separator().item(self.new_query_item(view, database));
         let menu = self.pg_catalog_menu(view, menu, None, Some(database), cx);
         let menu = self.pg_catalog_menu(view, menu, Some(database), None, cx);
         menu.item(self.sql_script_item(view, Some(database)))
@@ -774,6 +763,15 @@ impl Workbench {
                                         draft.database = new_name.clone()
                                     }
                                     _ => {}
+                                }
+                            }
+                            if target.database.is_none() {
+                                let queries = Object::connection_queries();
+                                let children = connection.saved_query_nodes(&queries);
+                                if let Some(folder) =
+                                    Node::find_mut(&mut connection.browse.nodes, &queries)
+                                {
+                                    folder.children = children;
                                 }
                             }
                             this.persist(cx);

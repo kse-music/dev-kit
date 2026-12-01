@@ -372,7 +372,11 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
                 h.update(cx, |view, window, _| {
                     let folder = &view.database.connections[index].browse.nodes[0];
                     assert!(window.try_find(folder.element_id()).is_none(), "{kind:?}");
-                    assert!(window.find("object-new-query").visible(), "{kind:?}");
+                    assert_eq!(
+                        window.try_find("object-new-query").is_some(),
+                        kind != DriverKind::Postgres,
+                        "{kind:?}"
+                    );
                 });
             } else {
                 let mut unavailable = vec!["刷新"];
@@ -2242,15 +2246,14 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
         });
         h.click(cx, ("module", 1usize));
         choose_connection_menu(&h, cx, 0, "打开连接");
-        h.click(cx, "object-new-query");
-        if postgres {
-            h.update(cx, |v, _, _| {
-                let c = &v.database.connections[0];
-                assert!(c.drafts[&0].database.is_empty());
-                assert!(c.query_tabs[&0].session.is_none());
-            });
-            choose_query_database(&h, cx, &original);
-        }
+        let schema_queries = if postgres {
+            let [_, _, _, folder] = open_sql_folders(&h, cx, &original);
+            choose_tree_menu(&h, cx, folder.clone(), "新建查询");
+            Some(folder)
+        } else {
+            h.click(cx, "object-new-query");
+            None
+        };
         let inspect = if postgres {
             "SELECT current_database()"
         } else {
@@ -2339,16 +2342,8 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
             }
         });
         save_named_query(&h, cx, "选库查询");
-        if postgres {
-            let scope = h.update(cx, |v, _, _| {
-                super::Node::find(
-                    &v.database.connections[0].browse.nodes,
-                    &super::Object::Database(original.clone()),
-                )
-                .unwrap()
-                .element_id()
-            });
-            choose_tree_menu(&h, cx, scope, "新建查询");
+        if let Some(folder) = schema_queries {
+            choose_tree_menu(&h, cx, folder, "新建查询");
         } else {
             h.click(cx, ("database-connection", 0usize));
             h.click(cx, "database-objects-page");
@@ -2360,6 +2355,7 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
                 c.drafts[&1].database,
                 if postgres { original.as_str() } else { "" }
             );
+            assert_eq!(c.drafts[&1].schema.as_deref(), postgres.then_some("public"));
             assert_eq!(c.profile.config.database(), original);
         });
         if !postgres {

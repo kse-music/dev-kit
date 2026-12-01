@@ -638,7 +638,7 @@ impl DatabaseConnection {
 
     fn connection_queries(&self) -> Node {
         let mut node = Node::new(Object::connection_queries());
-        node.children = self.query_nodes("");
+        node.children = self.saved_query_nodes(&node.object);
         node.loaded = true;
         node
     }
@@ -1096,16 +1096,7 @@ impl Workbench {
                 let nodes = match reply {
                     Ok(BrowseReply::Names(names)) => Ok(match &request {
                         BrowseRequest::Schemas { database } => {
-                            let schemas = names
-                                .into_iter()
-                                .map(|name| {
-                                    Node::new(Object::Schema {
-                                        database: database.clone(),
-                                        name,
-                                    })
-                                })
-                                .collect();
-                            connection.pg_database_nodes(database, schemas)
+                            postgres::schema_nodes(database, names)
                         }
                         BrowseRequest::Mongo(
                             devkit::database::catalog::mongo::Operation::ListFunctions(database),

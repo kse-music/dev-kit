@@ -1,6 +1,7 @@
+use super::super::test_support::object_list_row;
 use super::{
     ConnectionConfig, ConnectionProfile, DatabaseConnection, Module, Node, Object, Section,
-    ServerConfig, Session, Tool,
+    ServerConfig, Session, SqlDraft, Tool,
 };
 use crate::ui::database::test_support::{
     choose_connection_menu, choose_tree_menu, enter_catalog_definition, save_new_catalog_object,
@@ -8,7 +9,132 @@ use crate::ui::database::test_support::{
 use crate::ui::database::test_support::{choose_transfer_format, save_transfer_export};
 use crate::ui::test_support::Harness;
 use futures::executor::block_on;
-use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+use gpui_kit::{AppContext, ElementId, TestAppContext, test::TestWindowExt};
+
+#[gpui_kit::test]
+fn postgres_shows_query_folders_only_below_schemas(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    let (database, schema, schema_queries) = h.update(cx, |view, window, cx| {
+        let mut connection = DatabaseConnection::new(
+            ConnectionProfile {
+                id: "pg-test".into(),
+                name: "PostgreSQL fixture".into(),
+                config: ConnectionConfig::Postgres(ServerConfig {
+                    host: "127.0.0.1".into(),
+                    port: 5432,
+                    user: "fixture".into(),
+                    database: "fixture".into(),
+                    tls: false,
+                }),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        );
+        let database_query = SqlDraft {
+            name: Some("Saved query".into()),
+            database: "fixture".into(),
+            command: "SELECT 1".into(),
+            ..SqlDraft::default()
+        };
+        let schema_query = SqlDraft {
+            id: 1,
+            name: Some("Schema query".into()),
+            schema: Some("public".into()),
+            ..database_query.clone()
+        };
+        for query in [database_query, schema_query] {
+            connection.drafts.insert(query.id, query.clone());
+            connection.saved_queries.insert(query.id, query);
+        }
+
+        let mut schemas = super::schema_nodes("fixture", vec!["public".into()]);
+        let schema = &mut schemas[0];
+        schema.loaded = true;
+        schema.expanded = true;
+        schema.children = connection.pg_schema_nodes("fixture", "public", Vec::new());
+        let schema_id = schema.element_id();
+        let schema_queries = schema
+            .children
+            .iter()
+            .find(|node| node.object.name() == "查询")
+            .unwrap()
+            .element_id();
+        let mut database = Node::new(Object::Database("fixture".into()));
+        database.loaded = true;
+        database.expanded = true;
+        database.children = schemas;
+        let database_id = database.element_id();
+        connection.main.connected = true;
+        connection.browse.expanded = true;
+        connection.browse.nodes = vec![connection.connection_queries(), database];
+        view.database.connections.push(connection);
+        cx.notify();
+        (database_id, schema_id, schema_queries)
+    });
+
+    h.click(cx, ("module", Module::Database as usize));
+    let check_new_query = |cx: &mut TestAppContext, target: ElementId, expected: bool| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.right_click(target, cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let menu = window.within("popup-menu");
+            assert_eq!(menu.try_find_by_label("新建查询").is_some(), expected);
+            window.press("escape", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    check_new_query(cx, database.clone().into(), false);
+    check_new_query(cx, schema.into(), true);
+    check_new_query(cx, schema_queries.clone().into(), true);
+
+    h.click(cx, database);
+    h.update(cx, |_, window, _| {
+        assert!(window.find(schema_queries.clone()).visible());
+        assert!(window.find(("database-object-list-row", 0usize)).visible());
+        assert!(
+            window
+                .try_find(("database-object-list-row", 1usize))
+                .is_none()
+        );
+    });
+    assert_eq!(object_list_row(&h, cx, "public").1, 0);
+
+    h.click(cx, schema_queries);
+    assert_eq!(object_list_row(&h, cx, "Schema query").1, 0);
+    h.update(cx, |_, window, _| {
+        assert!(window.find("object-new-query").visible())
+    });
+    h.click(cx, ("database-connection", 0usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("object-new-query").is_none())
+    });
+    check_new_query(cx, "database-table-list-body".into(), false);
+    let saved = object_list_row(&h, cx, "Saved query");
+    check_new_query(cx, saved.into(), false);
+    choose_tree_menu(&h, cx, saved, "重命名");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.input("Renamed query", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    let renamed = object_list_row(&h, cx, "Renamed query");
+    h.update(cx, |view, window, _| {
+        assert!(window.find(renamed).visible());
+        let connection = &view.database.connections[0];
+        assert_eq!(connection.browse.listed_nodes().len(), 1);
+        let saved = &connection.saved_queries[&0];
+        assert_eq!(saved.database, "fixture");
+        assert!(saved.schema.is_none());
+        assert_eq!(saved.command, "SELECT 1");
+    });
+}
 
 #[gpui_kit::test]
 #[ignore = "requires a disposable PostgreSQL server and a role with CREATEDB"]

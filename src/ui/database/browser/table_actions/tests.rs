@@ -131,18 +131,8 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
         let mut db = Node::new(Object::Database("demo".into()));
         db.loaded = true;
         db.expanded = true;
-        db.children = c.pg_database_nodes(
-            "demo",
-            ["inventory", "public"]
-                .into_iter()
-                .map(|name| {
-                    Node::new(Object::Schema {
-                        database: "demo".into(),
-                        name: name.into(),
-                    })
-                })
-                .collect(),
-        );
+        db.children =
+            super::super::postgres::schema_nodes("demo", vec!["inventory".into(), "public".into()]);
         c.browse.selected = Some(db.object.clone());
         c.browse.nodes.push(db);
         cx.notify();

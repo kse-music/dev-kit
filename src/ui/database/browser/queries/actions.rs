@@ -31,7 +31,28 @@ fn query_parent(draft: &SqlDraft) -> Object {
     }
 }
 
+fn query_list_parent(kind: DriverKind, draft: &SqlDraft) -> Object {
+    if kind == DriverKind::Postgres && draft.schema.is_none() {
+        Object::connection_queries()
+    } else {
+        query_parent(draft)
+    }
+}
+
 impl DatabaseConnection {
+    fn offers_new_query(&self, schema: Option<&str>) -> bool {
+        self.profile.config.kind() != DriverKind::Postgres || schema.is_some()
+    }
+
+    pub(in crate::ui::database::browser) fn saved_query_nodes(&self, parent: &Object) -> Vec<Node> {
+        let kind = self.profile.config.kind();
+        self.saved_queries
+            .iter()
+            .filter(|(_, draft)| query_list_parent(kind, draft) == *parent)
+            .map(|(&index, draft)| Node::query(index, draft))
+            .collect()
+    }
+
     pub(in crate::ui::database::browser) fn insert_query(&mut self, mut draft: SqlDraft) -> usize {
         while self.drafts.iter().any(|(&id, other)| {
             other.database == draft.database
@@ -68,11 +89,12 @@ impl DatabaseConnection {
     }
 
     fn sync_saved_query_node(&mut self, query: usize, previous: Option<&SqlDraft>) {
+        let kind = self.profile.config.kind();
         let old = previous.map(|draft| query_object(query, draft));
-        let previous_parent = previous.map(query_parent);
+        let previous_parent = previous.map(|draft| query_list_parent(kind, draft));
         let draft = &self.saved_queries[&query];
         let node = Node::query(query, draft);
-        let parent = query_parent(draft);
+        let parent = query_list_parent(kind, draft);
         let object = node.object.clone();
         if let Some(previous_parent) = &previous_parent
             && let Some(folder) = Node::find_mut(&mut self.browse.nodes, previous_parent)
@@ -124,7 +146,9 @@ impl DatabaseConnection {
                     }
                 },
             ))
-            .item(self.query_new_item(view, query_parent(draft)))
+            .when(self.offers_new_query(draft.schema.as_deref()), |menu| {
+                menu.item(self.query_new_item(view, query_parent(draft)))
+            })
             .separator();
         for (label, icon, action) in [
             (
@@ -199,6 +223,7 @@ impl Workbench {
         let id = connection.profile.id.clone();
         let edit = id.clone();
         let delete = id.clone();
+        let show_new_query = connection.offers_new_query(query_scope(&parent).1);
         div()
             .flex()
             .items_center()
@@ -220,17 +245,19 @@ impl Workbench {
                         }
                     })),
             )
-            .child(
-                Button::new("object-new-query")
-                    .label(tr("新建查询"))
-                    .icon(Icon::new(assets::IconName::CirclePlus).size(px(14.)))
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(move |wb, _, w, cx| {
-                        let (database, schema) = query_scope(&parent);
-                        wb.new_database_query(&id, database, schema, w, cx);
-                    })),
-            )
+            .when(show_new_query, |toolbar| {
+                toolbar.child(
+                    Button::new("object-new-query")
+                        .label(tr("新建查询"))
+                        .icon(Icon::new(assets::IconName::CirclePlus).size(px(14.)))
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |wb, _, w, cx| {
+                            let (database, schema) = query_scope(&parent);
+                            wb.new_database_query(&id, database, schema, w, cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("object-delete-query")
                     .label(tr("删除查询"))
@@ -292,7 +319,10 @@ impl Workbench {
             if let Object::Query { index, .. } = object {
                 return connection.query_item_menu(&view, menu, index);
             }
-            let menu = menu.item(connection.query_new_item(&view, object.clone()));
+            let menu = menu.when(
+                connection.offers_new_query(query_scope(&object).1),
+                |menu| menu.item(connection.query_new_item(&view, object.clone())),
+            );
             let refresh_id = id.clone();
             let folder = object.clone();
             let id = id.clone();
@@ -312,13 +342,9 @@ impl Workbench {
                         return;
                     };
                     let c = &mut wb.database.connections[index];
+                    let children = c.saved_query_nodes(&folder);
                     if let Some(node) = Node::find_mut(&mut c.browse.nodes, &folder) {
-                        node.children = c
-                            .saved_queries
-                            .iter()
-                            .filter(|(_, draft)| query_parent(draft) == folder)
-                            .map(|(&i, draft)| Node::query(i, draft))
-                            .collect();
+                        node.children = children;
                         cx.notify();
                     }
                 },
@@ -411,7 +437,7 @@ impl Workbench {
         c.drafts.remove(&query);
         let draft = c.saved_queries.remove(&query).unwrap();
         let object = query_object(query, &draft);
-        let parent = query_parent(&draft);
+        let parent = query_list_parent(c.profile.config.kind(), &draft);
         if let Some(folder) = Node::find_mut(&mut c.browse.nodes, &parent) {
             folder.children.retain(|node| node.object != object);
         }
