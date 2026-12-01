@@ -399,15 +399,21 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
     store.save(&Workspace::default()).unwrap();
-    rusqlite::Connection::open(store.path())
-        .unwrap()
-        .pragma_update(None, "user_version", 77)
-        .unwrap();
-    let original = fs::read(store.path()).unwrap();
-    assert!(store.load().is_err());
-    assert!(store.unavailable());
-    assert!(store.save(&Workspace::default()).is_err());
-    assert_eq!(fs::read(store.path()).unwrap(), original);
+    {
+        let db = rusqlite::Connection::open(store.path()).unwrap();
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        for unsupported in [version - 1, version + 1] {
+            db.pragma_update(None, "user_version", unsupported).unwrap();
+            let original = fs::read(store.path()).unwrap();
+            let error = store.load().unwrap_err();
+            assert_eq!(error.to_string(), "不支持此工作区数据库版本");
+            assert!(store.unavailable());
+            assert!(store.save(&Workspace::default()).is_err());
+            assert_eq!(fs::read(store.path()).unwrap(), original);
+        }
+    }
     fs::write(store.path(), b"damaged").unwrap();
     assert!(store.load().is_err());
     assert!(store.save(&Workspace::default()).is_err());
@@ -415,7 +421,7 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
 }
 
 #[test]
-fn legacy_connections_queries_widths_and_api_history_round_trip_after_upgrade() {
+fn connections_queries_widths_and_api_history_round_trip() {
     use crate::{
         api,
         database::{
@@ -477,16 +483,12 @@ fn legacy_connections_queries_widths_and_api_history_round_trip_after_upgrade() 
         outcome: "ok".into(),
         output: Default::default(),
     });
+    w.database.object_column_widths = BTreeMap::from([
+        ("first".into(), BTreeMap::from([("名称".into(), 280)])),
+        ("second".into(), BTreeMap::from([("名称".into(), 160)])),
+    ]);
     store.save(&w).unwrap();
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch("DROP TABLE db_object_widths; PRAGMA user_version=3;")
-        .unwrap();
-    let version = || {
-        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap()
-    };
     assert_eq!(store.load().unwrap(), w);
-    assert_eq!(version(), 3);
 
     let mut invalid = w.clone();
     invalid
@@ -494,16 +496,13 @@ fn legacy_connections_queries_widths_and_api_history_round_trip_after_upgrade() 
         .object_column_widths
         .insert("missing".into(), BTreeMap::from([("名称".into(), 200)]));
     assert!(store.save(&invalid).is_err());
-    assert_eq!(version(), 3);
     assert_eq!(store.load().unwrap(), w);
 
-    w.database.object_column_widths = BTreeMap::from([
-        ("first".into(), BTreeMap::from([("名称".into(), 280)])),
-        ("second".into(), BTreeMap::from([("名称".into(), 160)])),
-    ]);
-    store.save(&w).unwrap();
-    assert_eq!(version(), 4);
-    assert_eq!(store.load().unwrap(), w);
+    w.database
+        .object_column_widths
+        .get_mut("first")
+        .unwrap()
+        .insert("名称".into(), 320);
     w.database.connections.remove(0);
     w.database.queries.remove("second");
     w.database.object_column_widths.remove("second");

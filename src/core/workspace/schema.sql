@@ -36,6 +36,10 @@ CREATE TABLE db_table_widths (
     database_name TEXT NOT NULL, schema_present INTEGER NOT NULL, schema_name TEXT NOT NULL, table_name TEXT NOT NULL,
     position INTEGER NOT NULL, widths TEXT NOT NULL, PRIMARY KEY(connection_id, database_name, schema_present, schema_name, table_name)
 );
+CREATE TABLE db_object_widths (
+    connection_id TEXT PRIMARY KEY NOT NULL REFERENCES db_connections(id) DEFERRABLE INITIALLY DEFERRED,
+    widths TEXT NOT NULL
+);
 CREATE TABLE api_containers (
     id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
     parent TEXT REFERENCES api_containers(id) DEFERRABLE INITIALLY DEFERRED, description TEXT NOT NULL

@@ -18,7 +18,6 @@ pub fn id() -> String {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
 pub struct Field {
     pub name: String,
     pub value: String,
@@ -184,7 +183,6 @@ impl BodyKind {
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Body {
     pub kind: BodyKind,
     pub text: String,
@@ -196,7 +194,7 @@ pub struct Body {
     pub binary: Option<Vec<u8>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub id: String,
     pub name: String,
@@ -209,7 +207,10 @@ pub struct Request {
     pub raw_headers: Option<String>,
     pub body: Body,
     pub assertions: Vec<assertions::Assertion>,
-    #[serde(skip_serializing_if = "cookie_jar_enabled")]
+    #[serde(
+        default = "default_cookies",
+        skip_serializing_if = "cookie_jar_enabled"
+    )]
     pub cookies: bool,
 }
 impl Default for Request {
@@ -225,9 +226,12 @@ impl Default for Request {
             raw_headers: None,
             body: Body::default(),
             assertions: vec![],
-            cookies: true,
+            cookies: default_cookies(),
         }
     }
+}
+fn default_cookies() -> bool {
+    true
 }
 fn cookie_jar_enabled(enabled: &bool) -> bool {
     *enabled
@@ -974,17 +978,22 @@ mod tests {
     }
     #[test]
     fn request_snapshot_redacts_explicit_and_encoded_sensitive_fields() {
-        let mut request: Request = serde_json::from_value(serde_json::json!({
-            "id": "example",
-            "name": "Example",
-            "method": "POST",
-            "url": "https://example.test",
-            "cookies": false,
-            "query": [{"name":"%74oken","name_encoded":true,"value":"SYNTHETIC_TOKEN"}],
-            "headers": [{"name":"X-Internal","secret":true,"value":"SYNTHETIC_CUSTOM"}]
-        }))
-        .unwrap();
-        request.headers[0].value = "UPDATED_CUSTOM".into();
+        let request = Request {
+            id: "example".into(),
+            name: "Example".into(),
+            method: "POST".into(),
+            url: "https://example.test".into(),
+            cookies: false,
+            query: vec![Field {
+                name_encoded: true,
+                ..Field::new("%74oken", "SYNTHETIC_TOKEN")
+            }],
+            headers: vec![Field {
+                secret: true,
+                ..Field::new("X-Internal", "SYNTHETIC_CUSTOM")
+            }],
+            ..Request::default()
+        };
         let saved = serde_json::to_value(request.disk_snapshot()).unwrap();
         assert_eq!(saved["id"], "example");
         assert_eq!(saved["method"], "POST");

@@ -14,7 +14,6 @@ mod location;
 mod read;
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
-const LEGACY_SCHEMA_VERSION: i64 = 3;
 const SCHEMA_VERSION: i64 = 4;
 
 enum State {
@@ -89,13 +88,13 @@ impl Store {
         {
             let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let tx = db.transaction()?;
-            let schema = check_schema(&tx)?;
+            check_schema(&tx)?;
             ensure!(
                 !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "工作区对象关联无效"
             );
             let revision = revision(&tx)?;
-            let workspace = read::workspace(&tx, &self.path, schema == SCHEMA_VERSION)?;
+            let workspace = read::workspace(&tx, &self.path)?;
             tx.commit()?;
             (Some(revision), workspace)
         } else {
@@ -155,20 +154,14 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("无法锁定工作区以保存更改")?;
         self.check_location()?;
-        let schema = if let Some(expected) = expected {
-            let schema = check_schema(&tx)?;
+        if let Some(expected) = expected {
+            check_schema(&tx)?;
             ensure!(
                 revision(&tx)? == expected,
                 "工作区已被其他实例修改，请重新载入后保存"
             );
-            schema
         } else {
             tx.execute_batch(include_str!("schema.sql"))?;
-            LEGACY_SCHEMA_VERSION
-        };
-        if schema == LEGACY_SCHEMA_VERSION {
-            tx.execute_batch(include_str!("schema_v4.sql"))
-                .context("无法升级工作区的对象列宽存储")?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         changes.apply(&tx)?;
@@ -194,13 +187,10 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
     db.pragma_update(None, "foreign_keys", true)?;
     Ok(db)
 }
-fn check_schema(db: &Connection) -> Result<i64> {
+fn check_schema(db: &Connection) -> Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    ensure!(
-        matches!(version, LEGACY_SCHEMA_VERSION | SCHEMA_VERSION),
-        "不支持此工作区数据库版本"
-    );
-    Ok(version)
+    ensure!(version == SCHEMA_VERSION, "不支持此工作区数据库版本");
+    Ok(())
 }
 fn revision(db: &Connection) -> Result<i64> {
     Ok(

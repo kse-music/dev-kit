@@ -51,11 +51,7 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(
-    db: &Connection,
-    path: &Path,
-    has_object_widths: bool,
-) -> Result<Workspace> {
+pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.active_tab = r.get("active_tab")?;
@@ -124,16 +120,12 @@ pub(super) fn workspace(
         });
         Ok(())
     })?;
-    database(db, &mut w.database, has_object_widths)?;
+    database(db, &mut w.database)?;
     api(db, path, &mut w.api)?;
     Ok(w)
 }
 
-fn database(
-    db: &Connection,
-    saved: &mut crate::database::SavedDatabase,
-    has_object_widths: bool,
-) -> Result<()> {
+fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Result<()> {
     one(db, "db_state", |r| {
         saved.active_connection = r.get("active_connection")?;
         saved.sidebar_auto_hide = r.get("sidebar_auto_hide")?;
@@ -186,18 +178,16 @@ fn database(
             Ok(())
         },
     )?;
-    if has_object_widths {
-        each(
-            db,
-            "SELECT connection_id,widths FROM db_object_widths",
-            |r| {
-                saved
-                    .object_column_widths
-                    .insert(r.get("connection_id")?, json(r, "widths")?);
-                Ok(())
-            },
-        )?;
-    }
+    each(
+        db,
+        "SELECT connection_id,widths FROM db_object_widths",
+        |r| {
+            saved
+                .object_column_widths
+                .insert(r.get("connection_id")?, json(r, "widths")?);
+            Ok(())
+        },
+    )?;
     each(
         db,
         "SELECT * FROM db_table_widths ORDER BY connection_id,position",

@@ -176,7 +176,6 @@ pub fn to_talend(value: &Assertion) -> Value {
     json!({"subject":subject,"path":path,"comparison":value.operator.talend(),"value":value.expected,"enabled":value.enabled})
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Assertion {
     pub target: Target,
     pub selector: String,

@@ -35,11 +35,8 @@ impl Module {
 pub struct Draft {
     pub id: String,
     pub tool: Tool,
-    #[serde(default)]
     pub input: String,
-    #[serde(default)]
     pub secondary: String,
-    #[serde(default)]
     pub options: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub comparison_cleared: bool,
@@ -64,13 +61,10 @@ impl Draft {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolMemory {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_closed: Option<Draft>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_sizes: Option<[f32; 2]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_sizes: Option<[f32; 2]>,
 }
 

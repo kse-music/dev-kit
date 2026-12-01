@@ -38,7 +38,6 @@ impl Request {
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Output {
     pub text: String,
     pub message: String,
