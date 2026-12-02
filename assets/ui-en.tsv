@@ -18,7 +18,7 @@
 墨金	Ink Gold
 暖砂	Warm Sand
 界面语言	Interface language
-侧边栏宽度	Sidebar width
+工具与设置侧栏宽度	Tools and settings sidebar width
 界面字号	Interface font size
 小	Small
 标准	Standard
@@ -225,6 +225,9 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 点击 + 添加排序规则	Select + to add a sort rule.
 点击 + 添加筛选条件	Select + to add a filter condition.
 列	Column
+显示列	Show columns
+定位列	Go to column
+显示全部列	Show all columns
 对象	Objects
 分组名称	Group name
 数据库连接	Database connections
@@ -233,6 +236,26 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 筛选 & 排序	Filter and sort
 暂无可显示的内容	No content to display
 正在加载数据库…	Loading database…
+总览	Overview
+映射	Mapping
+统计信息	Statistics
+关闭索引详情	Close index details
+健康状态	Health
+状态	Status
+节点数	Nodes
+数据节点数	Data nodes
+活动主分片	Active primary shards
+活动分片	Active shards
+迁移中分片	Relocating shards
+初始化分片	Initializing shards
+未分配分片	Unassigned shards
+无法读取分片健康信息	Unable to read shard health
+别名	Aliases
+新增别名	Add alias
+无别名	No aliases
+新增	Add
+已新增别名	Alias added
+新增别名失败	Could not add alias
 没有匹配的连接或分组	No matching connections or groups
 添加索引	Add index
 选择	Select
@@ -240,6 +263,17 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 默认（simple）	Default (simple)
 集合验证器	Collection validator
 新建集合	New collection
+打开集合	Open collection
+设计集合	Design collection
+删除集合	Delete collection
+打开表	Open table
+设计表	Design table
+新建表	New table
+删除表	Delete table
+导入向导	Import wizard
+导出向导	Export wizard
+搜索对象…	Search objects…
+没有匹配的对象	No matching objects
 查看文档	View document
 查看文档…	View document…
 应用筛选和排序	Apply filters and sorting

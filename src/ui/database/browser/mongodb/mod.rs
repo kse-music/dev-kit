@@ -499,41 +499,6 @@ enum MongoOperationCompletion {
 }
 
 impl Workbench {
-    pub(super) fn mongo_create_collection_toolbar(
-        &self,
-        connection: &DatabaseConnection,
-        object: &Object,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if connection.profile.config.kind() != DriverKind::Mongodb {
-            return None;
-        }
-        let database = match object {
-            Object::Database(database)
-            | Object::Folder {
-                database,
-                section: Section::Collections,
-            } => database,
-            _ => return None,
-        };
-        let target = TableTarget::new(connection, &mongo_target(database, ""));
-        Some(
-            super::designer::designer_toolbar(Palette::new(self.workspace.dark))
-                .child(
-                    Button::new("mongo-new-collection")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(assets::IconName::CirclePlus))
-                        .label(tr("新建集合"))
-                        .disabled(!connection.catalog_scope_ready(Some(database)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_new_collection_design(&target, window, cx);
-                        })),
-                )
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn mongo_function_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,

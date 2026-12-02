@@ -1,4 +1,4 @@
-use super::query_waits_for_database;
+use super::{database_grid_horizontal_scrollbar, query_waits_for_database};
 use crate::ui::database::*;
 use gpui_kit::component::Selectable;
 
@@ -452,7 +452,7 @@ impl Workbench {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut results = div().size_full().min_h_0().flex().flex_col();
+        let mut results = div().size_full().min_h_0().min_w_0().flex().flex_col();
         let tabs =
             div()
                 .id("database-result-tabs")
@@ -615,12 +615,27 @@ impl Workbench {
                 );
             } else {
                 results = results.child(
-                    div().flex_1().min_h_0().child(
-                        DataTable::new(&pane.grid)
-                            .stripe(true)
-                            .small()
-                            .accessibility_label(tr("查询结果")),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            div().flex_1().min_h_0().min_w_0().overflow_hidden().child(
+                                DataTable::new(&pane.grid)
+                                    .stripe(true)
+                                    .small()
+                                    .scrollbar_visible(true, false)
+                                    .accessibility_label(tr("查询结果")),
+                            ),
+                        )
+                        .child(database_grid_horizontal_scrollbar(
+                            "database-query-horizontal-scroll",
+                            pane.grid.read(cx),
+                            palette,
+                        )),
                 );
             }
         } else {

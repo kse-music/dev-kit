@@ -14,7 +14,9 @@ mod location;
 mod read;
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
-const SCHEMA_VERSION: i64 = 4;
+const SHARED_SIDEBAR_SCHEMA_VERSION: i64 = 4;
+const INDEPENDENT_SIDEBAR_SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 enum State {
     Unloaded,
@@ -88,13 +90,13 @@ impl Store {
         {
             let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let tx = db.transaction()?;
-            check_schema(&tx)?;
+            let version = check_schema(&tx)?;
             ensure!(
                 !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "工作区对象关联无效"
             );
             let revision = revision(&tx)?;
-            let workspace = read::workspace(&tx, &self.path)?;
+            let workspace = read::workspace(&tx, &self.path, version)?;
             tx.commit()?;
             (Some(revision), workspace)
         } else {
@@ -155,11 +157,30 @@ impl Store {
             .context("无法锁定工作区以保存更改")?;
         self.check_location()?;
         if let Some(expected) = expected {
-            check_schema(&tx)?;
+            let version = check_schema(&tx)?;
             ensure!(
                 revision(&tx)? == expected,
                 "工作区已被其他实例修改，请重新载入后保存"
             );
+            if version == SHARED_SIDEBAR_SCHEMA_VERSION {
+                tx.execute_batch(
+                    "ALTER TABLE workspace_state ADD COLUMN database_sidebar_width INTEGER NOT NULL DEFAULT 248;
+                     ALTER TABLE workspace_state ADD COLUMN api_sidebar_width INTEGER NOT NULL DEFAULT 248;",
+                )?;
+                let range = crate::preferences::SIDEBAR_WIDTH;
+                tx.execute(
+                    "UPDATE workspace_state SET
+                        database_sidebar_width = min(max(sidebar_width, ?1), ?2),
+                        api_sidebar_width = min(max(sidebar_width, ?1), ?2)",
+                    [range.start(), range.end()],
+                )?;
+            }
+            if version <= INDEPENDENT_SIDEBAR_SCHEMA_VERSION {
+                tx.execute_batch(
+                    "ALTER TABLE workspace_state ADD COLUMN es_index_details_width INTEGER NOT NULL DEFAULT 510;",
+                )?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
         } else {
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -187,10 +208,13 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
     db.pragma_update(None, "foreign_keys", true)?;
     Ok(db)
 }
-fn check_schema(db: &Connection) -> Result<()> {
+fn check_schema(db: &Connection) -> Result<i64> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    ensure!(version == SCHEMA_VERSION, "不支持此工作区数据库版本");
-    Ok(())
+    ensure!(
+        (SHARED_SIDEBAR_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&version),
+        "不支持此工作区数据库版本"
+    );
+    Ok(version)
 }
 fn revision(db: &Connection) -> Result<i64> {
     Ok(

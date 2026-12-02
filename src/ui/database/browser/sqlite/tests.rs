@@ -10,6 +10,144 @@ use crate::ui::{
 use gpui_kit::{AppContext, TestAppContext, px, test::TestWindowExt};
 
 #[gpui_kit::test]
+fn sqlite_object_toolbar_targets_the_filtered_table(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection, DatabasePage, SqliteConfig, TableMode};
+    use crate::ui::database::test_support::{choose_transfer_format, save_transfer_export};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("object-toolbar.sqlite");
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TABLE first (id INTEGER PRIMARY KEY);
+         CREATE TABLE Second (id INTEGER PRIMARY KEY);
+         INSERT INTO Second VALUES (42);",
+        )
+        .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "object-toolbar".into(),
+                name: "对象工具栏".into(),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+                group: None,
+                command: String::new(),
+            },
+            window,
+            cx,
+        ));
+    });
+    cx.simulate_window_resize(h.window.into(), gpui_kit::size(px(1200.), px(720.)));
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let main = h.update(cx, |view, _, _| {
+        Node::find(
+            &view.database.connections[0].browse.nodes,
+            &Object::Database("main".into()),
+        )
+        .unwrap()
+        .element_id()
+    });
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    h.update(cx, |_, window, _| {
+        let toolbar = window.find("database-object-toolbar").bounds();
+        let table = window.find("database-objects").bounds();
+        let search = window.find("database-object-search").bounds();
+        let export = window.find("object-export-data").bounds();
+        assert!(toolbar.bottom() <= table.top() && export.right() <= search.left());
+    });
+    h.click(cx, "object-open-table");
+    h.click(cx, "object-new-table");
+    h.update(cx, |view, _, _| {
+        let browse = &view.database.connections[0].browse;
+        let DatabasePage::NewTable(key) = browse.page else {
+            panic!("new table design expected")
+        };
+        assert_eq!(browse.designs[&key].database, "main");
+        assert!(browse.tables.is_empty());
+    });
+    h.click(cx, "database-objects-page");
+    let first = object_list_row(&h, cx, "first");
+    h.click(cx, first);
+    h.click(cx, "database-object-search");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.input("  SECOND  ", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    h.click(cx, "object-drop-table");
+    assert!(h.confirmation(cx).is_none());
+    h.update(cx, |view, window, _| {
+        assert!(view.database.connections[0].browse.list_selection.is_none());
+        assert!(
+            window
+                .try_find(("database-object-list-row", 1usize))
+                .is_none()
+        );
+    });
+    h.click(cx, ("database-object-list-row", 0usize));
+    h.click(cx, "object-open-table");
+    h.update(cx, |view, _, _| {
+        let page = view.active_database_table_mut().unwrap();
+        assert!(page.mode == TableMode::Data);
+        assert_eq!(page.object.name, "Second");
+    });
+    h.click(cx, "database-objects-page");
+    h.click(cx, "object-design-table");
+    h.update(cx, |view, _, _| {
+        let page = view.active_database_table_mut().unwrap();
+        assert!(page.mode == TableMode::Structure);
+        assert_eq!(page.object.name, "Second");
+    });
+    h.click(cx, "database-objects-page");
+    h.click(cx, "object-import-data");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("pg-transfer-csv").visible())
+    });
+    h.click(cx, "transfer-close");
+    h.click(cx, "object-export-data");
+    choose_transfer_format(&h, cx, "pg-transfer-csv");
+    let output = h.directory.path().join("second.csv");
+    save_transfer_export(&h, cx, &output);
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "id\r\n42\r\n");
+    h.click(cx, "object-drop-table");
+    assert!(h.confirmation(cx).unwrap().1.contains("main / Second"));
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "重命名表");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.input("renamed", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    assert_eq!(
+        fixture
+            .query_row("SELECT id FROM renamed", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        42,
+    );
+    h.update(cx, |_, window, _| {
+        assert!(
+            window
+                .try_find(("database-object-list-row", 0usize))
+                .is_none()
+        );
+    });
+    super::super::test_support::press(&h, cx, "delete");
+    h.click(cx, "object-drop-table");
+    assert!(h.confirmation(cx).is_none());
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.within("database-object-search").click("clean", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.find(("database-object-list-row", 1usize)).visible())
+    });
+}
+
+#[gpui_kit::test]
 fn object_column_drag_resizes_rows_and_columns_scroll_together(cx: &mut TestAppContext) {
     use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
     use gpui_kit::{Pixels, ScrollDelta, point, size};
@@ -710,22 +848,51 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
         assert!(w.try_find("mysql-add-filter").is_none())
     });
 
+    let panel_id = h.update(cx, |wb, w, _| {
+        let id = (
+            "database-table-column-panel",
+            wb.active_database_table_mut().unwrap().token,
+        );
+        assert!(w.try_find(id).is_none());
+        id
+    });
     h.click(cx, "database-table-columns");
-    cx.update_window(h.window.into(), |_, w, cx| {
-        let entry = w.within("popup-menu").find_by_label("显示列");
-        w.within("popup-menu")
-            .click(entry.path().last().unwrap().clone(), cx);
-        w.press("down", cx);
-        w.press("enter", cx);
-    })
-    .unwrap();
-    h.settle(cx);
+    h.update(cx, |_, w, _| {
+        assert_eq!(w.find("database-table-columns").checked(), Some(true));
+        let panel = w.find(panel_id).bounds();
+        let grid = w.find("database-table-grid").bounds();
+        assert_eq!(panel.top(), grid.top());
+        assert_eq!(panel.right(), grid.left());
+        for (index, name) in ["id", "label", "payload"].into_iter().enumerate() {
+            let column = w.find(("database-table-column", index));
+            assert_eq!(column.label(), Some(name));
+            assert_eq!(column.checked(), Some(true));
+        }
+    });
+    h.click(cx, ("database-table-column", 1usize));
     h.update(cx, |wb, w, cx| {
+        assert_eq!(
+            w.find(("database-table-column", 1usize)).checked(),
+            Some(false)
+        );
         let grid = wb.active_database_table_mut().unwrap().grid.read(cx);
         assert_eq!(
             grid.delegate().visible_columns.as_deref(),
             Some(&[0, 2][..])
         );
+        assert!(w.try_find(("mysql-grid-cell", 4usize)).is_none());
+    });
+    h.click(cx, ("database-table-column", 0usize));
+    h.update(cx, |_, w, _| {
+        let last = w.find(("database-table-column", 2usize));
+        assert_eq!(last.checked(), Some(true));
+        assert_eq!(last.disabled(), Some(true));
+    });
+    h.click(cx, ("database-table-column", 0usize));
+    h.click(cx, "database-table-columns");
+    h.update(cx, |_, w, _| {
+        assert_eq!(w.find("database-table-columns").checked(), Some(false));
+        assert!(w.try_find(panel_id).is_none());
         assert!(w.try_find(("mysql-grid-cell", 4usize)).is_none());
     });
     choose_tree_menu(&h, cx, ("mysql-grid-cell", 5usize), "保存数据为…");
@@ -772,14 +939,21 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     );
     h.click(cx, "database-table-revert");
     h.click(cx, "database-table-columns");
-    cx.update_window(h.window.into(), |_, w, cx| {
-        let entry = w.within("popup-menu").find_by_label("显示列");
-        w.within("popup-menu")
-            .click(entry.path().last().unwrap().clone(), cx);
-        w.press("enter", cx);
-    })
-    .unwrap();
-    h.settle(cx);
+    h.update(cx, |_, w, _| {
+        assert_eq!(
+            w.find(("database-table-column", 1usize)).checked(),
+            Some(false)
+        );
+    });
+    choose_tree_menu(&h, cx, ("database-table-column", 1usize), "显示全部列");
+    h.update(cx, |wb, w, cx| {
+        assert_eq!(
+            w.find(("database-table-column", 1usize)).checked(),
+            Some(true)
+        );
+        let grid = wb.active_database_table_mut().unwrap().grid.read(cx);
+        assert!(grid.delegate().visible_columns.is_none());
+    });
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("替换".into())));
     choose_tree_menu(&h, cx, ("mysql-grid-cell", 4usize), "粘贴");
     h.update(cx, |wb, _, cx| {
@@ -914,7 +1088,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn wide_table_scrollbar_reaches_last_column_and_stays_above_paging(cx: &mut TestAppContext) {
     use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
-    use gpui_kit::{point, px, size};
+    use gpui_kit::{ScrollDelta, point, px, size};
 
     let h = Harness::new(cx, Tool::Base64, "");
     let path = h.directory.path().join("wide-table.sqlite");
@@ -996,18 +1170,26 @@ fn wide_table_scrollbar_reaches_last_column_and_stays_above_paging(cx: &mut Test
         )
     });
     h.click(cx, "database-table-columns");
-    cx.update_window(h.window.into(), |_, w, cx| {
-        let target = w.within("popup-menu").find_by_label("id");
-        assert!(target.visible());
-        let item = target.path().last().unwrap().clone();
-        w.within("popup-menu").click(item, cx);
-    })
-    .unwrap();
-    h.settle(cx);
+    choose_tree_menu(&h, cx, ("database-table-column", 0usize), "定位列");
     h.update(cx, |wb, w, cx| {
         let grid = wb.database.connections[0].browse.tables[0].grid.read(cx);
         assert_eq!(grid.horizontal_scroll_handle.offset().x, px(0.));
         assert!(w.find(("mysql-grid-cell", 0usize)).visible());
+    });
+    let panel_id = h.update(cx, |wb, _, _| {
+        (
+            "database-table-column-panel",
+            wb.active_database_table_mut().unwrap().token,
+        )
+    });
+    cx.update_window(h.window.into(), |_, w, cx| {
+        assert!(!w.find(("database-table-column", 24usize)).visible());
+        w.scroll(panel_id, ScrollDelta::Pixels(point(px(0.), px(-200.))), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, w, _| {
+        assert!(w.find(("database-table-column", 24usize)).visible())
     });
     h.click(cx, "database-table-next");
     h.update(cx, |wb, _, _| {
@@ -1031,6 +1213,91 @@ fn wide_table_scrollbar_reaches_last_column_and_stays_above_paging(cx: &mut Test
             0
         )
     });
+}
+
+#[gpui_kit::test]
+fn wide_query_result_scrollbar_reaches_the_last_column(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+    use gpui_kit::{point, size};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("wide-query.sqlite");
+    rusqlite::Connection::open(&path).unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "wide-query".into(),
+                name: "宽查询结果".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+            },
+            window,
+            cx,
+        ));
+    });
+    cx.simulate_window_resize(h.window.into(), size(px(1200.), px(720.)));
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    h.update(cx, |view, window, cx| {
+        view.new_sql_query("wide-query", "main", window, cx)
+    });
+    h.settle(cx);
+
+    let columns = (1..=14)
+        .map(|index| format!("n AS field_{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    h.update(cx, |view, window, cx| {
+        let pane = &view.database.connections[0].query_tabs[&0];
+        pane.editor.update(cx, |editor, cx| {
+            editor.set_value(
+                format!(
+                    "SELECT 1 AS small;\n\
+                     WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<100)\n\
+                     SELECT {columns} FROM ids;"
+                ),
+                window,
+                cx,
+            );
+        });
+    });
+    h.click(cx, "database-execute");
+
+    for orientation in 0..=1usize {
+        h.click(cx, ("query-orientation", orientation));
+        h.click(cx, ("database-result", 0usize));
+        h.click(cx, ("database-result", 1usize));
+        h.update(cx, |view, window, cx| {
+            let grid = view.database.connections[0].query_tabs[&0].grid.read(cx);
+            assert_eq!(grid.delegate().data.rows.len(), 100);
+            assert_eq!(grid.horizontal_scroll_handle.offset().x, px(0.));
+            assert!(
+                !window
+                    .try_find(("col-header", 13usize))
+                    .is_some_and(|header| header.visible())
+            );
+        });
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let scrollbar = window.find("database-query-horizontal-scroll");
+            assert!(scrollbar.visible());
+            let bar = scrollbar.bounds();
+            assert!(window.find("table").bounds().bottom() <= bar.top());
+            window.drag(
+                point(bar.left() + px(26.), bar.center().y),
+                point(bar.right() - px(3.), bar.center().y),
+                cx,
+            );
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            let grid = view.database.connections[0].query_tabs[&0].grid.read(cx);
+            assert!(grid.horizontal_scroll_handle.offset().x < px(0.));
+            assert!(window.find(("col-header", 13usize)).visible());
+            assert!(window.find("table-cell-0:13").visible());
+        });
+    }
 }
 
 #[gpui_kit::test]

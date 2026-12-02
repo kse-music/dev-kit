@@ -427,8 +427,10 @@ impl EsFixture {
             (json!({"name":"hello","counter":1}), 1),
         )])));
         let state = documents.clone();
+        let aliases = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
         let server = Server::new(move |socket, trace| {
             let state = state.clone();
+            let aliases = aliases.clone();
             http_connection(socket, trace, |method, url, body| {
                 let mut documents = state.lock().unwrap();
                 if url.path() == "/" {
@@ -437,7 +439,41 @@ impl EsFixture {
                 if url.path() == "/_cat/indices" {
                     return Some((
                         200,
-                        json!([{"index":"items","health":"green","docs.count":documents.len().to_string(),"store.size":"2kb"}]),
+                        json!([{"index":"items","health":"green","docs.count":documents.len().to_string(),"store.size":"2kb","status":"open"}]),
+                    ));
+                }
+                if url.path() == "/_cluster/health/items" {
+                    return Some((
+                        200,
+                        json!({"number_of_nodes":3,"number_of_data_nodes":2,
+                        "active_shards":17, "indices":{"items":{"status":"green","active_primary_shards":1,
+                        "active_shards":2,"relocating_shards":0,"initializing_shards":0,"unassigned_shards":1}}}),
+                    ));
+                }
+                if url.path() == "/items/_alias" {
+                    let aliases: serde_json::Map<String, Value> = aliases
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|name: &String| (name.clone(), json!({})))
+                        .collect();
+                    return Some((200, json!({"items":{"aliases":aliases}})));
+                }
+                if url.path() == "/_aliases" && method == "POST" {
+                    let add = &body["actions"][0]["add"];
+                    if add["index"] != "items" || add["alias"].as_str().is_none() {
+                        return Some((400, json!({"error":"invalid synthetic alias target"})));
+                    }
+                    aliases
+                        .lock()
+                        .unwrap()
+                        .insert(add["alias"].as_str().unwrap().to_owned());
+                    return Some((200, json!({"acknowledged":true})));
+                }
+                if url.path() == "/items/_stats" {
+                    return Some((
+                        200,
+                        json!({"indices":{"items":{"total":{"docs":{"count":documents.len()}}}}}),
                     ));
                 }
                 if url.path().ends_with("/_search") {
@@ -449,10 +485,16 @@ impl EsFixture {
                         json!({"hits":{"hits":hits,"total":{"value":documents.len()}}}),
                     ));
                 }
-                if url.path().ends_with("/_mapping") || url.path().ends_with("/_settings") {
+                if url.path().ends_with("/_mapping") {
                     return Some((
                         200,
-                        json!({"items":{"properties":{"name":{"type":"keyword"}}}}),
+                        json!({"items":{"mappings":{"properties":{"name":{"type":"keyword"}}}}}),
+                    ));
+                }
+                if url.path().ends_with("/_settings") {
+                    return Some((
+                        200,
+                        json!({"items":{"settings":{"index":{"number_of_shards":"1"}}}}),
                     ));
                 }
                 let parts: Vec<_> = url.path().split('/').collect();

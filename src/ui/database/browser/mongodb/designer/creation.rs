@@ -206,7 +206,7 @@ impl NewCollectionDraft {
 }
 
 impl Workbench {
-    pub(in crate::ui::database::browser::mongodb) fn open_new_collection_design(
+    pub(in crate::ui::database::browser) fn open_new_collection_design(
         &mut self,
         target: &TableTarget,
         window: &mut Window,

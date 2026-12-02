@@ -12,7 +12,7 @@ use futures::executor::block_on;
 use gpui_kit::{AppContext, ElementId, TestAppContext, test::TestWindowExt};
 
 #[gpui_kit::test]
-fn postgres_shows_query_folders_only_below_schemas(cx: &mut TestAppContext) {
+fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "");
     let (database, schema, schema_queries) = h.update(cx, |view, window, cx| {
         let mut connection = DatabaseConnection::new(
@@ -96,6 +96,12 @@ fn postgres_shows_query_folders_only_below_schemas(cx: &mut TestAppContext) {
     h.click(cx, database);
     h.update(cx, |_, window, _| {
         assert!(window.find(schema_queries.clone()).visible());
+        assert!(window.find("object-new-table").visible());
+        assert!(
+            window
+                .try_find(("database-object-column", 2usize))
+                .is_none()
+        );
         assert!(window.find(("database-object-list-row", 0usize)).visible());
         assert!(
             window
@@ -115,6 +121,15 @@ fn postgres_shows_query_folders_only_below_schemas(cx: &mut TestAppContext) {
         assert!(window.try_find("object-new-query").is_none())
     });
     check_new_query(cx, "database-table-list-body".into(), false);
+    let queries = h.update(cx, |view, window, _| {
+        assert!(
+            window
+                .try_find(("database-object-list-row", 0usize))
+                .is_none()
+        );
+        view.database.connections[0].browse.nodes[0].element_id()
+    });
+    h.click(cx, queries);
     let saved = object_list_row(&h, cx, "Saved query");
     check_new_query(cx, saved.into(), false);
     choose_tree_menu(&h, cx, saved, "重命名");

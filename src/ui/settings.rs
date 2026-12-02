@@ -1,5 +1,7 @@
 use super::*;
-use devkit::preferences::{FONT_STOPS, Language, SIDEBAR_WIDTH};
+use devkit::preferences::{
+    API_SIDEBAR_WIDTH, DATABASE_SIDEBAR_WIDTH, FONT_STOPS, Language, SIDEBAR_WIDTH,
+};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 
 const THEMES: [(Option<ThemeMode>, Option<ColorPalette>, &str); 7] = [
@@ -35,6 +37,8 @@ mod tests {
         let mut workspace = Workspace::default();
         workspace.models.local.claude = true;
         workspace.database.sidebar_auto_hide = true;
+        workspace.database_sidebar_width = 310;
+        workspace.api_sidebar_width = 275;
         workspace.api.settings.timeout_ms = 1_500;
         let mut h = Harness::with_workspace(cx, workspace);
         h.click(cx, ("module", Module::Settings as usize));
@@ -92,6 +96,8 @@ mod tests {
             assert!(saved.follow_system_theme);
             assert_eq!(window.find("settings-theme").value(), Some("跟随系统"));
             assert!(saved.database.sidebar_auto_hide);
+            assert_eq!(saved.database_sidebar_width, 310);
+            assert_eq!(saved.api_sidebar_width, 275);
             assert_eq!(saved.api.settings.timeout_ms, 1_500);
             assert!(saved.models.local.claude);
             assert_eq!(
@@ -310,7 +316,7 @@ impl AppearanceControls {
             cx.subscribe_in(&width, window, |this, _, event, window, cx| {
                 let (value, released) = slider_value(event);
                 if let SliderValue::Single(value) = value {
-                    this.resize_sidebar(value.round() as u16, cx);
+                    this.resize_tool_sidebar(value.round() as u16, cx);
                     this.save_appearance_slider(released, window, cx);
                 }
             }),
@@ -461,15 +467,31 @@ impl Workbench {
 
     pub(super) fn resizable_sidebar(
         &self,
-        id: &'static str,
+        module: Module,
         sidebar: AnyElement,
         page: AnyElement,
         cx: &Context<Self>,
     ) -> AnyElement {
-        h_resizable(id)
-            .with_state(&self.tool_sidebar_layout)
+        let (width, range) = match module {
+            Module::Tools | Module::Settings => {
+                (self.workspace.general.sidebar_width, SIDEBAR_WIDTH)
+            }
+            Module::Database => (
+                self.workspace.database_sidebar_width,
+                DATABASE_SIDEBAR_WIDTH,
+            ),
+            Module::Http => (self.workspace.api_sidebar_width, API_SIDEBAR_WIDTH),
+            Module::Home => unreachable!("home has no sidebar"),
+        };
+        let min = *range.start();
+        let max = *range.end();
+        let tool_sidebar = matches!(module, Module::Tools | Module::Settings);
+        h_resizable(("workspace-split", module as usize))
+            .when(tool_sidebar, |layout| {
+                layout.with_state(&self.tool_sidebar_layout)
+            })
             .on_resize(
-                cx.listener(|this, layout: &Entity<ResizableState>, window, cx| {
+                cx.listener(move |this, layout: &Entity<ResizableState>, window, cx| {
                     let Some(width) = layout
                         .read(cx)
                         .sizes()
@@ -478,22 +500,32 @@ impl Workbench {
                     else {
                         return;
                     };
-                    let width = width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end());
-                    if this.workspace.general.sidebar_width != width {
-                        this.resize_sidebar(width, cx);
+                    let width = width.clamp(min, max);
+                    let saved_width = match module {
+                        Module::Tools | Module::Settings => {
+                            &mut this.workspace.general.sidebar_width
+                        }
+                        Module::Database => &mut this.workspace.database_sidebar_width,
+                        Module::Http => &mut this.workspace.api_sidebar_width,
+                        Module::Home => unreachable!("home has no sidebar"),
+                    };
+                    if *saved_width == width {
+                        return;
+                    }
+                    *saved_width = width;
+                    if tool_sidebar {
                         this.appearance_controls.width.update(cx, |slider, cx| {
                             slider.set_value(f32::from(width), window, cx);
                         });
-                        this.save_appearance_slider(true, window, cx);
                     }
+                    this.save_appearance_slider(true, window, cx);
                 }),
             )
             .child(
                 resizable_panel()
-                    .size(px(f32::from(self.workspace.general.sidebar_width)))
-                    .size_range(
-                        px(f32::from(*SIDEBAR_WIDTH.start()))..px(f32::from(*SIDEBAR_WIDTH.end())),
-                    )
+                    .size(px(f32::from(width)))
+                    .size_range(px(f32::from(min))..px(f32::from(max)))
+                    .when(module == Module::Http, |panel| panel.fixed())
                     .child(sidebar),
             )
             .child(resizable_panel().child(page))
@@ -508,7 +540,7 @@ impl Workbench {
             .id("settings-workspace")
             .test_support()
             .size_full()
-            .child(self.resizable_sidebar("settings-split", navigation, page, cx))
+            .child(self.resizable_sidebar(Module::Settings, navigation, page, cx))
             .into_any_element()
     }
 
@@ -652,7 +684,7 @@ impl Workbench {
         let controls = &self.appearance_controls;
         let theme = tr("外观主题");
         let language = tr("界面语言");
-        let width = tr("侧边栏宽度");
+        let width = tr("工具与设置侧栏宽度");
         let scale = tr("界面字号");
         settings_card(p)
             .child(
@@ -946,16 +978,12 @@ impl Workbench {
         cx.notify();
     }
 
-    fn resize_sidebar(&mut self, width: u16, cx: &mut Context<Self>) {
+    fn resize_tool_sidebar(&mut self, width: u16, cx: &mut Context<Self>) {
         if self.workspace.general.sidebar_width == width {
             return;
         }
         self.workspace.general.sidebar_width = width;
         self.tool_sidebar_layout.update(cx, |state, cx| {
-            *state = ResizableState::default();
-            cx.notify();
-        });
-        self.database.sidebar_layout.update(cx, |state, cx| {
             *state = ResizableState::default();
             cx.notify();
         });
@@ -1023,7 +1051,7 @@ impl Workbench {
 
     fn reset_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = GeneralPreferences::default();
-        self.resize_sidebar(defaults.sidebar_width, cx);
+        self.resize_tool_sidebar(defaults.sidebar_width, cx);
         self.scale_interface(defaults.font_scale, window, cx);
         self.workspace.general.language = defaults.language;
         self.refresh_translated_inputs(window, cx);

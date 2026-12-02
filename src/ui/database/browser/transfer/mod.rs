@@ -10,7 +10,7 @@ pub(super) use wizard::{TransferWizard, wizard_finished};
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Direction {
+pub(super) enum Direction {
     Import,
     Export,
 }
@@ -336,7 +336,7 @@ impl Workbench {
         })
         .detach();
     }
-    fn choose_transfer_format(
+    pub(super) fn choose_transfer_format(
         &mut self,
         target: TableTarget,
         direction: Direction,

@@ -5,6 +5,10 @@ pub use shortcuts::{Shortcut, ShortcutError, Shortcuts};
 
 pub const DEFAULT_SIDEBAR_WIDTH: u16 = 248;
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 200..=400;
+pub const DATABASE_SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 160..=u16::MAX;
+pub const API_SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 200..=401;
+pub const DEFAULT_ES_INDEX_DETAILS_WIDTH: u16 = 510;
+pub const MIN_ES_INDEX_DETAILS_WIDTH: u16 = 300;
 pub const FONT_STOPS: [u16; 5] = [95, 100, 115, 130, 145];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

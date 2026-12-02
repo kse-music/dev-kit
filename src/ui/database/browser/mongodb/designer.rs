@@ -195,32 +195,42 @@ impl TableTarget {
         let target = self.clone();
         let disabled = part != SAMPLE_PART && !connection.mongo_collection_can_change(&self.table);
         tree_menu_item(view, title, icon, move |this, window, cx| {
-            let Some(connection) = target.connection(this) else {
-                return;
-            };
-            if part != SAMPLE_PART && !connection.mongo_collection_can_change(&target.table) {
-                return;
-            }
-            this.database.active = Some(target.connection.clone());
-            this.database.selected_group = None;
-            this.open_database_table_mode(
-                target.connection.clone(),
-                target.table.clone(),
-                TableMode::Structure,
-                window,
-                cx,
-            );
-            if let Some(table) = this
-                .active_database_table_mut()
-                .filter(|table| table.object == target.table && table.mode == TableMode::Structure)
-            {
-                table.structure_index = part;
-                table.grid.read(cx).focus_handle(cx).focus(window, cx);
-                table.refresh_grid(cx);
-                cx.notify();
-            }
+            target.open_mongo_structure(this, part, window, cx);
         })
         .disabled(disabled)
+    }
+
+    pub(in crate::ui::database::browser) fn open_mongo_structure(
+        &self,
+        workbench: &mut Workbench,
+        part: usize,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let Some(connection) = self.connection(workbench) else {
+            return;
+        };
+        if part != SAMPLE_PART && !connection.mongo_collection_can_change(&self.table) {
+            return;
+        }
+        workbench.database.active = Some(self.connection.clone());
+        workbench.database.selected_group = None;
+        workbench.open_database_table_mode(
+            self.connection.clone(),
+            self.table.clone(),
+            TableMode::Structure,
+            window,
+            cx,
+        );
+        if let Some(table) = workbench
+            .active_database_table_mut()
+            .filter(|table| table.object == self.table && table.mode == TableMode::Structure)
+        {
+            table.structure_index = part;
+            table.grid.read(cx).focus_handle(cx).focus(window, cx);
+            table.refresh_grid(cx);
+            cx.notify();
+        }
     }
 }
 

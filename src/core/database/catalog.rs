@@ -23,6 +23,21 @@ pub use transfer as postgres_transfer;
 
 pub const TABLE_PAGE_SIZE: usize = 100;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ElasticsearchIndexRequest {
+    Overview,
+    Settings,
+    Mapping,
+    Statistics,
+    AddAlias(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ElasticsearchIndexOverview {
+    pub health: std::result::Result<serde_json::Value, String>,
+    pub aliases: std::result::Result<Vec<String>, String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TableRef {
     pub database: String,
@@ -189,6 +204,10 @@ pub enum BrowseRequest {
     Structure {
         table: TableRef,
     },
+    ElasticsearchIndex {
+        table: TableRef,
+        request: ElasticsearchIndexRequest,
+    },
     ColumnNames {
         table: TableRef,
     },
@@ -240,6 +259,7 @@ impl BrowseRequest {
             | Self::SqlObjects { database, .. } => Some(database),
             Self::Data { table, .. }
             | Self::Structure { table }
+            | Self::ElasticsearchIndex { table, .. }
             | Self::ColumnNames { table }
             | Self::Design { table }
             | Self::Commit { table, .. }
@@ -330,6 +350,9 @@ impl DriverKind {
 }
 #[derive(Clone, Debug)]
 pub enum BrowseReply {
+    ElasticsearchIndexOverview(ElasticsearchIndexOverview),
+    ElasticsearchIndexJson(serde_json::Value),
+    ElasticsearchAliasAdded,
     ViewPreview(ResultSet),
     MongoViewDefinition {
         source: String,

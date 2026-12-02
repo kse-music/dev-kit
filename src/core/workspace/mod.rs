@@ -1,4 +1,7 @@
-use crate::catalog::Tool;
+use crate::{
+    catalog::Tool,
+    preferences::{DEFAULT_ES_INDEX_DETAILS_WIDTH, DEFAULT_SIDEBAR_WIDTH},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -83,6 +86,9 @@ pub struct Workspace {
     pub dark: bool,
     pub follow_system_theme: bool,
     pub general: crate::preferences::GeneralPreferences,
+    pub database_sidebar_width: u16,
+    pub api_sidebar_width: u16,
+    pub es_index_details_width: u16,
     pub shortcuts: crate::preferences::Shortcuts,
     pub models: crate::models::ModelCatalog,
     pub window_size: Option<WindowSize>,
@@ -99,6 +105,9 @@ impl Default for Workspace {
             dark: true,
             follow_system_theme: true,
             general: Default::default(),
+            database_sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            api_sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            es_index_details_width: DEFAULT_ES_INDEX_DETAILS_WIDTH,
             shortcuts: Default::default(),
             models: Default::default(),
             window_size: None,

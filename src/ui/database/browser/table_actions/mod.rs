@@ -103,6 +103,9 @@ impl TableTarget {
                     TableMode::Structure,
                 ),
             ] {
+                if kind == DriverKind::Elasticsearch && mode == TableMode::Structure {
+                    continue;
+                }
                 let target = self.clone();
                 menu = menu.item(tree_menu_item(
                     &view,
@@ -327,7 +330,7 @@ impl ConnectionBrowser {
 }
 
 impl Workbench {
-    fn focused_changeable_table(&self, window: &Window) -> Option<TableTarget> {
+    fn focused_changeable_table(&self, window: &Window, cx: &App) -> Option<TableTarget> {
         if !self.database.objects_focus.is_focused(window) {
             return None;
         }
@@ -335,7 +338,7 @@ impl Workbench {
         if !connection.main.connected {
             return None;
         }
-        let selected = connection.browse.list_selection.as_ref()?;
+        let selected = connection.object_list_selection(cx)?;
         let Object::Table(table) = &Node::find(&connection.browse.nodes, selected)?.object else {
             return None;
         };
@@ -348,13 +351,13 @@ impl Workbench {
     }
 
     pub(super) fn rename_selected_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.focused_changeable_table(window) {
+        if let Some(target) = self.focused_changeable_table(window, cx) {
             self.start_table_rename(target, window, cx);
         }
     }
 
     pub(super) fn delete_selected_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.focused_changeable_table(window) {
+        if let Some(target) = self.focused_changeable_table(window, cx) {
             self.prompt_table_change(target, TableChange::Drop, window, cx);
         }
     }

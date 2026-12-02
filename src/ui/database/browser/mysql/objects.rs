@@ -142,7 +142,7 @@ impl Workbench {
             section,
             procedure,
             name,
-        }) = &connection.browse.list_selection
+        }) = connection.object_list_selection(cx)
         else {
             return false;
         };

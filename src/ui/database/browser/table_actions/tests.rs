@@ -166,7 +166,16 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
         );
         assert!(h.confirmation(cx).is_none());
     }
-    choose_tree_menu(&h, cx, "database-table-list-body", "新建表");
+    h.click(cx, "object-new-table");
+    h.update(cx, |v, _, cx| {
+        let browse = &v.database.connections[0].browse;
+        let super::super::DatabasePage::NewTable(key) = browse.page else {
+            panic!("expected new table designer");
+        };
+        let design = &browse.designs[&key];
+        assert_eq!(design.database, "demo");
+        assert_eq!(design.schema(cx).as_deref(), Some("public"));
+    });
     enter_name(&h, cx, "new-table-name", "ordered_keys");
     enter_name(&h, cx, ("new-column-name", 0usize), "first_key");
     h.click(cx, "design-key");

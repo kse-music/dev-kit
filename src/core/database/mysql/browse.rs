@@ -32,6 +32,7 @@ impl MysqlDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::ElasticsearchIndex { .. } => anyhow::bail!("此操作仅适用于 Elasticsearch"),
             BrowseRequest::CreateSqlView { table, view, replace } => {
                 anyhow::ensure!(!super::catalog::system_database(&table.database), "系统数据库受保护");
                 self.0.exec_drop(view.create_sql(DriverKind::Mysql, table, *replace)?, ())?;

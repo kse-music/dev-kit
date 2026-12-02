@@ -216,8 +216,8 @@ impl Workbench {
         parent: Object,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = match connection.browse.list_selection {
-            Some(Object::Query { index, .. }) => Some(index),
+        let selected = match connection.object_list_selection(cx) {
+            Some(Object::Query { index, .. }) => Some(*index),
             _ => None,
         };
         let id = connection.profile.id.clone();
@@ -228,8 +228,7 @@ impl Workbench {
             .flex()
             .items_center()
             .gap_1()
-            .px_2()
-            .py_1()
+            .flex_wrap()
             .child(
                 Button::new("object-open-query")
                     .label(tr("设计查询"))
@@ -366,7 +365,7 @@ impl Workbench {
             return false;
         };
         let connection = &self.database.connections[index];
-        let Some(Object::Query { index: query, .. }) = &connection.browse.list_selection else {
+        let Some(Object::Query { index: query, .. }) = connection.object_list_selection(cx) else {
             return false;
         };
         let (id, query) = (connection.profile.id.clone(), *query);

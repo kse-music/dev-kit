@@ -7,6 +7,7 @@ use devkit::database::catalog::{
 };
 use gpui_kit::base::Selectable;
 use gpui_kit::component::Size as ComponentSize;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -14,6 +15,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 mod console;
 mod designer;
 mod editing;
+mod elasticsearch;
 mod find_panel;
 mod grid_actions;
 mod maintenance;
@@ -70,6 +72,26 @@ fn table_icon_button(
         .icon(Icon::new(icon))
         .tooltip(label.clone())
         .accessibility_label(label)
+}
+
+fn database_grid_horizontal_scrollbar(
+    id: &'static str,
+    grid: &TableState<ResultGrid>,
+    palette: Palette,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .w_full()
+        .flex_none()
+        .h(Scrollbar::width())
+        .pl_3()
+        .bg(palette.background)
+        .child(
+            Scrollbar::horizontal(&grid.horizontal_scroll_handle)
+                .mode(ScrollbarMode::Always)
+                .viewport_from_layout(),
+        )
 }
 
 fn tree_menu_item(
@@ -228,20 +250,10 @@ fn connection_menu(
         DriverKind::Redis => menu
             .separator()
             .item(connection.catalog_refresh_item(view, None)),
-        DriverKind::Elasticsearch => {
-            let id = connection.profile.id.clone();
-            menu.separator()
-                .item(
-                    tree_menu_item(
-                        view,
-                        "HTTP 请求",
-                        assets::IconName::FileText,
-                        move |this, w, cx| this.open_http_tab(&id, w, cx),
-                    )
-                    .disabled(!connection.main.connected),
-                )
-                .item(connection.catalog_refresh_item(view, None))
-        }
+        DriverKind::Elasticsearch => menu
+            .separator()
+            .item(connection.new_query_item(view, ""))
+            .item(connection.catalog_refresh_item(view, None)),
     }
 }
 
@@ -704,6 +716,7 @@ struct TablePage {
     mongo_fields: bool,
     mongo_view: bool,
     show_find: bool,
+    show_columns: bool,
     row_size: ComponentSize,
     transaction: Option<devkit::database::catalog::transaction::TableTransaction>,
     hidden_columns: std::collections::HashSet<String>,
@@ -871,6 +884,8 @@ pub(super) struct ConnectionBrowser {
     nodes: Vec<Node>,
     selected: Option<Object>,
     list_selection: Option<Object>,
+    index_panel: Option<elasticsearch::IndexPanel>,
+    index_alias_write: bool,
     tables: Vec<TablePage>,
     designs: BTreeMap<usize, NewTableDesign>,
     new_collections: BTreeMap<usize, mongodb::NewCollectionDraft>,
@@ -901,6 +916,7 @@ impl ConnectionBrowser {
     pub(super) fn clear_selection(&mut self) {
         self.selected = None;
         self.list_selection = None;
+        self.index_panel = None;
         self.rename = None;
     }
     pub(super) fn pending(&self, cx: &App) -> bool {
@@ -911,6 +927,7 @@ impl ConnectionBrowser {
     }
     pub(super) fn working(&self) -> bool {
         self.changing_table.is_some()
+            || self.index_alias_write
             || self.pg_function_loading
             || self.loading
             || self.nodes.iter().any(Node::loading)
@@ -1576,6 +1593,7 @@ impl Workbench {
             mongo_fields: connection.profile.config.kind() == DriverKind::Mongodb,
             mongo_view: connection.mongo_is_view(&object),
             show_find: redis,
+            show_columns: false,
             row_size: ComponentSize::Small,
             transaction: None,
             hidden_columns: Default::default(),
@@ -2600,7 +2618,6 @@ impl Workbench {
                                 }
                                 DriverKind::Elasticsearch => menu
                                     .separator()
-                                    .item(connection.new_query_item(&view, ""))
                                     .item(connection.catalog_refresh_item(&view, Some(&database))),
                             };
                             let menu = if matches!(kind, DriverKind::Mysql | DriverKind::Sqlite) {
@@ -2883,19 +2900,24 @@ impl Workbench {
                         .child(error.clone()),
                 );
             }
+            let kind = connection.profile.config.kind();
+            let nodes = &connection.browse.nodes;
             let connection_queries = Object::connection_queries();
-            let mut visible: Vec<_> = connection
-                .browse
-                .nodes
-                .iter()
-                .filter(|node| {
-                    node.object.is_navigation_item()
-                        && node.object != connection_queries
-                        && (connection.profile.config.kind() != DriverKind::Mongodb
-                            || connection.browse.mongo_show_system
-                            || !mongodb::system_database(node.object.name()))
-                })
-                .rev()
+            let queries = Node::find(nodes, &connection_queries).filter(|node| {
+                kind == DriverKind::Elasticsearch
+                    || !node.children.is_empty()
+                    || connection.browse.selected.as_ref() == Some(&connection_queries)
+            });
+            let catalogs = nodes.iter().rev().filter(|node| {
+                node.object.is_navigation_item()
+                    && node.object != connection_queries
+                    && (kind != DriverKind::Mongodb
+                        || connection.browse.mongo_show_system
+                        || !mongodb::system_database(node.object.name()))
+            });
+            let mut visible: Vec<_> = queries
+                .into_iter()
+                .chain(catalogs)
                 .map(|node| (node, 1))
                 .collect();
             while let Some((node, depth)) = visible.pop() {
@@ -3266,22 +3288,6 @@ impl Workbench {
         cx.notify();
     }
 
-    fn open_http_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.database.connection_index(id) else {
-            return;
-        };
-        let connection = &mut self.database.connections[index];
-        if connection.main.connected
-            && connection.profile.config.kind() == DriverKind::Elasticsearch
-        {
-            connection
-                .main
-                .tab_order
-                .get_or_insert_with(|| self.database.tab_orders.allocate());
-            self.activate_database_page(id, DatabasePage::Query(None), window, cx);
-        }
-    }
-
     fn close_database_page(
         &mut self,
         id: &str,
@@ -3614,7 +3620,7 @@ impl Workbench {
                                         })),
                                 )
                             })
-                            .child(self.database_column_menu(table, cx))
+                            .child(self.database_column_button(table, cx))
                             .child(self.database_table_transfer_buttons(connection, table, cx))
                     })
                     .when(!data_mode, |bar| {
@@ -3696,7 +3702,8 @@ impl Workbench {
                     .child(error.clone()),
             );
         }
-        body = body.child(if table.busy {
+        let has_columns = !table.grid.read(cx).delegate().data.columns.is_empty();
+        let grid_area = if table.busy {
             div()
                 .flex_1()
                 .flex()
@@ -3705,7 +3712,7 @@ impl Workbench {
                 .text_color(palette.muted)
                 .child(tr("正在读取表…"))
                 .into_any_element()
-        } else if table.grid.read(cx).delegate().data.columns.is_empty() {
+        } else if !has_columns {
             div()
                 .flex_1()
                 .flex()
@@ -3715,7 +3722,6 @@ impl Workbench {
                 .child(tr("暂无可显示的内容"))
                 .into_any_element()
         } else {
-            let horizontal = table.grid.read(cx).horizontal_scroll_handle.clone();
             div()
                 .id("database-table-grid")
                 .test_support()
@@ -3752,24 +3758,25 @@ impl Workbench {
                     ),
                 )
                 .when(data_mode, |area| {
-                    area.child(
-                        div()
-                            .id("database-table-horizontal-scroll")
-                            .test_support()
-                            .w_full()
-                            .flex_none()
-                            .h(Scrollbar::width())
-                            .pl_3()
-                            .bg(palette.background)
-                            .child(
-                                Scrollbar::horizontal(&horizontal)
-                                    .mode(ScrollbarMode::Always)
-                                    .viewport_from_layout(),
-                            ),
-                    )
+                    area.child(database_grid_horizontal_scrollbar(
+                        "database-table-horizontal-scroll",
+                        table.grid.read(cx),
+                        palette,
+                    ))
                 })
                 .into_any_element()
-        });
+        };
+        body = body.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .when(data_mode && table.show_columns && has_columns, |area| {
+                    area.child(self.database_column_panel(table, palette, cx))
+                })
+                .child(grid_area),
+        );
         if table.mode == TableMode::Data {
             let (page, count, more) = table
                 .data
@@ -4000,29 +4007,83 @@ impl Workbench {
         self.persist(cx);
     }
 
-    fn database_column_menu(&self, table: &TablePage, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = cx.entity().downgrade();
-        let grid = table.grid.downgrade();
+    fn database_column_button(&self, table: &TablePage, cx: &mut Context<Self>) -> Button {
         let token = table.token;
-        let hidden = table.hidden_columns.clone();
         Button::new("database-table-columns")
             .small()
             .ghost()
-            .icon(Icon::new(assets::IconName::Columns2).size(px(14.)))
+            .icon(Icon::new(assets::IconName::Table).size(px(14.)))
             .label(tr("列"))
+            .tooltip(tr("显示列"))
+            .selected(table.show_columns)
+            .toggled(table.show_columns)
             .disabled(table.busy || table.grid.read(cx).delegate().data.columns.is_empty())
-            .dropdown_menu(move |menu, window, cx| {
-                let Some(state) = grid.upgrade() else {
-                    return menu;
-                };
-                let state = state.read(cx);
-                let delegate = state.delegate();
-                let columns = delegate.data.columns.clone();
-                let visible = delegate.visible_columns.clone();
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(table) = this
+                    .active_database_table_mut()
+                    .filter(|table| table.token == token && table.mode == TableMode::Data)
+                {
+                    table.show_columns = !table.show_columns;
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn database_column_panel(
+        &self,
+        table: &TablePage,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let token = table.token;
+        let delegate = table.grid.read(cx).delegate();
+        let can_hide = delegate.columns_count(cx) > 1;
+        let can_restore = !table.busy && !table.hidden_columns.is_empty();
+        let rows = delegate
+            .data
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let checked = delegate.visible_column(index).is_some();
+                let choice = name.clone();
+                let column_name = name.clone();
                 let view = view.clone();
-                let hidden = hidden.clone();
-                let visibility = PopupMenu::build(window, cx, move |menu, _, _| {
-                    let mut menu = menu
+                let can_locate = checked && !table.busy;
+                div()
+                    .id(("database-table-column-row", index))
+                    .child(
+                        Checkbox::new(("database-table-column", index))
+                            .small()
+                            .w_full()
+                            .min_w_0()
+                            .h(ui_px(24.))
+                            .items_center()
+                            .px_2()
+                            .hover(|row| row.bg(palette.soft))
+                            .accessibility_label(name.clone())
+                            .tooltip(name.clone())
+                            .child(div().text_ellipsis().child(name.clone()))
+                            .checked(checked)
+                            .disabled(table.busy || (checked && !can_hide))
+                            .on_change(cx.listener(move |this, _, _, cx| {
+                                this.toggle_table_column(token, Some(&choice), cx);
+                            })),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        let column_name = column_name.clone();
+                        menu.item(
+                            tree_menu_item(
+                                &view,
+                                "定位列",
+                                assets::IconName::Table,
+                                move |this, _, cx| {
+                                    this.locate_table_column(token, &column_name, cx)
+                                },
+                            )
+                            .disabled(!can_locate),
+                        )
                         .item(
                             tree_menu_item(
                                 &view,
@@ -4030,51 +4091,44 @@ impl Workbench {
                                 assets::IconName::Columns2,
                                 move |this, _, cx| this.toggle_table_column(token, None, cx),
                             )
-                            .disabled(hidden.is_empty()),
+                            .disabled(!can_restore),
                         )
-                        .separator();
-                    let remaining = columns
-                        .iter()
-                        .filter(|column| !hidden.contains(*column))
-                        .count();
-                    for name in columns {
-                        let checked = !hidden.contains(&name);
-                        let choice = name.clone();
-                        menu = menu.item(
-                            tree_menu_item(
-                                &view,
-                                &name,
-                                assets::IconName::Columns2,
-                                move |this, _, cx| {
-                                    this.toggle_table_column(token, Some(&choice), cx)
-                                },
-                            )
-                            .checked(checked)
-                            .disabled(checked && remaining <= 1),
-                        );
-                    }
-                    menu.scrollable(true)
-                });
-                let mut menu = menu
-                    .item(PopupMenuItem::submenu("显示列", visibility))
-                    .separator();
-                if let Some(state) = grid.upgrade() {
-                    let columns = state.read(cx).delegate().data.columns.clone();
-                    for (index, source) in visible
-                        .unwrap_or_else(|| (0..columns.len()).collect())
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let grid = grid.clone();
-                        menu = menu.item(PopupMenuItem::new(columns[source].clone()).on_click(
-                            move |_, _, cx| {
-                                let _ = grid.update(cx, |state, cx| state.scroll_to_col(index, cx));
-                            },
-                        ));
-                    }
-                }
-                menu.scrollable(true)
-            })
+                    })
+            });
+        div()
+            .id(("database-table-column-panel", token))
+            .test_support()
+            .aria_label(tr("显示列"))
+            .w(ui_px(176.))
+            .max_w(relative(0.4))
+            .min_w_0()
+            .flex_none()
+            .border_r_1()
+            .border_color(palette.border)
+            .overflow_y_scroll()
+            .py_1()
+            .children(rows)
+    }
+
+    fn locate_table_column(&self, token: u64, name: &str, cx: &mut Context<Self>) {
+        let Some((_, table)) = self
+            .active_data_page(token)
+            .filter(|(_, table)| !table.busy)
+        else {
+            return;
+        };
+        table.grid.update(cx, |state, cx| {
+            let delegate = state.delegate();
+            let index = delegate
+                .data
+                .columns
+                .iter()
+                .position(|column| column == name)
+                .and_then(|source| delegate.visible_column(source));
+            if let Some(index) = index {
+                state.scroll_to_col(index, cx);
+            }
+        });
     }
 
     fn toggle_table_column(&mut self, token: u64, name: Option<&str>, cx: &mut Context<Self>) {
@@ -4088,16 +4142,15 @@ impl Workbench {
             return;
         }
         if let Some(name) = name {
-            if !table.hidden_columns.remove(name) {
-                let columns = &table.grid.read(cx).delegate().data.columns;
-                if columns
-                    .iter()
-                    .filter(|column| !table.hidden_columns.contains(*column))
-                    .count()
-                    > 1
-                {
-                    table.hidden_columns.insert(name.to_owned());
-                }
+            let delegate = table.grid.read(cx).delegate();
+            // Document pages show all fields when their current fields were all hidden.
+            if delegate.visible_columns.is_none() {
+                table
+                    .hidden_columns
+                    .retain(|column| !delegate.data.columns.contains(column));
+            }
+            if !table.hidden_columns.remove(name) && delegate.columns_count(cx) > 1 {
+                table.hidden_columns.insert(name.to_owned());
             }
         } else {
             table.hidden_columns.clear();

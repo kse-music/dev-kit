@@ -306,6 +306,8 @@ struct DatabaseConnection {
     generation: u64,
     description: String,
     browse: browser::ConnectionBrowser,
+    object_search: Entity<InputState>,
+    _object_search_subscription: Subscription,
     object_column_widths: BTreeMap<String, u16>,
     table_widths: Vec<TableColumnWidths>,
     drafts: BTreeMap<usize, SqlDraft>,
@@ -420,6 +422,20 @@ impl DatabaseConnection {
             window,
             cx,
         );
+        let object_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索对象…")));
+        let id = profile.id.clone();
+        let object_search_subscription =
+            cx.subscribe(&object_search, move |this, input, event, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Some(index) = this.database.connection_index(&id)
+                {
+                    let query = input.read(cx).value().trim().to_lowercase();
+                    this.database.connections[index]
+                        .browse
+                        .filter_list_selection(&query);
+                    cx.notify();
+                }
+            });
         Self {
             profile,
             password: String::new(),
@@ -428,6 +444,8 @@ impl DatabaseConnection {
             generation: 0,
             description: String::new(),
             browse: Default::default(),
+            object_search,
+            _object_search_subscription: object_search_subscription,
             object_column_widths: BTreeMap::new(),
             table_widths: Vec::new(),
             drafts: BTreeMap::new(),
@@ -479,7 +497,6 @@ impl TabOrders {
 pub(super) struct DatabaseState {
     pub(super) sidebar_auto_hide: bool,
     pub(super) sidebar_open: bool,
-    pub(super) sidebar_layout: Entity<ResizableState>,
     pub(super) sidebar_focus: FocusHandle,
     search: Entity<InputState>,
     _search_subscription: Subscription,
@@ -552,7 +569,6 @@ impl DatabaseState {
         Self {
             sidebar_auto_hide: saved.sidebar_auto_hide,
             sidebar_open: false,
-            sidebar_layout: cx.new(|_| ResizableState::default()),
             sidebar_focus: cx.focus_handle(),
             search,
             _search_subscription: search_subscription,

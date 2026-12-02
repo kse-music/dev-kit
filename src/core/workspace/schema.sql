@@ -10,7 +10,8 @@ CREATE TABLE workspace_state (
     module TEXT NOT NULL, active_tab TEXT REFERENCES tool_tabs(id) DEFERRABLE INITIALLY DEFERRED,
     dark INTEGER NOT NULL, follow_system_theme INTEGER NOT NULL, palette TEXT, language TEXT NOT NULL,
     sidebar_width INTEGER NOT NULL, font_scale INTEGER NOT NULL, window_width REAL, window_height REAL,
-    shortcuts TEXT NOT NULL,
+    shortcuts TEXT NOT NULL, database_sidebar_width INTEGER NOT NULL DEFAULT 248,
+    api_sidebar_width INTEGER NOT NULL DEFAULT 248, es_index_details_width INTEGER NOT NULL DEFAULT 510,
     CHECK ((window_width IS NULL) = (window_height IS NULL))
 );
 CREATE TABLE db_groups (

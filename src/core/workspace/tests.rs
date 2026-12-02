@@ -395,6 +395,70 @@ fn object_updates_are_atomic_and_leave_other_tabs_untouched() {
 }
 
 #[test]
+fn shared_sidebar_width_is_preserved_when_an_older_workspace_is_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let store = Store::at(path.clone());
+    let mut previous = Workspace::default();
+    previous.general.sidebar_width = 318;
+    store.save(&previous).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE workspace_state DROP COLUMN database_sidebar_width;
+         ALTER TABLE workspace_state DROP COLUMN api_sidebar_width;
+         ALTER TABLE workspace_state DROP COLUMN es_index_details_width;
+         PRAGMA user_version = 4;",
+    )
+    .unwrap();
+
+    let store = Store::at(path.clone());
+    let mut workspace = store.load().unwrap();
+    assert_eq!(workspace.general.sidebar_width, 318);
+    assert_eq!(workspace.database_sidebar_width, 318);
+    assert_eq!(workspace.api_sidebar_width, 318);
+
+    workspace.general.sidebar_width = 275;
+    store.save(&workspace).unwrap();
+    assert_eq!(Store::at(path).load().unwrap(), workspace);
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        6
+    );
+}
+
+#[test]
+fn index_details_width_upgrades_an_independent_sidebar_workspace() {
+    use crate::preferences::DEFAULT_ES_INDEX_DETAILS_WIDTH;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let previous = Workspace {
+        database_sidebar_width: 332,
+        api_sidebar_width: 279,
+        ..Workspace::default()
+    };
+    Store::at(path.clone()).save(&previous).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE workspace_state DROP COLUMN es_index_details_width;
+         PRAGMA user_version = 5;",
+    )
+    .unwrap();
+
+    let store = Store::at(path.clone());
+    let mut loaded = store.load().unwrap();
+    assert_eq!(loaded, previous);
+    assert_eq!(
+        loaded.es_index_details_width,
+        DEFAULT_ES_INDEX_DETAILS_WIDTH
+    );
+    loaded.es_index_details_width = 580;
+    store.save(&loaded).unwrap();
+    assert_eq!(Store::at(path).load().unwrap(), loaded);
+}
+
+#[test]
 fn unreadable_or_unknown_database_blocks_all_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
@@ -404,7 +468,7 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        for unsupported in [version - 1, version + 1] {
+        for unsupported in [3, version + 1] {
             db.pragma_update(None, "user_version", unsupported).unwrap();
             let original = fs::read(store.path()).unwrap();
             let error = store.load().unwrap_err();

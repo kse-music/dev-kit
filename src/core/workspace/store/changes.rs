@@ -363,14 +363,14 @@ fn state(rows: &mut Rows, w: &Workspace) -> Result<()> {
         w.module
     };
     rows.add(
-        table!(workspace_state, "id", "module active_tab dark follow_system_theme palette language sidebar_width font_scale window_width window_height shortcuts"),
+        table!(workspace_state, "id", "module active_tab dark follow_system_theme palette language sidebar_width font_scale window_width window_height shortcuts database_sidebar_width api_sidebar_width es_index_details_width"),
         vec!["1".into()],
         params![
             tag(&module)?, active, w.dark, w.follow_system_theme,
             g.palette.as_ref().map(tag).transpose()?, tag(&g.language)?,
             g.sidebar_width, g.font_scale,
             w.window_size.map(|s| s.width), w.window_size.map(|s| s.height),
-            json(&w.shortcuts)?,
+            json(&w.shortcuts)?, w.database_sidebar_width, w.api_sidebar_width, w.es_index_details_width,
         ],
     )
 }

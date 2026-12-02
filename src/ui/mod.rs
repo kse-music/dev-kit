@@ -891,7 +891,6 @@ impl Render for Workbench {
         }
         display::activate(appearance);
         window.set_rem_size(ui_px(16.));
-        let sidebar_width = px(f32::from(appearance.sidebar_width));
         let p = Palette::new(self.workspace.dark);
         if self.preview_expanded {
             if let Some(index) = self.index() {
@@ -920,8 +919,6 @@ impl Render for Workbench {
             self.home(cx)
         } else if self.workspace.module == Module::Settings {
             self.settings(cx)
-        } else if self.workspace.module == Module::Tools {
-            self.resizable_sidebar("tools-split", self.explorer(cx), self.center(cx), cx)
         } else if self.workspace.module == Module::Database && self.database.sidebar_auto_hide {
             let open = self.database.sidebar_open;
             div()
@@ -947,14 +944,7 @@ impl Render for Workbench {
                     )
                 })
                 .when_some(sidebar_bounds.clone(), |area, sidebar_bounds| {
-                    let width = self
-                        .database
-                        .sidebar_layout
-                        .read(cx)
-                        .sizes()
-                        .first()
-                        .copied()
-                        .unwrap_or(sidebar_width);
+                    let width = px(f32::from(self.workspace.database_sidebar_width));
                     area.child(
                         div()
                             .absolute()
@@ -977,26 +967,12 @@ impl Render for Workbench {
                 })
                 .into_any_element()
         } else {
-            h_resizable((
-                "workspace-layout",
-                self.workspace.module as usize * 512 + usize::from(appearance.sidebar_width),
-            ))
-            .when(self.workspace.module == Module::Database, |layout| {
-                layout.with_state(&self.database.sidebar_layout)
-            })
-            .child(
-                resizable_panel()
-                    .size(sidebar_width)
-                    .when(self.workspace.module == Module::Http, |panel| {
-                        panel.size_range(px(200.)..px(401.)).fixed()
-                    })
-                    .when(self.workspace.module == Module::Database, |panel| {
-                        panel.size_range(px(160.)..Pixels::MAX)
-                    })
-                    .child(self.explorer(cx)),
+            self.resizable_sidebar(
+                self.workspace.module,
+                self.explorer(cx),
+                self.center(cx),
+                cx,
             )
-            .child(resizable_panel().child(self.center(cx)))
-            .into_any_element()
         };
         div()
             .id("devkit-workbench")

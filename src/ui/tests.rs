@@ -642,6 +642,69 @@ fn home_entries_fit_minimum_window_and_do_not_create_default_tool(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn module_sidebars_remember_independent_widths_after_switching_and_reopening(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{ElementId, point};
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    let sidebars = [
+        (
+            Module::Tools,
+            ElementId::from("tools-explorer"),
+            px(1.),
+            px(300.),
+        ),
+        (
+            Module::Database,
+            ("module-explorer", Module::Database as usize).into(),
+            px(0.),
+            px(435.),
+        ),
+        (
+            Module::Http,
+            ("module-explorer", Module::Http as usize).into(),
+            px(0.),
+            px(365.),
+        ),
+    ];
+    for (module, sidebar, border, width) in &sidebars {
+        h.click(cx, ("module", *module as usize));
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let bounds = window.find(sidebar.clone()).bounds();
+            window.drag(
+                point(bounds.right() + *border, bounds.center().y),
+                point(bounds.left() + *width, bounds.center().y),
+                cx,
+            );
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |_, window, _| {
+            assert_eq!(
+                window.find(sidebar.clone()).bounds().size.width + *border,
+                *width
+            );
+        });
+    }
+    let check_widths = |h: &Harness, cx: &mut TestAppContext| {
+        for (module, sidebar, border, width) in &sidebars {
+            h.click(cx, ("module", *module as usize));
+            h.update(cx, |_, window, _| {
+                assert_eq!(
+                    window.find(sidebar.clone()).bounds().size.width + *border,
+                    *width,
+                    "{} sidebar",
+                    module.name()
+                );
+            });
+        }
+    };
+    check_widths(&h, cx);
+    check_widths(&h.reopen(cx), cx);
+}
+
+#[gpui_kit::test]
 fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "独立工作区草稿");
     cx.update_window(h.window.into(), |_, window, _| {

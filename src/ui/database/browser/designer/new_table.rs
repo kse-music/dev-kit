@@ -90,15 +90,7 @@ impl DatabaseConnection {
             "新建表",
             assets::IconName::FilePlus,
             move |this, window, cx| {
-                let Some(index) = this.database.connection_index(&id) else {
-                    return;
-                };
-                let connection = &this.database.connections[index];
-                if connection.generation == generation
-                    && connection.table_design_folder(&folder).is_some()
-                {
-                    this.open_new_table(index, &folder, window, cx);
-                }
+                this.open_new_table(&id, generation, &folder, window, cx);
             },
         )
     }
@@ -141,13 +133,21 @@ impl Workbench {
         .into_any_element()
     }
 
-    fn open_new_table(
+    pub(in crate::ui::database::browser) fn open_new_table(
         &mut self,
-        index: usize,
+        id: &str,
+        generation: u64,
         folder: &Object,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(index) = self.database.connection_index(id) else {
+            return;
+        };
+        let connection = &mut self.database.connections[index];
+        if connection.generation != generation || connection.table_design_folder(folder).is_none() {
+            return;
+        }
         let (database, selected) = match folder {
             Object::Database(database) => (database, None),
             Object::Folder {
@@ -162,7 +162,6 @@ impl Workbench {
             } => (database, Some(schema)),
             _ => return,
         };
-        let connection = &mut self.database.connections[index];
         let kind = connection.profile.config.kind();
         let schema = (kind == DriverKind::Postgres).then(|| {
             let schemas: Vec<SharedString> = Node::find(

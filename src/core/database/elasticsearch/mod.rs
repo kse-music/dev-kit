@@ -1,6 +1,9 @@
 mod edit;
 
-use crate::database::catalog::{BrowseReply, BrowseRequest, CatalogEntry, TABLE_PAGE_SIZE};
+use crate::database::catalog::{
+    BrowseReply, BrowseRequest, CatalogEntry, ElasticsearchIndexOverview,
+    ElasticsearchIndexRequest, TABLE_PAGE_SIZE,
+};
 use crate::database::nosql::editing::{WriteFailure, bounded_commit, write_failure};
 use crate::database::nosql::{
     editable_data, execution, interruptible, json_cell, json_rows, no_cancel_connection, runtime,
@@ -105,6 +108,74 @@ fn parse_request(text: &str) -> Result<(Method, &str, Option<&str>)> {
     ))
 }
 impl ElasticsearchDriver {
+    async fn index_aliases(&self, index: &str) -> Result<Vec<String>> {
+        let value = self
+            .request(Method::GET, &index_path(index, "_alias"), None)
+            .await?;
+        let aliases = value[index]["aliases"]
+            .as_object()
+            .context("索引别名响应格式无效")?;
+        Ok(aliases.keys().cloned().collect())
+    }
+
+    async fn index_detail(
+        &self,
+        index: &str,
+        request: &ElasticsearchIndexRequest,
+    ) -> Result<BrowseReply> {
+        use ElasticsearchIndexRequest::{AddAlias, Mapping, Overview, Settings, Statistics};
+
+        validate_index_name(index)?;
+        let endpoint = match request {
+            Overview => {
+                let mut health_path =
+                    Url::parse("http://localhost/_cluster/health/").expect("static URL");
+                health_path
+                    .path_segments_mut()
+                    .unwrap()
+                    .pop_if_empty()
+                    .push(index);
+                let health_path = format!("{}?level=indices", health_path.path());
+                let (health, aliases) = tokio::join!(
+                    self.request(Method::GET, &health_path, None),
+                    self.index_aliases(index),
+                );
+                return Ok(BrowseReply::ElasticsearchIndexOverview(
+                    ElasticsearchIndexOverview {
+                        health: health.map_err(|error| format!("{error:#}")),
+                        aliases: aliases.map_err(|error| format!("{error:#}")),
+                    },
+                ));
+            }
+            AddAlias(alias) => {
+                validate_index_name(alias).context("别名无效")?;
+                ensure!(
+                    !self.index_aliases(index).await?.contains(alias),
+                    "索引已包含此别名"
+                );
+                let body =
+                    serde_json::json!({"actions": [{"add": {"index": index, "alias": alias}}]})
+                        .to_string();
+                let result = self
+                    .request(Method::POST, "/_aliases", Some(&body))
+                    .await
+                    .context("新增别名请求失败，请刷新别名列表核对结果")?;
+                ensure!(
+                    result["acknowledged"] == true,
+                    "服务端未确认新增别名，请刷新别名列表核对结果"
+                );
+                return Ok(BrowseReply::ElasticsearchAliasAdded);
+            }
+            Settings => "_settings",
+            Mapping => "_mapping",
+            Statistics => "_stats",
+        };
+        let value = self
+            .request(Method::GET, &index_path(index, endpoint), None)
+            .await?;
+        Ok(BrowseReply::ElasticsearchIndexJson(value))
+    }
+
     async fn request(&self, method: Method, path: &str, body: Option<&str>) -> Result<Value> {
         let target = self.base.join(path).context("Elasticsearch 请求路径无效")?;
         ensure!(
@@ -157,6 +228,18 @@ impl ElasticsearchDriver {
         }
         Ok(value)
     }
+}
+fn validate_index_name(value: &str) -> Result<()> {
+    ensure!(
+        !matches!(value, "" | "." | ".." | "_all")
+            && !value.starts_with(['-', '+', '_'])
+            && value.len() <= 255
+            && !value
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "\\/*?\"<>|,#:".contains(c)),
+        "请输入单个有效名称，不能包含空白或通配符"
+    );
+    Ok(())
 }
 fn search_result(value: Value) -> ResultSet {
     if let Some(hits) = value.pointer("/hits/hits").and_then(Value::as_array) {
@@ -215,10 +298,10 @@ impl DatabaseDriver for ElasticsearchDriver {
             match request {
                 BrowseRequest::Databases => Ok(BrowseReply::Names(vec!["indices".into()])),
                 BrowseRequest::Tables { database, .. } => {
-                    let values = self.request(Method::GET, "/_cat/indices?format=json&h=index,health,docs.count,store.size", None).await?;
+                    let values = self.request(Method::GET, "/_cat/indices?format=json&h=index,health,docs.count,store.size,status", None).await?;
                     let entries = values.as_array().context("Elasticsearch 索引列表格式无效")?.iter().filter_map(|value| {
                         let name = value["index"].as_str()?;
-                        let details = ["health", "docs.count", "store.size"].map(|key| value[key].as_str().unwrap_or_default().to_owned());
+                        let details = ["health", "docs.count", "store.size", "status"].map(|key| value[key].as_str().unwrap_or_default().to_owned());
                         Some(CatalogEntry::new(database, None, name.into(), details.into()))
                     }).collect();
                     Ok(BrowseReply::Tables(entries))
@@ -239,6 +322,7 @@ impl DatabaseDriver for ElasticsearchDriver {
                     let settings = self.request(Method::GET, &index_path(&table.name, "_settings"), None).await?;
                     Ok(BrowseReply::Structure { columns: json_rows(&[mapping]), indexes: json_rows(&[settings]) })
                 }
+                BrowseRequest::ElasticsearchIndex { table, request } => self.index_detail(&table.name, request).await,
                 _ => anyhow::bail!("Elasticsearch 浏览视图不支持此操作，请使用 HTTP 请求"),
             }
         }))

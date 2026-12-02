@@ -586,16 +586,10 @@ impl Workbench {
         };
         let class = CatalogClass::from_section(&section)?;
         let kind = connection.profile.config.kind();
-        let selected = connection.browse.list_selection.clone();
+        let selected = connection.object_list_selection(cx).cloned();
         let id = connection.profile.id.clone();
         let db = db.clone();
-        let mut row = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_1()
-            .px_2()
-            .py_1();
+        let mut row = div().flex().items_center().flex_wrap().gap_1();
         if class.section() != Section::Functions {
             let id = id.clone();
             row = row.child(
@@ -765,10 +759,10 @@ impl Workbench {
     }
 }
 
-fn object_button(id: &'static str, icon: assets::IconName, label: &str) -> Button {
+pub(super) fn object_button(id: &'static str, icon: assets::IconName, label: &str) -> Button {
     Button::new(id)
         .small()
         .ghost()
         .icon(Icon::new(icon).size(px(14.)))
-        .label(label.to_owned())
+        .label(tr(label).to_owned())
 }

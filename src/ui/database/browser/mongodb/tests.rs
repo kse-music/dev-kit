@@ -447,7 +447,7 @@ fn connection_queries_use_the_objects_page_and_save_to_the_selected_database(
     });
     choose_tree_menu(&h, cx, database, "打开数据库");
     h.click(cx, ("database-connection", 0usize));
-    h.click(cx, "object-new-query");
+    choose_tree_menu(&h, cx, "database-table-list-body", "新建查询");
     h.update(cx, |wb, w, cx| {
         let connection = &wb.database.connections[0];
         assert!(connection.drafts[&0].database.is_empty());
@@ -470,6 +470,17 @@ fn connection_queries_use_the_objects_page_and_save_to_the_selected_database(
     save_named_query(&h, cx, "连接查询");
     h.click(cx, ("sql-query-close", 0usize));
     choose_connection_menu(&h, cx, 0, "刷新");
+    let queries = h.update(cx, |wb, window, _| {
+        assert!(
+            window
+                .try_find(("database-object-list-row", 0usize))
+                .is_none()
+        );
+        let queries = wb.database.connections[0].browse.nodes[0].element_id();
+        assert!(window.find(queries.clone()).visible());
+        queries
+    });
+    h.click(cx, queries);
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计查询");
     h.update(cx, |wb, _, cx| {
         let connection = &wb.database.connections[0];
@@ -686,6 +697,15 @@ fn protected_mongo_collection_keeps_disabled_actions_in_list(cx: &mut TestAppCon
     ] {
         check_disabled_item(&h, cx, ("database-object-list-row", 0usize), label);
     }
+    h.click(cx, ("database-object-list-row", 0usize));
+    for action in [
+        "object-drop-table",
+        "object-design-table",
+        "object-import-data",
+    ] {
+        h.click(cx, action);
+    }
+    assert!(h.confirmation(cx).is_none());
     h.update(cx, |v, _, _| {
         assert!(v.database.connections[0].browse.tables.is_empty())
     });
@@ -819,12 +839,13 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     )
     .unwrap();
     let row = ("database-object-list-row", 1usize);
-    choose_tree_menu(&h, cx, row, "导入数据…");
+    h.click(cx, row);
+    h.click(cx, "object-import-data");
     choose_transfer_format(&h, cx, "mongo-transfer-json");
     review_transfer_import(&h, cx, &input);
     finish_transfer(&h, cx);
     h.settle(cx);
-    choose_tree_menu(&h, cx, row, "打开集合");
+    h.click(cx, "object-open-table");
     let collection_title = format!(
         "second @workbench_menu (127.0.0.1 {}) - 集合",
         server.server.port
@@ -929,7 +950,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     })
     .unwrap();
     h.settle(cx);
-    choose_tree_menu(&h, cx, row, "设计集合");
+    h.click(cx, "object-design-table");
     h.update(cx, |view, window, _| {
         assert_eq!(
             window.find(("database-table-page", 0usize)).label(),
@@ -1114,7 +1135,8 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         assert!(!indexes.tsv().contains("temporary_index"));
     });
     h.click(cx, "database-objects-page");
-    choose_tree_menu(&h, cx, row, "导出数据…");
+    h.click(cx, row);
+    h.click(cx, "object-export-data");
     choose_transfer_format(&h, cx, "mongo-transfer-json");
     let output = fixture.path().join("output.json");
     save_transfer_export(&h, cx, &output);

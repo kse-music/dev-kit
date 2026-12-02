@@ -339,7 +339,12 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
             h.settle(cx);
             cx.update_window(h.window.into(), |_, w, cx| {
                 let menu = w.within("popup-menu");
-                assert!(menu.try_find_by_label("新建查询").is_none(), "{kind:?}");
+                assert_eq!(
+                    menu.try_find_by_label("新建查询").is_some(),
+                    kind == DriverKind::Elasticsearch,
+                    "{kind:?}"
+                );
+                assert!(menu.try_find_by_label("HTTP 请求").is_none(), "{kind:?}");
                 for label in [
                     if connected {
                         "关闭连接"
@@ -371,12 +376,19 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
             if connected {
                 h.update(cx, |view, window, _| {
                     let folder = &view.database.connections[index].browse.nodes[0];
-                    assert!(window.try_find(folder.element_id()).is_none(), "{kind:?}");
                     assert_eq!(
-                        window.try_find("object-new-query").is_some(),
-                        kind != DriverKind::Postgres,
+                        window.try_find(folder.element_id()).is_some(),
+                        kind == DriverKind::Elasticsearch,
                         "{kind:?}"
                     );
+                    assert!(window.find("database-object-search").visible(), "{kind:?}");
+                    for button in [
+                        "object-open-query",
+                        "object-new-query",
+                        "object-delete-query",
+                    ] {
+                        assert!(window.try_find(button).is_none(), "{kind:?}: {button}");
+                    }
                 });
             } else {
                 let mut unavailable = vec!["刷新"];
@@ -388,6 +400,9 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
                 }
                 if kind.language() == "sql" {
                     unavailable.push("运行 SQL 文件…");
+                }
+                if kind == DriverKind::Elasticsearch {
+                    unavailable.push("新建查询");
                 }
                 for label in unavailable {
                     check_disabled_item(&h, cx, row, label);
@@ -524,16 +539,31 @@ fn elasticsearch_new_query_runs_in_its_own_tab_and_reopens_after_refresh(cx: &mu
     });
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
-    h.update(cx, |view, window, _| {
+    let indices = h.update(cx, |view, window, _| {
         let nodes = &view.database.connections[0].browse.nodes;
-        assert!(window.try_find(nodes[0].element_id()).is_none());
         assert_eq!(nodes[1].object.name(), "indices");
         assert!(window.find(nodes[1].element_id()).visible());
+        assert!(!nodes[1].expanded);
+        assert_eq!(window.find(nodes[0].element_id()).label(), Some("查询"));
+        nodes[1].element_id()
     });
-    h.click(cx, "object-new-query");
+    double_click(&h, cx, indices.clone());
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.right_click(indices, cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let menu = window.within("popup-menu");
+        assert!(menu.try_find_by_label("新建查询").is_none());
+        assert!(menu.find_by_label("刷新").visible());
+    });
+    press(&h, cx, "escape");
+    choose_connection_menu(&h, cx, 0, "新建查询");
     h.update(cx, |v, w, cx| {
         let pane = &v.database.connections[0].query_tabs[&0];
         assert!(pane.connected, "{}", pane.message);
+        assert!(v.database.connections[0].drafts[&0].database.is_empty());
         pane.editor
             .update(cx, |s, cx| s.set_value("GET /items/_search", w, cx));
     });
@@ -565,12 +595,29 @@ fn elasticsearch_new_query_runs_in_its_own_tab_and_reopens_after_refresh(cx: &mu
     save_named_query(&h, cx, "搜索草稿");
     h.click(cx, ("sql-query-close", 0usize));
     choose_connection_menu(&h, cx, 0, "刷新");
-    h.update(cx, |v, window, _| {
+    let queries = h.update(cx, |v, window, _| {
         let nodes = &v.database.connections[0].browse.nodes;
-        assert!(window.try_find(nodes[0].element_id()).is_none());
+        let indices = window.find(nodes[1].element_id());
+        let queries = window.find(nodes[0].element_id());
+        assert!(!nodes[1].expanded && !nodes[1].loaded);
+        assert!(indices.visible() && queries.visible());
+        assert_eq!(queries.label(), Some("查询"));
+        assert!(queries.bounds().top() >= indices.bounds().bottom());
         assert!(window.try_find(nodes[0].children[0].element_id()).is_none());
+        nodes[0].element_id()
     });
-    double_click(&h, cx, ("database-object-list-row", 0usize));
+    h.click(cx, queries);
+    h.update(cx, |_, window, _| {
+        for button in [
+            "object-open-query",
+            "object-new-query",
+            "object-delete-query",
+        ] {
+            assert!(window.find(button).visible(), "{button}");
+        }
+    });
+    let query = object_list_row(&h, cx, "搜索草稿");
+    double_click(&h, cx, query);
     h.update(cx, |v, _, cx| {
         let c = &v.database.connections[0];
         assert_eq!(
@@ -892,9 +939,8 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn offline_objects_show_resizable_driver_columns_without_an_action_toolbar(
-    cx: &mut TestAppContext,
-) {
+fn connection_and_unopened_database_show_the_same_object_preview(cx: &mut TestAppContext) {
+    use super::{DatabasePage, DriverKind, Node, Object};
     use gpui_kit::{base::test_support::texts, point, px, size};
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     cx.simulate_window_resize(h.window.into(), size(px(1550.), px(720.)));
@@ -914,43 +960,98 @@ fn offline_objects_show_resizable_driver_columns_without_an_action_toolbar(
         ][..],
         &["名称", "数据库"][..],
         &["名称", "健康状态", "文档数", "存储大小"][..],
+        &["名称", "有索引", "有触发器", "根页面"][..],
     ]
     .into_iter()
     .enumerate()
     {
         choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
         h.update(cx, |view, window, cx| {
-            view.database
-                .form
-                .as_ref()
-                .unwrap()
-                .kind
-                .update(cx, |state, cx| {
-                    state.set_selected_index(Some(super::super::IndexPath::new(index)), window, cx);
-                    cx.emit(super::super::SelectEvent::Confirm(
-                        state.selected_value().cloned(),
-                    ));
+            let form = view.database.form.as_ref().unwrap();
+            form.kind.update(cx, |state, cx| {
+                state.set_selected_index(Some(super::super::IndexPath::new(index)), window, cx);
+                cx.emit(super::super::SelectEvent::Confirm(
+                    state.selected_value().cloned(),
+                ));
+            });
+            if index == DriverKind::Sqlite as usize {
+                let path = h.directory.path().join("catalog-preview.sqlite");
+                rusqlite::Connection::open(&path).unwrap();
+                form.sqlite_path.update(cx, |state, cx| {
+                    state.set_value(path.to_string_lossy().into_owned(), window, cx);
                 });
+            }
         });
         h.settle(cx);
         h.click(cx, "database-form-save");
         h.click(cx, ("database-connection", index));
-        h.update(cx, |_, window, _| {
-            let painted: Vec<_> = texts(window)
-                .into_iter()
-                .filter(|text| text.path().contains(&"database-objects".into()) && text.visible())
-                .map(|text| text.text().to_owned())
-                .collect();
-            assert_eq!(painted, columns);
-            assert!(window.try_find("database-object-open").is_none());
-            assert!(window.try_find("database-object-structure").is_none());
-            assert!(window.try_find("database-query-page").is_none());
-            assert!(
-                window
-                    .try_find(("database-object-list-row", 0usize))
-                    .is_none()
-            );
+        let create = match index {
+            0 | 1 | 5 => Some("object-new-table"),
+            2 => Some("mongo-new-collection"),
+            _ => None,
+        };
+        let preview = |cx: &mut TestAppContext| {
+            if let Some(create) = create {
+                h.click(cx, create);
+            }
+            h.update(cx, |view, window, _| {
+                assert!(view.database.connections[index].browse.page == DatabasePage::Objects);
+                let painted: Vec<_> = texts(window)
+                    .into_iter()
+                    .filter(|text| {
+                        text.path().contains(&"database-objects".into()) && text.visible()
+                    })
+                    .map(|text| text.text().to_owned())
+                    .collect();
+                assert_eq!(painted, columns);
+                for action in [
+                    "object-open-table",
+                    "object-design-table",
+                    "object-drop-table",
+                    "object-import-data",
+                    "object-export-data",
+                ] {
+                    assert_eq!(
+                        window
+                            .try_find(action)
+                            .is_some_and(|button| button.visible()),
+                        create.is_some()
+                    );
+                }
+                assert!(window.try_find("object-new-query").is_none());
+                assert!(
+                    window
+                        .try_find(("database-object-list-row", 0usize))
+                        .is_none()
+                );
+                [
+                    window.find("database-object-toolbar").bounds(),
+                    window.find("database-object-search").bounds(),
+                    window.find(("database-object-column", 0usize)).bounds(),
+                ]
+            })
+        };
+        let closed = preview(cx);
+        let database = h.update(cx, |view, _, cx| {
+            let connection = &mut view.database.connections[index];
+            connection.main.connected = true;
+            connection.browse.expanded = true;
+            let node = Node::new(Object::Database("catalog_preview".into()));
+            let database = node.element_id();
+            connection.browse.nodes = vec![connection.connection_queries(), node];
+            cx.notify();
+            database
         });
+        h.settle(cx);
+        assert_eq!(preview(cx), closed);
+        h.click(cx, database);
+        h.update(cx, |view, _, _| {
+            let browse = &view.database.connections[index].browse;
+            let selected = browse.selected.as_ref().expect("selected database");
+            assert!(matches!(selected, Object::Database(_)));
+            assert!(!Node::find(&browse.nodes, selected).unwrap().loaded);
+        });
+        assert_eq!(preview(cx), closed);
         let width = cx
             .update_window(h.window.into(), |_, window, cx| {
                 let header = window.find(("database-object-column", 0usize)).bounds();
@@ -1215,7 +1316,86 @@ fn database_categories_show_objects_only_in_the_right_list(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn databases_open_on_demand_and_object_rows_open_structure_or_data(cx: &mut TestAppContext) {
+fn elasticsearch_index_details_width_tracks_drag_and_restores_after_reopen(
+    cx: &mut TestAppContext,
+) {
+    use super::{Node, Object, Workspace};
+    use devkit::preferences::DEFAULT_ES_INDEX_DETAILS_WIDTH;
+    use gpui_kit::{point, px, size};
+
+    let server = nosql_crud_server::EsFixture::new();
+    let mut workspace = Workspace::default();
+    workspace.database.connections.push(ConnectionProfile {
+        id: "index-details-width".into(),
+        name: "索引详情宽度".into(),
+        config: server.config(),
+        group: None,
+        command: String::new(),
+    });
+    let h = Harness::with_workspace(cx, workspace);
+    let wide_window = size(px(1440.), px(940.));
+    let row = ("database-object-list-row", 0usize);
+    let show_details = |h: &Harness, cx: &mut TestAppContext| {
+        h.click(cx, ("module", 1usize));
+        choose_connection_menu(h, cx, 0, "打开连接");
+        let indices = h.update(cx, |view, _, _| {
+            Node::find(
+                &view.database.connections[0].browse.nodes,
+                &Object::Database("indices".into()),
+            )
+            .unwrap()
+            .element_id()
+        });
+        double_click(h, cx, indices);
+        h.click(cx, row);
+    };
+    let width = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |_, window, _| {
+            window.find("es-index-details").bounds().size.width
+        })
+    };
+    cx.simulate_window_resize(h.window.into(), wide_window);
+    show_details(&h, cx);
+    assert_eq!(width(&h, cx), px(f32::from(DEFAULT_ES_INDEX_DETAILS_WIDTH)));
+
+    for target in [380, 580] {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let handle = window.find("es-index-details-resize").bounds().center();
+            let panel = window.find("es-index-details").bounds();
+            window.drag(
+                handle,
+                point(panel.right() - px(f32::from(target)), handle.y),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(280));
+        h.settle(cx);
+        assert_eq!(width(&h, cx), px(f32::from(target)));
+        h.update(cx, |view, _, _| {
+            assert_eq!(view.store.load().unwrap().es_index_details_width, target);
+        });
+    }
+
+    h.click(cx, "es-index-close");
+    h.click(cx, row);
+    assert_eq!(width(&h, cx), px(580.));
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.settle(cx);
+    assert!(width(&h, cx) < px(580.));
+    cx.simulate_window_resize(h.window.into(), wide_window);
+    h.settle(cx);
+    assert_eq!(width(&h, cx), px(580.));
+
+    let reopened = h.reopen(cx);
+    cx.simulate_window_resize(reopened.window.into(), wide_window);
+    show_details(&reopened, cx);
+    assert_eq!(width(&reopened, cx), px(580.));
+}
+
+#[gpui_kit::test]
+fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestAppContext) {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     let server = nosql_crud_server::EsFixture::new();
     h.update(cx, |view, window, cx| {
@@ -1254,10 +1434,114 @@ fn databases_open_on_demand_and_object_rows_open_structure_or_data(cx: &mut Test
         let node = &view.database.connections[0].browse.nodes[1];
         assert!(node.loaded && node.expanded);
         assert!(window.try_find(arrow).is_none());
-        assert_eq!(node.children[0].details, ["green", "1", "2kb"]);
+        assert_eq!(node.children[0].details, ["green", "1", "2kb", "open"]);
         assert!(window.try_find(node.children[0].element_id()).is_none());
     });
-    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "查看结构");
+    let row = ("database-object-list-row", 0usize);
+    cx.update_window(h.window.into(), |_, window, cx| window.right_click(row, cx))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let menu = window.within("popup-menu");
+        assert!(menu.try_find_by_label("查看结构").is_none());
+        assert!(menu.find_by_label("打开索引").visible());
+    });
+    press(&h, cx, "escape");
+
+    let await_details = |cx: &mut TestAppContext| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            h.settle(cx);
+            if h.update(cx, |view, _, _| {
+                view.database.connections[0]
+                    .browse
+                    .index_panel
+                    .as_ref()
+                    .is_some_and(|pane| !pane.loading())
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "index details did not load"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    h.click(cx, row);
+    await_details(cx);
+    h.update(cx, |view, window, _| {
+        assert!(view.database.connections[0].browse.tables.is_empty());
+        assert_eq!(window.find("es-index-name").label(), Some("items"));
+        assert!(window.find("es-index-overview").visible());
+        assert_eq!(
+            window.find(("es-index-metric", 5usize)).label(),
+            Some("活动分片 2")
+        );
+        let list = window.find("database-objects").bounds();
+        let detail = window.find("es-index-details").bounds();
+        assert!(list.right() <= detail.left());
+    });
+    for i in 1..=3usize {
+        h.click(cx, ("es-index-tab", i));
+        await_details(cx);
+        h.update(cx, |_, window, _| {
+            assert!(window.find("es-index-json").visible())
+        });
+    }
+    h.click(cx, ("es-index-tab", 0usize));
+    await_details(cx);
+    h.click(cx, "es-add-alias");
+    h.click(cx, "es-alias-cancel");
+    assert!(
+        !server
+            .server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.starts_with("POST /_aliases "))
+    );
+    h.click(cx, "es-add-alias");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.input("items_current", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.click(cx, "es-alias-confirm");
+    await_details(cx);
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window.find(("es-index-alias-value", 0usize)).label(),
+            Some("items_current")
+        );
+    });
+    let trace = server.server.trace.lock().unwrap().clone();
+    for path in [
+        "/_cluster/health/items?level=indices",
+        "/items/_settings",
+        "/items/_mapping",
+        "/items/_stats",
+    ] {
+        assert!(
+            trace
+                .iter()
+                .any(|line| line.starts_with(&format!("GET {path} "))),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|line| line.starts_with("POST /_aliases "))
+            .count(),
+        1
+    );
+    h.click(cx, "es-index-close");
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("es-index-details").is_none())
+    });
+    double_click(&h, cx, row);
     let assert_tab_alignment = |cx: &mut TestAppContext| {
         h.update(cx, |_, window, _| {
             let table = window.find(("database-table-page", 0usize)).bounds();
@@ -1268,36 +1552,32 @@ fn databases_open_on_demand_and_object_rows_open_structure_or_data(cx: &mut Test
     assert_tab_alignment(cx);
     h.update(cx, |view, _, _| {
         let page = &view.database.connections[0].browse.tables[0];
-        assert!(page.structure.is_some() && page.data.is_none());
+        assert!(page.data.is_some());
     });
     h.click(cx, "database-objects-page");
     assert_tab_alignment(cx);
-    double_click(&h, cx, ("database-object-list-row", 0usize));
-    h.update(cx, |view, _, _| {
-        let tables = &view.database.connections[0].browse.tables;
-        assert_eq!(tables.len(), 1);
-        assert!(tables[0].data.is_some());
-    });
-    choose_connection_menu(&h, cx, 0, "HTTP 请求");
-    h.click_with_button(cx, "database-query-page", gpui_kit::MouseButton::Middle);
+    choose_connection_menu(&h, cx, 0, "新建查询");
+    let query_tab = ("sql-query-tab", 0usize);
+    h.click_with_button(cx, query_tab, gpui_kit::MouseButton::Middle);
     h.update(cx, |view, window, _| {
         assert!(view.database.connections[0].main.connected);
         assert!(window.find("database-objects").visible());
-        assert!(window.try_find("database-query-page").is_none());
+        assert!(window.try_find(query_tab).is_none());
         assert!(window.find(("database-table-page", 0usize)).visible());
     });
-    choose_connection_menu(&h, cx, 0, "HTTP 请求");
+    choose_connection_menu(&h, cx, 0, "新建查询");
+    let query_tab = ("sql-query-tab", 1usize);
     h.update(cx, |_, window, _| {
         assert!(window.find("query-editor").visible());
         let table = window.find(("database-table-page", 0usize)).bounds();
-        let query = window.find("database-query-page").bounds();
+        let query = window.find(query_tab).bounds();
         assert_eq!(table.center().y, query.center().y);
         assert_eq!(table.right(), query.left());
     });
     choose_connection_menu(&h, cx, 0, "关闭连接");
     h.update(cx, |_, window, _| {
         assert!(window.find("database-objects").visible());
-        assert!(window.try_find("database-query-page").is_none());
+        assert!(window.try_find(query_tab).is_none());
         assert!(
             window
                 .try_find(("database-object-list-row", 0usize))
@@ -1383,7 +1663,7 @@ fn database_name_menu_closes_only_the_clicked_database(cx: &mut TestAppContext) 
         );
     });
     h.click(cx, ("database-connection", 0usize));
-    h.click(cx, "object-new-query");
+    choose_tree_menu(&h, cx, "database-table-list-body", "新建查询");
     h.update(cx, |view, window, cx| {
         view.database.connections[0].query_tabs[&0]
             .editor
@@ -1776,7 +2056,8 @@ fn collapse_all_folds_filtered_groups_and_cached_descendants(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppContext) {
     use gpui_kit::{
-        ElementId, MouseButton, MouseExitEvent, PlatformInput, point, px, test::ClickOptions,
+        AppContext, ElementId, MouseButton, MouseExitEvent, PlatformInput, point, px,
+        test::ClickOptions,
     };
 
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
@@ -1792,10 +2073,18 @@ fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppCo
     };
     let reveal = |h: &Harness, cx: &mut TestAppContext| hover(h, cx, edge.into());
     h.click(cx, database);
-    let pinned_width = h.update(cx, |_, window, _| {
+    let pinned_width = px(325.);
+    cx.update_window(h.window.into(), |_, window, cx| {
         assert!(window.try_find(edge).is_none());
-        window.find(sidebar).bounds().size.width
-    });
+        let bounds = window.find(sidebar).bounds();
+        window.drag(
+            point(bounds.right(), bounds.center().y),
+            point(bounds.left() + pinned_width, bounds.center().y),
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
     h.click(cx, pin);
     let (full, saved) = h.update(cx, |view, window, _| {
         assert!(window.try_find(sidebar).is_none());
@@ -1886,7 +2175,10 @@ fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppCo
         assert!(window.try_find(sidebar).is_none())
     });
     reveal(&reopened, cx);
-    reopened.update(cx, |_, window, _| assert!(window.find(pin).visible()));
+    reopened.update(cx, |_, window, _| {
+        assert!(window.find(pin).visible());
+        assert_eq!(window.find(sidebar).bounds().size.width, pinned_width);
+    });
 }
 
 #[gpui_kit::test]
@@ -2251,7 +2543,7 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
             choose_tree_menu(&h, cx, folder.clone(), "新建查询");
             Some(folder)
         } else {
-            h.click(cx, "object-new-query");
+            choose_tree_menu(&h, cx, "database-table-list-body", "新建查询");
             None
         };
         let inspect = if postgres {
@@ -2347,7 +2639,7 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
         } else {
             h.click(cx, ("database-connection", 0usize));
             h.click(cx, "database-objects-page");
-            h.click(cx, "object-new-query");
+            choose_tree_menu(&h, cx, "database-table-list-body", "新建查询");
         }
         h.update(cx, |v, _, _| {
             let c = &v.database.connections[0];
@@ -2380,6 +2672,10 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
                 cx.notify();
             });
             choose_connection_menu(&h, cx, 0, "打开连接");
+            let queries = h.update(cx, |v, _, _| {
+                v.database.connections[0].browse.nodes[0].element_id()
+            });
+            h.click(cx, queries);
             choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计查询");
             h.update(cx, |v, _, cx| {
                 let c = &v.database.connections[0];

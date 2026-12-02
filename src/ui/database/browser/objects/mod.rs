@@ -1,6 +1,7 @@
 mod actions;
 mod editor;
 mod form;
+mod toolbar;
 pub(super) use actions::CatalogClass;
 pub(super) use editor::CatalogEditor;
 pub(super) use form::object_form;
@@ -21,10 +22,24 @@ pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
 }
 
 impl ConnectionBrowser {
+    pub(in crate::ui::database) fn filter_list_selection(&mut self, query: &str) {
+        if self
+            .list_selection
+            .as_ref()
+            .is_some_and(|object| !object.matches_object_search(query))
+        {
+            self.list_selection = None;
+            self.index_panel = None;
+            self.rename = None;
+        }
+    }
+
     pub(super) fn listed_nodes(&self) -> &[Node] {
-        let connection_queries = Object::connection_queries();
-        let selected = self.selected.as_ref().unwrap_or(&connection_queries);
-        let Some(node) = Node::find(&self.nodes, selected) else {
+        let Some(node) = self
+            .selected
+            .as_ref()
+            .and_then(|selected| Node::find(&self.nodes, selected))
+        else {
             return &[];
         };
         match node.children.as_slice() {
@@ -54,6 +69,28 @@ impl ConnectionBrowser {
             }
             children => children,
         }
+    }
+}
+
+impl Object {
+    fn matches_object_search(&self, query: &str) -> bool {
+        query.is_empty() || self.name().to_lowercase().contains(query)
+    }
+}
+
+impl DatabaseConnection {
+    fn object_search_text(&self, cx: &App) -> String {
+        self.object_search.read(cx).value().trim().to_lowercase()
+    }
+
+    pub(in crate::ui::database::browser) fn object_list_selection(
+        &self,
+        cx: &App,
+    ) -> Option<&Object> {
+        self.browse
+            .list_selection
+            .as_ref()
+            .filter(|object| object.matches_object_search(&self.object_search_text(cx)))
     }
 }
 
@@ -133,6 +170,7 @@ impl Workbench {
         } else {
             &[]
         };
+        let query = connection.object_search_text(cx);
         let font = font(WORKBENCH_FONT_FAMILY);
         let font_size = ui_px(OBJECT_COLUMN_FONT_SIZE);
         let measure = |text: &str| {
@@ -161,6 +199,7 @@ impl Workbench {
         };
         let content_width = rows
             .iter()
+            .filter(|node| node.object.matches_object_search(&query))
             .map(|node| measure(node.object_list_value(column, details_offset)) + icon_space)
             .fold(measure(label), Pixels::max);
         let width = content_width + OBJECT_COLUMN_PADDING.to_pixels(rem_size) * 2. + px(1.);
@@ -198,13 +237,12 @@ impl Workbench {
         let connection = self.database.index().map(|i| &self.database.connections[i]);
         let online = connection.filter(|c| c.main.connected);
         let kind = connection.map(|c| c.profile.config.kind());
-        let connection_queries = Object::connection_queries();
-        let selected =
-            online.map(|c| (c, c.browse.selected.as_ref().unwrap_or(&connection_queries)));
-        let schemas = online.is_some_and(|c| {
-            kind == Some(DriverKind::Postgres)
-                && matches!(c.browse.selected, Some(Object::Database(_)))
-        });
+        let selected = online.and_then(|c| Some((c, c.browse.selected.as_ref()?)));
+        let selected_node =
+            selected.and_then(|(c, object)| Some((c, Node::find(&c.browse.nodes, object)?)));
+        let schemas = kind == Some(DriverKind::Postgres)
+            && selected_node
+                .is_some_and(|(_, node)| node.loaded && matches!(node.object, Object::Database(_)));
         let section = selected.and_then(|(_, object)| match object {
             Object::Folder { section, .. } | Object::PgFolder { section, .. } => Some(section),
             _ => None,
@@ -336,7 +374,16 @@ impl Workbench {
                             })
                     }),
             );
-        let count = online.map_or(0, |c| c.browse.listed_nodes().len());
+        let rows = online.map_or(&[][..], |c| c.browse.listed_nodes());
+        let query = online.map_or_else(String::new, |c| c.object_search_text(cx));
+        let matches: Option<Vec<usize>> = (!query.is_empty()).then(|| {
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, node)| node.object.matches_object_search(&query).then_some(i))
+                .collect()
+        });
+        let count = matches.as_ref().map_or(rows.len(), Vec::len);
+        let no_matches = count == 0 && !rows.is_empty();
         let section = section.cloned();
         let list = uniform_list(
             "database-object-list",
@@ -350,7 +397,7 @@ impl Workbench {
                 let palette = Palette::new(this.workspace.dark);
                 range
                     .filter_map(|i| {
-                        let node = nodes.get(i)?;
+                        let node = nodes.get(matches.as_ref().map_or(i, |rows| rows[i]))?;
                         let object = node.object.clone();
                         let name_editor = this.table_name_editor(connection, &object, cx);
                         let editing = name_editor.is_some();
@@ -433,6 +480,10 @@ impl Workbench {
                                                         window,
                                                         cx,
                                                     );
+                                                } else if let Object::Table(table) = &object {
+                                                    this.select_index_details(
+                                                        index, table, window, cx,
+                                                    );
                                                 }
                                                 cx.notify();
                                             }
@@ -485,9 +536,20 @@ impl Workbench {
             .test_support()
             .flex_1()
             .min_h_0()
-            .child(list);
-        let selected_node =
-            selected.and_then(|(c, object)| Some((c, Node::find(&c.browse.nodes, object)?)));
+            .when_else(
+                no_matches,
+                |body| {
+                    body.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_size(ui_px(12.))
+                            .text_color(palette.muted)
+                            .child(tr("没有匹配的对象")),
+                    )
+                },
+                |body| body.child(list),
+            );
         let query_toolbar = selected_node.and_then(|(connection, node)| {
             let parent = match &node.object {
                 object @ (Object::Folder {
@@ -504,10 +566,14 @@ impl Workbench {
         });
         let catalog_toolbar = selected_node
             .and_then(|(connection, node)| self.catalog_list_toolbar(connection, &node.object, cx));
-        let mongo_toolbar = selected_node.and_then(|(connection, node)| {
-            self.mongo_create_collection_toolbar(connection, &node.object, cx)
-        });
+        let table_toolbar = connection
+            .and_then(|c| self.table_list_toolbar(c, selected.map(|(_, scope)| scope), cx));
         let list_body = match selected_node {
+            None if selected.is_none()
+                && let Some(c) = online =>
+            {
+                self.query_object_menu(list_body, c, &Object::connection_queries(), false, cx)
+            }
             Some((c, node))
                 if matches!(
                     node.object,
@@ -551,6 +617,7 @@ impl Workbench {
             }
             _ => list_body.into_any_element(),
         };
+        let index_details = online.and_then(|c| self.index_details_panel(c, palette, cx));
         div()
             .id(("module-workspace", Module::Database as usize))
             .test_support()
@@ -572,9 +639,36 @@ impl Workbench {
                 }
             }))
             .child(self.database_pages(cx))
-            .children(query_toolbar)
-            .children(catalog_toolbar)
-            .children(mongo_toolbar)
+            .when_some(connection, |body, connection| {
+                body.child(
+                    div()
+                        .id("database-object-toolbar")
+                        .test_support()
+                        .flex_none()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .bg(palette.soft)
+                        .border_b_1()
+                        .border_color(palette.border)
+                        .children(query_toolbar)
+                        .children(catalog_toolbar)
+                        .children(table_toolbar)
+                        .child(
+                            div().ml_auto().w(px(220.)).max_w_full().child(
+                                Input::new(&connection.object_search)
+                                    .id("database-object-search")
+                                    .small()
+                                    .text_size(ui_px(12.))
+                                    .prefix(Icon::new(assets::IconName::Search).size(px(13.)))
+                                    .cleanable(true),
+                            ),
+                        ),
+                )
+            })
             .when_some(folder_status, |body, (message, color, retry)| {
                 body.child(
                     div()
@@ -609,28 +703,39 @@ impl Workbench {
             })
             .child(
                 div()
-                    .relative()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .when(index_details.is_some(), |area| {
+                        area.on_drag_move(cx.listener(Self::resize_index_details))
+                    })
                     .child(
                         div()
-                            .id("database-objects")
-                            .test_support()
-                            .size_full()
-                            .overflow_x_scroll()
-                            .track_scroll(&self.database.objects_scroll)
-                            .on_drag_move(cx.listener(Self::resize_object_column))
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
                             .child(
                                 div()
+                                    .id("database-objects")
+                                    .test_support()
                                     .size_full()
-                                    .min_w(width)
-                                    .flex()
-                                    .flex_col()
-                                    .child(header)
-                                    .child(list_body),
-                            ),
+                                    .overflow_x_scroll()
+                                    .track_scroll(&self.database.objects_scroll)
+                                    .on_drag_move(cx.listener(Self::resize_object_column))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .min_w(width)
+                                            .flex()
+                                            .flex_col()
+                                            .child(header)
+                                            .child(list_body),
+                                    ),
+                            )
+                            .horizontal_scrollbar(&self.database.objects_scroll),
                     )
-                    .horizontal_scrollbar(&self.database.objects_scroll),
+                    .children(index_details),
             )
             .when_some(
                 connection.filter(|c| c.main.error || (!c.main.connected && c.main.busy)),
@@ -662,9 +767,8 @@ impl Workbench {
         };
         let connection = &self.database.connections[index];
         let Some(object) = connection
-            .browse
-            .list_selection
-            .clone()
+            .object_list_selection(cx)
+            .cloned()
             .filter(|_| connection.main.connected)
         else {
             return;
