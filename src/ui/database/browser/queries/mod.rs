@@ -1,7 +1,9 @@
 mod actions;
+mod completion;
 mod view;
 use actions::query_name;
 pub(super) use actions::query_object;
+pub(in crate::ui) use completion::bindings as sql_completion_bindings;
 
 use super::*;
 use gpui_kit::component::WindowExt;
@@ -201,17 +203,30 @@ impl Workbench {
             return;
         }
         let new_tab = !connection.query_tabs.contains_key(&query);
+        let kind = connection.profile.config.kind();
+        let workbench = cx.entity().downgrade();
         let tab_orders = &mut self.database.tab_orders;
         let pane = connection.query_tabs.entry(query).or_insert_with(|| {
-            CommandPane::new(
+            let pane = CommandPane::new(
                 connection.profile.id.clone(),
                 Some(query),
-                connection.profile.config.kind().language(),
+                kind.language(),
                 draft.command.clone(),
                 Some(tab_orders.allocate()),
                 window,
                 cx,
-            )
+            );
+            if completion::supports(kind) {
+                completion::install(
+                    &pane.editor,
+                    workbench,
+                    connection.profile.id.clone(),
+                    query,
+                    kind,
+                    cx,
+                );
+            }
+            pane
         });
         if pane.database_picker.is_none()
             && matches!(
@@ -343,6 +358,8 @@ impl Workbench {
             }
         };
         pane.switching_database = true;
+        pane.editor
+            .update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
         pane.message = format!("正在切换到 {target}…");
         pane.error = false;
         cx.spawn_in(window, async move |view, cx| {
@@ -500,45 +517,57 @@ impl Workbench {
             .saved_queries
             .get(&query)
             .map_or_else(|| "无标题查询".into(), |draft| query_name(query, draft));
-        w.open_dialog(cx, move |dialog, _, _| {
-            let (save, discard) = (view.clone(), view.clone());
-            let (save_id, discard_id) = (id.clone(), id.clone());
-            dialog
-                .centered()
-                .overlay_closable(false)
-                .title(tr("保存查询修改？"))
-                .child(format!("「{name}」有未保存的修改。"))
-                .on_ok(|_, _, _| false)
-                .footer(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("query-close-cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, w, cx| w.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("query-close-discard")
-                                .label(tr("不保存"))
-                                .on_click(move |_, w, cx| {
-                                    w.close_dialog(cx);
-                                    let _ = discard.update(cx, |wb, cx| {
-                                        wb.finish_close_query(&discard_id, query, cx)
-                                    });
-                                }),
-                        )
-                        .child(Button::new("query-close-save").label(tr("保存")).on_click(
-                            move |_, w, cx| {
-                                w.close_dialog(cx);
-                                let _ = save.update(cx, |wb, cx| {
-                                    wb.save_query(&save_id, query, true, w, cx)
-                                });
-                            },
-                        )),
-                )
-        });
+        dialogs::open(
+            w,
+            cx,
+            dialogs::COMPACT,
+            tr("保存查询修改？"),
+            move |dialog, _, cx| {
+                let (save, discard) = (view.clone(), view.clone());
+                let (save_id, discard_id) = (id.clone(), id.clone());
+                dialog
+                    .overlay_closable(false)
+                    .on_ok(|_, _, _| false)
+                    .child(
+                        dialogs::body().child(
+                            dialogs::description(cx)
+                                .id("query-close-detail")
+                                .test_support()
+                                .child(format!("「{name}」有未保存的修改。")),
+                        ),
+                    )
+                    .footer(
+                        dialogs::footer(cx)
+                            .child(
+                                dialogs::button("query-close-cancel")
+                                    .ghost()
+                                    .label(tr("取消"))
+                                    .on_click(|_, w, cx| w.close_dialog(cx)),
+                            )
+                            .child(
+                                dialogs::button("query-close-discard")
+                                    .label(tr("不保存"))
+                                    .on_click(move |_, w, cx| {
+                                        w.close_dialog(cx);
+                                        let _ = discard.update(cx, |wb, cx| {
+                                            wb.finish_close_query(&discard_id, query, cx)
+                                        });
+                                    }),
+                            )
+                            .child(
+                                dialogs::button("query-close-save")
+                                    .primary()
+                                    .label(tr("保存"))
+                                    .on_click(move |_, w, cx| {
+                                        w.close_dialog(cx);
+                                        let _ = save.update(cx, |wb, cx| {
+                                            wb.save_query(&save_id, query, true, w, cx)
+                                        });
+                                    }),
+                            ),
+                    )
+            },
+        );
     }
 
     pub(super) fn finish_close_query(&mut self, id: &str, query: usize, cx: &mut Context<Self>) {

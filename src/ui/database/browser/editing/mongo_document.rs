@@ -36,13 +36,8 @@ impl MongoDocumentEditor {
 
 impl Render for MongoDocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (window.viewport_size().height - px(250.)).clamp(px(130.), px(440.));
-        div()
-            .id("mongo-document-editor")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let height = dialogs::editor_height(window);
+        let body = dialogs::body()
             .child(
                 div().h(height).child(
                     Editor::new(&self.input)
@@ -50,14 +45,9 @@ impl Render for MongoDocumentEditor {
                         .size_full(),
                 ),
             )
-            .child(
-                div()
-                    .text_size(ui_px(12.))
-                    .text_color(cx.global::<Theme>().muted_foreground)
-                    .child(tr(
-                        "使用 Extended JSON。暂存后，点击数据页的「提交」写入数据库。",
-                    )),
-            )
+            .child(dialogs::description(cx).text_size(ui_px(12.)).child(tr(
+                "使用 Extended JSON。暂存后，点击数据页的「提交」写入数据库。",
+            )))
             .when_some(self.validation.as_ref(), |body, validation| {
                 let (message, color) = match validation {
                     Ok(()) => (tr("文档验证通过"), cx.global::<Theme>().foreground),
@@ -72,13 +62,17 @@ impl Render for MongoDocumentEditor {
                         .text_color(color)
                         .child(message.to_owned()),
                 )
-            })
+            });
+        div()
+            .id("mongo-document-editor")
+            .test_support()
+            .flex()
+            .flex_col()
+            .child(body)
             .child(
-                div()
-                    .flex()
-                    .gap_2()
+                dialogs::footer(cx)
                     .child(
-                        Button::new("mongo-document-validate")
+                        dialogs::button("mongo-document-validate")
                             .label(tr("验证文档"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.validate(false, window, cx);
@@ -86,17 +80,18 @@ impl Render for MongoDocumentEditor {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("mongo-document-apply")
+                        dialogs::button("mongo-document-cancel")
+                            .ghost()
+                            .label(tr("取消"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        dialogs::button("mongo-document-apply")
                             .primary()
                             .label(tr("暂存"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.validate(true, window, cx);
                             })),
-                    )
-                    .child(
-                        Button::new("mongo-document-cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
             )
     }
@@ -168,12 +163,9 @@ impl Workbench {
                 validation: None,
             }
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        dialogs::open(window, cx, dialogs::EDITOR, title, move |dialog, _, _| {
             dialog
-                .centered()
-                .width(px(720.))
                 .overlay_closable(false)
-                .title(title)
                 .on_ok(|_, _, _| false)
                 .child(editor.clone())
         });

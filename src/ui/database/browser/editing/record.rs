@@ -100,7 +100,7 @@ impl RecordEditor {
 
 impl Render for RecordEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (window.viewport_size().height - px(330.)).clamp(px(140.), px(460.));
+        let height = dialogs::editor_height(window);
         let body = match &self.input {
             RecordInput::Sql(sql) => sql.render(height, cx).into_any_element(),
             RecordInput::Elasticsearch { id, source, new } => div()
@@ -126,14 +126,13 @@ impl Render for RecordEditor {
                 .into_any_element(),
             RecordInput::Redis(redis) => redis.render(height, cx).into_any_element(),
         };
+        let body = dialogs::body().child(body);
         div()
             .id("database-record-editor")
             .test_support()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(body)
-            .when_some(self.error.as_ref(), |body, error| {
+            .child(body.when_some(self.error.as_ref(), |body, error| {
                 body.child(
                     div()
                         .id("database-record-error")
@@ -143,29 +142,27 @@ impl Render for RecordEditor {
                         .text_color(cx.global::<Theme>().danger)
                         .child(error.clone()),
                 )
-            })
+            }))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                dialogs::footer(cx)
                     .child(
-                        div()
+                        dialogs::description(cx)
                             .flex_1()
+                            .min_w(px(200.))
                             .text_size(ui_px(12.))
-                            .text_color(cx.global::<Theme>().muted_foreground)
                             .child(tr("暂存后，点击数据页的「提交」写入数据库。")),
                     )
                     .child(
-                        Button::new("database-record-stage")
+                        dialogs::button("database-record-cancel")
+                            .ghost()
+                            .label(tr("取消"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        dialogs::button("database-record-stage")
                             .primary()
                             .label(tr("暂存"))
                             .on_click(cx.listener(|this, _, window, cx| this.stage(window, cx))),
-                    )
-                    .child(
-                        Button::new("database-record-cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
             )
     }
@@ -298,15 +295,18 @@ impl Workbench {
             input,
             error: None,
         });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .centered()
-                .width(px(720.))
-                .overlay_closable(false)
-                .title(tr(title))
-                .on_ok(|_, _, _| false)
-                .child(editor.clone())
-        });
+        dialogs::open(
+            window,
+            cx,
+            dialogs::EDITOR,
+            tr(title),
+            move |dialog, _, _| {
+                dialog
+                    .overlay_closable(false)
+                    .on_ok(|_, _, _| false)
+                    .child(editor.clone())
+            },
+        );
         focus.focus(window, cx);
     }
 

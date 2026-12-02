@@ -1819,6 +1819,11 @@ fn assert_dialog_controls(
 ) {
     cx.update_window(h.window.into(), |_, window, _| {
         let dialog = window.find("api-modal").bounds();
+        let header = window.find("workbench-dialog-header").bounds();
+        let title = window.find("workbench-dialog-title").bounds();
+        let close = window.find("api-modal-close").bounds();
+        assert!(header.top() >= dialog.top() && header.right() <= dialog.right());
+        assert!(title.right() <= close.left() && close.bottom() <= header.bottom());
         assert!(
             dialog.size.height <= px(max_height),
             "dialog too tall: {dialog:?}"

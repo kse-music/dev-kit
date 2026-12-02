@@ -737,71 +737,31 @@ impl Workbench {
                 Page::Requests => unreachable!(),
             }
         };
-        div()
+        dialogs::overlay(cx)
             .id("api-modal-backdrop")
             .test_support()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(hsla(0., 0., 0., 0.45))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_6()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
-                div()
+                dialogs::surface(cx)
                     .id("api-modal")
                     .test_support()
                     .track_focus(&self.api.dialog_focus)
                     .w(px(width))
                     .when_some(height, |dialog, height| dialog.h(px(height)))
-                    .max_w_full()
-                    .max_h_full()
-                    .rounded_lg()
-                    .bg(p.panel)
-                    .text_size(ui_px(12.))
-                    .text_color(p.text)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
                     .child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .border_b_1()
-                            .border_color(p.border)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(ui_px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                api_button("api-modal-close")
-                                    .icon(Icon::new(assets::IconName::Close))
-                                    .accessibility_label(tr("关闭弹窗"))
-                                    .tooltip(format!(
-                                        "{} · {}",
-                                        tr("关闭"),
-                                        self.shortcut_label(Shortcut::Close)
-                                    ))
-                                    .small()
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.api_close_overlay();
-                                        this.api.focus(window, cx);
-                                    })),
-                            ),
+                        dialogs::header(title, cx).child(
+                            dialogs::style_close(api_button("api-modal-close"))
+                                .tooltip(format!(
+                                    "{} · {}",
+                                    tr("关闭"),
+                                    self.shortcut_label(Shortcut::Close)
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.api_close_overlay();
+                                    this.api.focus(window, cx);
+                                })),
+                        ),
                     )
                     .child(
                         div()
@@ -875,78 +835,75 @@ impl Workbench {
             }
         };
         let leaving = matches!(action, ResourceAction::LeaveRequest);
-        let mut body = div()
-            .when(matches!(action, ResourceAction::Curl), |body| {
-                body.size_full()
-            })
-            .p_4()
+        let curl = matches!(action, ResourceAction::Curl);
+        let body = dialogs::body()
+            .when(curl, |body| body.flex_1().min_h_0())
+            .child(dialogs::description(cx).child(description))
+            .when(curl, |body| {
+                body.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(Editor::new(&self.api.action_output).size_full()),
+                )
+            });
+        div()
             .flex()
             .flex_col()
-            .gap_4()
-            .child(div().text_size(ui_px(12.)).child(description));
-        if matches!(action, ResourceAction::Curl) {
-            body = body.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Editor::new(&self.api.action_output).size_full()),
-            );
-        }
-        body.child(
-            div()
-                .flex_none()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .when(!leaving, |row| {
-                    row.child(api_button("api-action-cancel").label(tr("取消")).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.api_close_overlay();
-                            this.api.focus(window, cx);
-                        }),
-                    ))
-                })
-                .child(
-                    api_button("api-action-confirm")
-                        .label(match action {
-                            ResourceAction::Delete | ResourceAction::DeleteHistory => "删除",
-                            ResourceAction::ClearHistory => "清空",
-                            ResourceAction::Run => "执行",
-                            ResourceAction::Curl => tr("复制"),
-                            ResourceAction::DownloadResponse => "选择保存位置",
-                            ResourceAction::ResponseToBody => "替换请求体",
-                            ResourceAction::LeaveRequest => "放弃更改",
-                        })
-                        .when(!leaving, |button| button.primary())
-                        .when(
-                            matches!(
-                                action,
-                                ResourceAction::Delete
-                                    | ResourceAction::DeleteHistory
-                                    | ResourceAction::ClearHistory
-                            ),
-                            |button| button.danger(),
-                        )
-                        .disabled(
-                            self.api.error && !leaving
-                                || matches!(action, ResourceAction::Run) && self.api.busy,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.api_confirm_resource_action(window, cx)
-                        })),
-                )
-                .when(leaving, |row| {
-                    row.child(
-                        api_button("api-close-save")
-                            .label(tr("保存并继续"))
-                            .primary()
+            .when(curl, |panel| panel.size_full())
+            .child(body)
+            .child(
+                dialogs::footer(cx)
+                    .child(
+                        dialogs::button("api-action-cancel")
+                            .ghost()
+                            .label(tr("取消"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.api_finish_navigation(true, window, cx);
+                                this.api_close_overlay();
+                                this.api.focus(window, cx);
                             })),
                     )
-                }),
-        )
-        .into_any_element()
+                    .child(
+                        dialogs::button("api-action-confirm")
+                            .label(match action {
+                                ResourceAction::Delete | ResourceAction::DeleteHistory => "删除",
+                                ResourceAction::ClearHistory => "清空",
+                                ResourceAction::Run => "执行",
+                                ResourceAction::Curl => tr("复制"),
+                                ResourceAction::DownloadResponse => "选择保存位置",
+                                ResourceAction::ResponseToBody => "替换请求体",
+                                ResourceAction::LeaveRequest => "放弃更改",
+                            })
+                            .when(!leaving, |button| button.primary())
+                            .when(
+                                matches!(
+                                    action,
+                                    ResourceAction::Delete
+                                        | ResourceAction::DeleteHistory
+                                        | ResourceAction::ClearHistory
+                                ),
+                                |button| button.danger(),
+                            )
+                            .disabled(
+                                self.api.error && !leaving
+                                    || matches!(action, ResourceAction::Run) && self.api.busy,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.api_confirm_resource_action(window, cx)
+                            })),
+                    )
+                    .when(leaving, |row| {
+                        row.child(
+                            dialogs::button("api-close-save")
+                                .label(tr("保存并继续"))
+                                .primary()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.api_finish_navigation(true, window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
     fn api_project_bar(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let parent = match self.api.request() {
@@ -2750,7 +2707,7 @@ impl Workbench {
             ResourceOperation::Create(ContainerKind::Project)
         );
         let body =
-            panel()
+            dialogs::body()
                 .id("api-resource-form")
                 .overflow_y_scroll()
                 .when_some(form.name.as_ref(), |body, name| {
@@ -2780,13 +2737,10 @@ impl Workbench {
                         ))
                     },
                 );
-        let actions = div()
-            .flex_none()
-            .flex()
-            .justify_end()
-            .gap_2()
+        let actions = dialogs::footer(cx)
             .child(
-                api_button("api-resource-dismiss")
+                dialogs::button("api-resource-dismiss")
+                    .ghost()
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.api_close_overlay();
@@ -2795,14 +2749,19 @@ impl Workbench {
                     })),
             )
             .child(
-                api_button("api-resource-save")
+                dialogs::button("api-resource-save")
                     .label(tr("保存"))
                     .primary()
                     .on_click(
                         cx.listener(|this, _, window, cx| this.api_save_resource(window, cx)),
                     ),
             );
-        body.child(actions).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(actions)
+            .into_any_element()
     }
     fn api_history_detail_view(
         &self,
@@ -3231,19 +3190,11 @@ impl Workbench {
                     .child(self.api_rows_view("environment", &e.rows, cx)),
             )
             .child(
-                div()
+                dialogs::footer(cx)
                     .id("api-environment-footer")
                     .test_support()
-                    .p_3()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
                     .child(
-                        api_button("api-env-delete")
+                        dialogs::button("api-env-delete")
                             .label(tr("删除"))
                             .small()
                             .danger()
@@ -3263,7 +3214,7 @@ impl Workbench {
                             })),
                     )
                     .child(
-                        api_button("api-env-save")
+                        dialogs::button("api-env-save")
                             .label(tr("保存"))
                             .small()
                             .primary()
@@ -3304,8 +3255,9 @@ impl Workbench {
                 p,
             ));
         }
-        let root = panel()
-            .size_full()
+        let body = dialogs::body()
+            .flex_1()
+            .min_h_0()
             .child(hint(
                 tr("支持 Talend · Postman · Swagger · OpenAPI · HAR"),
                 p,
@@ -3352,97 +3304,85 @@ impl Workbench {
                             .child(Editor::new(&self.api.source).small().size_full()),
                     )
                     .child(preview),
+            );
+        let footer = dialogs::footer(cx)
+            .child(
+                dialogs::button("api-import-preview")
+                    .label(tr("预览导入"))
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.api_import_preview(cx))),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        api_button("api-import-preview")
-                            .label(tr("预览导入"))
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| this.api_import_preview(cx))),
-                    )
-                    .child(
-                        api_button("api-import-replace")
-                            .label(if self.api.replace {
-                                "同名项目：覆盖"
-                            } else {
-                                "同名项目：保留双方"
-                            })
-                            .small()
-                            .selected(self.api.replace)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.api.replace = !this.api.replace;
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        api_button("api-import-apply")
-                            .label(tr("确认导入"))
-                            .primary()
-                            .small()
-                            .disabled(self.api.import.is_none())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.api_import_apply(window, cx)
-                                }),
-                            ),
-                    ),
+                dialogs::button("api-import-replace")
+                    .label(if self.api.replace {
+                        "同名项目：覆盖"
+                    } else {
+                        "同名项目：保留双方"
+                    })
+                    .small()
+                    .selected(self.api.replace)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.api.replace = !this.api.replace;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                dialogs::button("api-import-apply")
+                    .label(tr("确认导入"))
+                    .primary()
+                    .small()
+                    .disabled(self.api.import.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.api_import_apply(window, cx))),
             );
-        root.into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(footer)
+            .into_any_element()
     }
     fn api_export_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let body =
-            panel()
-                .size_full()
-                .child(hint(tr("导出为 Talend v6 仓库 JSON，敏感值会被移除。"), p))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            api_button("api-export-all")
-                                .label(tr("导出全部"))
-                                .small()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    match api::exchange::export(&this.api.saved, None) {
-                                        Ok(source) => this.api_save_bytes(
-                                            source.into_bytes(),
-                                            "api-repository.json",
-                                            window,
-                                            cx,
-                                        ),
-                                        Err(error) => this.api.result(Err(error)),
-                                    }
-                                })),
-                        )
-                        .child(
-                            api_button("api-export-selected")
-                                .label(format!("导出选择 ({})", self.api.export_ids.len()))
-                                .primary()
-                                .small()
-                                .disabled(self.api.export_ids.is_empty())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    match api::exchange::export_selected(
-                                        &this.api.saved,
-                                        &this.api.export_ids,
-                                    ) {
-                                        Ok(source) => this.api_save_bytes(
-                                            source.into_bytes(),
-                                            "api-selection.json",
-                                            window,
-                                            cx,
-                                        ),
-                                        Err(error) => this.api.result(Err(error)),
-                                    }
-                                })),
-                        ),
-                );
+        let footer = dialogs::footer(cx)
+            .child(
+                dialogs::button("api-export-all")
+                    .label(tr("导出全部"))
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        match api::exchange::export(&this.api.saved, None) {
+                            Ok(source) => this.api_save_bytes(
+                                source.into_bytes(),
+                                "api-repository.json",
+                                window,
+                                cx,
+                            ),
+                            Err(error) => this.api.result(Err(error)),
+                        }
+                    })),
+            )
+            .child(
+                dialogs::button("api-export-selected")
+                    .label(format!("导出选择 ({})", self.api.export_ids.len()))
+                    .primary()
+                    .small()
+                    .disabled(self.api.export_ids.is_empty())
+                    .on_click(cx.listener(
+                        |this, _, window, cx| match api::exchange::export_selected(
+                            &this.api.saved,
+                            &this.api.export_ids,
+                        ) {
+                            Ok(source) => this.api_save_bytes(
+                                source.into_bytes(),
+                                "api-selection.json",
+                                window,
+                                cx,
+                            ),
+                            Err(error) => this.api.result(Err(error)),
+                        },
+                    )),
+            );
         let mut list = div()
             .id("api-export-scroll")
             .flex_1()
@@ -3495,7 +3435,19 @@ impl Workbench {
                 })),
             );
         }
-        body.child(list).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                dialogs::body()
+                    .flex_1()
+                    .min_h_0()
+                    .child(hint(tr("导出为 Talend v6 仓库 JSON，敏感值会被移除。"), p))
+                    .child(list),
+            )
+            .child(footer)
+            .into_any_element()
     }
     pub(in crate::ui) fn api_settings_view(
         &self,
@@ -3595,7 +3547,7 @@ impl Workbench {
     }
     fn api_cookies_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let body = panel()
+        let body = dialogs::body()
             .size_full()
             .child(hint(
                 tr("独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。"),

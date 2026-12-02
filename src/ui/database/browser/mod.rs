@@ -45,6 +45,7 @@ use editing::{CellEditor, TableDraft};
 use elasticsearch::ElasticsearchFindControls;
 use objects::{CatalogClass, CatalogEditor, object_form, object_icon};
 use queries::query_object;
+pub(in crate::ui) use queries::sql_completion_bindings;
 use redis::{RedisFilter, RedisFilterControls};
 use table_actions::{TableRename, TableTarget};
 
@@ -76,22 +77,28 @@ fn table_icon_button(
 }
 
 fn preview_document(document: String, id: &'static str, window: &mut Window, cx: &mut App) {
-    use gpui_kit::component::WindowExt;
-
     let editor = cx.new(|cx| {
         EditorState::new(window, cx)
             .language("json")
             .default_value(document)
     });
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog.centered().title(tr("查看文档")).child(
-            div()
-                .id(id)
-                .test_support()
-                .h(px(360.))
-                .child(Editor::new(&editor).readonly(true).size_full()),
-        )
-    });
+    dialogs::open(
+        window,
+        cx,
+        dialogs::EDITOR,
+        tr("查看文档"),
+        move |dialog, window, _| {
+            dialog.child(
+                dialogs::body().child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .h(dialogs::editor_height(window))
+                        .child(Editor::new(&editor).readonly(true).size_full()),
+                ),
+            )
+        },
+    );
 }
 
 fn database_grid_horizontal_scrollbar(

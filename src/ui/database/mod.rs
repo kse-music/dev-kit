@@ -12,6 +12,7 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, T
 use std::collections::BTreeSet;
 
 mod browser;
+pub(super) use browser::sql_completion_bindings;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -1791,64 +1792,34 @@ impl Workbench {
                         .child(Input::new(input).disabled(form.testing)),
                 )
         };
-        div()
-            .absolute()
-            .inset_0()
-            .bg(hsla(0., 0., 0., 0.45))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_6()
+        let title = tr(if form.editing.is_some() {
+            "编辑数据库连接"
+        } else {
+            "新建数据库连接"
+        });
+        dialogs::overlay(cx)
             .child(
-                div()
+                dialogs::surface(cx)
                     .id("database-connection-form")
                     .test_support()
                     .w(px(640.))
-                    .max_w_full()
-                    .max_h_full()
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .bg(palette.panel)
-                    .border_1()
-                    .border_color(palette.border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_6()
-                            .pt_5()
-                            .pb_4()
-                            .border_b_1()
-                            .border_color(palette.border)
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(ui_px(20.))
-                                    .child(if form.editing.is_some() {
-                                        "编辑数据库连接"
-                                    } else {
-                                        "新建数据库连接"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_px(12.))
-                                    .text_color(palette.muted)
-                                    .child(tr("可先测试连接，再保存配置。")),
-                            ),
-                    )
+                    .child(dialogs::header(title, cx).child(
+                        dialogs::style_close(Button::new("database-form-close")).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.database.close_form();
+                                this.focus_current(window, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ))
                     .child(
                         div()
                             .id("database-form-body")
                             .min_h_0()
                             .max_h(px(460.))
                             .overflow_y_scroll()
-                            .px_6()
-                            .py_4()
+                            .px(px(20.))
+                            .py(px(12.))
                             .flex()
                             .flex_col()
                             .gap_4()
@@ -2056,7 +2027,7 @@ impl Workbench {
                             div()
                                 .max_h(px(72.))
                                 .flex_none()
-                                .mx_6()
+                                .mx(px(20.))
                                 .mb_3()
                                 .id("database-form-message")
                                 .overflow_y_scroll()
@@ -2070,17 +2041,9 @@ impl Workbench {
                         )
                     })
                     .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_2()
-                            .px_6()
-                            .py_4()
-                            .border_t_1()
-                            .border_color(palette.border)
+                        dialogs::footer(cx)
                             .child(
-                                Button::new("database-test")
+                                dialogs::button("database-test")
                                     .label(if form.testing {
                                         "测试连接中…"
                                     } else {
@@ -2093,7 +2056,8 @@ impl Workbench {
                             )
                             .child(div().flex_1())
                             .child(
-                                Button::new("database-form-cancel")
+                                dialogs::button("database-form-cancel")
+                                    .ghost()
                                     .label(tr("取消"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.database.close_form();
@@ -2102,7 +2066,7 @@ impl Workbench {
                                     })),
                             )
                             .child(
-                                Button::new("database-form-save")
+                                dialogs::button("database-form-save")
                                     .label(if reconnect {
                                         "保存并重新连接"
                                     } else {

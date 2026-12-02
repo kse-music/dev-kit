@@ -511,17 +511,10 @@ impl Render for TransferWizard {
                     .child(message.clone()),
             );
         }
-        let mut footer = div()
-            .flex()
-            .justify_end()
-            .items_center()
-            .gap_2()
-            .pt_3()
-            .border_t_1()
-            .border_color(palette.border);
+        let mut footer = dialogs::footer(cx);
         if matches!(self.step, Step::File | Step::Review) {
             footer = footer.child(
-                Button::new("transfer-back")
+                dialogs::button("transfer-back")
                     .label(tr("上一步"))
                     .disabled(self.waiting)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -535,9 +528,22 @@ impl Render for TransferWizard {
                     })),
             );
         }
+        if self.step != Step::Running {
+            footer = footer.child(
+                dialogs::button("transfer-close")
+                    .when(self.step == Step::Finished, |button| button.primary())
+                    .when(self.step != Step::Finished, |button| button.ghost())
+                    .label(if self.step == Step::Finished {
+                        "关闭"
+                    } else {
+                        "取消"
+                    })
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            );
+        }
         if matches!(self.step, Step::Format | Step::File) {
             footer = footer.child(
-                Button::new("transfer-next")
+                dialogs::button("transfer-next")
                     .primary()
                     .label(tr("下一步"))
                     .disabled(self.waiting || (self.step == Step::File && self.path.is_none()))
@@ -552,7 +558,7 @@ impl Render for TransferWizard {
             );
         } else if self.step == Step::Review {
             footer = footer.child(
-                Button::new("transfer-start")
+                dialogs::button("transfer-start")
                     .primary()
                     .label(if import {
                         "开始导入"
@@ -562,25 +568,7 @@ impl Render for TransferWizard {
                     .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
             );
         }
-        if self.step != Step::Running {
-            footer = footer.child(
-                Button::new("transfer-close")
-                    .ghost()
-                    .label(if self.step == Step::Finished {
-                        "关闭"
-                    } else {
-                        "取消"
-                    })
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            );
-        }
-        div()
-            .id("table-transfer-wizard")
-            .test_support()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let body = dialogs::body()
             .child(
                 div().flex().items_center().gap_4().children(
                     ["格式", "文件", "核对", "结果"]
@@ -588,13 +576,17 @@ impl Render for TransferWizard {
                         .enumerate()
                         .map(|(i, label)| {
                             div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
                                 .text_size(ui_px(12.))
-                                .text_color(if i == step_index {
-                                    palette.accent
-                                } else {
-                                    palette.muted
+                                .text_color(palette.muted)
+                                .when(i == step_index, |step| {
+                                    step.bg(palette.tint)
+                                        .text_color(palette.accent)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                 })
-                                .child(label)
+                                .child(tr(label))
                         }),
                 ),
             )
@@ -617,8 +609,15 @@ impl Render for TransferWizard {
                             .child(self.source.clone()),
                     ),
             )
+            .child(body);
+        div()
+            .id("table-transfer-wizard")
+            .test_support()
+            .w_full()
+            .flex()
+            .flex_col()
             .child(body)
-            .child(footer)
+            .when(self.step != Step::Running, |wizard| wizard.child(footer))
     }
 }
 
@@ -693,12 +692,8 @@ impl Workbench {
         } else {
             "导出向导"
         };
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .centered()
-                .width(px(610.))
-                .title(title)
-                .child(state.clone())
+        dialogs::open(window, cx, 640., tr(title), move |dialog, _, _| {
+            dialog.child(state.clone())
         });
     }
 }

@@ -76,6 +76,9 @@ pub(super) fn bind_keys(shortcuts: &Shortcuts, cx: &mut App) {
         &["DatabaseInlineCell > Input"],
     );
     bindings.extend(api::header_hint_bindings().map(|binding| binding.with_meta(WORKBENCH_KEYS)));
+    bindings.extend(
+        database::sql_completion_bindings().map(|binding| binding.with_meta(WORKBENCH_KEYS)),
+    );
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }

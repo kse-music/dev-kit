@@ -209,57 +209,62 @@ impl Workbench {
                         let picker = cx
                             .new(|cx| SelectState::new(tables, None, window, cx).searchable(true));
                         let owner = cx.entity().downgrade();
-                        window.open_dialog(cx, move |dialog, _, _| {
-                            let state = picker.clone();
-                            let owner = owner.clone();
-                            let target = target.clone();
-                            dialog
-                                .centered()
-                                .width(px(380.))
-                                .title(title)
-                                .child(
-                                    div()
-                                        .id("sqlite-design-table-picker")
-                                        .test_support()
-                                        .child(Select::new(&picker).placeholder(tr("选择所属表"))),
-                                )
-                                .on_ok(|_, _, _| false)
-                                .footer(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("sqlite-design-table-cancel")
-                                                .label(tr("取消"))
-                                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                                        )
-                                        .child(
-                                            Button::new("sqlite-design-table-confirm")
-                                                .label(tr("打开表设计"))
-                                                .primary()
-                                                .on_click(move |_, window, cx| {
-                                                    let Some(name) = state
-                                                        .read(cx)
-                                                        .selected_value()
-                                                        .map(ToString::to_string)
-                                                    else {
-                                                        return;
-                                                    };
-                                                    window.close_dialog(cx);
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        this.open_sqlite_design_part(
-                                                            &target,
-                                                            &name,
-                                                            (group, None),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }),
-                                        ),
-                                )
-                        });
+                        dialogs::open(
+                            window,
+                            cx,
+                            dialogs::COMPACT,
+                            tr(title),
+                            move |dialog, _, cx| {
+                                let state = picker.clone();
+                                let owner = owner.clone();
+                                let target = target.clone();
+                                dialog
+                                    .on_ok(|_, _, _| false)
+                                    .child(
+                                        dialogs::body()
+                                            .id("sqlite-design-table-picker")
+                                            .test_support()
+                                            .child(
+                                                Select::new(&picker).placeholder(tr("选择所属表")),
+                                            ),
+                                    )
+                                    .footer(
+                                        dialogs::footer(cx)
+                                            .child(
+                                                dialogs::button("sqlite-design-table-cancel")
+                                                    .ghost()
+                                                    .label(tr("取消"))
+                                                    .on_click(|_, window, cx| {
+                                                        window.close_dialog(cx)
+                                                    }),
+                                            )
+                                            .child(
+                                                dialogs::button("sqlite-design-table-confirm")
+                                                    .label(tr("打开表设计"))
+                                                    .primary()
+                                                    .on_click(move |_, window, cx| {
+                                                        let Some(name) = state
+                                                            .read(cx)
+                                                            .selected_value()
+                                                            .map(ToString::to_string)
+                                                        else {
+                                                            return;
+                                                        };
+                                                        window.close_dialog(cx);
+                                                        let _ = owner.update(cx, |this, cx| {
+                                                            this.open_sqlite_design_part(
+                                                                &target,
+                                                                &name,
+                                                                (group, None),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
+                                            ),
+                                    )
+                            },
+                        );
                     }
                     Err(error) => {
                         this.status = format!("无法打开 SQLite 对象设计 · {error:#}");

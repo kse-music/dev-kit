@@ -160,6 +160,7 @@ fn apply_theme(dark: bool, window: &mut Window, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.font_size = ui_px(16.);
         theme.mono_font_size = ui_px(13.);
+        theme.colors.overlay = hsla(0., 0., 0., if dark { 0.56 } else { 0.34 });
         if let Some(p) = display::custom_palette(dark) {
             let colors = &mut theme.colors;
             colors.background = p.panel;
@@ -773,7 +774,6 @@ impl Workbench {
         self.tool_center(cx)
     }
     fn overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
         let query = self.search.read(cx).value().to_lowercase();
         let mut list = div()
             .id("command-results")
@@ -818,39 +818,21 @@ impl Workbench {
                     ),
             );
         }
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(hsla(0., 0., 0., 0.45))
-            .flex()
+        dialogs::overlay(cx)
             .items_start()
-            .justify_center()
             .pt(px(65.))
             .child(
-                div()
+                dialogs::surface(cx)
                     .w(px(600.))
-                    .max_w_full()
-                    .rounded_lg()
-                    .bg(p.panel)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
                     .child(
-                        div()
-                            .p_3()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(p.border)
-                            .child(div().flex_1().child(Input::new(&self.search)))
+                        dialogs::header_row(cx)
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.search)))
                             .child(
                                 Button::new("close-command")
-                                    .label(self.shortcut_label(Shortcut::Close))
+                                    .ghost()
                                     .small()
+                                    .label(self.shortcut_label(Shortcut::Close))
+                                    .tooltip(tr("关闭"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_overlay(&CloseOverlay, window, cx)
                                     })),
@@ -858,14 +840,11 @@ impl Workbench {
                     )
                     .child(list)
                     .child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .text_color(p.muted)
-                            .text_size(ui_px(10.))
-                            .border_t_1()
-                            .border_color(p.border)
-                            .child(tr("工具草稿自动保存在本机")),
+                        dialogs::footer(cx).py_2().justify_start().child(
+                            dialogs::description(cx)
+                                .text_size(ui_px(11.))
+                                .child(tr("工具草稿自动保存在本机")),
+                        ),
                     ),
             )
             .into_any_element()

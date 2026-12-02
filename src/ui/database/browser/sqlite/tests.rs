@@ -1441,6 +1441,21 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
     h.update(cx, |wb, _, cx| wb.persist(cx));
     assert!(store.load().unwrap().database.queries.is_empty());
     h.click(cx, ("sql-query-close", 0usize));
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let header = window.find("workbench-dialog-header").bounds();
+        let detail = window.find("query-close-detail").bounds();
+        let cancel = window.find("query-close-cancel").bounds();
+        let discard = window.find("query-close-discard").bounds();
+        let save = window.find("query-close-save").bounds();
+        let compact = crate::ui::dialogs::COMPACT;
+        assert!((px(compact - 2.)..=px(compact)).contains(&header.size.width));
+        assert!(detail.top() > header.bottom() && cancel.top() > detail.bottom());
+        assert!(cancel.right() <= discard.left() && discard.right() <= save.left());
+        assert_eq!(cancel.size.height, save.size.height);
+        window.press("enter", cx);
+        assert!(window.find("query-close-save").visible());
+    })
+    .unwrap();
     h.click(cx, "query-close-cancel");
     h.update(cx, |wb, _, _| {
         assert!(wb.database.connections[0].query_tabs.contains_key(&0))

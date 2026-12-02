@@ -311,23 +311,19 @@ impl Workbench {
         if let CellKind::Object(group, _) = cell {
             s.item_selection[group as usize] = Some(row);
         }
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .centered()
-                .width(px(match pick {
-                    PickKind::IndexFields => {
-                        if pg {
-                            610.
-                        } else {
-                            710.
-                        }
-                    }
-                    p if p.multiple() => 520.,
-                    _ => 340.,
-                }))
-                .title(pick.title())
-                .on_ok(|_, _, _| false)
-                .child(picker.clone())
+        let width = match pick {
+            PickKind::IndexFields => {
+                if pg {
+                    610.
+                } else {
+                    710.
+                }
+            }
+            p if p.multiple() => 520.,
+            _ => dialogs::COMPACT,
+        };
+        dialogs::open(window, cx, width, pick.title(), move |dialog, _, _| {
+            dialog.on_ok(|_, _, _| false).child(picker.clone())
         });
         cx.notify();
     }
@@ -485,7 +481,7 @@ impl DesignPicker {
 impl Render for DesignPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(cx.global::<Theme>().mode.is_dark());
-        let mut root = div().flex().flex_col().gap_2().text_size(ui_px(13.));
+        let mut root = dialogs::body();
         let multi = self.pick.multiple();
         let index = self.pick == PickKind::IndexFields;
         let mysql_prefix = index && self.driver == DriverKind::Mysql;
@@ -711,24 +707,21 @@ impl Render for DesignPicker {
                 }
             }
         }
-        root.when_some(self.validation.as_ref(), |r, error| {
+        let body = root.when_some(self.validation.as_ref(), |r, error| {
             r.child(
                 div()
                     .id("picker-validation")
                     .test_support()
                     .aria_label(error.clone())
-                    .text_color(rgb(0xc05050))
+                    .text_color(cx.global::<Theme>().danger)
                     .child(error.clone()),
             )
-        })
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
+        });
+        div().flex().flex_col().child(body).child(
+            dialogs::footer(cx)
                 .when(sqlite_index && self.sqlite_keys.is_none(), |d| {
                     d.child(
-                        Button::new("sqlite-index-edit-keys")
+                        dialogs::button("sqlite-index-edit-keys")
                             .small()
                             .label(tr("编辑表达式…"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -751,15 +744,14 @@ impl Render for DesignPicker {
                     )
                 })
                 .child(
-                    Button::new("picker-cancel")
-                        .small()
+                    dialogs::button("picker-cancel")
+                        .ghost()
                         .label(tr("取消"))
                         .on_click(|_, w, cx| w.close_dialog(cx)),
                 )
                 .when(multi, |d| {
                     d.child(
-                        Button::new("picker-apply")
-                            .small()
+                        dialogs::button("picker-apply")
                             .primary()
                             .label(tr("确定"))
                             .disabled(

@@ -137,7 +137,12 @@ impl Harness {
     pub(super) fn confirmation(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
         cx.update_window(self.window.into(), |_, window, cx| {
             window.render_frame(cx);
-            let title = window.try_find("confirm-title")?;
+            if window.try_find("confirm-action").is_none()
+                && window.try_find("save-changes-save").is_none()
+            {
+                return None;
+            }
+            let title = window.try_find("workbench-dialog-title")?;
             let detail = window.try_find("confirm-detail");
             Some((
                 title.label()?.to_owned(),

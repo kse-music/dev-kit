@@ -1,4 +1,4 @@
-use super::{database_grid_horizontal_scrollbar, query_waits_for_database};
+use super::{completion, database_grid_horizontal_scrollbar, query_waits_for_database};
 use crate::ui::database::*;
 use gpui_kit::component::Selectable;
 
@@ -361,12 +361,19 @@ impl Workbench {
                     .disabled(!pane.busy || !pane.connected || pane.cancel_pending)
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_database(window, cx))),
             );
-        let editor = div().id("query-editor").test_support().size_full().child(
-            Editor::new(&pane.editor)
-                .appearance(false)
-                .bordered(false)
-                .size_full(),
-        );
+        let editor = div()
+            .id("query-editor")
+            .size_full()
+            .when(query.is_some() && completion::supports(kind), |editor| {
+                completion::with_keys(editor, &pane.editor)
+            })
+            .test_support()
+            .child(
+                Editor::new(&pane.editor)
+                    .appearance(false)
+                    .bordered(false)
+                    .size_full(),
+            );
         let content = if pane.show_output {
             let split = if pane.side_by_side {
                 h_resizable("query-result-columns")

@@ -319,15 +319,23 @@ impl Workbench {
                     .language("sql")
                     .default_value(sql)
             });
-            window.open_dialog(cx, move |dialog, _, _| {
-                dialog.centered().title(title.clone()).child(
-                    div()
-                        .id("pg-function-definition")
-                        .test_support()
-                        .h(px(360.))
-                        .child(Editor::new(&editor).readonly(true).size_full()),
-                )
-            });
+            dialogs::open(
+                window,
+                cx,
+                dialogs::EDITOR,
+                title.clone(),
+                move |dialog, window, _| {
+                    dialog.child(
+                        dialogs::body().child(
+                            div()
+                                .id("pg-function-definition")
+                                .test_support()
+                                .h(dialogs::editor_height(window))
+                                .child(Editor::new(&editor).readonly(true).size_full()),
+                        ),
+                    )
+                },
+            );
         });
     }
 

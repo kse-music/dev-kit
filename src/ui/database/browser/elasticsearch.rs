@@ -561,56 +561,59 @@ impl Workbench {
         let input = cx.new(|cx| InputState::new(window, cx));
         let view = cx.entity().downgrade();
         let focus = std::cell::Cell::new(true);
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if focus.replace(false) {
-                input.read(cx).focus_handle(cx).focus(window, cx);
-            }
-            let input = input.clone();
-            let empty = input.read(cx).value().trim().is_empty();
-            let view = view.clone();
-            let target = target.clone();
-            dialog
-                .centered()
-                .overlay_closable(false)
-                .title(tr("新增别名"))
-                .on_ok(|_, _, _| false)
-                .child(
-                    div()
-                        .id("es-index-alias")
-                        .test_support()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(format!("{} · {}", tr("索引"), target.table.name))
-                        .child(Input::new(&input)),
-                )
-                .footer(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("es-alias-cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, w, cx| w.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("es-alias-confirm")
-                                .label(tr("新增"))
-                                .primary()
-                                .disabled(empty)
-                                .on_click(move |_, w, cx| {
-                                    let alias = input.read(cx).value().trim().to_owned();
-                                    if !alias.is_empty() {
-                                        w.close_dialog(cx);
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.add_index_alias(target.clone(), alias, w, cx)
-                                        });
-                                    }
-                                }),
-                        ),
-                )
-        });
+        dialogs::open(
+            window,
+            cx,
+            dialogs::COMPACT,
+            tr("新增别名"),
+            move |dialog, window, cx| {
+                if focus.replace(false) {
+                    input.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                let input = input.clone();
+                let empty = input.read(cx).value().trim().is_empty();
+                let view = view.clone();
+                let target = target.clone();
+                dialog
+                    .overlay_closable(false)
+                    .on_ok(|_, _, _| false)
+                    .child(
+                        dialogs::body()
+                            .id("es-index-alias")
+                            .test_support()
+                            .child(dialogs::description(cx).child(format!(
+                                "{} · {}",
+                                tr("索引"),
+                                target.table.name
+                            )))
+                            .child(Input::new(&input)),
+                    )
+                    .footer(
+                        dialogs::footer(cx)
+                            .child(
+                                dialogs::button("es-alias-cancel")
+                                    .ghost()
+                                    .label(tr("取消"))
+                                    .on_click(|_, w, cx| w.close_dialog(cx)),
+                            )
+                            .child(
+                                dialogs::button("es-alias-confirm")
+                                    .label(tr("新增"))
+                                    .primary()
+                                    .disabled(empty)
+                                    .on_click(move |_, w, cx| {
+                                        let alias = input.read(cx).value().trim().to_owned();
+                                        if !alias.is_empty() {
+                                            w.close_dialog(cx);
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.add_index_alias(target.clone(), alias, w, cx)
+                                            });
+                                        }
+                                    }),
+                            ),
+                    )
+            },
+        );
     }
 
     fn add_index_alias(

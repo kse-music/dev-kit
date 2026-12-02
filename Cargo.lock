@@ -1996,6 +1996,7 @@ dependencies = [
  "ironpress",
  "jsonpath-rust",
  "log",
+ "lsp-types",
  "malva",
  "markup_fmt",
  "mermaid-rs-renderer",

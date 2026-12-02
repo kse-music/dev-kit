@@ -412,6 +412,7 @@ JWT 解析	JWT Inspector
 关闭其它	Close other tabs
 全部关闭	Close all tabs
 确认	Confirm
+保存修改？	Save changes?
 自动收起	Auto-hide
 固定	Pinned
 软件更新	Software updates
@@ -433,6 +434,9 @@ JWT 解析	JWT Inspector
 表	Tables
 视图	Views
 函数	Functions
+关键字	Keyword
+内置函数	Built-in function
+物化视图	Materialized view
 查询	Queries
 集合	Collections
 键	Keys
