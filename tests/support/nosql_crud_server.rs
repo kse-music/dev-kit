@@ -419,6 +419,7 @@ impl MongoFixture {
 pub struct EsFixture {
     pub server: Server,
     pub documents: Arc<Mutex<BTreeMap<String, (Value, u64)>>>,
+    pub searches: Arc<Mutex<Vec<Value>>>,
 }
 impl EsFixture {
     pub fn new() -> Self {
@@ -427,10 +428,13 @@ impl EsFixture {
             (json!({"name":"hello","counter":1}), 1),
         )])));
         let state = documents.clone();
+        let searches = Arc::new(Mutex::new(Vec::new()));
+        let requests = searches.clone();
         let aliases = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
         let server = Server::new(move |socket, trace| {
             let state = state.clone();
             let aliases = aliases.clone();
+            let requests = requests.clone();
             http_connection(socket, trace, |method, url, body| {
                 let mut documents = state.lock().unwrap();
                 if url.path() == "/" {
@@ -477,6 +481,10 @@ impl EsFixture {
                     ));
                 }
                 if url.path().ends_with("/_search") {
+                    requests.lock().unwrap().push(body.clone());
+                    if body["sort"][0].get("not_sortable").is_some() {
+                        return Some((400, json!({"error":"synthetic unsortable field"})));
+                    }
                     let skip = body["from"].as_u64().unwrap_or(0) as usize;
                     let limit = body["size"].as_u64().unwrap_or(1000) as usize;
                     let hits: Vec<_> = documents.iter().skip(skip).take(limit).map(|(id,(source,seq))| json!({"_id":id,"_source":source,"_seq_no":seq,"_primary_term":1})).collect();
@@ -531,7 +539,11 @@ impl EsFixture {
                 Some((200, json!({"result":result})))
             });
         });
-        Self { server, documents }
+        Self {
+            server,
+            documents,
+            searches,
+        }
     }
     pub fn config(&self) -> ConnectionConfig {
         ConnectionConfig::Elasticsearch(ElasticsearchConfig {

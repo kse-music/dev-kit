@@ -169,6 +169,7 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
     });
     h.settle(cx);
     h.click(cx, "database-row-add");
+    h.click(cx, "database-record-stage");
     let token = h.update(cx, |view, _, cx| {
         for connection in &mut view.database.connections[..2] {
             connection.browse.nodes.clear();
@@ -1316,6 +1317,134 @@ fn database_categories_show_objects_only_in_the_right_list(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn elasticsearch_filter_and_sort_apply_on_the_server_and_follow_pagination(
+    cx: &mut TestAppContext,
+) {
+    use devkit::database::catalog::TABLE_PAGE_SIZE;
+    use serde_json::json;
+
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let server = nosql_crud_server::EsFixture::new();
+    {
+        let mut documents = server.documents.lock().unwrap();
+        for id in 2..=TABLE_PAGE_SIZE + 1 {
+            documents.insert(id.to_string(), (json!({"name":"sample","counter":id}), 1));
+        }
+    }
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "es-find".into(),
+                name: "索引筛选".into(),
+                config: server.config(),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let indices = h.update(cx, |view, _, _| {
+        view.database.connections[0].browse.nodes[1].element_id()
+    });
+    double_click(&h, cx, indices);
+    choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开索引");
+    h.click(cx, "database-table-next");
+    assert_eq!(
+        server.searches.lock().unwrap().last().unwrap()["from"],
+        TABLE_PAGE_SIZE
+    );
+    h.click(cx, "database-table-find");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("es-find-panel").visible())
+    });
+
+    let fill = |cx: &mut TestAppContext, index: usize, value: &str| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let field = ("es-find-input", index);
+            window.click(field, cx);
+            window.press("ctrl-a", cx);
+            window.input(value, cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    fill(cx, 0, "title contains sample");
+    let count = server.searches.lock().unwrap().len();
+    h.click(cx, "es-find-apply");
+    assert_eq!(server.searches.lock().unwrap().len(), count);
+    h.update(cx, |view, _, _| {
+        assert!(
+            view.database.connections[0].browse.tables[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("MUST")
+        );
+    });
+
+    for (i, text) in [
+        r#"title = sample, metadata.dirId term 260"#,
+        r#"tag term "alpha, beta""#,
+        "archived term true",
+        "createdAt desc, id ASC",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fill(cx, i, text);
+    }
+    h.click(cx, "es-find-apply");
+    let applied = json!({
+        "query":{"bool":{
+            "must":[{"match":{"title":"sample"}},{"term":{"metadata.dirId":260}}],
+            "should":[{"term":{"tag":"alpha, beta"}}],
+            "must_not":[{"term":{"archived":true}}]
+        }},
+        "sort":[{"createdAt":"desc"},{"id":"asc"}],
+        "size":TABLE_PAGE_SIZE + 1, "from":0, "seq_no_primary_term":true
+    });
+    assert_eq!(server.searches.lock().unwrap().last(), Some(&applied));
+    h.update(cx, |view, _, _| {
+        let page = &view.database.connections[0].browse.tables[0];
+        assert_eq!(page.data.as_ref().unwrap().1, 0);
+        assert!(page.error.is_none());
+    });
+
+    fill(cx, 3, "not_sortable asc");
+    h.click(cx, "es-find-apply");
+    h.update(cx, |view, _, _| {
+        let page = &view.database.connections[0].browse.tables[0];
+        assert!(
+            page.error
+                .as_ref()
+                .unwrap()
+                .contains("synthetic unsortable field")
+        );
+        assert_eq!(page.data.as_ref().unwrap().0.rows.len(), TABLE_PAGE_SIZE);
+    });
+    h.click(cx, "database-table-next");
+    let mut next = applied;
+    next["from"] = TABLE_PAGE_SIZE.into();
+    assert_eq!(server.searches.lock().unwrap().last(), Some(&next));
+    h.click(cx, "database-table-refresh");
+    assert_eq!(server.searches.lock().unwrap().last(), Some(&next));
+
+    h.click(cx, "es-find-clear");
+    let cleared = json!({
+        "query":{"match_all":{}}, "size":TABLE_PAGE_SIZE + 1, "from":0, "seq_no_primary_term":true
+    });
+    assert_eq!(server.searches.lock().unwrap().last(), Some(&cleared));
+    h.update(cx, |view, _, _| {
+        let page = &view.database.connections[0].browse.tables[0];
+        assert_eq!(page.data.as_ref().unwrap().1, 0);
+        assert!(page.error.is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn elasticsearch_index_details_width_tracks_drag_and_restores_after_reopen(
     cx: &mut TestAppContext,
 ) {
@@ -1396,6 +1525,9 @@ fn elasticsearch_index_details_width_tracks_drag_and_restores_after_reopen(
 
 #[gpui_kit::test]
 fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestAppContext) {
+    use super::{Cell, TableDelegate};
+    use serde_json::json;
+
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     let server = nosql_crud_server::EsFixture::new();
     h.update(cx, |view, window, cx| {
@@ -1541,6 +1673,19 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
     h.update(cx, |_, window, _| {
         assert!(window.try_find("es-index-details").is_none())
     });
+    {
+        let mut documents = server.documents.lock().unwrap();
+        documents.get_mut("1").unwrap().0 = json!({
+            "id": 9223372036854775807i64,
+            "metadata": {"dirId":260, "pages":[131,132], "nullable":null},
+            "metadata.dirId": "literal key",
+            "embedding":[-0.01, 0.02]
+        });
+        documents.insert(
+            "2".into(),
+            (json!({"metadata":{"dirId":510},"content":"second"}), 1),
+        );
+    }
     double_click(&h, cx, row);
     let assert_tab_alignment = |cx: &mut TestAppContext| {
         h.update(cx, |_, window, _| {
@@ -1550,10 +1695,43 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
         });
     };
     assert_tab_alignment(cx);
-    h.update(cx, |view, _, _| {
+    h.update(cx, |view, window, cx| {
         let page = &view.database.connections[0].browse.tables[0];
-        assert!(page.data.is_some());
+        assert_eq!(
+            page.data.as_ref().unwrap().0.columns,
+            ["_id", "_source", "_seq_no", "_primary_term"]
+        );
+        let tables = page.grid.read(cx);
+        let grid = tables.delegate();
+        let expected = [
+            "_id",
+            "id",
+            "metadata.dirId",
+            "metadata.pages",
+            "metadata.nullable",
+            r"metadata\.dirId",
+            "embedding",
+            "content",
+        ];
+        assert_eq!(grid.data.columns, expected);
+        assert_eq!(grid.column(1, cx).name.as_ref(), "详情");
+        assert_eq!(grid.data.rows[0][1].text(), "9223372036854775807");
+        assert_eq!(grid.data.rows[0][3].text(), "[131,132]");
+        assert_eq!(grid.data.rows[0][4], Cell::Null);
+        assert_eq!(grid.data.rows[0][5].text(), "literal key");
+        assert_eq!(grid.data.rows[1][3].text(), "—");
+        assert_eq!(grid.visible_data(cx).columns, expected);
+        assert_eq!(
+            window.find(("database-table-page", 0usize)).label(),
+            Some(format!("items @indices (127.0.0.1 {}) - 索引", server.server.port).as_str())
+        );
     });
+    h.click(cx, ("es-document-details", 1usize));
+    h.update(cx, |view, window, _| {
+        assert!(window.find("es-document-preview").visible());
+        assert!(!view.database.connections[0].browse.tables[0].pending());
+    });
+    press(&h, cx, "escape");
     h.click(cx, "database-objects-page");
     assert_tab_alignment(cx);
     choose_connection_menu(&h, cx, 0, "新建查询");

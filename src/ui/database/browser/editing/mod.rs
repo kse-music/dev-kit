@@ -1,9 +1,12 @@
 use super::*;
 
 mod mongo_document;
+mod record;
+pub(super) use record::row_editable;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct DraftRow {
     original: Option<Vec<Cell>>,
     values: Vec<EditValue>,
@@ -244,39 +247,19 @@ pub(super) struct CellEditor {
     row: usize,
     column: usize,
     mode: ValueMode,
-    input: CellInput,
-}
-
-enum CellInput {
-    Panel(Entity<EditorState>),
-    Inline {
-        value: Entity<TextareaState>,
-        initial: SharedString,
-        changed: bool,
-        _events: Subscription,
-    },
+    value: Entity<TextareaState>,
+    initial: SharedString,
+    changed: bool,
+    _events: Subscription,
 }
 
 impl CellEditor {
-    fn panel_input(&self) -> Option<&Entity<EditorState>> {
-        match &self.input {
-            CellInput::Panel(value) => Some(value),
-            CellInput::Inline { .. } => None,
-        }
-    }
-
-    pub(super) fn inline_input(&self) -> Option<(usize, usize, Entity<TextareaState>)> {
-        match &self.input {
-            CellInput::Inline { value, .. } => Some((self.row, self.column, value.clone())),
-            CellInput::Panel(_) => None,
-        }
+    pub(super) fn inline_input(&self) -> (usize, usize, Entity<TextareaState>) {
+        (self.row, self.column, self.value.clone())
     }
 
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.input {
-            CellInput::Panel(value) => value.read(cx).focus_handle(cx),
-            CellInput::Inline { value, .. } => value.read(cx).focus_handle(cx),
-        }
+        self.value.read(cx).focus_handle(cx)
     }
 }
 
@@ -297,89 +280,30 @@ fn editor_value(draft: &TableDraft, row: usize, column: usize) -> (ValueMode, St
 }
 impl TablePage {
     pub(super) fn finish_inline_cell(&mut self, cx: &mut Context<Workbench>) -> bool {
-        !self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| matches!(editor.input, CellInput::Inline { .. }))
-            || self.stage_cell(cx)
-    }
-
-    fn stage_cell(&mut self, cx: &mut Context<Workbench>) -> bool {
         let Some(editor) = &self.editor else {
             return true;
         };
         let Some(draft) = &mut self.draft else {
             return false;
         };
-        let (mode, text) = match &editor.input {
-            CellInput::Panel(value) => (editor.mode, value.read(cx).value()),
-            CellInput::Inline {
-                value,
-                initial,
-                changed,
-                ..
-            } => {
-                let text = value.read(cx).value();
-                // A navigation action can run before the input's Change event is delivered.
-                if !changed && &text == initial {
-                    self.editor = None;
-                    self.error = None;
-                    self.refresh_grid(cx);
-                    cx.notify();
-                    return true;
-                }
-                let mode = if editor.mode == ValueMode::Hex {
-                    ValueMode::Hex
-                } else {
-                    ValueMode::Value
-                };
-                (mode, text)
-            }
-        };
-        let value = match mode {
-            ValueMode::Default => EditValue::Default,
-            ValueMode::Null => EditValue::Value(Cell::Null),
-            ValueMode::Value | ValueMode::Hex => {
-                if mode == ValueMode::Hex || draft.metadata.columns[editor.column].binary {
-                    match hex::decode(text.strip_prefix("0x").unwrap_or(&text).trim()) {
-                        Ok(value) => EditValue::Value(Cell::Binary(value)),
-                        Err(_) => {
-                            self.error = Some(
-                                "二进制值请输入完整十六进制字节（如 00ff），或选择 NULL / DEFAULT"
-                                    .into(),
-                            );
+        let text = editor.value.read(cx).value();
+        // Navigation can run before the input's Change event is delivered.
+        if editor.changed || text != editor.initial {
+            let value =
+                if editor.mode == ValueMode::Hex || draft.metadata.columns[editor.column].binary {
+                    match record::binary_value(text.as_ref()) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            self.error = Some(format!("{error:#}"));
                             cx.notify();
                             return false;
                         }
                     }
                 } else {
                     EditValue::Value(Cell::Text(text.to_string()))
-                }
-            }
-        };
-        if draft.kind == DriverKind::Redis
-            && editor.column == 1
-            && draft.rows[editor.row].values[1] != value
-        {
-            let sample = match &value {
-                EditValue::Value(Cell::Text(kind)) => match kind.as_str() {
-                    "string" => Some(""),
-                    "list" | "set" => Some(r#"[""]"#),
-                    "hash" => Some(r#"[["field",""]]"#),
-                    "zset" => Some(r#"[["member",0]]"#),
-                    "stream" => Some(r#"[{"id":"*","fields":[["field",""]]}]"#),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let Some(sample) = sample else {
-                self.error = Some("请选择 string、list、hash、set、zset 或 stream 类型".into());
-                cx.notify();
-                return false;
-            };
-            draft.rows[editor.row].values[2] = EditValue::Value(Cell::Text(sample.into()));
+                };
+            draft.rows[editor.row].values[editor.column] = value;
         }
-        draft.rows[editor.row].values[editor.column] = value;
         self.editor = None;
         self.error = None;
         self.refresh_grid(cx);
@@ -522,9 +446,7 @@ impl Workbench {
             return;
         };
         let Some(editor) = &table.editor else { return };
-        if matches!(editor.input, CellInput::Inline { .. })
-            && selected != Some((editor.row, editor.column))
-        {
+        if selected != Some((editor.row, editor.column)) {
             let focused = editor.focus_handle(cx).is_focused(window);
             if table.finish_inline_cell(cx) && focused {
                 table.grid.read(cx).focus_handle(cx).focus(window, cx);
@@ -541,13 +463,7 @@ impl Workbench {
         let Some(table) = self.active_database_table_mut() else {
             return;
         };
-        let Some(CellEditor {
-            row,
-            column,
-            input: CellInput::Inline { .. },
-            ..
-        }) = &table.editor
-        else {
+        let Some(CellEditor { row, column, .. }) = &table.editor else {
             return;
         };
         let (row, column, token) = (*row, *column, table.token);
@@ -563,8 +479,9 @@ impl Workbench {
             let current_index = row * column_count + current;
             let editable = |&index: &usize| {
                 let row = index / column_count;
-                let source = columns.source_column(index % column_count);
-                draft.editable(row, source)
+                columns
+                    .source_column(index % column_count)
+                    .is_some_and(|source| draft.editable(row, source))
             };
             let next_index = if forward {
                 (current_index + 1..columns.rows_count(cx) * column_count).find(editable)
@@ -577,7 +494,9 @@ impl Workbench {
             grid.focus_handle(cx).focus(window, cx);
             return;
         };
-        let source = columns.source_column(next_column);
+        let Some(source) = columns.source_column(next_column) else {
+            return;
+        };
         table.grid.update(cx, |grid, cx| {
             grid.set_selected_cell(next_row, next_column, cx)
         });
@@ -606,11 +525,6 @@ impl Workbench {
         }
         let table = self.active_database_table_mut().unwrap();
         if let Some(editor) = &table.editor {
-            if editor.panel_input().is_some() {
-                table.notice = Some("先暂存或取消当前单元格编辑".into());
-                cx.notify();
-                return;
-            }
             if (editor.row, editor.column) == (row, column) {
                 editor.focus_handle(cx).focus(window, cx);
                 return;
@@ -643,7 +557,8 @@ impl Workbench {
             let Some(CellEditor {
                 row,
                 column,
-                input: CellInput::Inline { value, changed, .. },
+                value,
+                changed,
                 ..
             }) = &mut table.editor
             else {
@@ -677,12 +592,10 @@ impl Workbench {
             row,
             column,
             mode,
-            input: CellInput::Inline {
-                value: value.clone(),
-                initial: value.read(cx).value(),
-                changed: false,
-                _events: events,
-            },
+            value: value.clone(),
+            initial: value.read(cx).value(),
+            changed: false,
+            _events: events,
         });
         table.error = None;
         table.refresh_grid(cx);
@@ -692,151 +605,17 @@ impl Workbench {
         });
         cx.notify();
     }
-    pub(super) fn open_database_cell(
-        &mut self,
-        id: &str,
-        object: &TableRef,
-        row: usize,
-        column: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(table) = self
-            .database
-            .connections
-            .iter_mut()
-            .find(|connection| connection.profile.id == id)
-            .and_then(|connection| {
-                connection
-                    .browse
-                    .tables
-                    .iter_mut()
-                    .find(|table| &table.object == object)
-            })
-        else {
-            return;
-        };
-        if table.mode != TableMode::Data || table.busy || table.uncertain {
-            return;
-        }
-        let Some(draft) = &table.draft else { return };
-        let column = if draft.kind == DriverKind::Mongodb {
-            0
-        } else {
-            column
-        };
-        if !draft.editable(row, column) {
-            return;
-        }
-        // A second cell must not silently replace unfinished input.
-        if table
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.panel_input().is_some())
-        {
-            table.notice = Some("先暂存或取消当前单元格编辑".into());
-            cx.notify();
-            return;
-        }
-        if !table.finish_inline_cell(cx) {
-            return;
-        }
-        let draft = table.draft.as_ref().unwrap();
-        let (mut mode, value) = editor_value(draft, row, column);
-        if mode == ValueMode::Hex && !matches!(draft.kind, DriverKind::Redis | DriverKind::Sqlite) {
-            mode = ValueMode::Value;
-        }
-        let json = draft.metadata.columns[column].json_type.is_some()
-            || (draft.kind == DriverKind::Redis
-                && column == 2
-                && draft.rows[row].values.get(1)
-                    != Some(&EditValue::Value(Cell::Text("string".into()))));
-        let value = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(if json { "json" } else { "plaintext" })
-                .default_value(value)
-        });
-        value.read(cx).focus_handle(cx).focus(window, cx);
-        table.editor = Some(CellEditor {
-            row,
-            column,
-            mode,
-            input: CellInput::Panel(value),
-        });
-        table.error = None;
-        cx.notify();
-    }
     pub(super) fn apply_database_cell(&mut self, cx: &mut Context<Self>) -> bool {
         self.active_database_table_mut()
-            .is_some_and(|table| table.stage_cell(cx))
+            .is_some_and(|table| table.finish_inline_cell(cx))
     }
-    pub(super) fn add_database_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.apply_database_cell(cx) {
-            return;
+
+    fn add_database_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(token) = self.active_database_table_mut().map(|table| table.token) {
+            self.open_database_record(token, None, None, window, cx);
         }
-        let Some(table) = self.active_database_table_mut() else {
-            return;
-        };
-        if table.busy || table.uncertain {
-            return;
-        }
-        let Some(draft) = &mut table.draft else {
-            return;
-        };
-        if draft.metadata.read_only_reason.is_some() {
-            return;
-        }
-        let row = draft.rows.len();
-        let mut values = vec![EditValue::Default; draft.metadata.columns.len()];
-        match draft.kind {
-            DriverKind::Mongodb => values[0] = EditValue::Value(Cell::Text("{}".into())),
-            DriverKind::Elasticsearch => values[1] = EditValue::Value(Cell::Text("{}".into())),
-            DriverKind::Redis => {
-                for (index, value) in ["", "string", "", "-1"].into_iter().enumerate() {
-                    values[index] = EditValue::Value(Cell::Text(value.into()));
-                }
-            }
-            _ => {}
-        }
-        draft.rows.push(DraftRow {
-            original: None,
-            values,
-            deleted: false,
-        });
-        let sql = draft.kind.language() == "sql";
-        let editor_column = if sql {
-            None
-        } else if draft.kind == DriverKind::Elasticsearch {
-            Some(1)
-        } else {
-            draft
-                .metadata
-                .columns
-                .iter()
-                .position(|column| !column.generated)
-        };
-        table.refresh_grid(cx);
-        table.grid.update(cx, |grid, cx| {
-            let column = if sql {
-                grid.selected_cell()
-                    .map(|(_, column)| column)
-                    .or_else(|| grid.selected_col())
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            grid.set_selected_cell(row, column, cx);
-            if sql {
-                grid.focus_handle(cx).focus(window, cx);
-            }
-        });
-        if let Some(column) = editor_column {
-            let object = table.object.clone();
-            let id = self.database.active.clone().unwrap();
-            self.open_database_cell(&id, &object, row, column, window, cx);
-        }
-        cx.notify();
     }
+
     fn delete_database_row(&mut self, cx: &mut Context<Self>) {
         let row = self.active_database_table_mut().and_then(|table| {
             let grid = table.grid.read(cx);
@@ -1098,252 +877,21 @@ impl Workbench {
             })
     }
 
-    pub(super) fn database_cell_editor_button(
-        &self,
-        connection: &DatabaseConnection,
-        table: &TablePage,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selection = ResultGrid::selected_cell(table.grid.read(cx)).map(|(row, column)| {
-            let column = match connection.profile.config.kind() {
-                DriverKind::Mongodb => 0,
-                DriverKind::Redis => 2,
-                DriverKind::Elasticsearch => 1,
-                _ => column,
-            };
-            (row, column)
-        });
-        let id = connection.profile.id.clone();
-        let object = table.object.clone();
-        Button::new("database-cell-edit")
-            .small()
-            .ghost()
-            .icon(Icon::new(assets::IconName::SquarePen).size(px(14.)))
-            .label(tr("单元格编辑器"))
-            .disabled(
-                table.busy
-                    || table.uncertain
-                    || table
-                        .editor
-                        .as_ref()
-                        .is_some_and(|editor| editor.panel_input().is_some())
-                    || selection.is_none_or(|(row, column)| {
-                        table
-                            .draft
-                            .as_ref()
-                            .is_none_or(|draft| !draft.editable(row, column))
-                    }),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some((row, column)) = selection {
-                    this.open_database_cell(&id, &object, row, column, window, cx);
-                }
-            }))
-    }
-
-    pub(super) fn database_cell_editor(&self, cx: &mut Context<Self>) -> AnyElement {
-        let connection = &self.database.connections[self.database.index().unwrap()];
-        let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
-        let draft = table.draft.as_ref();
-        let kind = connection.profile.config.kind();
-        let mut toolbar = div().flex().flex_col();
-        if let Some(draft) = draft {
-            let hint = match kind {
-                DriverKind::Mongodb => Some(
-                    "完整 Extended JSON 文档；已有 _id 不可修改。每个文档独立提交，整批不保证回滚。",
-                ),
-                DriverKind::Elasticsearch => Some(
-                    "_source 为 JSON 对象；已有 ID 不可修改，新增 ID 可自动生成。每个文档独立提交。",
-                ),
-                DriverKind::Redis => Some(
-                    "键名和类型创建后不可修改；TTL 为 -1 或正整数秒，未编辑则保留原到期时间。集合值用 JSON 数组；每个键独立提交。",
-                ),
-                _ => None,
-            };
-            if let Some(hint) = hint.filter(|_| table.editor.is_some()) {
-                toolbar = toolbar.child(div().px_3().py_1().text_size(ui_px(11.)).child(hint));
-            }
-            let hint = draft.metadata.read_only_reason.as_deref().or_else(|| {
-                draft
-                    .metadata
-                    .primary_key
-                    .is_empty()
-                    .then_some("无主键：可新增，修改和删除不可用")
-            });
-            if let Some(hint) = hint {
-                toolbar = toolbar.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .text_size(ui_px(11.))
-                        .child(hint.to_string()),
-                );
-            }
-        }
-        if let Some(editor) = &table.editor
-            && let Some(value) = editor.panel_input()
-        {
-            let redis_type = draft
-                .and_then(|draft| draft.rows[editor.row].values.get(1))
-                .and_then(|value| match value {
-                    EditValue::Value(Cell::Text(value)) => Some(value.as_str()),
-                    _ => None,
-                })
-                .unwrap_or("string");
-            let format_hint = if kind == DriverKind::Redis && editor.column == 2 {
-                Some(match redis_type {
-                    "list" | "set" => {
-                        "数组示例：[\"a\",\"b\"]；二进制成员用 {\"$binary\":\"00ff\"}"
-                    }
-                    "hash" => "字段和值示例：[[\"field\",\"value\"]]",
-                    "zset" => "成员和分数示例：[[\"member\",1.5]]",
-                    "stream" => {
-                        "消息示例：[{\"id\":\"*\",\"fields\":[[\"field\",\"value\"]]}]；修改已有消息会删除旧 ID 并以新 ID 追加，保留消费者组。"
-                    }
-                    _ => "普通字符串使用值模式；二进制选择 Hex 并输入完整十六进制字节。",
-                })
-            } else if kind == DriverKind::Redis && editor.column == 3 {
-                Some("TTL：-1 表示永久，正整数表示从提交时开始的秒数；不编辑则保留原到期时间。")
-            } else {
-                None
-            };
-            let name = draft
-                .map(|draft| draft.metadata.columns[editor.column].name.clone())
-                .unwrap_or_default();
-            toolbar = toolbar.child(
-                div()
-                    .px_3()
-                    .pb_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(format!(
-                                "第 {} 行 · {name}{}",
-                                editor.row + 1,
-                                if draft.is_some_and(
-                                    |draft| draft.metadata.columns[editor.column].binary
-                                ) {
-                                    "（十六进制）"
-                                } else {
-                                    ""
-                                }
-                            ))
-                            .children(
-                                [
-                                    (ValueMode::Value, "值"),
-                                    (ValueMode::Null, "NULL"),
-                                    (ValueMode::Default, "DEFAULT"),
-                                    (ValueMode::Hex, "Hex"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .filter(|(_, (mode, _))| {
-                                    if kind.language() == "sql" {
-                                        *mode != ValueMode::Hex || kind == DriverKind::Sqlite
-                                    } else {
-                                        *mode == ValueMode::Value
-                                            || (kind == DriverKind::Redis
-                                                && (editor.column == 0
-                                                    || (editor.column == 2
-                                                        && draft.is_some_and(|draft| {
-                                                            draft.rows[editor.row].values[1]
-                                                                == EditValue::Value(Cell::Text(
-                                                                    "string".into(),
-                                                                ))
-                                                        })))
-                                                && *mode == ValueMode::Hex)
-                                            || (kind == DriverKind::Elasticsearch
-                                                && editor.column == 0
-                                                && *mode == ValueMode::Default)
-                                    }
-                                })
-                                .map(|(index, (mode, label))| {
-                                    Button::new(("database-cell-mode", index))
-                                        .small()
-                                        .label(
-                                            if kind.language() != "sql"
-                                                && mode == ValueMode::Default
-                                            {
-                                                "自动生成"
-                                            } else {
-                                                label
-                                            },
-                                        )
-                                        .when(editor.mode == mode, |button| button.primary())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(table) = this.active_database_table_mut() {
-                                                if let Some(editor) = &mut table.editor {
-                                                    editor.mode = mode;
-                                                }
-                                            }
-                                            cx.notify();
-                                        }))
-                                }),
-                            )
-                            .child(
-                                Button::new("database-cell-apply")
-                                    .small()
-                                    .label(tr("暂存单元格"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.apply_database_cell(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("database-cell-cancel")
-                                    .small()
-                                    .label(tr("取消编辑"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_database_cell(cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .when(kind == DriverKind::Redis && editor.column == 1, |body| {
-                        body.child(
-                            div().flex().gap_2().children(
-                                ["string", "list", "hash", "set", "zset", "stream"]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(index, kind)| {
-                                        Button::new(("database-redis-type", index))
-                                            .small()
-                                            .label(kind)
-                                            .tooltip(tr("选择类型；暂存后为新键填入可编辑示例值"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if let Some(page) = this.active_database_table_mut()
-                                                {
-                                                    if let Some(editor) = &mut page.editor
-                                                        && let CellInput::Panel(value) =
-                                                            &editor.input
-                                                    {
-                                                        editor.mode = ValueMode::Value;
-                                                        value.update(cx, |state, cx| {
-                                                            state.set_value(kind, window, cx)
-                                                        });
-                                                    }
-                                                }
-                                                cx.notify();
-                                            }))
-                                    }),
-                            ),
-                        )
-                    })
-                    .when_some(format_hint, |body, hint| {
-                        body.child(div().text_size(ui_px(11.)).child(hint))
-                    })
-                    .child(
-                        Editor::new(value)
-                            .h(px(if kind.language() == "sql" { 82. } else { 150. }))
-                            .disabled(!matches!(editor.mode, ValueMode::Value | ValueMode::Hex))
-                            .aria_label(tr("单元格值")),
-                    ),
-            );
-        }
-        toolbar.into_any_element()
+    pub(super) fn database_edit_notice(&self, table: &TablePage) -> Option<impl IntoElement> {
+        let draft = table.draft.as_ref()?;
+        let hint = draft.metadata.read_only_reason.as_deref().or_else(|| {
+            draft
+                .metadata
+                .primary_key
+                .is_empty()
+                .then_some("无主键：可新增，修改和删除不可用")
+        })?;
+        Some(
+            div()
+                .px_3()
+                .py_1()
+                .text_size(ui_px(11.))
+                .child(tr(hint).to_owned()),
+        )
     }
 }

@@ -5,7 +5,6 @@ mod tests;
 
 use super::*;
 use devkit::database::catalog::mongo::{self, Find, Format, Operation};
-use gpui_kit::component::WindowExt;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -1136,20 +1135,7 @@ impl Workbench {
                         let Some(document) = &document else {
                             return;
                         };
-                        let editor = cx.new(|cx| {
-                            EditorState::new(window, cx)
-                                .language("json")
-                                .default_value(document.clone())
-                        });
-                        window.open_dialog(cx, move |dialog, _, _| {
-                            dialog.centered().title(tr("查看文档")).child(
-                                div()
-                                    .id("mongo-document-preview")
-                                    .test_support()
-                                    .h(px(360.))
-                                    .child(Editor::new(&editor).readonly(true).size_full()),
-                            )
-                        });
+                        preview_document(document.clone(), "mongo-document-preview", window, cx);
                     })),
             )
             .into_any_element()

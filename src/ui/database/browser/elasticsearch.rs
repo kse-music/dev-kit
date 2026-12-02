@@ -4,8 +4,88 @@ use devkit::preferences::MIN_ES_INDEX_DETAILS_WIDTH;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 
+mod find;
+pub(super) use find::ElasticsearchFindControls;
+
 const ES_INDEX_DETAILS_MAX_SHARE: f32 = 0.62;
 pub(super) struct IndexDetailsResize;
+
+pub(super) fn document_source(draft: &TableDraft, row: usize) -> Option<&str> {
+    let (values, _) = draft.copy_values(row)?;
+    match values.get(1)? {
+        EditValue::Value(Cell::Text(source)) => Some(source),
+        _ => None,
+    }
+}
+
+pub(super) fn document_fields(mut data: ResultSet) -> ResultSet {
+    let mut columns = vec!["_id".to_owned()];
+    let mut fields = std::collections::HashSet::new();
+    let mut documents = Vec::with_capacity(data.rows.len());
+    for row in std::mem::take(&mut data.rows) {
+        let mut cells = row.into_iter();
+        let id = cells.next().unwrap_or(Cell::Null);
+        let mut document = BTreeMap::new();
+        if let Some(Cell::Text(source)) = cells.next()
+            && let Ok(object) = serde_json::from_str::<serde_json::Map<String, Value>>(&source)
+        {
+            collect_document_fields(&object, "", &mut |path, value| {
+                if fields.insert(path.clone()) {
+                    columns.push(path.clone());
+                }
+                let cell = match value {
+                    Value::Null => Cell::Null,
+                    Value::String(value) => Cell::Text(value.clone()),
+                    value => Cell::Text(value.to_string()),
+                };
+                document.insert(path, cell);
+            });
+        }
+        documents.push((id, document));
+    }
+    data.rows = documents
+        .into_iter()
+        .map(|(id, mut document)| {
+            std::iter::once(id)
+                .chain(columns[1..].iter().map(|field| {
+                    document
+                        .remove(field)
+                        .unwrap_or_else(|| Cell::Text("—".into()))
+                }))
+                .collect()
+        })
+        .collect();
+    data.columns = columns;
+    data
+}
+
+fn collect_document_fields(
+    object: &serde_json::Map<String, Value>,
+    prefix: &str,
+    add: &mut impl FnMut(String, &Value),
+) {
+    for (key, value) in object {
+        // Escape literal dots so a source key and a nested path stay distinct.
+        let key = key.replace('\\', "\\\\").replace('.', "\\.");
+        let path = if prefix.is_empty() {
+            if key == "_id" {
+                "\\_id".to_owned()
+            } else {
+                key
+            }
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if let Value::Object(child) = value
+            && !child.is_empty()
+            && !path.is_empty()
+        {
+            collect_document_fields(child, &path, add);
+        } else {
+            add(path, value);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DetailTab {
@@ -67,6 +147,25 @@ impl ConnectionBrowser {
 }
 
 impl Workbench {
+    pub(in crate::ui::database) fn view_elasticsearch_document(
+        &self,
+        token: u64,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self
+            .active_data_page(token)
+            .filter(|(connection, page)| {
+                connection.profile.config.kind() == DriverKind::Elasticsearch && !page.busy
+            })
+            .and_then(|(_, page)| document_source(page.draft.as_ref()?, row))
+        else {
+            return;
+        };
+        preview_document(source.to_owned(), "es-document-preview", window, cx);
+    }
+
     pub(super) fn resize_index_details(
         &mut self,
         event: &DragMoveEvent<IndexDetailsResize>,

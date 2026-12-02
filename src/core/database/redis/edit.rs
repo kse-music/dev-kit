@@ -276,74 +276,92 @@ fn temporary_key(key: &[u8], clustered: bool) -> String {
     format!("__devkit_edit_{{{tag}}}_{id}")
 }
 
+pub fn validate_redis_key_edit(
+    columns: &[String],
+    original: Option<&[Cell]>,
+    values: &[EditValue],
+) -> Result<()> {
+    let change = match original {
+        Some(original) => RowChange::Update {
+            original: original.to_vec(),
+            values: values.to_vec(),
+        },
+        None => RowChange::Insert {
+            values: values.to_vec(),
+        },
+    };
+    plan(columns, &[change]).map(|_| ())
+}
+
+fn plan(columns: &[String], changes: &[RowChange]) -> Result<Vec<RedisEdit>> {
+    metadata().validate(columns, changes)?;
+    changes
+        .iter()
+        .map(|change| {
+            let (original, values, mode) = match change {
+                RowChange::Insert { values } => (None, Some(values), "insert"),
+                RowChange::Update { original, values } => {
+                    (Some(original.as_slice()), Some(values), "update")
+                }
+                RowChange::Delete { original } => (Some(original.as_slice()), None, "delete"),
+            };
+            let key = if let Some(row) = original {
+                cell_bytes(&row[0])?
+            } else {
+                value_bytes(&values.unwrap()[0])?
+            };
+            let expected = original
+                .map(|row| cell_text(&row[4]).map(str::to_string))
+                .transpose()?
+                .unwrap_or_default();
+            let kind = if let Some(row) = original {
+                cell_text(&row[1])?
+            } else {
+                edit_text(&values.unwrap()[1])?
+            }
+            .to_string();
+            let ttl = if let Some(values) = values {
+                if original.is_some_and(|row| values[3] == EditValue::Value(row[3].clone())) {
+                    "keep".into()
+                } else {
+                    let seconds: i64 = edit_text(&values[3])?
+                        .parse()
+                        .context("TTL 必须是 -1 或正整数秒")?;
+                    ensure!(seconds == -1 || seconds > 0, "TTL 必须是 -1 或正整数秒");
+                    if seconds == -1 {
+                        "-1".into()
+                    } else {
+                        seconds
+                            .checked_mul(1000)
+                            .context("TTL 超出范围")?
+                            .to_string()
+                    }
+                }
+            } else {
+                "keep".into()
+            };
+            let commands = values
+                .map(|values| commands(&kind, &values[2], original))
+                .transpose()?
+                .unwrap_or_default();
+            Ok(RedisEdit {
+                key,
+                mode,
+                expected,
+                ttl,
+                kind,
+                commands,
+            })
+        })
+        .collect()
+}
+
 pub(super) async fn commit(
     connection: &mut RedisConnection,
     columns: &[String],
     changes: &[RowChange],
 ) -> CommitOutcome {
-    let plan = (|| -> Result<Vec<RedisEdit>> {
-        metadata().validate(columns, changes)?;
-        changes
-            .iter()
-            .map(|change| {
-                let (original, values, mode) = match change {
-                    RowChange::Insert { values } => (None, Some(values), "insert"),
-                    RowChange::Update { original, values } => {
-                        (Some(original.as_slice()), Some(values), "update")
-                    }
-                    RowChange::Delete { original } => (Some(original.as_slice()), None, "delete"),
-                };
-                let key = if let Some(row) = original {
-                    cell_bytes(&row[0])?
-                } else {
-                    value_bytes(&values.unwrap()[0])?
-                };
-                let expected = original
-                    .map(|row| cell_text(&row[4]).map(str::to_string))
-                    .transpose()?
-                    .unwrap_or_default();
-                let kind = if let Some(row) = original {
-                    cell_text(&row[1])?
-                } else {
-                    edit_text(&values.unwrap()[1])?
-                }
-                .to_string();
-                let ttl = if let Some(values) = values {
-                    if original.is_some_and(|row| values[3] == EditValue::Value(row[3].clone())) {
-                        "keep".into()
-                    } else {
-                        let seconds: i64 = edit_text(&values[3])?
-                            .parse()
-                            .context("TTL 必须是 -1 或正整数秒")?;
-                        ensure!(seconds == -1 || seconds > 0, "TTL 必须是 -1 或正整数秒");
-                        if seconds == -1 {
-                            "-1".into()
-                        } else {
-                            seconds
-                                .checked_mul(1000)
-                                .context("TTL 超出范围")?
-                                .to_string()
-                        }
-                    }
-                } else {
-                    "keep".into()
-                };
-                let commands = values
-                    .map(|values| commands(&kind, &values[2], original))
-                    .transpose()?
-                    .unwrap_or_default();
-                Ok(RedisEdit {
-                    key,
-                    mode,
-                    expected,
-                    ttl,
-                    kind,
-                    commands,
-                })
-            })
-            .collect()
-    })();
-    let plan = match plan {
+    let plan = match plan(columns, changes) {
         Ok(plan) => plan,
         Err(error) => return write_failure(WriteFailure::Rejected(error), 0),
     };

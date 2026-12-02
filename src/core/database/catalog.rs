@@ -13,6 +13,7 @@ mod table_change;
 pub mod transaction;
 pub mod transfer;
 pub mod view_editor;
+pub use super::elasticsearch::find::ElasticsearchFind;
 pub use super::mongodb::catalog as mongo;
 pub use super::mysql::catalog as mysql_catalog;
 pub use super::sqlite::ObjectKind as SqliteObjectKind;
@@ -30,6 +31,7 @@ pub enum ElasticsearchIndexRequest {
     Mapping,
     Statistics,
     AddAlias(String),
+    Find { page: u64, find: ElasticsearchFind },
 }
 
 #[derive(Clone, Debug)]

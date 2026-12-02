@@ -29,12 +29,13 @@ struct ResultGrid {
     table_data: bool,
     data_menu: Option<(WeakEntity<Workbench>, u64, DriverKind)>,
     visible_columns: Option<Vec<usize>>,
+    es_documents: Option<Vec<bool>>,
     widths: BTreeMap<String, u16>,
 }
 impl ResultGrid {
     fn visible_data(&self, cx: &App) -> ResultSet {
         let indices = (0..self.columns_count(cx))
-            .map(|index| self.source_column(index))
+            .filter_map(|index| self.source_column(index))
             .collect::<Vec<_>>();
         ResultSet {
             columns: indices
@@ -52,22 +53,46 @@ impl ResultGrid {
         }
     }
 
-    fn source_column(&self, column: usize) -> usize {
+    fn data_columns_count(&self) -> usize {
         self.visible_columns
             .as_ref()
-            .map_or(column, |visible| visible[column])
+            .map_or(self.data.columns.len(), Vec::len)
+    }
+
+    fn details_column(&self) -> Option<usize> {
+        self.es_documents.as_ref()?;
+        // Put the action beside _id, or first when _id is hidden.
+        Some(usize::from(
+            self.visible_columns
+                .as_ref()
+                .is_none_or(|columns| columns.first() == Some(&0)),
+        ))
+    }
+
+    fn source_column(&self, column: usize) -> Option<usize> {
+        let detail = self.details_column();
+        if detail == Some(column) {
+            return None;
+        }
+        let column = column - usize::from(detail.is_some_and(|detail| column > detail));
+        Some(
+            self.visible_columns
+                .as_ref()
+                .map_or(column, |visible| visible[column]),
+        )
     }
 
     fn visible_column(&self, source: usize) -> Option<usize> {
-        match &self.visible_columns {
+        let column = match &self.visible_columns {
             Some(visible) => visible.iter().position(|&column| column == source),
             None => (source < self.data.columns.len()).then_some(source),
-        }
+        }?;
+        Some(column + usize::from(self.details_column().is_some_and(|detail| column >= detail)))
     }
 
     fn selected_cell(grid: &TableState<Self>) -> Option<(usize, usize)> {
         let (row, column) = grid.selected_cell()?;
-        Some((row, grid.delegate().source_column(column)))
+        Some((row, grid.delegate().source_column(column)?))
     }
 
     fn data_context_target(
@@ -120,15 +145,19 @@ impl ResultGrid {
 }
 impl TableDelegate for ResultGrid {
     fn columns_count(&self, _: &App) -> usize {
-        self.visible_columns
-            .as_ref()
-            .map_or(self.data.columns.len(), Vec::len)
+        self.data_columns_count() + usize::from(self.es_documents.is_some())
     }
     fn rows_count(&self, _: &App) -> usize {
         self.data.rows.len()
     }
     fn column(&self, index: usize, _: &App) -> Column {
-        let index = self.source_column(index);
+        let Some(index) = self.source_column(index) else {
+            return Column::new("es-document-details", tr("详情"))
+                .width(ui_px(64.))
+                .resizable(false)
+                .selectable(false)
+                .movable(false);
+        };
         let name = &self.data.columns[index];
         let width = match name.as_str() {
             "document" => 600.,
@@ -170,7 +199,10 @@ impl TableDelegate for ResultGrid {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(Palette::new(cx.global::<Theme>().mode.is_dark()).text)
             })
-            .child(self.data.columns[self.source_column(column)].clone())
+            .child(self.source_column(column).map_or_else(
+                || tr("详情").to_owned(),
+                |column| self.data.columns[column].clone(),
+            ))
     }
     fn render_td(
         &mut self,
@@ -179,7 +211,26 @@ impl TableDelegate for ResultGrid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let column = self.source_column(column);
+        let Some(column) = self.source_column(column) else {
+            let available =
+                self.es_documents.as_ref().and_then(|rows| rows.get(row)) == Some(&true);
+            return Button::new(("es-document-details", row))
+                .small()
+                .ghost()
+                .icon(Icon::new(assets::IconName::ChevronRight).size(px(14.)))
+                .accessibility_label(tr("查看文档"))
+                .tooltip(tr("查看文档"))
+                .disabled(!available)
+                .when_some(self.data_menu.clone(), |button, (view, token, _)| {
+                    button.on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |this, cx| {
+                            this.view_elasticsearch_document(token, row, window, cx);
+                        });
+                    })
+                })
+                .into_any_element();
+        };
         let cell = &self.data.rows[row][column];
         let is_default = self.default_cells.contains(&(row, column));
         let palette = Palette::new(cx.global::<Theme>().mode.is_dark());
@@ -273,7 +324,7 @@ impl TableDelegate for ResultGrid {
             })
     }
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        let column = self.source_column(column);
+        let column = self.source_column(column)?;
         Some(if self.default_cells.contains(&(row, column)) {
             SQL_DEFAULT_LABEL.into()
         } else {

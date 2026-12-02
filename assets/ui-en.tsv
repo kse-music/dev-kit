@@ -206,10 +206,6 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 正在读取数据库目录…	Reading database catalog…
 如 lower(name), created_at DESC	e.g. lower(name), created_at DESC
 输入以逗号分隔的索引字段或表达式，可包含 COLLATE 和排序方向。	Enter comma-separated index fields or expressions. COLLATE and sort direction are supported.
-单元格值	Cell value
-取消编辑	Cancel edit
-暂存单元格	Stage cell
-单元格编辑器	Cell editor
 撤销暂存 · 仅清除本地改动	Discard staged local edits
 选择类型；暂存后为新键填入可编辑示例值	Choose a type to stage an editable example value for the new key.
 清除	Clear
@@ -275,6 +271,7 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 搜索对象…	Search objects…
 没有匹配的对象	No matching objects
 查看文档	View document
+详情	Details
 查看文档…	View document…
 应用筛选和排序	Apply filters and sorting
 字段	Field
@@ -323,13 +320,42 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 编辑文档…	Edit document…
 添加文档	Add document
 编辑文档	Edit document
+暂存	Stage
+新增记录	Add record
+编辑记录	Edit record
+编辑记录…	Edit record…
+编辑键	Edit key
+编辑键…	Edit key…
+新增键	Add key
+键名	Key
+键值	Value
+类型	Type
+只读	Read-only
+留空自动生成	Leave blank to generate an ID
+数据页已关闭	The data tab was closed
+数据页当前不可编辑	The data tab is currently read-only
+记录已变化，请重新打开编辑器	The record changed. Reopen the editor.
+只读字段不能修改	Read-only field
+请输入完整的十六进制字节	Enter complete hexadecimal bytes
+暂存后，点击数据页的「提交」写入数据库。	Stage changes here, then click Commit on the data tab to write them.
+使用 Extended JSON。暂存后，点击数据页的「提交」写入数据库。	Use Extended JSON. Stage changes here, then click Commit on the data tab to write them.
+JSON 格式错误	Invalid JSON
+文档必须是 JSON 对象	The document must be a JSON object
+记录 JSON	Record JSON
+记录必须是有效的 JSON 对象	The record must be a valid JSON object
+未知字段	Unknown field
+重复字段	Duplicate field
+字段值必须是字符串、数字、布尔值或 null	The field must be a string, number, boolean, or null
+省略字段使用默认值，null 表示 SQL NULL。十六进制字节使用 $binary。	Omitted fields use defaults. null means SQL NULL. Use $binary for hex bytes.
+省略字段保留当前值，null 表示 SQL NULL。显式默认值使用 $default。	Omitted fields keep current values. null means SQL NULL. Use $default for explicit defaults.
+-1 为永久，正整数为秒，未改动时保留原到期时间。	Use -1 for no expiry or a positive number of seconds. Leave unchanged to keep the current expiry.
+字节不是有效的 UTF-8，请继续使用 Hex	These bytes are not valid UTF-8. Use Hex.
 删除文档	Delete document
 文档内容	Document contents
 文档验证通过	Document is valid
 验证文档	Validate
 添加	Add
 更新	Update
-使用 Extended JSON。添加或更新后暂存，点击工具栏的「提交」写入数据库。	Use Extended JSON. Add or update to stage your changes, then select Commit in the toolbar to write them to the database.
 确认后将暂存删除，点击工具栏的「提交」后写入数据库。	Confirm to stage the deletion, then select Commit in the toolbar to write it to the database.
 哨兵认证	Sentinel authentication
 连接密码	Connection password

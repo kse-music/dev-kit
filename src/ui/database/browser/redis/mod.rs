@@ -311,46 +311,6 @@ impl Workbench {
             && !table.busy)
             .then_some((connection, table))
     }
-
-    pub(super) fn redis_cell_actions(
-        view: &WeakEntity<Workbench>,
-        token: u64,
-        row: usize,
-        menu: PopupMenu,
-        cx: &App,
-    ) -> PopupMenu {
-        let Some(entity) = view.upgrade() else {
-            return menu;
-        };
-        let Some((connection, table)) = entity.read(cx).redis_active_table(token) else {
-            return menu;
-        };
-        let Some(draft) = &table.draft else {
-            return menu;
-        };
-        let id = connection.profile.id.clone();
-        let object = table.object.clone();
-        let locked = table.uncertain || table.editor.is_some();
-        let mut menu = menu;
-        for (column, label) in [(2, "编辑键值"), (3, "设置 TTL")] {
-            let id = id.clone();
-            let object = object.clone();
-            menu = menu.item(
-                tree_menu_item(
-                    view,
-                    label,
-                    assets::IconName::SquarePen,
-                    move |this, window, cx| {
-                        if this.redis_active_table(token).is_some() {
-                            this.open_database_cell(&id, &object, row, column, window, cx);
-                        }
-                    },
-                )
-                .disabled(locked || !draft.editable(row, column)),
-            );
-        }
-        menu
-    }
 }
 
 #[cfg(test)]

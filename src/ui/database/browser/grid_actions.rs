@@ -41,7 +41,7 @@ impl Workbench {
             && (kind != DriverKind::Mongodb
                 || (!page.mongo_view && !page.object.name.starts_with("system.")));
         let can_delete = writable && draft.is_some_and(|draft| draft.can_delete(row));
-        let mongo_editable = writable && draft.is_some_and(|draft| draft.editable(row, 0));
+        let row_editable = writable && draft.is_some_and(|draft| editing::row_editable(draft, row));
         let marked = draft.is_some_and(|draft| draft.marks().get(row) == Some(&3));
         let cell = column.and_then(|column| values.get(column)).cloned();
         let field = column.and_then(|column| columns.get(column)).cloned();
@@ -66,8 +66,11 @@ impl Workbench {
                 .and_then(|draft| draft.metadata.columns.get(column))
                 .is_some_and(|col| col.binary)
         }) || matches!(cell, Some(Cell::Binary(_)));
-        let filters =
-            kind.has_cell_filters() || matches!(kind, DriverKind::Mongodb | DriverKind::Redis);
+        let filters = kind.has_cell_filters()
+            || matches!(
+                kind,
+                DriverKind::Mongodb | DriverKind::Redis | DriverKind::Elasticsearch
+            );
         let copy_result = match (field.as_ref(), cell.as_ref()) {
             (Some(field), Some(cell)) => ResultSet {
                 columns: vec![field.clone()],
@@ -122,61 +125,35 @@ impl Workbench {
                 let submenu = PopupMenu::build(window, cx, move |menu, _, _| menu.item(uuid));
                 menu = menu.item(PopupMenuItem::submenu("生成 UUID", submenu));
             }
-            if kind != DriverKind::Redis {
-                let edit_target = target.clone();
-                menu = menu.item(
-                    tree_menu_item(
-                        view,
-                        "在单元格编辑器中编辑",
-                        assets::IconName::SquarePen,
-                        move |this, window, cx| {
-                            if this.active_data_page(token).is_some() {
-                                this.open_database_cell(
-                                    &edit_target.connection,
-                                    &edit_target.table,
-                                    row,
-                                    column,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        },
-                    )
-                    .disabled(!editable),
-                );
-            }
         }
-        if kind == DriverKind::Redis {
-            menu = Self::redis_cell_actions(view, token, row, menu, cx);
-        }
-        if kind == DriverKind::Mongodb {
-            if column.is_some() {
-                menu = menu.separator();
-            }
-            menu = menu
-                .item(
-                    tree_menu_item(
-                        view,
-                        "添加文档…",
-                        assets::IconName::Plus,
-                        move |this, window, cx| {
-                            this.open_mongo_document_editor(token, None, window, cx);
-                        },
-                    )
-                    .disabled(!writable),
+        if matches!(kind, DriverKind::Mongodb | DriverKind::Elasticsearch) {
+            menu = menu.item(
+                tree_menu_item(
+                    view,
+                    "添加文档…",
+                    assets::IconName::Plus,
+                    move |this, window, cx| {
+                        this.open_database_record(token, None, None, window, cx);
+                    },
                 )
-                .item(
-                    tree_menu_item(
-                        view,
-                        "编辑文档…",
-                        assets::IconName::SquarePen,
-                        move |this, window, cx| {
-                            this.open_mongo_document_editor(token, Some(row), window, cx);
-                        },
-                    )
-                    .disabled(!mongo_editable),
-                );
+                .disabled(!writable),
+            );
         }
+        menu = menu.item(
+            tree_menu_item(
+                view,
+                match kind {
+                    DriverKind::Mongodb | DriverKind::Elasticsearch => "编辑文档…",
+                    DriverKind::Redis => "编辑键…",
+                    _ => "编辑记录…",
+                },
+                assets::IconName::SquarePen,
+                move |this, window, cx| {
+                    this.open_database_record(token, Some(row), column, window, cx);
+                },
+            )
+            .disabled(!row_editable),
+        );
         let copy = cell
             .as_ref()
             .map_or_else(|| copy_result.to_tsv(false, true), Cell::text);

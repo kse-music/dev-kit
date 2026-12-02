@@ -1,7 +1,8 @@
 mod edit;
+pub(super) mod find;
 
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ElasticsearchIndexOverview,
+    BrowseReply, BrowseRequest, CatalogEntry, ElasticsearchFind, ElasticsearchIndexOverview,
     ElasticsearchIndexRequest, TABLE_PAGE_SIZE,
 };
 use crate::database::nosql::editing::{WriteFailure, bounded_commit, write_failure};
@@ -108,6 +109,52 @@ fn parse_request(text: &str) -> Result<(Method, &str, Option<&str>)> {
     ))
 }
 impl ElasticsearchDriver {
+    async fn index_data(
+        &self,
+        index: &str,
+        page: u64,
+        find: &ElasticsearchFind,
+    ) -> Result<BrowseReply> {
+        let offset = page
+            .checked_mul(TABLE_PAGE_SIZE as u64)
+            .context("分页位置超出范围")?;
+        let mut body = find.search()?;
+        body["from"] = offset.into();
+        body["size"] = (TABLE_PAGE_SIZE + 1).into();
+        body["seq_no_primary_term"] = true.into();
+        let body = body.to_string();
+        let value = self
+            .request(Method::POST, &index_path(index, "_search"), Some(&body))
+            .await?;
+        let hits = value
+            .pointer("/hits/hits")
+            .and_then(Value::as_array)
+            .context("搜索结果缺少文档列表")?;
+        let metadata = edit::metadata();
+        let mut result = ResultSet {
+            columns: metadata
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect(),
+            ..Default::default()
+        };
+        for hit in hits {
+            let source = hit
+                .get("_source")
+                .map(serde_json::to_string_pretty)
+                .transpose()?
+                .map_or(Cell::Null, Cell::Text);
+            result.push(vec![
+                Cell::Text(hit["_id"].as_str().context("文档缺少 _id")?.into()),
+                source,
+                json_cell(&hit["_seq_no"]),
+                json_cell(&hit["_primary_term"]),
+            ]);
+        }
+        Ok(editable_data(result, page, metadata))
+    }
+
     async fn index_aliases(&self, index: &str) -> Result<Vec<String>> {
         let value = self
             .request(Method::GET, &index_path(index, "_alias"), None)
@@ -118,15 +165,16 @@ impl ElasticsearchDriver {
         Ok(aliases.keys().cloned().collect())
     }
 
-    async fn index_detail(
+    async fn browse_index(
         &self,
         index: &str,
         request: &ElasticsearchIndexRequest,
     ) -> Result<BrowseReply> {
-        use ElasticsearchIndexRequest::{AddAlias, Mapping, Overview, Settings, Statistics};
+        use ElasticsearchIndexRequest::{AddAlias, Find, Mapping, Overview, Settings, Statistics};
 
         validate_index_name(index)?;
         let endpoint = match request {
+            Find { page, find } => return self.index_data(index, *page, find).await,
             Overview => {
                 let mut health_path =
                     Url::parse("http://localhost/_cluster/health/").expect("static URL");
@@ -307,22 +355,14 @@ impl DatabaseDriver for ElasticsearchDriver {
                     Ok(BrowseReply::Tables(entries))
                 }
                 BrowseRequest::Data { table, page } => {
-                    let offset = page.checked_mul(TABLE_PAGE_SIZE as u64).context("分页位置超出范围")?;
-                    let body = serde_json::json!({"from": offset, "size": TABLE_PAGE_SIZE + 1, "seq_no_primary_term": true, "query": {"match_all": {} }}).to_string();
-                    let value = self.request(Method::POST, &index_path(&table.name, "_search"), Some(&body)).await?;
-                    let hits = value.pointer("/hits/hits").and_then(Value::as_array).context("搜索结果缺少文档列表")?;
-                    let mut result = ResultSet { columns: edit::metadata().columns.iter().map(|column| column.name.clone()).collect(), ..Default::default() };
-                    for hit in hits {
-                        result.push(vec![Cell::Text(hit["_id"].as_str().context("文档缺少 _id")?.into()), hit.get("_source").map(|source| Cell::Text(serde_json::to_string_pretty(source).unwrap())).unwrap_or(Cell::Null), json_cell(&hit["_seq_no"]), json_cell(&hit["_primary_term"])]);
-                    }
-                    Ok(editable_data(result, *page, edit::metadata()))
+                    self.index_data(&table.name, *page, &ElasticsearchFind::default()).await
                 }
                 BrowseRequest::Structure { table } => {
                     let mapping = self.request(Method::GET, &index_path(&table.name, "_mapping"), None).await?;
                     let settings = self.request(Method::GET, &index_path(&table.name, "_settings"), None).await?;
                     Ok(BrowseReply::Structure { columns: json_rows(&[mapping]), indexes: json_rows(&[settings]) })
                 }
-                BrowseRequest::ElasticsearchIndex { table, request } => self.index_detail(&table.name, request).await,
+                BrowseRequest::ElasticsearchIndex { table, request } => self.browse_index(&table.name, request).await,
                 _ => anyhow::bail!("Elasticsearch 浏览视图不支持此操作，请使用 HTTP 请求"),
             }
         }))

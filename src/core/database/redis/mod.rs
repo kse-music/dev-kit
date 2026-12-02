@@ -1,5 +1,6 @@
 mod connection;
 mod edit;
+pub use edit::validate_redis_key_edit;
 
 use crate::database::catalog::{BrowseReply, BrowseRequest, CatalogEntry, TABLE_PAGE_SIZE};
 use crate::database::nosql::editing::bounded_commit;

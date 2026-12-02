@@ -794,6 +794,8 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
     h.update(cx, |_, w, _| {
         assert!(w.try_find("mysql-add-filter").is_none());
+        assert!(w.try_find("database-table-copy-cell").is_none());
+        assert!(w.try_find("database-table-copy").is_none());
         let start = w.find("database-row-add").bounds();
         let mut previous = start.left();
         for (id, label, disabled) in [
@@ -802,8 +804,6 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
             ("database-table-submit", "提交", true),
             ("database-table-revert", "撤销暂存", true),
             ("database-table-refresh", "刷新", false),
-            ("database-table-copy-cell", "复制单元格", true),
-            ("database-table-copy", "复制本页", false),
         ] {
             let button = w.find(id);
             let bounds = button.bounds();
@@ -817,16 +817,10 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
             previous = bounds.right();
         }
     });
-    h.click(cx, "database-table-copy");
-    cx.update(|cx| {
-        let copied = cx.read_from_clipboard().unwrap().text().unwrap();
-        assert!(copied.starts_with("id\tlabel\tpayload"));
-        assert!(copied.contains("first") && copied.contains("O'Brien"));
-    });
     h.click(cx, ("mysql-grid-cell", 4usize));
     h.update(cx, |_, w, _| {
         assert_ne!(w.find("database-row-delete").disabled(), Some(true));
-        assert_ne!(w.find("database-table-copy-cell").disabled(), Some(true));
+        assert!(w.try_find("database-table-copy-cell").is_none());
     });
     h.click(cx, "database-row-delete");
     h.click(cx, ("mysql-grid-cell", 4usize));
@@ -1161,8 +1155,7 @@ fn wide_table_scrollbar_reaches_last_column_and_stays_above_paging(cx: &mut Test
         assert!(w.find(("col-header", 24usize)).visible());
         assert!(w.find(("mysql-grid-cell", 24usize)).visible());
     });
-    h.click(cx, ("mysql-grid-cell", 24usize));
-    h.click(cx, "database-table-copy-cell");
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 24usize), "复制");
     cx.update(|cx| {
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),

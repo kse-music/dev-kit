@@ -2,8 +2,8 @@ use super::*;
 use devkit::database::catalog::design::ItemGroup;
 use devkit::database::catalog::edit::{CommitOutcome, EditMetadata, EditValue, RowChange};
 use devkit::database::catalog::{
-    BrowseReply, BrowseRequest, Browser, PgObjectKind, SqlObjectKind, SqliteObjectKind,
-    TABLE_PAGE_SIZE, TableRef,
+    BrowseReply, BrowseRequest, Browser, ElasticsearchFind, ElasticsearchIndexRequest,
+    PgObjectKind, SqlObjectKind, SqliteObjectKind, TABLE_PAGE_SIZE, TableRef,
 };
 use gpui_kit::base::Selectable;
 use gpui_kit::component::Size as ComponentSize;
@@ -42,6 +42,7 @@ use devkit::database::catalog::mysql_catalog::{
     DefinitionKind, Find as MysqlFind, Request as MysqlRequest,
 };
 use editing::{CellEditor, TableDraft};
+use elasticsearch::ElasticsearchFindControls;
 use objects::{CatalogClass, CatalogEditor, object_form, object_icon};
 use queries::query_object;
 use redis::{RedisFilter, RedisFilterControls};
@@ -72,6 +73,25 @@ fn table_icon_button(
         .icon(Icon::new(icon))
         .tooltip(label.clone())
         .accessibility_label(label)
+}
+
+fn preview_document(document: String, id: &'static str, window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::WindowExt;
+
+    let editor = cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language("json")
+            .default_value(document)
+    });
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog.centered().title(tr("查看文档")).child(
+            div()
+                .id(id)
+                .test_support()
+                .h(px(360.))
+                .child(Editor::new(&editor).readonly(true).size_full()),
+        )
+    });
 }
 
 fn database_grid_horizontal_scrollbar(
@@ -713,6 +733,7 @@ struct TablePage {
     mongo_options: Option<Result<serde_json::Value, String>>,
     mongo_designer: Option<mongodb::CollectionDesigner>,
     redis_filter: Option<RedisFilterControls>,
+    es_find: Option<ElasticsearchFindControls>,
     mongo_fields: bool,
     mongo_view: bool,
     show_find: bool,
@@ -743,6 +764,7 @@ enum TableFind {
     Mysql(MysqlFind),
     Mongo(devkit::database::catalog::mongo::Find),
     Redis(RedisFilter),
+    Elasticsearch(ElasticsearchFind),
 }
 impl TablePage {
     fn tab_title(&self, profile: &ConnectionProfile) -> String {
@@ -758,7 +780,10 @@ impl TablePage {
             ConnectionConfig::Mongodb(server) if !self.mongo_view => {
                 format!("{} {}", server.host, server.port)
             }
-            ConnectionConfig::Mongodb(_) | ConnectionConfig::Elasticsearch(_) => {
+            ConnectionConfig::Elasticsearch(server) => {
+                format!("{} {}", server.host, server.port)
+            }
+            ConnectionConfig::Mongodb(_) => {
                 return object.name.clone();
             }
         };
@@ -768,6 +793,8 @@ impl TablePage {
         };
         let kind = if matches!(profile.config, ConnectionConfig::Mongodb(_)) {
             "集合"
+        } else if matches!(profile.config, ConnectionConfig::Elasticsearch(_)) {
+            "索引"
         } else if self.sql_view {
             "视图"
         } else {
@@ -785,6 +812,8 @@ impl TablePage {
                     let data = draft.display();
                     if self.mongo_fields && draft.kind == DriverKind::Mongodb {
                         mongodb::document_fields(data)
+                    } else if draft.kind == DriverKind::Elasticsearch {
+                        elasticsearch::document_fields(data)
                     } else {
                         data
                     }
@@ -802,6 +831,15 @@ impl TablePage {
     }
     fn refresh_grid(&self, cx: &mut Context<Workbench>) {
         let data = self.selected_data();
+        let es_documents = self
+            .draft
+            .as_ref()
+            .filter(|draft| self.mode == TableMode::Data && draft.kind == DriverKind::Elasticsearch)
+            .map(|draft| {
+                (0..data.rows.len())
+                    .map(|row| elasticsearch::document_source(draft, row).is_some())
+                    .collect()
+            });
         self.grid.update(cx, |grid, cx| {
             let visible = data
                 .columns
@@ -819,10 +857,10 @@ impl TablePage {
                 grid.clear_selection(cx);
             }
             grid.delegate_mut().visible_columns = visible;
+            grid.delegate_mut().es_documents = es_documents;
             grid.delegate_mut().data = data;
             grid.delegate_mut().table_data = self.mode == TableMode::Data;
-            grid.delegate_mut().inline_cell =
-                self.editor.as_ref().and_then(CellEditor::inline_input);
+            grid.delegate_mut().inline_cell = self.editor.as_ref().map(CellEditor::inline_input);
             grid.delegate_mut().default_cells = self
                 .draft
                 .as_ref()
@@ -1534,13 +1572,12 @@ impl Workbench {
                 }
                 match event {
                     TableEvent::SelectCell(row, column) => {
-                        let column = grid.read(cx).delegate().source_column(*column);
-                        this.finish_inline_cell_on_selection(
-                            token,
-                            Some((*row, column)),
-                            window,
-                            cx,
-                        );
+                        let cell = grid
+                            .read(cx)
+                            .delegate()
+                            .source_column(*column)
+                            .map(|column| (*row, column));
+                        this.finish_inline_cell_on_selection(token, cell, window, cx);
                     }
                     TableEvent::SelectRow(_)
                     | TableEvent::SelectColumn(_)
@@ -1549,30 +1586,13 @@ impl Workbench {
                     }
                     _ => {}
                 }
-                if let TableEvent::DoubleClickedCell(row, column) = event {
-                    let column = grid.read(cx).delegate().source_column(*column);
+                if let TableEvent::DoubleClickedCell(row, column) = event
+                    && let Some(column) = grid.read(cx).delegate().source_column(*column)
+                {
                     if kind.language() == "sql" {
                         this.open_inline_database_cell(token, *row, column, window, cx);
-                    } else if let Some(table_object) = this
-                        .database
-                        .connection_index(&connection_id)
-                        .and_then(|i| {
-                            this.database.connections[i]
-                                .browse
-                                .tables
-                                .iter()
-                                .find(|p| p.token == token)
-                        })
-                        .map(|p| p.object.clone())
-                    {
-                        this.open_database_cell(
-                            &connection_id,
-                            &table_object,
-                            *row,
-                            column,
-                            window,
-                            cx,
-                        );
+                    } else {
+                        this.open_database_record(token, Some(*row), Some(column), window, cx);
                     }
                 }
                 cx.notify();
@@ -1590,6 +1610,8 @@ impl Workbench {
             mongo_options: None,
             mongo_designer: None,
             redis_filter: redis.then(|| RedisFilterControls::new(window, cx)),
+            es_find: (kind == DriverKind::Elasticsearch)
+                .then(|| ElasticsearchFindControls::new(window, cx)),
             mongo_fields: connection.profile.config.kind() == DriverKind::Mongodb,
             mongo_view: connection.mongo_is_view(&object),
             show_find: redis,
@@ -1683,6 +1705,13 @@ impl Workbench {
                 find: find.clone(),
             }),
         };
+        let es_request = |find: &ElasticsearchFind| BrowseRequest::ElasticsearchIndex {
+            table: object.clone(),
+            request: ElasticsearchIndexRequest::Find {
+                page,
+                find: find.clone(),
+            },
+        };
         let request = match mode {
             TableMode::Data => match &applied {
                 Some(TableFind::Mysql(find)) => filter_request(find),
@@ -1692,6 +1721,7 @@ impl Workbench {
                     find: find.clone(),
                 },
                 Some(TableFind::Redis(filter)) => filter.request(&object, page),
+                Some(TableFind::Elasticsearch(find)) => es_request(find),
                 None => {
                     if table.mysql_find != MysqlFind::default() {
                         filter_request(&table.mysql_find)
@@ -1704,6 +1734,8 @@ impl Workbench {
                         }
                     } else if let Some(filter) = &table.redis_filter {
                         filter.applied.request(&object, page)
+                    } else if let Some(controls) = &table.es_find {
+                        es_request(&controls.applied)
                     } else if let Some(find) = &table.mongo_find {
                         BrowseRequest::MongoFind {
                             table: object.clone(),
@@ -1805,6 +1837,11 @@ impl Workbench {
                             Some(TableFind::Redis(filter)) => {
                                 if let Some(controls) = &mut table.redis_filter {
                                     controls.applied = filter;
+                                }
+                            }
+                            Some(TableFind::Elasticsearch(find)) => {
+                                if let Some(controls) = &mut table.es_find {
+                                    controls.sync(find, window, cx);
                                 }
                             }
                             None => {}
@@ -3551,8 +3588,11 @@ impl Workbench {
         let palette = Palette::new(self.workspace.dark);
         let data_mode = table.mode == TableMode::Data;
         let kind = connection.profile.config.kind();
-        let has_filter_bar =
-            kind.has_cell_filters() || matches!(kind, DriverKind::Mongodb | DriverKind::Redis);
+        let has_filter_bar = kind.has_cell_filters()
+            || matches!(
+                kind,
+                DriverKind::Mongodb | DriverKind::Redis | DriverKind::Elasticsearch
+            );
         let mut body = div()
             .id(("module-workspace", Module::Database as usize))
             .test_support()
@@ -3596,7 +3636,6 @@ impl Workbench {
                     .flex_wrap()
                     .when(data_mode, |bar| {
                         bar.child(self.database_table_transaction_buttons(connection, table, cx))
-                            .child(self.database_cell_editor_button(connection, table, cx))
                             .when(has_filter_bar, |bar| {
                                 let token = table.token;
                                 let show = table.show_find;
@@ -3624,7 +3663,7 @@ impl Workbench {
                             .child(self.database_table_transfer_buttons(connection, table, cx))
                     })
                     .when(!data_mode, |bar| {
-                        bar.child(self.database_grid_quick_actions(connection, table, cx))
+                        bar.child(self.database_structure_actions(connection, table, cx))
                     }),
             );
         if table.mode == TableMode::Structure {
@@ -3681,6 +3720,11 @@ impl Workbench {
                 && let Some(filter) = &table.redis_filter
             {
                 body = body.child(self.redis_filter_bar(table, filter, cx));
+            }
+            if table.show_find
+                && let Some(controls) = &table.es_find
+            {
+                body = body.child(self.elasticsearch_find_bar(connection, table, controls, cx));
             }
         }
         if let Some(notice) = &table.notice {
@@ -3792,7 +3836,7 @@ impl Workbench {
                     page * TABLE_PAGE_SIZE as u64 + count as u64
                 )
             };
-            body = body.child(self.database_cell_editor(cx)).child(
+            body = body.children(self.database_edit_notice(table)).child(
                 div()
                     .px_2()
                     .py_1()
@@ -3810,7 +3854,7 @@ impl Workbench {
                             .gap_2()
                             .child(self.database_edit_actions(cx))
                             .child(div().w(px(1.)).h(px(16.)).flex_none().bg(palette.border))
-                            .child(self.database_grid_quick_actions(connection, table, cx)),
+                            .child(self.database_table_refresh_button(connection, table, cx)),
                     )
                     .child(
                         div()
@@ -3874,7 +3918,28 @@ impl Workbench {
         body.into_any_element()
     }
 
-    fn database_grid_quick_actions(
+    fn database_table_refresh_button(
+        &self,
+        connection: &DatabaseConnection,
+        table: &TablePage,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        table_icon_button(
+            "database-table-refresh",
+            assets::IconName::RefreshCw,
+            "刷新",
+        )
+        .disabled(
+            table.busy
+                || !connection.main.connected
+                || (table.mode == TableMode::Data && table.data_pending()),
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.refresh_database_table(0, window, cx);
+        }))
+    }
+
+    fn database_structure_actions(
         &self,
         connection: &DatabaseConnection,
         table: &TablePage,
@@ -3882,68 +3947,42 @@ impl Workbench {
     ) -> impl IntoElement {
         let grid = table.grid.clone();
         let copy_grid = grid.clone();
-        let data_mode = table.mode == TableMode::Data;
-        let copy_button = |id, icon, label| {
-            if data_mode {
-                table_icon_button(id, icon, label)
-            } else {
-                Button::new(id).small().ghost().label(label)
-            }
-        };
         div()
             .flex()
             .items_center()
             .gap_1()
+            .child(self.database_table_refresh_button(connection, table, cx))
             .child(
-                table_icon_button(
-                    "database-table-refresh",
-                    assets::IconName::RefreshCw,
-                    "刷新",
-                )
-                .disabled(
-                    table.busy || !connection.main.connected || (data_mode && table.data_pending()),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.refresh_database_table(0, window, cx);
-                })),
+                Button::new("database-table-copy-cell")
+                    .small()
+                    .ghost()
+                    .label("复制单元格")
+                    .disabled(ResultGrid::selected_cell(grid.read(cx)).is_none())
+                    .on_click(move |_, _, cx| {
+                        let grid = copy_grid.read(cx);
+                        if let Some((row, column)) = ResultGrid::selected_cell(grid)
+                            && let Some(cell) = grid
+                                .delegate()
+                                .data
+                                .rows
+                                .get(row)
+                                .and_then(|row| row.get(column))
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cell.text()));
+                        }
+                    }),
             )
             .child(
-                copy_button(
-                    "database-table-copy-cell",
-                    assets::IconName::Copy,
-                    "复制单元格",
-                )
-                .disabled(ResultGrid::selected_cell(grid.read(cx)).is_none())
-                .on_click(move |_, _, cx| {
-                    let grid = copy_grid.read(cx);
-                    if let Some((row, column)) = ResultGrid::selected_cell(grid)
-                        && let Some(cell) = grid
-                            .delegate()
-                            .data
-                            .rows
-                            .get(row)
-                            .and_then(|row| row.get(column))
-                    {
-                        cx.write_to_clipboard(ClipboardItem::new_string(cell.text()));
-                    }
-                }),
-            )
-            .child(
-                copy_button(
-                    "database-table-copy",
-                    assets::IconName::ClipboardList,
-                    if data_mode {
-                        "复制本页"
-                    } else {
-                        "复制结构"
-                    },
-                )
-                .disabled(grid.read(cx).delegate().data.columns.is_empty())
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        grid.read(cx).delegate().data.tsv(),
-                    ));
-                }),
+                Button::new("database-table-copy")
+                    .small()
+                    .ghost()
+                    .label("复制结构")
+                    .disabled(grid.read(cx).delegate().data.columns.is_empty())
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            grid.read(cx).delegate().data.tsv(),
+                        ));
+                    }),
             )
     }
 
@@ -3976,14 +4015,11 @@ impl Workbench {
             .iter()
             .enumerate()
             .filter_map(|(visible, width)| {
+                let source = delegate.source_column(visible)?;
                 let width = width.as_f32().round().clamp(32., 2000.) as u16;
                 let column = delegate.column(visible, cx);
-                (column.width.as_f32().round() != f32::from(width)).then(|| {
-                    (
-                        delegate.data.columns[delegate.source_column(visible)].clone(),
-                        width,
-                    )
-                })
+                (column.width.as_f32().round() != f32::from(width))
+                    .then(|| (delegate.data.columns[source].clone(), width))
             })
             .collect::<BTreeMap<_, _>>();
         if changed.is_empty() {
@@ -4038,7 +4074,7 @@ impl Workbench {
         let view = cx.entity().downgrade();
         let token = table.token;
         let delegate = table.grid.read(cx).delegate();
-        let can_hide = delegate.columns_count(cx) > 1;
+        let can_hide = delegate.data_columns_count() > 1;
         let can_restore = !table.busy && !table.hidden_columns.is_empty();
         let rows = delegate
             .data
@@ -4149,7 +4185,7 @@ impl Workbench {
                     .hidden_columns
                     .retain(|column| !delegate.data.columns.contains(column));
             }
-            if !table.hidden_columns.remove(name) && delegate.columns_count(cx) > 1 {
+            if !table.hidden_columns.remove(name) && delegate.data_columns_count() > 1 {
                 table.hidden_columns.insert(name.to_owned());
             }
         } else {

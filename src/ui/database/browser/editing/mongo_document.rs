@@ -55,7 +55,7 @@ impl Render for MongoDocumentEditor {
                     .text_size(ui_px(12.))
                     .text_color(cx.global::<Theme>().muted_foreground)
                     .child(tr(
-                        "使用 Extended JSON。添加或更新后暂存，点击工具栏的「提交」写入数据库。",
+                        "使用 Extended JSON。暂存后，点击数据页的「提交」写入数据库。",
                     )),
             )
             .when_some(self.validation.as_ref(), |body, validation| {
@@ -88,11 +88,7 @@ impl Render for MongoDocumentEditor {
                     .child(
                         Button::new("mongo-document-apply")
                             .primary()
-                            .label(tr(if self.row.is_some() {
-                                "更新"
-                            } else {
-                                "添加"
-                            }))
+                            .label(tr("暂存"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.validate(true, window, cx);
                             })),

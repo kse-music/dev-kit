@@ -235,15 +235,11 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
             "greeting"
         )
     });
-    choose_tree_menu(&h, cx, ("redis-grid-cell", 0usize), "设置 TTL");
-    h.update(cx, |view, _, _| {
-        assert!(
-            view.database.connections[0].browse.tables[0]
-                .editor
-                .is_some()
-        )
+    choose_tree_menu(&h, cx, ("redis-grid-cell", 3usize), "编辑键…");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-redis-ttl").visible());
     });
-    h.click(cx, "database-cell-cancel");
+    h.click(cx, "database-record-cancel");
     choose_tree_menu(&h, cx, ("redis-grid-cell", 0usize), "删除键");
     h.update(cx, |view, window, _| {
         let table = &view.database.connections[0].browse.tables[0];
@@ -291,6 +287,7 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
     h.update(cx, |_, window, _| {
         assert_eq!(window.find(db0.clone()).label(), Some("0，0 个键"));
     });
+    h.click(cx, "database-record-stage");
     h.click(cx, "database-table-submit");
     h.update(cx, |view, window, cx| {
         let table = &view.database.connections[0].browse.tables[0];
