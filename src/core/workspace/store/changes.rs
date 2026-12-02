@@ -239,18 +239,19 @@ impl WorkspaceChanges {
         path: &Path,
     ) -> Result<()> {
         let table = table!(api_request_snapshots, "request_id", "ciphertext");
+        // Keep request-scoped path values in the encrypted snapshot.
         let mut previous = BTreeMap::new();
         if let Some((saved, redacted)) = old.zip(old_clean) {
             for (r, public) in saved.requests.iter().zip(&redacted.requests) {
                 let output = saved.request_outputs.get(&r.id);
-                if r != public || output.is_some() {
+                if r != public || output.is_some() || !r.path_params.is_empty() {
                     previous.insert(r.id.as_str(), (r, output));
                 }
             }
         }
         for (r, public) in next.requests.iter().zip(&clean.requests) {
             let output = next.request_outputs.get(&r.id);
-            if r == public && output.is_none() {
+            if r == public && output.is_none() && r.path_params.is_empty() {
                 continue;
             }
             if previous.remove(r.id.as_str()) == Some((r, output)) {

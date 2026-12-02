@@ -6,10 +6,19 @@ thread_local! {
     static DISPLAY: Cell<GeneralPreferences> = const { Cell::new(GeneralPreferences {
         palette: None, language: Language::Chinese, sidebar_width: 248, font_scale: 100,
     }) };
+    static DARK: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn activate(display: GeneralPreferences) {
     DISPLAY.set(display);
+}
+
+pub(super) fn set_dark(dark: bool) {
+    DARK.set(dark);
+}
+
+pub(super) fn is_dark() -> bool {
+    DARK.get()
 }
 
 pub(super) fn tr<'a>(original: &'a str) -> &'a str {

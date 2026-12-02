@@ -35,6 +35,12 @@ type CancelAction = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 // The UI and worker lifecycle do not depend on a particular SQL client library.
 trait DatabaseDriver: Send {
     fn execute(&mut self, command: &str, cancel: &AtomicBool) -> Execution;
+    fn explain(&mut self, _command: &str, _cancel: &AtomicBool) -> Execution {
+        Execution {
+            error: Some("当前驱动不支持解释查询".into()),
+            ..Default::default()
+        }
+    }
     fn browse(&mut self, request: &catalog::BrowseRequest) -> Result<catalog::BrowseReply>;
     fn commit_open_table_transaction(
         &mut self,

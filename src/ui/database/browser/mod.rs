@@ -66,13 +66,15 @@ fn table_icon_button(
     id: &'static str,
     icon: assets::IconName,
     label: impl Into<SharedString>,
+    enabled: bool,
 ) -> Button {
     let label = label.into();
     let label = SharedString::from(tr(label.as_ref()).to_owned());
     Button::new(id)
         .small()
         .ghost()
-        .icon(Icon::new(icon))
+        .icon(action_icon(icon, enabled))
+        .disabled(!enabled)
         .tooltip(label.clone())
         .accessibility_label(label)
 }
@@ -130,7 +132,7 @@ fn tree_menu_item(
 ) -> PopupMenuItem {
     let view = view.clone();
     PopupMenuItem::new(tr(label).to_owned())
-        .icon(Icon::new(icon))
+        .icon(action_icon(icon, true))
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| action(this, window, cx));
         })
@@ -160,18 +162,18 @@ fn tree_menu(view: &WeakEntity<Workbench>, group: Option<String>, menu: PopupMen
         return menu
             .menu_with_icon(
                 "删除组",
-                Icon::new(assets::IconName::Trash),
+                action_icon(assets::IconName::Trash, true),
                 Box::new(DeleteDatabaseGroup),
             )
             .menu_with_icon(
                 "重命名",
-                Icon::new(assets::IconName::FolderPen),
+                action_icon(assets::IconName::FolderPen, true),
                 Box::new(RenameDatabaseGroup),
             )
             .separator()
             .menu_with_icon(
                 "刷新",
-                Icon::new(assets::IconName::RefreshCw),
+                action_icon(assets::IconName::RefreshCw, true),
                 Box::new(RefreshDatabaseGroup),
             );
     }
@@ -2448,11 +2450,14 @@ impl Workbench {
                                     )))
                                     .test_support()
                                     .child(
-                                        Icon::new(if node.expanded {
-                                            assets::IconName::ChevronDown
-                                        } else {
-                                            assets::IconName::ChevronRight
-                                        })
+                                        action_icon(
+                                            if node.expanded {
+                                                assets::IconName::ChevronDown
+                                            } else {
+                                                assets::IconName::ChevronRight
+                                            },
+                                            true,
+                                        )
                                         .size(px(12.)),
                                     )
                                     .on_click(cx.listener(
@@ -2767,11 +2772,14 @@ impl Workbench {
                             .ghost()
                             .with_size(TREE_ROW_HEIGHT)
                             .icon(
-                                Icon::new(if connection.browse.expanded {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
+                                action_icon(
+                                    if connection.browse.expanded {
+                                        assets::IconName::ChevronDown
+                                    } else {
+                                        assets::IconName::ChevronRight
+                                    },
+                                    true,
+                                )
                                 .size(px(12.)),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -3125,11 +3133,14 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .child(
-                        Icon::new(if collapsed {
-                            assets::IconName::ChevronRight
-                        } else {
-                            assets::IconName::ChevronDown
-                        })
+                        action_icon(
+                            if collapsed {
+                                assets::IconName::ChevronRight
+                            } else {
+                                assets::IconName::ChevronDown
+                            },
+                            true,
+                        )
                         .size(px(12.)),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -3248,11 +3259,12 @@ impl Workbench {
                             "database-collapse-all",
                             assets::IconName::ChevronsDownUp,
                             "收起全部",
+                            true,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.collapse_database_tree(cx))),
                     )
                     .child(
-                        table_icon_button("database-pin-sidebar", pin_icon, pin_label)
+                        table_icon_button("database-pin-sidebar", pin_icon, pin_label, true)
                             .selected(!self.database.sidebar_auto_hide)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.database.sidebar_auto_hide = !this.database.sidebar_auto_hide;
@@ -3271,7 +3283,7 @@ impl Workbench {
                         .id("database-connection-search")
                         .small()
                         .text_size(ui_px(12.))
-                        .prefix(Icon::new(assets::IconName::Search).size(px(13.)))
+                        .prefix(action_icon(assets::IconName::Search, true).size(px(13.)))
                         .cleanable(true),
                 ),
             )
@@ -3557,7 +3569,11 @@ impl Workbench {
                 })
                 .child(
                     Button::new(close_id)
-                        .label("×")
+                        .icon(action_icon(
+                            assets::IconName::X,
+                            tab != DatabasePage::Query(None) || !connection.main.working(),
+                        ))
+                        .accessibility_label(tr("关闭"))
                         .ghost()
                         .small()
                         .disabled(tab == DatabasePage::Query(None) && connection.main.working())
@@ -3652,7 +3668,7 @@ impl Workbench {
                                         .small()
                                         .ghost()
                                         .label(tr("筛选 & 排序"))
-                                        .icon(Icon::new(assets::IconName::Search).size(px(14.)))
+                                        .icon(action_icon(assets::IconName::Search, true).size(px(14.)))
                                         .when(show, |button| {
                                             button.custom(
                                                 gpui_kit::component::button::ButtonCustomVariant::new(cx)
@@ -3886,8 +3902,8 @@ impl Workbench {
                                     "database-table-first",
                                     assets::IconName::ChevronsLeft,
                                     "首页",
+                                    !table.busy && !table.data_pending() && page != 0,
                                 )
-                                .disabled(table.busy || table.data_pending() || page == 0)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.browse_database_table_page(None, window, cx)
@@ -3899,8 +3915,8 @@ impl Workbench {
                                     "database-table-prev",
                                     assets::IconName::ChevronLeft,
                                     "上一页",
+                                    !table.busy && !table.data_pending() && page != 0,
                                 )
-                                .disabled(table.busy || table.data_pending() || page == 0)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.refresh_database_table(-1, window, cx)
@@ -3912,8 +3928,8 @@ impl Workbench {
                                     "database-table-next",
                                     assets::IconName::ChevronRight,
                                     "下一页",
+                                    !table.busy && !table.data_pending() && more,
                                 )
-                                .disabled(table.busy || table.data_pending() || !more)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.refresh_database_table(1, window, cx)
@@ -3936,11 +3952,9 @@ impl Workbench {
             "database-table-refresh",
             assets::IconName::RefreshCw,
             "刷新",
-        )
-        .disabled(
-            table.busy
-                || !connection.main.connected
-                || (table.mode == TableMode::Data && table.data_pending()),
+            !table.busy
+                && connection.main.connected
+                && !(table.mode == TableMode::Data && table.data_pending()),
         )
         .on_click(cx.listener(|this, _, window, cx| {
             this.refresh_database_table(0, window, cx);
@@ -4053,15 +4067,16 @@ impl Workbench {
 
     fn database_column_button(&self, table: &TablePage, cx: &mut Context<Self>) -> Button {
         let token = table.token;
+        let enabled = !table.busy && !table.grid.read(cx).delegate().data.columns.is_empty();
         Button::new("database-table-columns")
             .small()
             .ghost()
-            .icon(Icon::new(assets::IconName::Table).size(px(14.)))
+            .icon(action_icon(assets::IconName::Table, enabled).size(px(14.)))
             .label(tr("列"))
             .tooltip(tr("显示列"))
             .selected(table.show_columns)
             .toggled(table.show_columns)
-            .disabled(table.busy || table.grid.read(cx).delegate().data.columns.is_empty())
+            .disabled(!enabled)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(table) = this
                     .active_database_table_mut()

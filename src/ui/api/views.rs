@@ -2,6 +2,7 @@ use super::*;
 use gpui_kit::base::Popup;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::button::DropdownButton;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
@@ -226,6 +227,24 @@ fn request_field_heading(environment: bool, p: Palette) -> Div {
     .rounded_sm()
     .bg(p.background)
 }
+fn path_parameter_row(name: &str, value: impl IntoElement, p: Palette) -> Div {
+    request_field_columns(false, div(), Label::new(name.to_owned()), value, div())
+        .flex_none()
+        .py_1()
+        .border_b_1()
+        .border_color(p.border)
+}
+fn path_parameter_section(rows: Vec<Div>, p: Palette) -> impl IntoElement {
+    div()
+        .id("api-path-parameters")
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .child(section_title("路径参数", p).px_2().pb_1())
+        .children(rows)
+        .child(section_title("查询参数", p).px_2().pt_3().pb_1())
+}
 fn assertion_columns(
     enabled: impl IntoElement,
     fields: [AnyElement; 4],
@@ -384,6 +403,14 @@ fn history_field_value(value: &str, encoded: bool, p: Palette) -> Div {
 }
 fn history_field_rows(kind: &str, fields: &[ApiField], p: Palette) -> AnyElement {
     let list = request_section_list(format!("api-row-scroll-{kind}"));
+    history_field_list(list, kind, fields, p)
+}
+fn history_field_list(
+    list: impl ParentElement + IntoElement,
+    kind: &str,
+    fields: &[ApiField],
+    p: Palette,
+) -> AnyElement {
     if fields.is_empty() {
         let empty = match kind {
             "query" => "暂无查询参数",
@@ -644,7 +671,8 @@ impl Workbench {
             let edit = id.clone();
             let export = id.clone();
             let run = id.clone();
-            menu.separator()
+            let mut menu = menu
+                .separator()
                 .item(menu_item(
                     &view,
                     if kind == ContainerKind::Project {
@@ -656,19 +684,26 @@ impl Workbench {
                         this.api_resource_form(ResourceOperation::Edit(edit.clone()), window, cx);
                     },
                 ))
-                .item(duplicate)
-                .item(menu_item(&view, "导出", move |this, window, cx| {
-                    this.api.export_ids = vec![export.clone()];
+                .item(duplicate);
+            if kind == ContainerKind::Project {
+                menu = menu.item(menu_item(&view, "导出", move |this, window, cx| {
                     this.api_open_page(Page::Export, window, cx);
-                }))
-                .item(
-                    menu_item(&view, "执行全部请求", move |this, window, cx| {
-                        this.api_resource_action(ResourceAction::Run, run.clone(), window, cx);
-                    })
-                    .disabled(busy),
-                )
-                .separator()
-                .item(remove)
+                    this.api
+                        .export
+                        .as_mut()
+                        .unwrap()
+                        .projects
+                        .push(export.clone());
+                }));
+            }
+            menu.item(
+                menu_item(&view, "执行全部请求", move |this, window, cx| {
+                    this.api_resource_action(ResourceAction::Run, run.clone(), window, cx);
+                })
+                .disabled(busy),
+            )
+            .separator()
+            .item(remove)
         }
     }
     pub(crate) fn api_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -733,7 +768,21 @@ impl Workbench {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(tr("我的请求库")),
                 )
-                .child(self.api_repository_menu(cx)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .child(
+                            api_button("api-collapse-all")
+                                .ghost()
+                                .icon(Icon::new(assets::IconName::ChevronsDownUp))
+                                .tooltip(tr("收起全部"))
+                                .accessibility_label(tr("收起全部"))
+                                .on_click(cx.listener(|this, _, _, cx| this.api_collapse_tree(cx))),
+                        )
+                        .child(self.api_repository_menu(cx)),
+                ),
         );
         let mut tree = div()
             .id("api-resource-tree")
@@ -765,6 +814,19 @@ impl Workbench {
         body.child(tree.children(rows.into_iter().map(|(_, row)| row)))
             .into_any_element()
     }
+    fn api_collapse_tree(&mut self, cx: &mut Context<Self>) {
+        self.api.collapsed = self
+            .api
+            .saved
+            .containers
+            .iter()
+            .map(|container| container.id.clone())
+            .collect();
+        if !self.api.search.read(cx).value().is_empty() {
+            self.api.search_collapsed.clone_from(&self.api.collapsed);
+        }
+        cx.notify();
+    }
     fn api_tree(
         &self,
         parent: Option<&str>,
@@ -776,6 +838,12 @@ impl Workbench {
             return vec![];
         }
         let p = Palette::new(self.workspace.dark);
+        let searching = !query.is_empty();
+        let collapsed_containers = if searching {
+            &self.api.search_collapsed
+        } else {
+            &self.api.collapsed
+        };
         let mut children: Vec<_> = self
             .api
             .saved
@@ -805,7 +873,7 @@ impl Workbench {
             } else {
                 self.api.saved.active_request.as_ref() == Some(&id) && self.api.resource.is_none()
             };
-            let collapsed = self.api.collapsed.contains(&id) && query.is_empty();
+            let collapsed = kind.is_some() && collapsed_containers.contains(&id);
             let open = id.clone();
             let mut content = div()
                 .id(SharedString::from(format!("api-resource-open-{id}")))
@@ -819,10 +887,15 @@ impl Workbench {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if kind.is_some() {
                         this.api.selected_container = Some(open.clone());
-                        if this.api.collapsed.contains(&open) {
-                            this.api.collapsed.retain(|id| id != &open);
+                        let collapsed = if searching {
+                            &mut this.api.search_collapsed
                         } else {
-                            this.api.collapsed.push(open.clone());
+                            &mut this.api.collapsed
+                        };
+                        if collapsed.contains(&open) {
+                            collapsed.retain(|id| id != &open);
+                        } else {
+                            collapsed.push(open.clone());
                         }
                         this.api.resource = None;
                         this.api.page = Page::Requests;
@@ -961,8 +1034,8 @@ impl Workbench {
             (
                 match self.api.page {
                     Page::Environments => tr("环境管理"),
-                    Page::Import => "导入集合",
-                    Page::Export => "导出集合",
+                    Page::Import => tr("导入集合"),
+                    Page::Export => tr("导出集合"),
                     Page::Cookies => "Cookie 管理",
                     Page::Requests => unreachable!(),
                 },
@@ -973,11 +1046,12 @@ impl Workbench {
                                 * 44.)
                             .clamp(300., 440.),
                     ),
-                    Page::Import => Some(480.),
+                    Page::Import | Page::Export => None,
                     _ => Some(400.),
                 },
                 match self.api.page {
-                    Page::Environments | Page::Import => 800.,
+                    Page::Environments => 800.,
+                    Page::Import | Page::Export => 560.,
                     _ => 640.,
                 },
             )
@@ -1018,6 +1092,7 @@ impl Workbench {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.api_close_overlay();
                                     this.api.focus(window, cx);
+                                    cx.notify();
                                 })),
                         ),
                     )
@@ -1031,24 +1106,29 @@ impl Workbench {
                             .overflow_y_scroll()
                             .child(content),
                     )
-                    .when(!self.api.message.is_empty(), |dialog| {
-                        dialog.child(
-                            div()
-                                .id("api-modal-message")
-                                .px_4()
-                                .py_2()
-                                .flex_none()
-                                .max_h(px(60.))
-                                .overflow_y_scroll()
-                                .text_size(ui_px(11.))
-                                .text_color(if self.api.error {
-                                    rgb(0xe58b98).into()
-                                } else {
-                                    p.muted
-                                })
-                                .child(self.api.message.clone()),
-                        )
-                    }),
+                    .when(
+                        !self.api.message.is_empty()
+                            && self.api.import.is_none()
+                            && self.api.export.is_none(),
+                        |dialog| {
+                            dialog.child(
+                                div()
+                                    .id("api-modal-message")
+                                    .px_4()
+                                    .py_2()
+                                    .flex_none()
+                                    .max_h(px(60.))
+                                    .overflow_y_scroll()
+                                    .text_size(ui_px(11.))
+                                    .text_color(if self.api.error {
+                                        rgb(0xe58b98).into()
+                                    } else {
+                                        p.muted
+                                    })
+                                    .child(self.api.message.clone()),
+                            )
+                        },
+                    ),
             )
             .into_any_element()
     }
@@ -1284,6 +1364,8 @@ impl Workbench {
                     .flex_none()
                     .px_3()
                     .py_1()
+                    .max_h(px(84.))
+                    .overflow_y_scroll()
                     .text_size(ui_px(11.))
                     .text_color(if self.api.error {
                         rgb(0xe58b98).into()
@@ -1622,20 +1704,56 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
+        let mut list = request_section_list(format!("api-row-scroll-{kind}"));
+        let mut path_count = 0;
+        if kind == "query"
+            && let Some((editor, request)) = self.api.editor.as_ref().zip(self.api.request())
+        {
+            let path_rows: Vec<_> = request
+                .path_params
+                .iter()
+                .zip(&editor.path_values)
+                .enumerate()
+                .filter(|(_, (field, _))| request.uses_path_parameter(&field.name))
+                .map(|(i, (field, input))| {
+                    path_parameter_row(
+                        &field.name,
+                        api_input(input)
+                            .id(("api-path-value", i))
+                            .aria_label(format!("{} {}", tr("路径参数"), field.name)),
+                        p,
+                    )
+                })
+                .collect();
+            path_count = path_rows.len();
+            if path_count > 0 {
+                list = list.child(path_parameter_section(path_rows, p));
+            }
+        }
         let title = match kind {
+            "query" if path_count > 0 => "参数",
             "query" => "查询参数",
             "headers" => "请求头",
             "environment" => "环境变量",
             _ => "表单字段",
         };
-        let mut list = request_section_list(format!("api-row-scroll-{kind}"));
         if rows.is_empty() {
             list = list.child(
-                hint(&format!("暂无{title}"), p)
-                    .id(format!("api-rows-empty-{kind}"))
-                    .test_support()
-                    .px_2()
-                    .py_3(),
+                hint(
+                    &format!(
+                        "暂无{}",
+                        if kind == "query" {
+                            "查询参数"
+                        } else {
+                            title
+                        }
+                    ),
+                    p,
+                )
+                .id(format!("api-rows-empty-{kind}"))
+                .test_support()
+                .px_2()
+                .py_3(),
             );
         } else {
             list = list.child(request_field_heading(kind == "environment", p));
@@ -1652,7 +1770,7 @@ impl Workbench {
             .flex_col()
             .when(kind != "form", |body| {
                 body.child(request_section_toolbar(
-                    section_title(&format!("{title} · {}", rows.len()), p),
+                    section_title(&format!("{title} · {}", rows.len() + path_count), p),
                     div()
                         .flex()
                         .items_center()
@@ -3078,11 +3196,34 @@ impl Workbench {
     ) -> AnyElement {
         let request = &entry.request;
         let (title, action, content) = match detail.section {
-            "Params" => (
-                format!("{} · {}", tr("查询参数"), request.query.len()),
-                div().into_any_element(),
-                history_field_rows("query", &request.query, p),
-            ),
+            "Params" => {
+                let path_rows: Vec<_> = request
+                    .path_params
+                    .iter()
+                    .filter(|field| request.uses_path_parameter(&field.name))
+                    .map(|field| {
+                        path_parameter_row(
+                            &field.name,
+                            Label::new(field.value.clone()).masked(field.sensitive()),
+                            p,
+                        )
+                    })
+                    .collect();
+                let count = path_rows.len();
+                let mut list = request_section_list("api-row-scroll-query");
+                if count > 0 {
+                    list = list.child(path_parameter_section(path_rows, p));
+                }
+                (
+                    format!(
+                        "{} · {}",
+                        tr(if count == 0 { "查询参数" } else { "参数" }),
+                        count + request.query.len()
+                    ),
+                    div().into_any_element(),
+                    history_field_list(list, "query", &request.query, p),
+                )
+            }
             "Headers" => {
                 let raw = detail.show_raw_headers;
                 let action = api_button("api-toggle-raw-headers")
@@ -3480,229 +3621,257 @@ impl Workbench {
             .into_any_element()
     }
     fn api_import_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let form = self.api.import.as_ref().unwrap();
         let p = Palette::new(self.workspace.dark);
-        let mut preview = div()
-            .id("api-import-report")
-            .w(px(220.))
-            .flex_none()
-            .min_h_0()
-            .p_3()
-            .rounded_md()
-            .bg(p.background)
-            .overflow_y_scroll()
-            .text_size(ui_px(11.));
-        if let Some(report) = &self.api.import {
-            preview = preview.child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                "{}：{} 个请求、{} 个目录、{} 个环境",
-                report.format,
-                report.api.requests.len(),
-                report.api.containers.len(),
-                report.api.environments.len()
-            )));
-            for r in &report.api.requests {
-                preview = preview.child(div().child(format!("{} · {}", r.method, r.name)));
-            }
-            for warning in &report.warnings {
-                preview = preview.child(div().text_color(rgb(0xe4b76a)).child(warning.clone()));
-            }
-        } else {
-            preview = preview.child(section_title(tr("导入预览"), p)).child(hint(
-                tr("选择文件、读取 URL，或在左侧粘贴集合内容，再点击“预览导入”。"),
-                p,
-            ));
-        }
+        let busy = form.busy();
+        let ready = form.format.is_some()
+            && match form.source {
+                Some(ImportSource::File) => form.file.is_some(),
+                Some(ImportSource::Url) => !self.api.import_url.read(cx).value().trim().is_empty(),
+                None => false,
+            };
+        let formats = div().flex().flex_wrap().gap_2().children(
+            ImportFormat::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, format)| {
+                    api_button(("api-import-type", index))
+                        .label(format.label())
+                        .selected(form.format == Some(format))
+                        .toggled(form.format == Some(format))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(form) = &mut this.api.import {
+                                form.format = Some(format);
+                                this.api.transfer_error = None;
+                                cx.notify();
+                            }
+                        }))
+                }),
+        );
+        let sources = div().flex().gap_2().children(
+            [
+                ("api-import-local", "本地文件", ImportSource::File),
+                ("api-import-online", "在线地址", ImportSource::Url),
+            ]
+            .into_iter()
+            .map(|(id, label, source)| {
+                api_button(id)
+                    .label(tr(label))
+                    .selected(form.source == Some(source))
+                    .toggled(form.source == Some(source))
+                    .disabled(busy || form.format.is_none())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.api.import {
+                            form.source = Some(source);
+                            this.api.transfer_error = None;
+                            cx.notify();
+                        }
+                    }))
+            }),
+        );
         let body = dialogs::body()
-            .flex_1()
-            .min_h_0()
-            .child(hint(
-                tr("支持 Talend · Postman · Swagger · OpenAPI · HAR"),
-                p,
-            ))
+            .gap_2()
+            .child(labeled("导入类型", formats))
+            .child(labeled("导入来源", sources))
+            .when(form.source == Some(ImportSource::File), |body| {
+                let file = form
+                    .file
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tr("未选择文件").into());
+                body.child(labeled(
+                    "文件",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            api_button("api-import-file")
+                                .label(tr("选择文件"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.api_file_import(window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("api-import-filename")
+                                .test_support()
+                                .aria_label(file.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .text_color(p.muted)
+                                .child(file),
+                        ),
+                ))
+            })
+            .when(form.source == Some(ImportSource::Url), |body| {
+                body.child(labeled(
+                    "文档地址",
+                    api_input(&self.api.import_url)
+                        .id("api-import-url")
+                        .aria_label(tr("文档地址"))
+                        .disabled(busy),
+                ))
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        api_button("api-import-file")
-                            .label(tr("选择文件"))
-                            .small()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.api_file_import(window, cx)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(api_input(&self.api.import_url).small()),
-                    )
-                    .child(
-                        api_button("api-import-fetch")
-                            .label(tr("读取 URL"))
-                            .small()
-                            .disabled(self.api.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.api_download_import(window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Editor::new(&self.api.source).small().size_full()),
-                    )
-                    .child(preview),
-            );
-        let footer = dialogs::footer(cx)
-            .child(
-                dialogs::button("api-import-preview")
-                    .label(tr("预览导入"))
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.api_import_preview(cx))),
-            )
-            .child(
-                dialogs::button("api-import-replace")
-                    .label(if self.api.replace {
-                        "同名项目：覆盖"
-                    } else {
-                        "同名项目：保留双方"
-                    })
-                    .small()
-                    .selected(self.api.replace)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.api.replace = !this.api.replace;
-                        cx.notify();
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                dialogs::button("api-import-apply")
-                    .label(tr("确认导入"))
-                    .primary()
-                    .small()
-                    .disabled(self.api.import.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| this.api_import_apply(window, cx))),
-            );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(body)
-            .child(footer)
-            .into_any_element()
-    }
-    fn api_export_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let footer = dialogs::footer(cx)
-            .child(
-                dialogs::button("api-export-all")
-                    .label(tr("导出全部"))
-                    .small()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        match api::exchange::export(&this.api.saved, None) {
-                            Ok(source) => this.api_save_bytes(
-                                source.into_bytes(),
-                                "api-repository.json",
-                                window,
-                                cx,
-                            ),
-                            Err(error) => this.api.result(Err(error)),
+                Checkbox::new("api-import-replace")
+                    .label(tr("覆盖同名项目"))
+                    .checked(form.replace)
+                    .disabled(busy)
+                    .on_change(cx.listener(|this, checked, _, cx| {
+                        if let Some(form) = &mut this.api.import {
+                            form.replace = *checked;
+                            this.api.transfer_error = None;
+                            cx.notify();
                         }
                     })),
             )
-            .child(
-                dialogs::button("api-export-selected")
-                    .label(format!("导出选择 ({})", self.api.export_ids.len()))
-                    .primary()
-                    .small()
-                    .disabled(self.api.export_ids.is_empty())
-                    .on_click(cx.listener(
-                        |this, _, window, cx| match api::exchange::export_selected(
-                            &this.api.saved,
-                            &this.api.export_ids,
-                        ) {
-                            Ok(source) => this.api_save_bytes(
-                                source.into_bytes(),
-                                "api-selection.json",
-                                window,
-                                cx,
-                            ),
-                            Err(error) => this.api.result(Err(error)),
-                        },
-                    )),
-            );
-        let mut list = div()
-            .id("api-export-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_1();
-        for (i, (id, name)) in self
+            .when(form.replace, |body| {
+                body.child(hint("覆盖将替换同名项目及其服务和请求。", p))
+            });
+        let submit = dialogs::button("api-import-apply")
+            .label(tr(if form.worker.is_some() {
+                "正在导入…"
+            } else {
+                "导入"
+            }))
+            .primary()
+            .disabled(!ready || busy)
+            .on_click(cx.listener(|this, _, window, cx| this.api_import_apply(window, cx)));
+        self.api_collection_dialog(body, submit, cx)
+    }
+
+    fn api_export_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let form = self.api.export.as_ref().unwrap();
+        let p = Palette::new(self.workspace.dark);
+        let busy = form.save.is_some();
+        let mut projects: Vec<_> = self
             .api
             .saved
             .containers
             .iter()
-            .map(|c| (c.id.clone(), format!("目录 · {}", c.name)))
-            .chain(self.api.saved.requests.iter().map(|r| {
-                (
-                    r.id.clone(),
-                    format!("请求 · {}", self.api.saved.path(r).join(" / ")),
-                )
-            }))
-            .chain(
-                self.api
-                    .saved
-                    .environments
-                    .iter()
-                    .map(|e| (e.id.clone(), format!("环境 · {}", e.name))),
-            )
-            .enumerate()
-        {
-            let selected = self.api.export_ids.contains(&id);
-            list = list.child(
-                api_list_button(
-                    ("api-export-item", i),
-                    format!("{} {name}", if selected { "✓" } else { "○" }),
-                )
-                .small()
-                .w_full()
-                .justify_start()
-                .h(px(32.))
-                .ghost()
-                .bg(if selected { p.tint } else { p.background })
-                .selected(selected)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.api.export_ids.contains(&id) {
-                        this.api.export_ids.retain(|i| i != &id);
-                    } else {
-                        this.api.export_ids.push(id.clone());
-                    }
-                    cx.notify();
-                })),
-            );
-        }
-        div()
-            .size_full()
+            .filter(|container| container.kind == ContainerKind::Project)
+            .collect();
+        projects.sort_by(|left, right| left.name.cmp(&right.name));
+        let all_selected = !projects.is_empty()
+            && projects
+                .iter()
+                .all(|project| form.projects.contains(&project.id));
+        let ids: Vec<_> = projects.iter().map(|project| project.id.clone()).collect();
+        let list = div()
+            .id("api-export-projects")
+            .test_support()
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .border_1()
+            .border_color(p.border)
+            .rounded_md()
+            .p_2()
             .flex()
             .flex_col()
+            .gap_1()
+            .children(projects.iter().map(|project| {
+                let id = project.id.clone();
+                Checkbox::new(format!("api-export-project-{id}"))
+                    .label(project.name.clone())
+                    .checked(form.projects.contains(&id))
+                    .disabled(busy)
+                    .w_full()
+                    .py_1()
+                    .on_change(cx.listener(move |this, checked, _, cx| {
+                        if let Some(form) = &mut this.api.export {
+                            if *checked {
+                                form.projects.push(id.clone());
+                            } else {
+                                form.projects.retain(|project| project != &id);
+                            }
+                            this.api.transfer_error = None;
+                            cx.notify();
+                        }
+                    }))
+            }));
+        let body = dialogs::body()
+            .gap_2()
+            .child(labeled("导出格式", div().child("Talend v6 (JSON)")))
+            .child(labeled(
+                "要导出的项目",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(projects.is_empty(), |section| {
+                        section.child(hint("没有可导出的项目", p))
+                    })
+                    .when(!projects.is_empty(), |section| {
+                        section
+                            .child(
+                                Checkbox::new("api-export-toggle-all")
+                                    .label(tr("全选"))
+                                    .checked(all_selected)
+                                    .disabled(busy)
+                                    .on_change(cx.listener(move |this, checked, _, cx| {
+                                        if let Some(form) = &mut this.api.export {
+                                            form.projects =
+                                                if *checked { ids.clone() } else { vec![] };
+                                            this.api.transfer_error = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(list)
+                    }),
+            ))
+            .child(hint("敏感值会从导出文件中移除。", p));
+        let submit = dialogs::button("api-export-selected")
+            .label(tr("导出"))
+            .primary()
+            .disabled(busy || form.projects.is_empty())
+            .on_click(cx.listener(|this, _, window, cx| this.api_export_apply(window, cx)));
+        self.api_collection_dialog(body, submit, cx)
+    }
+
+    fn api_collection_dialog(
+        &self,
+        body: Div,
+        submit: Button,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .child(body)
+            .when_some(self.api.transfer_error.as_ref(), |dialog, error| {
+                dialog.child(
+                    div()
+                        .id("api-modal-message")
+                        .test_support()
+                        .aria_label(error.clone())
+                        .px(px(20.))
+                        .pb_3()
+                        .max_h(px(80.))
+                        .overflow_y_scroll()
+                        .text_color(cx.global::<Theme>().danger)
+                        .child(error.clone()),
+                )
+            })
             .child(
-                dialogs::body()
-                    .flex_1()
-                    .min_h_0()
-                    .child(hint(tr("导出为 Talend v6 仓库 JSON，敏感值会被移除。"), p))
-                    .child(list),
+                dialogs::footer(cx)
+                    .child(
+                        dialogs::button("api-collection-cancel")
+                            .label(tr("取消"))
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.api_close_overlay();
+                                this.api.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(submit),
             )
-            .child(footer)
             .into_any_element()
     }
     pub(in crate::ui) fn api_settings_view(

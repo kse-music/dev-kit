@@ -23,6 +23,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/dialogs.rs` 提供工作台内的弹窗外壳和共用样式。业务确认、关闭查询、数据库编辑器、选择器、预览和导入导出向导通过该模块打开 GPUI 弹窗。连接表单、API 管理窗口和工具搜索复用相同的遮罩、标题栏、正文间距及操作区。
 - 业务确认使用紧凑宽度，表单、长文档编辑和向导根据内容分配宽度。取消使用低强调按钮，保存和提交使用主按钮，删除等危险操作使用危险样式。系统文件选择框负责打开、保存和覆盖确认，控制台与脚本执行器使用独立窗口。
 - `src/core/database/mod.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/core/database/config.rs`，命令会话和取消机制在 `src/core/database/session.rs`，结果集、行数限制和复制格式在 `src/core/database/result.rs`。
+- 查询标签的“解释”在当前会话中使用驱动原生计划命令，和“运行”共用排队、取消和结果展示。MySQL / MariaDB 与 PostgreSQL 使用支持单条语句的协议，SQLite 校验批次只有一条语句并限制计划编译的操作。MongoDB 使用 `explain` 的 `queryPlanner` 模式。
 - 每种驱动在 `src/core/database/` 下有独立目录，对应工作台连接类型。`mysql/` 同时支持 MariaDB，`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
 - `src/ui/database/mod.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
 - `src/core/database/password.rs` 使用 Windows DPAPI 的当前用户保护范围，按连接 ID 和认证目标加密密码。密文与配置在同一次工作空间保存中原子替换，编辑或打开连接时才解密。

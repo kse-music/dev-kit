@@ -177,6 +177,18 @@ fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc
                 .to_string()
                 .into_bytes(),
         )
+    } else if path == "/docs/openapi.json" {
+        (
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            br#"{"openapi":"3.1.0","info":{"title":"Items API"},"paths":{
+                "/items/{item_id}":{"get":{"summary":"Get item","tags":["catalog"],"parameters":[
+                    {"name":"item_id","in":"path","required":true,"schema":{"type":"string"}}
+                ]}},
+                "/featured":{"get":{"summary":"Featured items","tags":["catalog"]}}
+            }}"#
+            .to_vec(),
+        )
     } else if path.starts_with("/redirect") {
         ("302 Found", "Location: /echo\r\n", vec![])
     } else if path.starts_with("/cookie") {

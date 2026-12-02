@@ -212,7 +212,7 @@ impl Workbench {
                     .small()
                     .ghost()
                     .label(tr("导入…"))
-                    .icon(Icon::new(assets::IconName::Upload).size(px(14.)))
+                    .icon(action_icon(assets::IconName::Upload, import_enabled).size(px(14.)))
                     .disabled(!import_enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if mongo {
@@ -236,7 +236,7 @@ impl Workbench {
                     } else {
                         "导出本页…"
                     })
-                    .icon(Icon::new(assets::IconName::Download).size(px(14.)))
+                    .icon(action_icon(assets::IconName::Download, export_enabled).size(px(14.)))
                     .disabled(!export_enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let data = grid.read(cx).delegate().visible_data(cx);

@@ -1631,6 +1631,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "countme"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2024,6 +2030,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "similar",
+ "sql-dialect-fmt-formatter",
  "svg2pdf",
  "sxd-document",
  "sxd-xpath",
@@ -7941,6 +7948,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rowan"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14b574c58582fa59fa43a2feb6608b8744184659f08a2e0117e4b8224d95ed61"
+dependencies = [
+ "countme",
+ "hashbrown 0.14.5",
+ "memoffset",
+ "rustc-hash 1.1.0",
+ "text-size",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8844,6 +8864,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql-dialect-fmt-formatter"
+version = "1.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a56d42b0d48b782c3e702aa12d2c97bf27bf0fb493f02ba87f61293178ceaac"
+dependencies = [
+ "sql-dialect-fmt-lexer",
+ "sql-dialect-fmt-parser",
+ "sql-dialect-fmt-syntax",
+ "sql-dialect-fmt-text",
+ "unicode-width",
+]
+
+[[package]]
+name = "sql-dialect-fmt-lexer"
+version = "1.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d323e1d4661753b7bde0021dec4f0777e08cd98d8e19c2384e32aee70d1ea539"
+dependencies = [
+ "sql-dialect-fmt-syntax",
+ "sql-dialect-fmt-text",
+]
+
+[[package]]
+name = "sql-dialect-fmt-parser"
+version = "1.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10fc87b845a471dbd9d8696f09ff7c5d3bffc5a01f8c7e3ef7d39eb5dc036342"
+dependencies = [
+ "rowan",
+ "sql-dialect-fmt-lexer",
+ "sql-dialect-fmt-syntax",
+ "sql-dialect-fmt-text",
+]
+
+[[package]]
+name = "sql-dialect-fmt-syntax"
+version = "1.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0095447558fa07a2ac479692d8495147d46f39d2c5e45458bb212a42a0f4066b"
+dependencies = [
+ "rowan",
+]
+
+[[package]]
+name = "sql-dialect-fmt-text"
+version = "1.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87588ca3273a956c9aa4056815c6174328defee4ddc2c9957579cd3ca555cab4"
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9460,6 +9530,12 @@ checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "text-size"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f18aa187839b2bdb1ad2fa35ead8c4c2976b64e4363c386d45ac0f7ee85c9233"
 
 [[package]]
 name = "text_lines"

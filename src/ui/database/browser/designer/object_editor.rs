@@ -252,7 +252,7 @@ impl Workbench {
             Button::new("design-object-add")
                 .small()
                 .ghost()
-                .icon(Icon::new(assets::IconName::CirclePlus).text_color(rgb(0x449b48)))
+                .icon(action_icon(assets::IconName::CirclePlus, !busy))
                 .label(format!("添加{}", g.title()))
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, w, cx| {
@@ -263,21 +263,21 @@ impl Workbench {
                     this.edit_design_cell(row, CellKind::Object(g, ItemCell::Name), w, cx);
                 })),
         );
+        let can_remove = !busy
+            && s.item_selection[g as usize]
+                .and_then(|i| s.draft.objects.items(g).get(i))
+                .is_some_and(|item| {
+                    g != ItemGroup::Index
+                        || s.driver != DriverKind::Sqlite
+                        || item.sqlite_index_editable()
+                });
         bar.child(
             Button::new("design-object-delete")
                 .small()
                 .ghost()
-                .icon(Icon::new(assets::IconName::CircleMinus).text_color(rgb(0xc75252)))
+                .icon(action_icon(assets::IconName::CircleMinus, can_remove))
                 .label(format!("删除{}", g.title()))
-                .disabled(
-                    busy || !s.item_selection[g as usize]
-                        .and_then(|i| s.draft.objects.items(g).get(i))
-                        .is_some_and(|item| {
-                            g != ItemGroup::Index
-                                || s.driver != DriverKind::Sqlite
-                                || item.sqlite_index_editable()
-                        }),
-                )
+                .disabled(!can_remove)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(s) = this.active_sheet() else { return };
                     let Some(i) = s.item_selection[g as usize] else {

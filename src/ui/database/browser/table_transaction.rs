@@ -21,7 +21,10 @@ impl Workbench {
                         .small()
                         .ghost()
                         .label(tr("提交事务"))
-                        .icon(Icon::new(assets::IconName::Check).size(px(14.)))
+                        .icon(
+                            action_icon(assets::IconName::Check, !table.busy && !table.uncertain)
+                                .size(px(14.)),
+                        )
                         .disabled(table.busy || table.uncertain)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.finish_table_transaction(token, true, window, cx);
@@ -32,20 +35,21 @@ impl Workbench {
                         .small()
                         .ghost()
                         .label(tr("回滚事务"))
-                        .icon(Icon::new(assets::IconName::Undo2).size(px(14.)))
+                        .icon(action_icon(assets::IconName::Undo2, !table.busy).size(px(14.)))
                         .disabled(table.busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.request_table_rollback(token, window, cx);
                         })),
                 );
         } else {
+            let enabled = Self::table_transaction_available(connection, table);
             actions = actions.child(
                 Button::new("database-table-transaction-start")
                     .small()
                     .ghost()
                     .label(tr("开始事务"))
-                    .icon(Icon::new(assets::IconName::Play).size(px(14.)))
-                    .disabled(!Self::table_transaction_available(connection, table))
+                    .icon(action_icon(assets::IconName::Play, enabled).size(px(14.)))
+                    .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.begin_table_transaction(token, window, cx);
                     })),

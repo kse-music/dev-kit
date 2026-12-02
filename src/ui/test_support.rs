@@ -84,7 +84,9 @@ impl Harness {
         loop {
             cx.run_until_parked();
             if !self.update(cx, |view, _, _| {
-                view.tabs.iter().any(|tab| tab.busy) || view.database.working() || view.api.busy
+                view.tabs.iter().any(|tab| tab.busy)
+                    || view.database.working()
+                    || view.api.working()
             }) {
                 break;
             }

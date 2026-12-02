@@ -353,7 +353,7 @@ fn decode_content(mut body: Vec<u8>, encoding: &str, cancel: &AtomicBool) -> Res
 }
 fn resolve(request: &Request, variables: &[Field]) -> Result<Request> {
     let mut out = request.clone();
-    out.url = expand_variables(&request.url, variables)?;
+    out.url = request.resolve_url(variables)?;
     for field in out
         .query
         .iter_mut()

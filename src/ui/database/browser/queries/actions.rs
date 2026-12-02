@@ -224,6 +224,7 @@ impl Workbench {
         let edit = id.clone();
         let delete = id.clone();
         let show_new_query = connection.offers_new_query(query_scope(&parent).1);
+        let can_delete = selected.is_some_and(|query| connection.query_can_delete(query));
         div()
             .flex()
             .items_center()
@@ -232,7 +233,9 @@ impl Workbench {
             .child(
                 Button::new("object-open-query")
                     .label(tr("设计查询"))
-                    .icon(Icon::new(assets::IconName::SquarePen).size(px(14.)))
+                    .icon(
+                        action_icon(assets::IconName::SquarePen, selected.is_some()).size(px(14.)),
+                    )
                     .small()
                     .ghost()
                     .disabled(selected.is_none())
@@ -248,7 +251,7 @@ impl Workbench {
                 toolbar.child(
                     Button::new("object-new-query")
                         .label(tr("新建查询"))
-                        .icon(Icon::new(assets::IconName::CirclePlus).size(px(14.)))
+                        .icon(action_icon(assets::IconName::CirclePlus, true).size(px(14.)))
                         .small()
                         .ghost()
                         .on_click(cx.listener(move |wb, _, w, cx| {
@@ -260,10 +263,10 @@ impl Workbench {
             .child(
                 Button::new("object-delete-query")
                     .label(tr("删除查询"))
-                    .icon(Icon::new(assets::IconName::Trash).size(px(14.)))
+                    .icon(action_icon(assets::IconName::Trash, can_delete).size(px(14.)))
                     .small()
                     .ghost()
-                    .disabled(selected.is_none_or(|query| !connection.query_can_delete(query)))
+                    .disabled(!can_delete)
                     .on_click(cx.listener(move |wb, _, w, cx| {
                         if let Some(query) = selected {
                             wb.confirm_delete_query(&delete, query, w, cx);

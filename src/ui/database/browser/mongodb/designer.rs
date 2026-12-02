@@ -422,14 +422,15 @@ impl Workbench {
                     },
                 ))
             }));
+        let can_save = editable && (dirty || new_key.is_some());
         let toolbar = designer_toolbar(palette)
             .child(
                 Button::new("mongo-design-save")
                     .small()
                     .ghost()
-                    .icon(Icon::new(assets::IconName::Save).text_color(rgb(0x377eb7)))
+                    .icon(action_icon(assets::IconName::Save, can_save))
                     .label(tr("保存"))
-                    .disabled(!editable || (!dirty && new_key.is_none()))
+                    .disabled(!can_save)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(key) = new_key {
                             this.prompt_new_collection_name(&save_target, key, false, window, cx);
@@ -713,7 +714,7 @@ impl Workbench {
         let add = Button::new("mongo-create-index")
             .small()
             .ghost()
-            .icon(Icon::new(assets::IconName::CirclePlus).text_color(rgb(0x449b48)))
+            .icon(action_icon(assets::IconName::CirclePlus, writable))
             .label(tr("添加索引"))
             .disabled(!writable)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -728,7 +729,14 @@ impl Workbench {
         let remove = Button::new("mongo-drop-index")
             .small()
             .ghost()
-            .icon(Icon::new(assets::IconName::CircleMinus).text_color(rgb(0xc75252)))
+            .icon(action_icon(
+                if undo {
+                    assets::IconName::Undo2
+                } else {
+                    assets::IconName::CircleMinus
+                },
+                writable && can_remove,
+            ))
             .label(if undo { "撤销删除" } else { "删除索引" })
             .disabled(!writable || !can_remove)
             .on_click(cx.listener(move |this, _, _, cx| {

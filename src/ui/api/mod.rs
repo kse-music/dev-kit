@@ -3,14 +3,14 @@ use anyhow::{Context as _, Result, ensure};
 use devkit::api::{
     self, BodyKind, ContainerKind, Field as ApiField, SavedApi,
     assertions::{Assertion, Operator, Target, Verdict},
-    exchange::ImportReport,
+    exchange::{ImportFormat, ImportReport},
     preview::PreviewKind,
     transport::{Session, Step},
 };
 use futures::StreamExt;
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use gpui_kit::component::select::SelectItem;
-use std::cell::Cell;
+use std::{cell::Cell, io::Write, path::Path};
 
 mod history;
 use history::HistoryDetail;
@@ -36,6 +36,41 @@ enum Page {
     Export,
     Cookies,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportSource {
+    File,
+    Url,
+}
+
+#[derive(Default)]
+struct ImportForm {
+    format: Option<ImportFormat>,
+    source: Option<ImportSource>,
+    file: Option<PathBuf>,
+    replace: bool,
+    picker: Option<Task<()>>,
+    worker: Option<Task<()>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ImportForm {
+    fn busy(&self) -> bool {
+        self.picker.is_some() || self.worker.is_some()
+    }
+}
+
+impl Drop for ImportForm {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct ExportForm {
+    projects: Vec<String>,
+    save: Option<Task<()>>,
+}
 #[derive(Clone, Copy)]
 enum ResourceAction {
     Delete,
@@ -59,7 +94,8 @@ enum Change {
     Request(String, bool),
     Environment,
     General,
-    Import,
+    Search,
+    ImportUrl,
 }
 struct Row {
     value: ApiField,
@@ -135,6 +171,7 @@ struct RequestEditor {
     body: Entity<EditorState>,
     raw_headers: Entity<EditorState>,
     raw: bool,
+    path_values: Vec<Entity<InputState>>,
     query: Vec<Row>,
     headers: Vec<Row>,
     form: Vec<Row>,
@@ -374,14 +411,14 @@ pub(super) struct ApiState {
     response_display: ResponseDisplay,
     selected_container: Option<String>,
     collapsed: Vec<String>,
+    search_collapsed: Vec<String>,
     tree_scroll: ScrollHandle,
     reveal_request: Cell<bool>,
     search: Entity<InputState>,
-    source: Entity<EditorState>,
     import_url: Entity<InputState>,
-    import: Option<ImportReport>,
-    replace: bool,
-    export_ids: Vec<String>,
+    import: Option<ImportForm>,
+    export: Option<ExportForm>,
+    transfer_error: Option<String>,
     setting_methods: Entity<InputState>,
     setting_timeout: Entity<InputState>,
     setting_response_view: Entity<SelectState<Vec<ResponseViewOption>>>,
@@ -656,6 +693,24 @@ impl RequestEditor {
                 cx,
             ),
             raw: request.raw_headers.is_some(),
+            path_values: request
+                .path_params
+                .iter()
+                .map(|field| {
+                    let value = input(
+                        field.value.clone(),
+                        change.clone(),
+                        &mut subscriptions,
+                        window,
+                        cx,
+                    );
+                    value.update(cx, |state, cx| {
+                        state.set_placeholder(tr("填写路径参数"), window, cx);
+                        state.set_masked(field.sensitive(), window, cx);
+                    });
+                    value
+                })
+                .collect(),
             query: request
                 .query
                 .iter()
@@ -800,20 +855,20 @@ impl ApiState {
             section: "Body",
             selected_container: None,
             collapsed: vec![],
+            search_collapsed: vec![],
             tree_scroll: ScrollHandle::new(),
             reveal_request: Cell::new(false),
             search: {
-                let search = input("", Change::General, &mut subscriptions, window, cx);
+                let search = input("", Change::Search, &mut subscriptions, window, cx);
                 search.update(cx, |state, cx| {
                     state.set_placeholder(tr("搜索请求名称或 URL"), window, cx)
                 });
                 search
             },
-            source: editor("", "json", Change::Import, &mut subscriptions, window, cx),
-            import_url: input("", Change::General, &mut subscriptions, window, cx),
+            import_url: input("", Change::ImportUrl, &mut subscriptions, window, cx),
             import: None,
-            replace: false,
-            export_ids: vec![],
+            export: None,
+            transfer_error: None,
             cookie_url: input("", Change::General, &mut subscriptions, window, cx),
             cookie_value: input("", Change::General, &mut subscriptions, window, cx),
             steps: vec![],
@@ -926,6 +981,17 @@ impl ApiState {
             self.error = true;
         }
     }
+    fn transfer_result(&mut self, result: Result<()>) {
+        self.transfer_error = result.err().map(|error| format!("{error:#}"));
+    }
+    #[cfg(test)]
+    pub(super) fn working(&self) -> bool {
+        self.busy
+            || self
+                .import
+                .as_ref()
+                .is_some_and(|form| form.worker.is_some())
+    }
     fn history_entry(&self) -> Option<&api::History> {
         let id = self.selected_history.as_ref()?;
         self.saved.history.iter().find(|entry| &entry.id == id)
@@ -958,6 +1024,14 @@ impl Drop for ApiState {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+fn write_api_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().context("保存目录无效")?)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn response_has_binary_body(response: &api::Response) -> bool {
@@ -1091,6 +1165,9 @@ impl Workbench {
             self.api.action = None;
             self.api.destination = None;
             self.api.environment = None;
+            self.api.import = None;
+            self.api.export = None;
+            self.api.transfer_error = None;
             self.api.page = Page::Requests;
         }
     }
@@ -1107,6 +1184,14 @@ impl Workbench {
         self.api.destination = None;
         self.api.message.clear();
         self.api.error = false;
+        self.api.import = (page == Page::Import).then(ImportForm::default);
+        self.api.export = (page == Page::Export).then(ExportForm::default);
+        self.api.transfer_error = None;
+        if page == Page::Import {
+            self.api
+                .import_url
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         if page == Page::Environments && self.api.environment.is_none() {
             self.api.environment = self
                 .api
@@ -1147,7 +1232,8 @@ impl Workbench {
                     }
                 }
             }
-            Change::Import => self.api.import = None,
+            Change::ImportUrl => self.api.transfer_error = None,
+            Change::Search => self.api.search_collapsed.clear(),
             Change::General => (),
         }
         cx.notify();
@@ -1219,6 +1305,9 @@ impl Workbench {
             if e.url.read(cx).value().as_ref() != url {
                 e.url.update(cx, |s, cx| s.set_value(url, window, cx));
             }
+        }
+        for (field, input) in r.path_params.iter_mut().zip(&e.path_values) {
+            field.value = input.read(cx).value().into();
         }
         let headers = if e.raw {
             let source = e.raw_headers.read(cx).value().to_string();
@@ -1477,9 +1566,13 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.workspace.module != Module::Http
-            || module == Module::Http
-            || !self.api_defer_navigation(RequestDestination::Module(module), window, cx)
+        if self.workspace.module != Module::Http || module == Module::Http {
+            return true;
+        }
+        if self.api.import.is_some() || self.api.export.is_some() {
+            self.api_close_overlay();
+        }
+        !self.api_defer_navigation(RequestDestination::Module(module), window, cx)
     }
     fn api_finish_navigation(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.api.edited.as_ref().map(|request| request.id.clone()) else {
@@ -2292,9 +2385,11 @@ impl Workbench {
         } else {
             None
         };
-        self.api.collapsed.retain(|id| {
-            Some(id) != self.api.selected_container.as_ref() && Some(id) != destination_project
-        });
+        for collapsed in [&mut self.api.collapsed, &mut self.api.search_collapsed] {
+            collapsed.retain(|id| {
+                Some(id) != self.api.selected_container.as_ref() && Some(id) != destination_project
+            });
+        }
         self.api.resource = None;
         self.api.cancel();
         self.api.message.clear();
@@ -2427,120 +2522,184 @@ impl Workbench {
         }
         self.api_create_request(request, Some(id.into()), window, cx);
     }
-    fn api_import_preview(&mut self, cx: &mut Context<Self>) {
-        match api::exchange::import(self.api.source.read(cx).value().as_ref()) {
-            Ok(report) => {
-                self.api.message = format!(
-                    "{}：{} 个请求、{} 个目录、{} 个环境",
-                    report.format,
-                    report.api.requests.len(),
-                    report.api.containers.len(),
-                    report.api.environments.len()
-                );
-                self.api.error = false;
-                self.api.import = Some(report);
-            }
-            Err(error) => self.api.result(Err(error)),
+    fn api_file_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.api.import else {
+            return;
+        };
+        if form.busy() || form.source != Some(ImportSource::File) {
+            return;
         }
+        let prompt = dialogs::open_file("导入 API 文件", cx);
+        form.picker = Some(cx.spawn_in(window, async move |view, cx| {
+            let selected = prompt.await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                let Some(form) = &mut this.api.import else {
+                    return;
+                };
+                form.picker = None;
+                match selected {
+                    Ok(Some(file)) => {
+                        form.file = Some(file);
+                        this.api.transfer_error = None;
+                    }
+                    Ok(None) => {}
+                    Err(error) => this
+                        .api
+                        .transfer_result(Err(error).context(tr("打开文件失败"))),
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
     fn api_import_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(report) = self.api.import.take() {
-            let active = self.api.saved.active_request.clone();
-            let tabs = self.api.saved.open_tabs.clone();
-            let result = api::exchange::merge(&mut self.api.saved, &report, self.api.replace);
-            if result.is_ok() {
-                self.api.cancel();
-                self.api_reconcile_requests(active, tabs, window, cx);
-                self.api.message = "导入完成，尚未发送任何请求".into();
-                self.api.error = false;
-                self.persist(cx);
-            }
-            self.api.result(result);
-        }
-        cx.notify();
-    }
-    fn api_file_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = dialogs::open_file("导入 API 文件", cx);
-        cx.spawn_in(window, async move |view, cx| {
-            let selected = prompt.await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                let result = (|| -> Result<()> {
-                    let Some(path) = selected? else {
-                        return Ok(());
-                    };
-                    let source = std::fs::read_to_string(path).context("读取 API 导入文件失败")?;
-                    this.api
-                        .source
-                        .update(cx, |s, cx| s.set_value(source, window, cx));
-                    this.api.page = Page::Import;
-                    this.api_import_preview(cx);
-                    Ok(())
-                })();
-                this.api.result(result);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-    fn api_download_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.busy {
+        let Some(form) = &mut self.api.import else {
             return;
-        }
-        let url = self.api.import_url.read(cx).value().to_string();
-        let request = api::Request {
-            url,
-            method: "GET".into(),
-            cookies: false,
-            ..api::Request::default()
         };
+        let Some(format) = form.format.filter(|_| !form.busy()) else {
+            return;
+        };
+        let url = self.api.import_url.read(cx).value().trim().to_owned();
+        let file = match form.source {
+            Some(ImportSource::File) if form.file.is_some() => form.file.clone(),
+            Some(ImportSource::Url) if !url.is_empty() => None,
+            _ => return,
+        };
+        let replace = form.replace;
+        let cancel = form.cancel.clone();
         let settings = self.api.saved.settings.clone();
         let (sender, receiver) = oneshot::channel();
-        self.api.busy = true;
-        self.api.cancel = Arc::new(AtomicBool::new(false));
-        let cancel = self.api.cancel.clone();
-        let generation = self.api.generation;
         let spawned = std::thread::Builder::new()
             .name("devkit-api-import".into())
             .spawn(move || {
-                let result = Session::default()
-                    .execute(&request, &settings, &[], &cancel)
-                    .and_then(|r| {
+                let result = (|| -> Result<ImportReport> {
+                    let (source, document_url) = if let Some(file) = file {
+                        (
+                            std::fs::read_to_string(file).context("读取 API 导入文件失败")?,
+                            None,
+                        )
+                    } else {
+                        let request = api::Request {
+                            url,
+                            method: "GET".into(),
+                            cookies: false,
+                            ..api::Request::default()
+                        };
+                        let response =
+                            Session::default().execute(&request, &settings, &[], &cancel)?;
                         ensure!(
-                            (200..300).contains(&r.status),
+                            (200..300).contains(&response.status),
                             "导入地址返回 HTTP {}",
-                            r.status
+                            response.status
                         );
-                        Ok(r.text())
-                    });
+                        let document_url =
+                            url::Url::parse(&response.url).context("导入文档地址无效")?;
+                        (response.text(), Some(document_url))
+                    };
+                    api::exchange::import_as(&source, document_url.as_ref(), format)
+                })();
                 let _ = sender.send(result);
             });
         if let Err(error) = spawned {
-            self.api.busy = false;
-            self.api.result(Err(error.into()));
+            self.api
+                .transfer_result(Err(error).context(tr("无法启动导入")));
+            cx.notify();
             return;
         }
-        cx.spawn_in(window, async move |view, cx| {
-            let result = receiver.await;
+        self.api.transfer_error = None;
+        form.worker = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = receiver
+                .await
+                .context(tr("导入任务异常结束"))
+                .and_then(|result| result);
             let _ = view.update_in(cx, |this, window, cx| {
-                if this.api.generation != generation {
+                let Some(form) = &mut this.api.import else {
                     return;
-                }
-                this.api.busy = false;
+                };
+                form.worker = None;
+                let result =
+                    result.and_then(|report| this.api_commit_import(report, replace, window, cx));
+                this.api.transfer_result(result);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+    fn api_commit_import(
+        &mut self,
+        report: ImportReport,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let mut saved = self.api.snapshot();
+        let active = saved.active_request.clone();
+        let tabs = saved.open_tabs.clone();
+        api::exchange::merge(&mut saved, &report, replace)?;
+        ensure!(
+            !self.api.request_changed()
+                || saved
+                    .requests
+                    .iter()
+                    .any(|request| Some(&request.id) == active.as_ref()),
+            "{}",
+            tr("同名项目中有未保存的请求，请先保存请求或取消覆盖")
+        );
+        self.api_write_requests(saved)
+            .context(tr("保存导入结果失败"))?;
+        self.api.cancel();
+        self.api_close_overlay();
+        self.api_reconcile_requests(active, tabs, window, cx);
+        self.api.focus(window, cx);
+        self.api.message = tr("导入成功").into();
+        if !report.warnings.is_empty() {
+            self.api.message.push('\n');
+            self.api.message.push_str(&report.warnings.join("\n"));
+        }
+        Ok(())
+    }
+    fn api_export_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.api.export else {
+            return;
+        };
+        if form.projects.is_empty() || form.save.is_some() {
+            return;
+        }
+        let source = match api::exchange::export_selected(&self.api.saved, &form.projects) {
+            Ok(source) => source,
+            Err(error) => {
+                self.api.transfer_result(Err(error));
+                cx.notify();
+                return;
+            }
+        };
+        self.api.transfer_error = None;
+        let prompt = dialogs::save_file("api-repository.json", cx);
+        form.save = Some(cx.spawn_in(window, async move |view, cx| {
+            let selected = prompt.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                let Some(form) = &mut this.api.export else {
+                    return;
+                };
+                form.save = None;
+                let result = selected
+                    .and_then(|path| {
+                        path.map(|path| write_api_file(&path, source.as_bytes()))
+                            .transpose()
+                    })
+                    .context(tr("保存导出文件失败"));
                 match result {
-                    Ok(Ok(source)) => {
-                        this.api
-                            .source
-                            .update(cx, |s, cx| s.set_value(source, window, cx));
-                        this.api_import_preview(cx);
+                    Ok(Some(())) => {
+                        this.api_close_overlay();
+                        this.api.focus(window, cx);
+                        this.api.message = tr("导出成功").into();
                     }
-                    Ok(Err(error)) => this.api.result(Err(error)),
-                    Err(error) => this.api.result(Err(error.into())),
+                    Ok(None) => {}
+                    Err(error) => this.api.transfer_result(Err(error)),
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
     fn api_save_bytes(
@@ -2556,13 +2715,7 @@ impl Workbench {
             let _ = view.update_in(cx, |this, _, cx| {
                 let result = (|| -> Result<()> {
                     if let Some(path) = selected? {
-                        use std::io::Write;
-                        let mut temporary = tempfile::NamedTempFile::new_in(
-                            path.parent().context("保存目录无效")?,
-                        )?;
-                        temporary.write_all(&bytes)?;
-                        temporary.as_file().sync_all()?;
-                        temporary.persist(path).map_err(|e| e.error)?;
+                        write_api_file(&path, &bytes)?;
                         this.api.message = "文件已保存".into();
                         this.api.error = false;
                     }

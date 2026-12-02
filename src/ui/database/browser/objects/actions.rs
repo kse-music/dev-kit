@@ -593,11 +593,15 @@ impl Workbench {
         if class.section() != Section::Functions {
             let id = id.clone();
             row = row.child(
-                object_button("object-open-view", assets::IconName::FolderOpen, "打开视图")
-                    .disabled(selected.is_none())
-                    .on_click(cx.listener(move |wb, _, w, cx| {
-                        wb.open_catalog_selection(&id, TableMode::Data, w, cx);
-                    })),
+                object_button(
+                    "object-open-view",
+                    assets::IconName::FolderOpen,
+                    "打开视图",
+                    selected.is_some(),
+                )
+                .on_click(cx.listener(move |wb, _, w, cx| {
+                    wb.open_catalog_selection(&id, TableMode::Data, w, cx);
+                })),
             );
         }
         let writable = connection.can_create_catalog_object();
@@ -609,8 +613,8 @@ impl Workbench {
                     "object-design-catalog",
                     assets::IconName::SquarePen,
                     &format!("设计{}", class.label()),
+                    item.is_some() && writable,
                 )
-                .disabled(item.is_none() || !writable)
                 .on_click(cx.listener(move |wb, _, w, cx| {
                     let Some(object) = item.clone() else { return };
                     if kind == DriverKind::Mysql {
@@ -629,8 +633,8 @@ impl Workbench {
                 "object-new-catalog",
                 assets::IconName::CirclePlus,
                 class.create_label(),
+                writable,
             )
-            .disabled(!connection.can_create_catalog_object())
             .on_click(cx.listener(move |wb, _, w, cx| {
                 wb.open_catalog_create(&create_id, &db, schema.as_deref(), class, w, cx);
             })),
@@ -661,13 +665,13 @@ impl Workbench {
             ] {
                 let (connection_id, item) = (id.clone(), selected.clone());
                 row = row.child(
-                    object_button(id_suffix, icon, &label)
-                        .disabled(item.is_none())
-                        .on_click(cx.listener(move |wb, _, w, cx| {
+                    object_button(id_suffix, icon, &label, item.is_some()).on_click(cx.listener(
+                        move |wb, _, w, cx| {
                             if let Some(object) = item.clone() {
                                 wb.mysql_catalog_item_action(&connection_id, object, action, w, cx);
                             }
-                        })),
+                        },
+                    )),
                 );
             }
         } else if matches!(
@@ -680,8 +684,8 @@ impl Workbench {
                     "object-drop-catalog",
                     assets::IconName::Trash,
                     &format!("删除{}", class.label()),
+                    item.is_some() && writable,
                 )
-                .disabled(item.is_none() || !writable)
                 .on_click(cx.listener(move |wb, _, w, cx| {
                     if let Some(object) = item.clone() {
                         wb.confirm_drop_catalog_object(&drop_id, object, w, cx);
@@ -690,13 +694,17 @@ impl Workbench {
             );
             if class == CatalogClass::Function && kind == DriverKind::Postgres {
                 row = row.child(
-                    object_button("object-run-routine", assets::IconName::Play, "运行函数")
-                        .disabled(selected.is_none())
-                        .on_click(cx.listener(move |wb, _, w, cx| {
-                            if let Some(object) = selected.clone() {
-                                wb.run_pg_routine(&id, object, w, cx);
-                            }
-                        })),
+                    object_button(
+                        "object-run-routine",
+                        assets::IconName::Play,
+                        "运行函数",
+                        selected.is_some(),
+                    )
+                    .on_click(cx.listener(move |wb, _, w, cx| {
+                        if let Some(object) = selected.clone() {
+                            wb.run_pg_routine(&id, object, w, cx);
+                        }
+                    })),
                 );
             }
         }
@@ -759,10 +767,16 @@ impl Workbench {
     }
 }
 
-pub(super) fn object_button(id: &'static str, icon: assets::IconName, label: &str) -> Button {
+pub(super) fn object_button(
+    id: &'static str,
+    icon: assets::IconName,
+    label: &str,
+    enabled: bool,
+) -> Button {
     Button::new(id)
         .small()
         .ghost()
-        .icon(Icon::new(icon).size(px(14.)))
+        .icon(action_icon(icon, enabled).size(px(14.)))
         .label(tr(label).to_owned())
+        .disabled(!enabled)
 }

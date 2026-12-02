@@ -201,6 +201,8 @@ pub struct Request {
     pub parent: Option<String>,
     pub method: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_params: Vec<Field>,
     pub query: Vec<Field>,
     pub headers: Vec<Field>,
     #[serde(skip)]
@@ -221,6 +223,7 @@ impl Default for Request {
             parent: None,
             method: "GET".into(),
             url: String::new(),
+            path_params: vec![],
             query: vec![],
             headers: vec![],
             raw_headers: None,
@@ -237,12 +240,44 @@ fn cookie_jar_enabled(enabled: &bool) -> bool {
     *enabled
 }
 impl Request {
+    pub fn uses_path_parameter(&self, name: &str) -> bool {
+        path_parameter_slots(&self.url).any(|(_, parameter)| parameter == name)
+    }
+
+    fn resolve_url(&self, variables: &[Field]) -> Result<String> {
+        if self.path_params.is_empty() {
+            return expand_variables(&self.url, variables);
+        }
+        let mut url = String::new();
+        let mut previous = 0;
+        for (slot, name) in path_parameter_slots(&self.url) {
+            let Some(field) = self.path_params.iter().find(|field| field.name == name) else {
+                continue;
+            };
+            let value = expand_variables(&field.value, variables)?;
+            ensure!(
+                !value.trim().is_empty(),
+                "请在 Params 中填写路径参数“{name}”"
+            );
+            ensure!(
+                !matches!(value.as_str(), "." | ".."),
+                "路径参数“{name}”不能是 . 或 .."
+            );
+            url.push_str(&self.url[previous..slot.start()]);
+            url.push_str(&encode_component(&value).replace('+', "%20"));
+            previous = slot.end();
+        }
+        url.push_str(&self.url[previous..]);
+        expand_variables(&url, variables)
+    }
+
     pub fn disk_snapshot(&self) -> Self {
         let mut out = self.clone();
         out.raw_headers = None;
         for field in out
             .query
             .iter_mut()
+            .chain(&mut out.path_params)
             .chain(&mut out.headers)
             .chain(&mut out.body.fields)
         {
@@ -260,7 +295,7 @@ impl Request {
                 out.body.text.clear();
             }
         }
-        out.url = scrub_url(&out.url);
+        out.url = scrub_url(&out);
         out
     }
     /// URL query is represented once: editor synchronization extracts it into rows.
@@ -273,6 +308,18 @@ impl Request {
             self.url = value.into();
         }
     }
+}
+fn path_parameter_slots(url: &str) -> impl Iterator<Item = (regex::Match<'_>, &str)> {
+    static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"{}|\{{([^{{}}]+)\}}",
+            variable_pattern().as_str()
+        ))
+        .unwrap()
+    });
+    PATTERN
+        .captures_iter(url)
+        .filter_map(|captures| Some((captures.get(0)?, captures.get(1)?.as_str())))
 }
 fn scrub_json(value: &mut serde_json::Value) {
     match value {
@@ -293,7 +340,8 @@ fn scrub_json(value: &mut serde_json::Value) {
         _ => (),
     }
 }
-fn scrub_url(value: &str) -> String {
+fn scrub_url(request: &Request) -> String {
+    let value = &request.url;
     if let Ok(mut url) = url::Url::parse(value) {
         let _ = url.set_username("");
         let _ = url.set_password(None);
@@ -313,9 +361,28 @@ fn scrub_url(value: &str) -> String {
         if url.query().is_some() {
             url.query_pairs_mut().clear().extend_pairs(query);
         }
+        if !request.path_params.is_empty()
+            && let Some((_, authority_and_path)) = value.split_once("://")
+            && let Some(start) = authority_and_path.find(['/', '?', '#'])
+        {
+            let path = authority_and_path[start..]
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default();
+            if path.starts_with('/')
+                && path_parameter_slots(path)
+                    .any(|(_, name)| request.path_params.iter().any(|field| field.name == name))
+            {
+                return format!(
+                    "{}{path}{}",
+                    &url[..url::Position::BeforePath],
+                    &url[url::Position::AfterPath..]
+                );
+            }
+        }
         url.into()
     } else {
-        value.into()
+        value.clone()
     }
 }
 pub fn parse_query(text: &str) -> Vec<Field> {
@@ -699,12 +766,14 @@ fn preserve_references(
         .headers
         .iter()
         .chain(&original.query)
+        .chain(&original.path_params)
         .chain(&original.body.fields)
         .zip(
             saved
                 .headers
                 .iter_mut()
                 .chain(&mut saved.query)
+                .chain(&mut saved.path_params)
                 .chain(&mut saved.body.fields),
         )
     {

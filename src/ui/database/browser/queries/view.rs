@@ -1,6 +1,7 @@
 use super::{completion, database_grid_horizontal_scrollbar, query_waits_for_database};
 use crate::ui::database::*;
 use gpui_kit::component::Selectable;
+use sql_dialect_fmt_formatter::{Dialect, FormatOptions};
 
 fn snippets(kind: DriverKind) -> &'static [(&'static str, &'static str)] {
     match kind {
@@ -40,14 +41,29 @@ fn snippets(kind: DriverKind) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-fn tool_button(id: &'static str, icon: assets::IconName, label: &'static str) -> Button {
+fn sql_dialect(kind: DriverKind) -> Option<Dialect> {
+    match kind {
+        DriverKind::Mysql => Some(Dialect::MySql),
+        DriverKind::Postgres => Some(Dialect::PostgreSql),
+        DriverKind::Sqlite => Some(Dialect::Sqlite),
+        DriverKind::Mongodb | DriverKind::Redis | DriverKind::Elasticsearch => None,
+    }
+}
+
+fn tool_button(
+    id: &'static str,
+    icon: assets::IconName,
+    label: &'static str,
+    enabled: bool,
+) -> Button {
     Button::new(id)
         .small()
         .ghost()
         .h(px(25.))
         .flex_none()
-        .icon(Icon::new(icon).size(px(14.)))
+        .icon(action_icon(icon, enabled).size(px(14.)))
         .label(tr(label))
+        .disabled(!enabled)
 }
 
 fn context_field(
@@ -83,7 +99,7 @@ fn context_field(
 }
 
 impl Workbench {
-    fn active_command_pane(&mut self, query: Option<usize>) -> Option<&mut CommandPane> {
+    pub(super) fn active_command_pane(&mut self, query: Option<usize>) -> Option<&mut CommandPane> {
         let index = self.database.index()?;
         self.database.connections[index].pane_mut(query)
     }
@@ -222,14 +238,18 @@ impl Workbench {
             .id("query-edit-toolbar")
             .test_support()
             .child(
-                tool_button("query-save", assets::IconName::Save, "保存")
-                    .tooltip(format!(
-                        "{} · {}",
-                        tr("保存查询"),
-                        self.shortcut_label(Shortcut::SaveQuery)
-                    ))
-                    .disabled(query.is_none() || pane.working())
-                    .on_click(cx.listener(|this, _, w, cx| this.save_active_query(w, cx))),
+                tool_button(
+                    "query-save",
+                    assets::IconName::Save,
+                    "保存",
+                    query.is_some() && !pane.working(),
+                )
+                .tooltip(format!(
+                    "{} · {}",
+                    tr("保存查询"),
+                    self.shortcut_label(Shortcut::SaveQuery)
+                ))
+                .on_click(cx.listener(|this, _, w, cx| this.save_active_query(w, cx))),
             )
             .when_some(
                 query.filter(|_| completion::supports(kind)),
@@ -239,6 +259,7 @@ impl Workbench {
                             "query-toggle-chat2db",
                             assets::IconName::PanelRightOpen,
                             "Chat2DB",
+                            true,
                         )
                         .selected(chat.is_some())
                         .on_click(cx.listener(
@@ -247,21 +268,53 @@ impl Workbench {
                     )
                 },
             )
-            .child(
-                tool_button("query-toggle-snippets", assets::IconName::Braces, "代码段")
-                    .selected(pane.show_snippets && chat.is_none())
+            .when_some(sql_dialect(kind), |row, dialect| {
+                row.child(
+                    tool_button(
+                        "query-format-sql",
+                        assets::IconName::WandSparkles,
+                        "美化 SQL",
+                        true,
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(query) = query
-                            && let Some(pane) = this.active_command_pane(Some(query))
-                            && pane.chat2db.as_ref().is_some_and(|chat| chat.open)
-                        {
-                            pane.show_snippets = true;
-                            this.toggle_chat2db(query, window, cx);
-                        } else if let Some(pane) = this.active_command_pane(query) {
-                            pane.show_snippets = !pane.show_snippets;
-                            cx.notify();
-                        }
+                        let Some(pane) = this.active_command_pane(query) else {
+                            return;
+                        };
+                        let editor = pane.editor.clone();
+                        editor.update(cx, |state, cx| {
+                            let sql = state.value();
+                            if !sql.trim().is_empty() {
+                                let options = FormatOptions::default().with_dialect(dialect);
+                                let formatted = sql_dialect_fmt_formatter::format(&sql, &options);
+                                if formatted != sql.as_ref() {
+                                    state.replace_all(formatted, window, cx);
+                                }
+                            }
+                            state.focus_handle(cx).focus(window, cx);
+                        });
                     })),
+                )
+            })
+            .child(
+                tool_button(
+                    "query-toggle-snippets",
+                    assets::IconName::Braces,
+                    "代码段",
+                    true,
+                )
+                .selected(pane.show_snippets && chat.is_none())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(query) = query
+                        && let Some(pane) = this.active_command_pane(Some(query))
+                        && pane.chat2db.as_ref().is_some_and(|chat| chat.open)
+                    {
+                        pane.show_snippets = true;
+                        this.toggle_chat2db(query, window, cx);
+                    } else if let Some(pane) = this.active_command_pane(query) {
+                        pane.show_snippets = !pane.show_snippets;
+                        cx.notify();
+                    }
+                })),
             )
             .child(div().flex_1())
             .children(
@@ -274,7 +327,7 @@ impl Workbench {
                     Button::new(("query-orientation", side as usize))
                         .small()
                         .ghost()
-                        .icon(Icon::new(icon).size(px(14.)))
+                        .icon(action_icon(icon, true).size(px(14.)))
                         .tooltip(label)
                         .accessibility_label(label)
                         .selected(pane.side_by_side == side)
@@ -286,6 +339,29 @@ impl Workbench {
                         }))
                 }),
             );
+        let can_run = pane.connected && !pane.working();
+        let can_stop = pane.busy && pane.connected && !pane.cancel_pending;
+        let execute = tool_button("database-execute", assets::IconName::Play, "运行", can_run)
+            .tooltip(format!(
+                "{} · {}",
+                self.shortcut_label(Shortcut::Run),
+                kind.command_hint()
+            ))
+            .on_click(cx.listener(|this, _, window, cx| this.run_database(window, cx)));
+        let stop = tool_button(
+            "database-cancel",
+            assets::IconName::Square,
+            "停止",
+            can_stop,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.cancel_database(window, cx)));
+        let explain = kind.supports_explain().then(|| {
+            tool_button("database-explain", assets::IconName::List, "解释", can_run)
+                .tooltip(tr("查看执行计划"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_database_command(QueryAction::Explain, window, cx);
+                }))
+        });
         let run = row()
             .id("query-execution-toolbar")
             .test_support()
@@ -369,21 +445,9 @@ impl Workbench {
                     )
                 },
             )
-            .child(
-                tool_button("database-execute", assets::IconName::Play, "运行")
-                    .tooltip(format!(
-                        "{} · {}",
-                        self.shortcut_label(Shortcut::Run),
-                        kind.command_hint()
-                    ))
-                    .disabled(pane.working() || !pane.connected)
-                    .on_click(cx.listener(|this, _, window, cx| this.run_database(window, cx))),
-            )
-            .child(
-                tool_button("database-cancel", assets::IconName::Square, "停止")
-                    .disabled(!pane.busy || !pane.connected || pane.cancel_pending)
-                    .on_click(cx.listener(|this, _, window, cx| this.cancel_database(window, cx))),
-            );
+            .child(execute)
+            .child(stop)
+            .children(explain);
         let editor = div()
             .id("query-editor")
             .size_full()
@@ -509,50 +573,84 @@ impl Workbench {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let report = pane.query_report.as_ref();
+        let explaining = report.is_some_and(|report| report.explain);
         let mut results = div().size_full().min_h_0().min_w_0().flex().flex_col();
-        let tabs =
-            div()
-                .id("database-result-tabs")
-                .test_support()
-                .flex()
-                .flex_none()
-                .overflow_x_scroll()
-                .gap_1()
-                .px_1()
-                .min_h(px(29.))
-                .items_center()
-                .border_b_1()
-                .border_color(palette.border)
-                .child(
-                    Button::new("database-result-info")
+        let tabs = div()
+            .id("database-result-tabs")
+            .test_support()
+            .flex()
+            .flex_none()
+            .overflow_x_scroll()
+            .gap_1()
+            .px_1()
+            .min_h(px(29.))
+            .items_center()
+            .border_b_1()
+            .border_color(palette.border)
+            .child(
+                Button::new("database-result-info")
+                    .small()
+                    .ghost()
+                    .label(tr(if report.is_some() { "消息" } else { "信息" }))
+                    .selected(report.map_or(pane.selected_result.is_none(), |report| {
+                        report.page == QueryReportPage::Messages
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(pane) = this.active_command_pane(query) {
+                            pane.selected_result = None;
+                            if let Some(report) = &mut pane.query_report {
+                                report.page = QueryReportPage::Messages;
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when_some(report, |tabs, report| {
+                tabs.child(
+                    Button::new("database-explain-summary")
                         .small()
                         .ghost()
-                        .label(tr("信息"))
-                        .selected(pane.selected_result.is_none())
+                        .label(tr("摘要"))
+                        .selected(report.page == QueryReportPage::Summary)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(pane) = this.active_command_pane(query) {
+                            if let Some(pane) = this.active_command_pane(query)
+                                && let Some(report) = &mut pane.query_report
+                            {
+                                report.page = QueryReportPage::Summary;
                                 pane.selected_result = None;
                                 cx.notify();
                             }
                         })),
                 )
-                .children(pane.execution.results.iter().enumerate().map(
-                    |(result_index, result)| {
+            })
+            .children(
+                pane.execution
+                    .results
+                    .iter()
+                    .enumerate()
+                    .filter(|_| !explaining || report.is_some_and(|report| report.plan.is_some()))
+                    .take(if explaining { 1 } else { usize::MAX })
+                    .map(|(result_index, result)| {
                         Button::new(("database-result", result_index))
                             .small()
                             .ghost()
                             .when(pane.selected_result == Some(result_index), |button| {
                                 button.selected(true)
                             })
-                            .label(format!(
-                                "结果 {} · {}",
-                                result_index + 1,
-                                if result.columns.is_empty() {
-                                    format!("影响 {} 行", result.affected_rows.unwrap_or(0))
-                                } else {
-                                    format!("{} 行", result.row_count)
-                                }
-                            ))
+                            .label(if explaining {
+                                format!("{} {}", tr("解释"), result_index + 1)
+                            } else {
+                                format!(
+                                    "结果 {} · {}",
+                                    result_index + 1,
+                                    if result.columns.is_empty() {
+                                        format!("影响 {} 行", result.affected_rows.unwrap_or(0))
+                                    } else {
+                                        format!("{} 行", result.row_count)
+                                    }
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(index) = this.database.index() {
                                     let Some(pane) =
@@ -561,105 +659,130 @@ impl Workbench {
                                         return;
                                     };
                                     pane.selected_result = Some(result_index);
-                                    let data = pane.execution.results[result_index].clone();
-                                    pane.grid.update(cx, |grid, cx| {
-                                        grid.delegate_mut().data = data;
-                                        grid.refresh(cx);
-                                    });
+                                    if let Some(report) = &mut pane.query_report {
+                                        report.page = QueryReportPage::Results;
+                                    }
+                                    if !explaining {
+                                        let data = pane.execution.results[result_index].clone();
+                                        pane.grid.update(cx, |grid, cx| {
+                                            grid.delegate_mut().data = data;
+                                            grid.refresh(cx);
+                                        });
+                                    }
                                     cx.notify();
                                 }
                             }))
                             .into_any_element()
-                    },
-                ));
+                    }),
+            );
         results = results.child(tabs);
-        if let Some(result) = pane
-            .selected_result
-            .map(|index| &pane.execution.results[index])
-        {
-            let status = if result.columns.is_empty() {
-                format!(
-                    "影响 {} 行{}",
-                    result.affected_rows.unwrap_or(0),
-                    result
-                        .last_insert_id
-                        .map(|id| format!(" · 插入 ID {id}"))
-                        .unwrap_or_default()
-                )
-            } else if result.truncated() {
-                format!(
-                    "已读取 {} 行 · 仅展示和复制前 {} 行，请缩小查询范围或设置 limit",
-                    result.row_count,
-                    result.rows.len()
-                )
-            } else {
-                format!("{} 行 · {} 列", result.row_count, result.columns.len())
-            };
-            results = results.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(ui_px(11.))
-                            .text_color(palette.muted)
-                            .child(status),
+        if let Some(report) = report {
+            if report.page != QueryReportPage::Results {
+                return results
+                    .child(self.query_overview(report, pane, palette))
+                    .into_any_element();
+            }
+            if let Some(plan) = &report.plan {
+                results = results.child(self.explain_view_tabs(query, plan, palette, cx));
+                if plan.view != PlanView::Grid {
+                    return results
+                        .child(self.explain_view(query, report, plan, pane, palette, cx))
+                        .into_any_element();
+                }
+            }
+        }
+        let result = if explaining {
+            report
+                .and_then(|report| report.plan.as_ref())
+                .map(|plan| &plan.grid)
+        } else {
+            pane.selected_result
+                .map(|index| &pane.execution.results[index])
+        };
+        if let Some(result) = result {
+            results = results.when(!explaining, |results| {
+                let status = if result.columns.is_empty() {
+                    format!(
+                        "影响 {} 行{}",
+                        result.affected_rows.unwrap_or(0),
+                        result
+                            .last_insert_id
+                            .map(|id| format!(" · 插入 ID {id}"))
+                            .unwrap_or_default()
                     )
-                    .child(
-                        Button::new("database-copy-cell")
-                            .label(tr("复制单元格"))
-                            .small()
-                            .disabled(pane.grid.read(cx).selected_cell().is_none())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(index) = this.database.index() {
-                                    let Some(pane) = this.database.connections[index].pane(query)
-                                    else {
-                                        return;
-                                    };
-                                    let grid = pane.grid.read(cx);
-                                    if let Some((row, column)) = grid.selected_cell() {
-                                        if let Some(cell) = grid
-                                            .delegate()
-                                            .data
-                                            .rows
-                                            .get(row)
-                                            .and_then(|row| row.get(column))
-                                        {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                cell.text(),
-                                            ));
+                } else if result.truncated() {
+                    format!(
+                        "已读取 {} 行 · 仅展示和复制前 {} 行，请缩小查询范围或设置 limit",
+                        result.row_count,
+                        result.rows.len()
+                    )
+                } else {
+                    format!("{} 行 · {} 列", result.row_count, result.columns.len())
+                };
+                results.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(ui_px(11.))
+                                .text_color(palette.muted)
+                                .child(status),
+                        )
+                        .child(
+                            Button::new("database-copy-cell")
+                                .label(tr("复制单元格"))
+                                .small()
+                                .disabled(pane.grid.read(cx).selected_cell().is_none())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(index) = this.database.index() {
+                                        let Some(pane) =
+                                            this.database.connections[index].pane(query)
+                                        else {
+                                            return;
+                                        };
+                                        let grid = pane.grid.read(cx);
+                                        if let Some((row, column)) = grid.selected_cell() {
+                                            if let Some(cell) = grid
+                                                .delegate()
+                                                .data
+                                                .rows
+                                                .get(row)
+                                                .and_then(|row| row.get(column))
+                                            {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    cell.text(),
+                                                ));
+                                            }
                                         }
                                     }
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("database-copy-result")
-                            .label(tr("复制结果"))
-                            .small()
-                            .disabled(result.columns.is_empty())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(index) = this.database.index() {
-                                    let Some(pane) = this.database.connections[index].pane(query)
-                                    else {
-                                        return;
-                                    };
-                                    if let Some(result) = pane
-                                        .selected_result
-                                        .map(|index| &pane.execution.results[index])
-                                    {
+                                })),
+                        )
+                        .child(
+                            Button::new("database-copy-result")
+                                .label(tr("复制结果"))
+                                .small()
+                                .disabled(result.columns.is_empty())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(index) = this.database.index() {
+                                        let Some(pane) =
+                                            this.database.connections[index].pane(query)
+                                        else {
+                                            return;
+                                        };
+                                        let data = &pane.grid.read(cx).delegate().data;
                                         cx.write_to_clipboard(ClipboardItem::new_string(
-                                            result.tsv(),
+                                            data.tsv(),
                                         ));
                                     }
-                                }
-                            })),
-                    ),
-            );
+                                })),
+                        ),
+                )
+            });
             if result.columns.is_empty() {
                 results = results.child(
                     div()
@@ -680,13 +803,24 @@ impl Workbench {
                         .flex_col()
                         .overflow_hidden()
                         .child(
-                            div().flex_1().min_h_0().min_w_0().overflow_hidden().child(
-                                DataTable::new(&pane.grid)
-                                    .stripe(true)
-                                    .small()
-                                    .scrollbar_visible(true, false)
-                                    .accessibility_label(tr("查询结果")),
-                            ),
+                            div()
+                                .id("database-query-grid")
+                                .test_support()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(
+                                    DataTable::new(&pane.grid)
+                                        .stripe(true)
+                                        .small()
+                                        .scrollbar_visible(true, false)
+                                        .accessibility_label(tr(if explaining {
+                                            "执行计划"
+                                        } else {
+                                            "查询结果"
+                                        })),
+                                ),
                         )
                         .child(database_grid_horizontal_scrollbar(
                             "database-query-horizontal-scroll",
@@ -708,5 +842,21 @@ impl Workbench {
             );
         }
         results.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DriverKind, FormatOptions, sql_dialect};
+
+    #[test]
+    fn format_mysql_query_without_final_semicolon() {
+        let sql = "select `user name` from t_user where id=1";
+        let options =
+            FormatOptions::default().with_dialect(sql_dialect(DriverKind::Mysql).unwrap());
+        let formatted = sql_dialect_fmt_formatter::format(sql, &options);
+        assert!(formatted.starts_with("SELECT\n"), "{formatted}");
+        assert!(formatted.contains("`user name`"), "{formatted}");
+        assert!(formatted.contains("\nFROM t_user"), "{formatted}");
     }
 }

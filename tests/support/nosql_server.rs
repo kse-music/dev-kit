@@ -296,6 +296,21 @@ pub fn mongo(socket: Socket, trace: Trace) {
                 doc! { "ok": 1.0, "isWritablePrimary": true, "ismaster": true, "minWireVersion": 0, "maxWireVersion": 25, "maxBsonObjectSize": 16777216, "maxMessageSizeBytes": 48000000, "maxWriteBatchSize": 100000 }
             }
             "ping" | "killcursors" => doc! { "ok": 1.0 },
+            "explain"
+                if command.get_str("$db").ok() == Some("test")
+                    && command.get_str("verbosity").ok() == Some("queryPlanner")
+                    && command.get_document("explain").is_ok_and(|query| {
+                        query.keys().next().is_some_and(|name| name == "find")
+                            && query.get_str("find").ok() == Some("items")
+                            && query
+                                .get_document("filter")
+                                .is_ok_and(|filter| filter.get_object_id("_id").is_ok())
+                    }) =>
+            {
+                doc! { "ok": 1.0, "queryPlanner": { "winningPlan": {
+                    "stage": "FETCH", "inputStage": { "stage": "IXSCAN", "indexName": "_id_" }
+                } } }
+            }
             "find" => {
                 doc! { "ok": 1.0, "cursor": { "id": 12i64, "ns": "test.items", "firstBatch": [{ "_id": 1, "name": "中文", "amount": 9223372036854775807i64 }] } }
             }
@@ -363,8 +378,16 @@ pub fn mongo_connection(
             }
         }
         let name = command.keys().next().unwrap().clone();
-        trace.lock().unwrap().push(name.clone());
-        if name == "wait" {
+        let pending_explain = name == "explain"
+            && command
+                .get_document("explain")
+                .is_ok_and(|query| query.get_str("find").ok() == Some("pending"));
+        trace.lock().unwrap().push(if pending_explain {
+            "explain:pending".into()
+        } else {
+            name.clone()
+        });
+        if name == "wait" || pending_explain {
             let mut byte = [0];
             let _ = socket.read(&mut byte);
             return;

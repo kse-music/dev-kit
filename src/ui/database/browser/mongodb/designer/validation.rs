@@ -88,13 +88,14 @@ impl Workbench {
                 true,
             ),
         ] {
+            let enabled = editable && (!needs_selection || selected);
             bar = bar.child(
                 Button::new(id)
                     .small()
                     .ghost()
-                    .icon(Icon::new(icon))
+                    .icon(action_icon(icon, enabled))
                     .label(title)
-                    .disabled(!editable || (needs_selection && !selected))
+                    .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| match id {
                         "mongo-schema-delete" => {
                             this.remove_mongo_schema_property(token, window, cx)
@@ -128,7 +129,7 @@ impl Workbench {
                     Button::new(id)
                         .small()
                         .ghost()
-                        .icon(Icon::new(icon))
+                        .icon(action_icon(icon, editable && available))
                         .label(label)
                         .disabled(!editable || !available)
                         .on_click(cx.listener(move |this, _, window, cx| {

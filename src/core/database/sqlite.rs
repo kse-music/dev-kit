@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{
     Batch, Connection, OpenFlags, Params, Statement,
     fallible_iterator::FallibleIterator,
+    hooks::{AuthAction, AuthContext, Authorization},
     params, params_from_iter,
     types::{Value, ValueRef},
 };
@@ -373,6 +374,47 @@ impl DatabaseDriver for Sqlite {
             exec.error = Some(format!("{error:#}"));
         }
         exec
+    }
+
+    fn explain(&mut self, sql: &str, cancel: &AtomicBool) -> Execution {
+        self.cancelled.store(false, Ordering::Relaxed);
+        let result = (|| -> Result<Option<ResultSet>> {
+            // SQLite can act on some PRAGMAs during preparation, even with EXPLAIN.
+            self.db
+                .authorizer(Some(|context: AuthContext<'_>| match context.action {
+                    AuthAction::Select
+                    | AuthAction::Recursive
+                    | AuthAction::Read { .. }
+                    | AuthAction::Function { .. }
+                    | AuthAction::Insert { .. }
+                    | AuthAction::Update { .. }
+                    | AuthAction::Delete { .. } => Authorization::Allow,
+                    _ => Authorization::Deny,
+                }))?;
+            let plan = (|| {
+                let sql = format!("EXPLAIN QUERY PLAN\n{sql}");
+                let mut batch = Batch::new(&self.db, &sql);
+                let mut statement = batch.next()?.context("请输入要解释的 SQL 语句")?;
+                ensure!(batch.next()?.is_none(), "一次只能解释一条 SQL 语句");
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                Ok(Some(rows(&mut statement, [], true)?))
+            })();
+            self.db
+                .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+            plan
+        })();
+        match result {
+            Ok(plan) => Execution {
+                results: plan.into_iter().collect(),
+                ..Default::default()
+            },
+            Err(error) => Execution {
+                error: Some(format!("{error:#}")),
+                ..Default::default()
+            },
+        }
     }
 
     fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {

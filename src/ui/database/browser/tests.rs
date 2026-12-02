@@ -508,6 +508,10 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
         );
         h.update(cx, |_, window, _| {
             assert_eq!(window.try_find("query-toggle-chat2db").is_some(), sql);
+            assert_eq!(
+                window.try_find("database-explain").is_some(),
+                sql || kind == DriverKind::Mongodb
+            );
             assert!(window.try_find("query-chat2db").is_none());
         });
         if sql {
@@ -544,6 +548,256 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
             assert!(window.try_find("database-result-tabs").is_none());
         });
     }
+}
+
+#[gpui_kit::test]
+fn mongo_query_explain_shows_the_plan_and_can_be_stopped(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let server = nosql_server::Server::new(nosql_server::mongo);
+    let id = "mongo-query-explain";
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: id.into(),
+                name: "MongoDB".into(),
+                config: ConnectionConfig::Mongodb(devkit::database::MongoConfig {
+                    host: "127.0.0.1".into(),
+                    port: server.port,
+                    user: String::new(),
+                    database: "test".into(),
+                    auth_database: "admin".into(),
+                    tls: false,
+                }),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let source = r#"{"find":"items","filter":{"_id":{"$oid":"507f1f77bcf86cd799439011"}}}"#;
+    let query = h.update(cx, |view, window, cx| {
+        assert!(
+            view.database.connections[0].main.connected,
+            "{}",
+            view.database.connections[0].main.message
+        );
+        view.open_query_text(id, "test", None, source.into(), window, cx)
+            .unwrap()
+    });
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("query-format-sql").is_none())
+    });
+    h.click(cx, "database-explain");
+    let original_width = h.update(cx, |_, window, _| {
+        assert_eq!(window.find("database-result-info").label(), Some("消息"));
+        assert_eq!(
+            window.find("database-explain-summary").label(),
+            Some("摘要")
+        );
+        assert!(window.find("database-explain-visual-body").visible());
+        let root = window.find(("database-explain-node", 0usize));
+        let child = window.find(("database-explain-node", 1usize));
+        assert_eq!(root.label(), Some("FETCH"));
+        assert_eq!(child.label(), Some("IXSCAN"));
+        assert!(child.bounds().left() > root.bounds().right());
+        assert_eq!(child.bounds().center().y, root.bounds().center().y);
+        root.bounds().size.width
+    });
+    h.click(cx, ("database-explain-node", 1usize));
+    h.update(cx, |view, window, _| {
+        assert_eq!(
+            window.find("database-explain-detail-operation").label(),
+            Some("IXSCAN"),
+        );
+        let plan = view.database.connections[0].query_tabs[&query]
+            .query_report
+            .as_ref()
+            .unwrap()
+            .plan
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            plan.nodes[plan.selected_node].index.as_deref(),
+            Some("_id_")
+        );
+    });
+    h.click(cx, "database-explain-zoom-in");
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window.find("database-explain-zoom-reset").label(),
+            Some("125%")
+        );
+        assert!(
+            window
+                .find(("database-explain-node", 0usize))
+                .bounds()
+                .size
+                .width
+                > original_width
+        );
+        assert_eq!(
+            window.find("database-explain-detail-operation").label(),
+            Some("IXSCAN")
+        );
+    });
+    h.click(cx, "database-explain-zoom-out");
+    h.click(cx, "database-explain-zoom-out");
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window.find("database-explain-zoom-reset").label(),
+            Some("75%")
+        );
+        assert!(
+            window
+                .find(("database-explain-node", 0usize))
+                .bounds()
+                .size
+                .width
+                < original_width
+        );
+    });
+    h.click(cx, "database-explain-zoom-reset");
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window
+                .find(("database-explain-node", 0usize))
+                .bounds()
+                .size
+                .width,
+            original_width
+        );
+    });
+    h.click(cx, "database-explain-json");
+    h.update(cx, |view, window, cx| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        assert!(pane.execution.error.is_none(), "{}", pane.message);
+        assert_eq!(pane.editor.read(cx).value().as_ref(), source);
+        assert_eq!(
+            window.find(("database-result", 0usize)).label(),
+            Some("解释 1")
+        );
+        assert!(window.find("database-plan-document").visible());
+        assert!(window.try_find("database-copy-plan").is_none());
+        assert!(
+            window.find("database-plan-document").bounds().top()
+                <= window.find("database-explain-tabs").bounds().bottom() + gpui_kit::px(1.)
+        );
+        assert!(window.try_find("database-query-grid").is_none());
+        let document = pane
+            .query_report
+            .as_ref()
+            .unwrap()
+            .plan
+            .as_ref()
+            .unwrap()
+            .json
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .value();
+        assert!(document.contains("\n    \"winningPlan\": {"));
+        let json: serde_json::Value = serde_json::from_str(document.as_ref()).unwrap();
+        assert_eq!(json["ok"], 1.0);
+        assert_eq!(json["queryPlanner"]["winningPlan"]["stage"], "FETCH");
+        assert_eq!(
+            json["queryPlanner"]["winningPlan"]["inputStage"]["indexName"],
+            "_id_"
+        );
+    });
+    h.click(cx, "database-result-info");
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("database-plan-document").is_none())
+    });
+    h.click(cx, ("database-result", 0usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-plan-document").visible())
+    });
+    h.click(cx, "database-explain-grid");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-query-grid").visible());
+        assert!(window.try_find("database-copy-cell").is_none());
+        assert!(window.try_find("database-copy-result").is_none());
+        assert!(
+            window.find("database-query-grid").bounds().top()
+                <= window.find("database-explain-tabs").bounds().bottom() + gpui_kit::px(1.)
+        );
+    });
+    for (action, body) in [
+        (
+            "database-explain-statistics",
+            "database-explain-statistics-body",
+        ),
+        ("database-explain-info", "database-explain-info-body"),
+        ("database-explain-summary", "database-explain-summary-body"),
+    ] {
+        h.click(cx, action);
+        h.update(cx, |_, window, _| assert!(window.find(body).visible()));
+    }
+    assert!(
+        !server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "find")
+    );
+
+    h.click(cx, "database-execute");
+    h.update(cx, |view, window, _| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        assert_eq!(pane.execution.results[0].row_count, 2);
+        let report = pane.query_report.as_ref().unwrap();
+        assert!(!report.explain && report.plan.is_none());
+        assert!(window.find("database-query-grid").visible());
+        assert!(window.find("database-copy-cell").visible());
+        assert!(window.find("database-copy-result").visible());
+        assert_eq!(
+            window.find(("database-result", 0usize)).label(),
+            Some("结果 1 · 2 行")
+        );
+    });
+    let set_command = |cx: &mut TestAppContext, command: &str| {
+        h.update(cx, |view, window, cx| {
+            view.database.connections[0].query_tabs[&query]
+                .editor
+                .update(cx, |editor, cx| {
+                    editor.set_value(command, window, cx);
+                });
+        });
+    };
+    set_command(cx, r#"{"ping":1}"#);
+    h.click(cx, "database-explain");
+    h.update(cx, |view, _, _| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        assert!(pane.connected && pane.error && pane.selected_result.is_none());
+        assert!(pane.message.contains("synthetic unknown command"));
+    });
+
+    set_command(cx, r#"{"find":"pending","filter":{}}"#);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("database-explain", cx);
+    })
+    .unwrap();
+    server.wait_for(|name| name == "explain:pending");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("database-explain").disabled(), Some(true));
+        assert_eq!(window.find("database-execute").disabled(), Some(true));
+        assert_ne!(window.find("database-cancel").disabled(), Some(true));
+    })
+    .unwrap();
+    h.click(cx, "database-cancel");
+    h.update(cx, |view, window, _| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        assert!(pane.execution.cancelled && !pane.connected);
+        assert!(pane.execution.results.is_empty());
+        assert_eq!(window.find("database-explain").disabled(), Some(true));
+    });
 }
 
 #[gpui_kit::test]

@@ -294,11 +294,7 @@ impl Workbench {
                 .ghost()
                 .border_1()
                 .border_color(palette.border)
-                .icon(
-                    Icon::new(assets::IconName::Plus)
-                        .size(px(13.))
-                        .text_color(palette.accent),
-                )
+                .icon(action_icon(assets::IconName::Plus, !add_disabled).size(px(13.)))
                 .tooltip(tr("添加筛选条件"))
                 .accessibility_label(tr("添加筛选条件"))
                 .disabled(add_disabled)
@@ -444,7 +440,7 @@ impl Workbench {
                             .with_size(px(22.))
                             .ghost()
                             .ml_auto()
-                            .icon(Icon::new(assets::IconName::X).size(px(14.)))
+                            .icon(action_icon(assets::IconName::X, !disabled).size(px(14.)))
                             .tooltip(tr("移除条件"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -533,7 +529,7 @@ impl Workbench {
                         Button::new(("table-sort-remove", index))
                             .with_size(px(23.))
                             .ghost()
-                            .icon(Icon::new(assets::IconName::X).size(px(14.)))
+                            .icon(action_icon(assets::IconName::X, !disabled).size(px(14.)))
                             .tooltip(tr("移除排序"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -620,9 +616,11 @@ impl Workbench {
                         .border_1()
                         .border_color(palette.border)
                         .icon(
-                            Icon::new(assets::IconName::Plus)
-                                .size(px(13.))
-                                .text_color(palette.accent),
+                            action_icon(
+                                assets::IconName::Plus,
+                                !disabled && default_sort.is_some(),
+                            )
+                            .size(px(13.)),
                         )
                         .tooltip(tr("添加排序规则"))
                         .accessibility_label(tr("添加排序规则"))

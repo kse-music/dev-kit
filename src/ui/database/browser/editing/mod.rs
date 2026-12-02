@@ -835,8 +835,8 @@ impl Workbench {
                     "database-row-add",
                     assets::IconName::Plus,
                     format!("新增{item}"),
+                    !disabled,
                 )
-                .disabled(disabled)
                 .on_click(cx.listener(|this, _, window, cx| this.add_database_row(window, cx))),
             )
             .child(
@@ -844,8 +844,8 @@ impl Workbench {
                     "database-row-delete",
                     row_icon,
                     format!("{row_action}{item}"),
+                    !disabled && can_modify && table.editor.is_none(),
                 )
-                .disabled(disabled || !can_modify || table.editor.is_some())
                 .on_click(cx.listener(|this, _, _, cx| this.delete_database_row(cx))),
             )
             .child(
@@ -857,15 +857,19 @@ impl Workbench {
                     } else {
                         "提交"
                     },
+                    !disabled && (pending != 0 || table.editor.is_some()),
                 )
-                .disabled(disabled || (pending == 0 && table.editor.is_none()))
                 .on_click(cx.listener(|this, _, window, cx| this.submit_database_rows(window, cx))),
             )
             .child(
-                table_icon_button("database-table-revert", assets::IconName::Undo2, "撤销暂存")
-                    .tooltip(tr("撤销暂存 · 仅清除本地改动"))
-                    .disabled(table.busy || !table.data_pending())
-                    .on_click(cx.listener(|this, _, _, cx| this.revert_database_rows(cx))),
+                table_icon_button(
+                    "database-table-revert",
+                    assets::IconName::Undo2,
+                    "撤销暂存",
+                    !table.busy && table.data_pending(),
+                )
+                .tooltip(tr("撤销暂存 · 仅清除本地改动"))
+                .on_click(cx.listener(|this, _, _, cx| this.revert_database_rows(cx))),
             )
             .when(pending > 0, |actions| {
                 actions.child(

@@ -9,10 +9,10 @@ use crate::database::{
     CancelAction, Cell, DatabaseDriver, Execution, QUERY_TIMEOUT, ROW_LIMIT, ResultSet,
     ServerConfig,
 };
-use ::mysql::prelude::Queryable;
+use ::mysql::prelude::{Protocol, Queryable};
 use anyhow::{Context, Result};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub(super) fn connect(
@@ -37,10 +37,10 @@ pub(super) fn connect(
     let version: String = connection
         .query_first("SELECT VERSION()")?
         .context("缺少 MySQL 服务器版本")?;
-    let vendor = if version.to_ascii_lowercase().contains("mariadb") {
-        "MariaDB"
+    let (vendor, explain_prefix) = if version.to_ascii_lowercase().contains("mariadb") {
+        ("MariaDB", "EXPLAIN EXTENDED")
     } else {
-        "MySQL"
+        ("MySQL", "EXPLAIN FORMAT=TRADITIONAL")
     };
     let cancel: CancelAction = Arc::new(move || {
         let mut control = mysql::Conn::new(opts.clone()).context("无法创建查询取消连接")?;
@@ -49,13 +49,13 @@ pub(super) fn connect(
             .context("取消 MySQL 查询失败")
     });
     Ok((
-        Box::new(MysqlDriver(connection)),
+        Box::new(MysqlDriver(connection, explain_prefix)),
         format!("{vendor} {version}"),
         cancel,
     ))
 }
 
-struct MysqlDriver(mysql::Conn);
+struct MysqlDriver(mysql::Conn, &'static str);
 impl DatabaseDriver for MysqlDriver {
     fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         self.browse_request(request)
@@ -71,45 +71,93 @@ impl DatabaseDriver for MysqlDriver {
 
     fn execute(&mut self, command: &str, _: &AtomicBool) -> Execution {
         let mut execution = Execution::default();
+        let result = self
+            .0
+            .query_iter(command)
+            .map_err(anyhow::Error::from)
+            .and_then(|query| collect_results(query, &mut execution));
+        finish_execution(execution, result)
+    }
+
+    fn explain(&mut self, command: &str, cancel: &AtomicBool) -> Execution {
+        let Self(connection, explain_prefix) = self;
+        let mut execution = Execution::default();
         let result: Result<()> = (|| {
-            let mut query = self.0.query_iter(command)?;
-            while let Some(mut result) = query.iter() {
-                let columns = result.columns().as_ref().to_vec();
-                let mut data = ResultSet {
-                    columns: columns
-                        .iter()
-                        .map(|column| column.name_str().into_owned())
-                        .collect(),
-                    affected_rows: columns.is_empty().then(|| result.affected_rows()),
-                    last_insert_id: result.last_insert_id(),
-                    ..Default::default()
-                };
-                for row in &mut result {
-                    let row = row?;
-                    if data.rows.len() < ROW_LIMIT {
-                        data.push(
-                            row.unwrap()
-                                .into_iter()
-                                .zip(&columns)
-                                .map(|(value, column)| mysql_cell(value, column))
-                                .collect(),
-                        );
-                    } else {
-                        data.row_count += 1;
-                    }
-                }
-                execution.results.push(data);
+            // Prepare a single statement with fixed EXPLAIN options.
+            let plan = connection.prep(format!("{explain_prefix}\n{command}"))?;
+            if !cancel.load(Ordering::Relaxed) {
+                collect_results(connection.exec_iter(&plan, ())?, &mut execution)?;
             }
             Ok(())
         })();
-        if let Err(error) = result {
-            execution.disconnected = error
-                .downcast_ref::<mysql::Error>()
-                .is_some_and(|error| error.is_connectivity_error());
-            execution.error = Some(format!("{error:#}"));
+        if result.is_ok() && !execution.results.is_empty() && !cancel.load(Ordering::Relaxed) {
+            let json: Result<Option<String>> = (|| {
+                let plan = connection.prep(format!("EXPLAIN FORMAT=JSON\n{command}"))?;
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    connection
+                        .exec_first(&plan, ())?
+                        .context("数据库未返回 JSON 执行计划")?,
+                ))
+            })();
+            execution.plan_json = match json {
+                Ok(json) => json.map(Ok),
+                Err(error) => {
+                    execution.disconnected = error
+                        .downcast_ref::<mysql::Error>()
+                        .is_some_and(|error| error.is_connectivity_error());
+                    Some(Err(format!("{error:#}")))
+                }
+            };
         }
-        execution
+        finish_execution(execution, result)
     }
+}
+
+fn collect_results<T: Protocol>(
+    mut query: mysql::QueryResult<'_, '_, '_, T>,
+    execution: &mut Execution,
+) -> Result<()> {
+    while let Some(mut result) = query.iter() {
+        let columns = result.columns().as_ref().to_vec();
+        let mut data = ResultSet {
+            columns: columns
+                .iter()
+                .map(|column| column.name_str().into_owned())
+                .collect(),
+            affected_rows: columns.is_empty().then(|| result.affected_rows()),
+            last_insert_id: result.last_insert_id(),
+            ..Default::default()
+        };
+        for row in &mut result {
+            let row = row?;
+            if data.rows.len() < ROW_LIMIT {
+                data.push(
+                    row.unwrap()
+                        .into_iter()
+                        .zip(&columns)
+                        .map(|(value, column)| mysql_cell(value, column))
+                        .collect(),
+                );
+            } else {
+                data.row_count += 1;
+            }
+        }
+        execution.results.push(data);
+    }
+    Ok(())
+}
+
+fn finish_execution(mut execution: Execution, result: Result<()>) -> Execution {
+    if let Err(error) = result {
+        execution.disconnected = error
+            .downcast_ref::<mysql::Error>()
+            .is_some_and(|error| error.is_connectivity_error());
+        execution.error = Some(format!("{error:#}"));
+    }
+    execution
 }
 fn mysql_cell(value: mysql::Value, column: &mysql::Column) -> Cell {
     use mysql::{Value, consts::ColumnType};

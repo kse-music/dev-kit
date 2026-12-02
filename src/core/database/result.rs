@@ -72,6 +72,7 @@ impl ResultSet {
 #[derive(Clone, Debug, Default)]
 pub struct Execution {
     pub results: Vec<ResultSet>,
+    pub plan_json: Option<Result<String, String>>,
     pub error: Option<String>,
     pub elapsed: Duration,
     pub cancelled: bool,

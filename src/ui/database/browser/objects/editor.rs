@@ -578,7 +578,7 @@ impl Workbench {
             Button::new(id)
                 .small()
                 .ghost()
-                .icon(Icon::new(icon).size(px(14.)))
+                .icon(action_icon(icon, !editor.busy).size(px(14.)))
                 .label(label)
         };
         div()

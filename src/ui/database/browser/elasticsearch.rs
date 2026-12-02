@@ -326,8 +326,8 @@ impl Workbench {
                                 "es-index-refresh",
                                 assets::IconName::RefreshCw,
                                 "刷新",
+                                !panel.loading() && !connection.browse.index_alias_write,
                             )
-                            .disabled(panel.loading() || connection.browse.index_alias_write)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     this.load_index_panel(refresh.clone(), tab, window, cx);
@@ -339,6 +339,7 @@ impl Workbench {
                                 "es-index-close",
                                 assets::IconName::X,
                                 "关闭索引详情",
+                                true,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {

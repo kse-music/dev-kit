@@ -60,6 +60,50 @@ fn acceptance(prefix: &str, postgres: bool) {
         ),
     );
     assert_eq!(inserted.results[0].affected_rows, Some(2));
+    let explain = |statement: &str| block_on(session.explain(statement.into()).unwrap()).unwrap();
+    let plan =
+        explain("UPDATE devkit_acceptance SET name = 'changed; only a literal' WHERE id = 1;");
+    assert!(plan.error.is_none(), "{:?}", plan.error);
+    assert!(plan.results[0].tsv().contains("devkit_acceptance"));
+    if !postgres {
+        let plan = explain("SELECT * FROM devkit_acceptance WHERE id = 1;");
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        let json: serde_json::Value =
+            serde_json::from_str(plan.plan_json.as_ref().unwrap().as_ref().unwrap()).unwrap();
+        assert!(json.get("query_block").is_some());
+        let plan = &plan.results[0];
+        let cell = |name| {
+            let column = plan
+                .columns
+                .iter()
+                .position(|column| column == name)
+                .unwrap();
+            &plan.rows[0][column]
+        };
+        assert_eq!(cell("table").text(), "devkit_acceptance");
+        assert_eq!(cell("type").text(), "const");
+        assert_eq!(cell("possible_keys").text(), "PRIMARY");
+        assert_eq!(cell("key").text(), "PRIMARY");
+        assert_eq!(cell("rows").text(), "1");
+        assert!(plan.columns.iter().any(|column| column == "Extra"));
+        let scan = explain("SELECT * FROM devkit_acceptance WHERE name = '中文值';");
+        assert!(scan.error.is_none(), "{:?}", scan.error);
+        let scan = &scan.results[0];
+        let key = scan
+            .columns
+            .iter()
+            .position(|column| column == "key")
+            .unwrap();
+        assert_eq!(scan.rows[0][key], Cell::Null);
+        let rejected = explain("ANALYZE UPDATE devkit_acceptance SET name = 'unexpected';");
+        assert!(rejected.error.is_some() && rejected.results.is_empty());
+    } else {
+        let json: serde_json::Value =
+            serde_json::from_str(&plan.results[0].rows[0][0].text()).unwrap();
+        assert_eq!(json[0]["Plan"]["Relation Name"], "devkit_acceptance");
+    }
+    let rejected = explain("SELECT 1; DELETE FROM devkit_acceptance;");
+    assert!(rejected.error.is_some() && rejected.results.is_empty());
     let result = successful(
         &session,
         "SELECT id, name, amount, payload, optional_value FROM devkit_acceptance ORDER BY id",

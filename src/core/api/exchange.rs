@@ -1,9 +1,44 @@
-//! Import adapters produce a preview; importing never sends a request.
+//! Collection import and export adapters.
 use super::{
     assertions::{Assertion, Operator, Target},
     *,
 };
 use serde_json::{Value, json};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportFormat {
+    Talend,
+    Postman,
+    OpenApi,
+    Har,
+}
+
+impl ImportFormat {
+    pub const ALL: [Self; 4] = [Self::Talend, Self::Postman, Self::OpenApi, Self::Har];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Talend => "Talend API Tester",
+            Self::Postman => "Postman Collection",
+            Self::OpenApi => "OpenAPI / Swagger",
+            Self::Har => "HAR 1.2",
+        }
+    }
+
+    fn detect(value: &Value) -> Result<Self> {
+        if value.get("entities").is_some() {
+            Ok(Self::Talend)
+        } else if value.get("openapi").is_some() || value.get("swagger").is_some() {
+            Ok(Self::OpenApi)
+        } else if value.pointer("/log/entries").is_some() {
+            Ok(Self::Har)
+        } else if value.get("item").is_some() {
+            Ok(Self::Postman)
+        } else {
+            bail!("不支持的文件格式：请选择 Talend、Postman、OpenAPI/Swagger 或 HAR");
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ImportReport {
@@ -61,41 +96,66 @@ fn field(value: &Value) -> Field {
     }
 }
 pub fn import(source: &str) -> Result<ImportReport> {
+    import_with_url(source, None)
+}
+
+pub fn import_with_url(source: &str, document_url: Option<&url::Url>) -> Result<ImportReport> {
+    import_document(source, document_url, None)
+}
+
+pub fn import_as(
+    source: &str,
+    document_url: Option<&url::Url>,
+    format: ImportFormat,
+) -> Result<ImportReport> {
+    import_document(source, document_url, Some(format))
+}
+
+fn import_document(
+    source: &str,
+    document_url: Option<&url::Url>,
+    expected: Option<ImportFormat>,
+) -> Result<ImportReport> {
     let value: Value = serde_json::from_str(source)
         .or_else(|_| serde_yaml_ng::from_str(source))
         .context("无法解析 JSON 或 YAML 导入内容")?;
-    let mut report = ImportReport::default();
-    if value.get("entities").is_some() {
-        report.format = "Talend API Tester".into();
-        for entity in list(&value, "entities") {
-            talend(entity, None, &mut report)?;
+    let format = ImportFormat::detect(&value)?;
+    if let Some(expected) = expected {
+        ensure!(
+            expected == format,
+            "所选导入类型为 {}，实际内容为 {}",
+            expected.label(),
+            format.label(),
+        );
+    }
+    let mut report = ImportReport {
+        format: format.label().into(),
+        ..ImportReport::default()
+    };
+    match format {
+        ImportFormat::Talend => {
+            for entity in list(&value, "entities") {
+                talend(entity, None, &mut report)?;
+            }
+            for environment in list(&value, "environments") {
+                let vars = environment.get("variables").unwrap_or(&Value::Null);
+                let values: Vec<_> = if let Some(map) = vars.as_object() {
+                    map.values().collect()
+                } else {
+                    vars.as_array()
+                        .map(|a| a.iter().collect())
+                        .unwrap_or_default()
+                };
+                report.api.environments.push(Environment {
+                    id: id(),
+                    name: text(environment, "name"),
+                    variables: values.into_iter().map(field).collect(),
+                });
+            }
         }
-        for environment in list(&value, "environments") {
-            let vars = environment.get("variables").unwrap_or(&Value::Null);
-            let values: Vec<_> = if let Some(map) = vars.as_object() {
-                map.values().collect()
-            } else {
-                vars.as_array()
-                    .map(|a| a.iter().collect())
-                    .unwrap_or_default()
-            };
-            report.api.environments.push(Environment {
-                id: id(),
-                name: text(environment, "name"),
-                variables: values.into_iter().map(field).collect(),
-            });
-        }
-    } else if value.get("openapi").is_some() || value.get("swagger").is_some() {
-        report.format = "OpenAPI / Swagger".into();
-        openapi(&value, &mut report)?;
-    } else if value.pointer("/log/entries").is_some() {
-        report.format = "HAR 1.2".into();
-        har(&value, &mut report)?;
-    } else if value.get("item").is_some() {
-        report.format = "Postman Collection".into();
-        postman(&value, &mut report)?;
-    } else {
-        bail!("不支持的文件格式：请选择 Talend、Postman、OpenAPI/Swagger 或 HAR");
+        ImportFormat::OpenApi => openapi(&value, document_url, &mut report)?,
+        ImportFormat::Har => har(&value, &mut report)?,
+        ImportFormat::Postman => postman(&value, &mut report)?,
     }
     ensure!(
         !report.api.requests.is_empty()
@@ -261,7 +321,7 @@ fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Re
                 match super::assertions::from_talend(assertion) {
                     Ok(a) => request.assertions.push(a),
                     _ => report.warnings.push(format!(
-                        "{}：包含未识别的 Talend 断言，需在导入前核对",
+                        "{}：包含未识别的 Talend 断言，请核对导入后的断言",
                         request.name
                     )),
                 }
@@ -425,6 +485,12 @@ pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Res
     next.containers.extend(incoming.containers);
     next.requests.extend(incoming.requests);
     for mut env in incoming.environments {
+        let base = env.name.clone();
+        let mut suffix = 2;
+        while next.environments.iter().any(|old| old.name == env.name) {
+            env.name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
         env.id = id();
         next.environments.push(env);
     }
@@ -791,7 +857,82 @@ fn example(root: &Value, schema: &Value, depth: usize) -> Result<Value> {
         },
     )
 }
-fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
+fn path_parameter_value(root: &Value, parameter: &Value, schema: &Value) -> Result<String> {
+    if let Some(value) = parameter.get("example").filter(|value| !value.is_null()) {
+        return Ok(string(value));
+    }
+    if let Some(examples) = parameter["examples"].as_object() {
+        for example in examples.values() {
+            if let Some(value) = deref(root, example)?
+                .get("value")
+                .filter(|value| !value.is_null())
+            {
+                return Ok(string(value));
+            }
+        }
+    }
+    let schema = deref(root, schema)?;
+    Ok(schema
+        .get("example")
+        .into_iter()
+        .chain(list(schema, "examples").iter())
+        .chain(schema.get("default"))
+        .find(|value| !value.is_null())
+        .map(string)
+        .unwrap_or_default())
+}
+fn openapi_base_url(root: &Value, document_url: Option<&url::Url>) -> Result<Option<String>> {
+    let server = if root.get("swagger").is_some() {
+        let scheme = root
+            .pointer("/schemes/0")
+            .and_then(Value::as_str)
+            .or_else(|| document_url.map(url::Url::scheme))
+            .unwrap_or("https");
+        let Some(host) = root
+            .get("host")
+            .and_then(Value::as_str)
+            .filter(|host| !host.is_empty())
+            .or_else(|| {
+                document_url.map(|url| &url[url::Position::BeforeHost..url::Position::AfterPort])
+            })
+        else {
+            return Ok(None);
+        };
+        format!("{scheme}://{host}{}", text(root, "basePath"))
+    } else {
+        let server = &root["servers"][0];
+        let mut base = server["url"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("/")
+            .to_owned();
+        if let Some(variables) = server["variables"].as_object() {
+            for (name, options) in variables {
+                if let Some(default) = options.get("default") {
+                    base = base.replace(&format!("{{{name}}}"), &string(default));
+                }
+            }
+        }
+        base
+    };
+    let base = match url::Url::parse(&server) {
+        Ok(base) => base,
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            let Some(document_url) = document_url else {
+                return Ok(None);
+            };
+            document_url.join(&server).context("相对服务器地址无效")?
+        }
+        Err(error) => return Err(error).context("服务器地址无效"),
+    };
+    ensure!(
+        base.username().is_empty() && base.password().is_none(),
+        "服务器地址不能包含用户名或密码"
+    );
+    Ok(Some(base.as_str().trim_end_matches('/').to_owned()))
+}
+
+fn openapi(root: &Value, document_url: Option<&url::Url>, report: &mut ImportReport) -> Result<()> {
     let project = Container {
         name: root
             .pointer("/info/title")
@@ -806,57 +947,53 @@ fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
         ..Container::default()
     };
     let parent = project.id.clone();
+    let environment_name = format!("{} · OpenAPI", project.name);
     report.api.containers.push(project);
-    let mut base = root
-        .pointer("/servers/0/url")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if base.is_empty() {
-        base = format!(
-            "{}://{}{}",
-            root.pointer("/schemes/0")
-                .and_then(Value::as_str)
-                .unwrap_or("https"),
-            root.get("host")
-                .and_then(Value::as_str)
-                .unwrap_or("example.test"),
-            text(root, "basePath")
-        );
+    let base = openapi_base_url(root, document_url)?;
+    if base.is_none() {
+        report
+            .warnings
+            .push("文档缺少可直接使用的服务器地址，请在生成的环境中填写完整的 baseUrl。".into());
     }
-    if let Some(vars) = root
-        .pointer("/servers/0/variables")
-        .and_then(Value::as_object)
-    {
-        for (name, value) in vars {
-            base = base.replace(&format!("{{{name}}}"), &string(&value["default"]));
-        }
-    }
-    let mut environment = Environment {
+    let environment = Environment {
         id: id(),
-        name: "OpenAPI".into(),
-        variables: vec![Field::new("baseUrl", base)],
+        name: environment_name,
+        variables: vec![Field::new("baseUrl", base.unwrap_or_default())],
     };
+    let descriptions: BTreeMap<_, _> = list(root, "tags")
+        .iter()
+        .filter_map(|tag| Some((tag["name"].as_str()?, tag["description"].as_str()?)))
+        .collect();
+    let mut services = BTreeMap::new();
     let paths = root
         .get("paths")
         .and_then(Value::as_object)
         .context("OpenAPI 缺少 paths")?;
     for (path, source_path) in paths {
         let source_path = deref(root, source_path)?;
-        let service = Container {
-            name: path.clone(),
-            parent: Some(parent.clone()),
-            kind: ContainerKind::Service,
-            ..Container::default()
-        };
-        let service_id = service.id.clone();
-        report.api.containers.push(service);
         for method in [
             "get", "post", "put", "patch", "delete", "head", "options", "trace",
         ] {
             let Some(operation) = source_path.get(method) else {
                 continue;
             };
+            let tag = list(operation, "tags")
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|tag| !tag.trim().is_empty())
+                .unwrap_or("default");
+            let service_id = services.entry(tag).or_insert_with(|| {
+                let service = Container {
+                    name: tag.to_owned(),
+                    description: descriptions.get(tag).copied().unwrap_or_default().into(),
+                    parent: Some(parent.clone()),
+                    kind: ContainerKind::Service,
+                    ..Container::default()
+                };
+                let service_id = service.id.clone();
+                report.api.containers.push(service);
+                service_id
+            });
             let mut r = Request {
                 name: operation
                     .get("summary")
@@ -879,6 +1016,11 @@ fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
             }
             for ((location, name), p) in params {
                 let schema = p.get("schema").unwrap_or(p);
+                if location == "path" {
+                    r.path_params
+                        .push(Field::new(name, path_parameter_value(root, p, schema)?));
+                    continue;
+                }
                 let value = p
                     .get("example")
                     .cloned()
@@ -889,15 +1031,6 @@ fn openapi(root: &Value, report: &mut ImportReport) -> Result<()> {
                     string(&value)
                 };
                 match location.as_str() {
-                    "path" => {
-                        r.url = r.url.replace(
-                            &format!("{{{name}}}"),
-                            &format!("${{{}}}", serde_json::to_string(&name)?),
-                        );
-                        if !environment.variables.iter().any(|f| f.name == name) {
-                            environment.variables.push(Field::new(name, value));
-                        }
-                    }
                     "query" => r.query.push(Field::new(name, value)),
                     "header" => r.headers.push(Field::new(name, value)),
                     "cookie" => {
@@ -1086,8 +1219,12 @@ mod tests {
         assert_eq!(h.api.requests[0].query.len(), 2);
         assert_eq!(h.api.containers[0].kind, ContainerKind::Project);
         let o=import("openapi: 3.1.0\ninfo:\n  title: Example\nservers:\n  - url: https://example.test\npaths:\n  /items/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          schema:\n            type: integer\n            default: 42\n      responses: {}\n").unwrap();
-        assert!(o.api.requests[0].url.contains("${\"id\"}"));
-        assert_eq!(o.api.environments[0].variables[1].value, "42");
+        assert_eq!(o.api.requests[0].url, "${\"baseUrl\"}/items/{id}");
+        assert_eq!(o.api.requests[0].path_params, [Field::new("id", "42")]);
+        assert_eq!(
+            o.api.environments[0].variables,
+            [Field::new("baseUrl", "https://example.test")]
+        );
         let mut target = SavedApi::default();
         merge(&mut target, &o, false).unwrap();
         merge(&mut target, &o, false).unwrap();
@@ -1097,7 +1234,137 @@ mod tests {
         );
         assert_eq!(target.requests.len(), 2);
         assert_ne!(target.containers[0].name, target.containers[2].name);
+        assert_ne!(target.environments[0].name, target.environments[1].name);
     }
+    #[test]
+    fn openapi_groups_operations_by_primary_tag_without_duplicate_requests() {
+        let source = json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Synthetic API"},
+            "tags": [{"name": "catalog", "description": "Catalog operations"}],
+            "paths": {
+                "/items": {
+                    "get": {"summary": "List items", "tags": ["catalog", "secondary"]},
+                    "post": {"summary": "Create item", "tags": ["admin"]}
+                },
+                "/items/{id}": {"get": {"summary": "Get item", "tags": ["catalog"]}},
+                "/health": {"get": {"summary": "Health"}},
+                "/empty": {}
+            }
+        });
+        let report = import(&source.to_string()).unwrap();
+        let api = report.api;
+        assert_eq!(
+            api.requests.iter().map(|r| api.path(r)).collect::<Vec<_>>(),
+            [
+                ["Synthetic API", "catalog", "List items"],
+                ["Synthetic API", "admin", "Create item"],
+                ["Synthetic API", "catalog", "Get item"],
+                ["Synthetic API", "default", "Health"],
+            ]
+        );
+        assert_eq!(api.containers.len(), 4);
+        assert_eq!(api.containers[1].description, "Catalog operations");
+        assert_eq!(api.run_order(&api.containers[0].id).unwrap().len(), 4);
+        assert_eq!(api.environments[0].variables[0], Field::new("baseUrl", ""));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("baseUrl"))
+        );
+    }
+
+    #[test]
+    fn openapi_path_parameters_are_local_and_use_only_declared_values() {
+        let source = json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Items"},
+            "servers": [{"url": "https://example.test"}],
+            "paths": {
+                "/items/{item_id}": {
+                    "parameters": [{"in": "path", "name": "item_id", "schema": {"type": "integer"}}],
+                    "get": {},
+                    "put": {"parameters": [{"in": "path", "name": "item_id", "examples": {
+                        "named": {"value": "a/b c"}
+                    }}]}
+                }
+            }
+        });
+        let report = import(&source.to_string()).unwrap();
+        let [get, put] = report.api.requests.as_slice() else {
+            panic!("expected two operations")
+        };
+        let variables = &report.api.environments[0].variables;
+        assert_eq!(variables, &[Field::new("baseUrl", "https://example.test")]);
+        assert_eq!(get.path_params, [Field::new("item_id", "")]);
+        assert_eq!(put.path_params, [Field::new("item_id", "a/b c")]);
+        assert!(
+            transport::curl(get, variables)
+                .unwrap_err()
+                .to_string()
+                .contains("item_id")
+        );
+        assert!(
+            transport::curl(put, variables)
+                .unwrap()
+                .contains("/items/a%2Fb%20c")
+        );
+
+        let mut api = report.api;
+        api.requests[1].url = "https://example.test/items/{item_id}".into();
+        api.requests[1].path_params[0].secret = true;
+        let exported = export(&api, None).unwrap();
+        assert!(!exported.contains("a/b c"));
+        let reloaded = import(&exported).unwrap();
+        assert_eq!(
+            reloaded.api.requests[1].url,
+            "https://example.test/items/{item_id}"
+        );
+        assert_eq!(reloaded.api.requests[1].path_params[0].name, "item_id");
+        assert!(reloaded.api.requests[1].path_params[0].value.is_empty());
+    }
+
+    #[test]
+    fn openapi_server_addresses_resolve_against_the_downloaded_document() {
+        let document =
+            url::Url::parse("http://example.test:8080/docs/openapi.json?key=sample").unwrap();
+        let cases = [
+            (json!({"openapi": "3.1.0"}), "http://example.test:8080"),
+            (
+                json!({"openapi": "3.1.0", "servers": []}),
+                "http://example.test:8080",
+            ),
+            (
+                json!({"openapi": "3.1.0", "servers": [{"url": "../gateway/{version}/", "variables": {"version": {"default": "v2"}}}]}),
+                "http://example.test:8080/gateway/v2",
+            ),
+            (
+                json!({"openapi": "3.1.0", "servers": [{"url": "https://api.example.test/v1/"}, {"url": "/ignored"}]}),
+                "https://api.example.test/v1",
+            ),
+            (
+                json!({"swagger": "2.0", "basePath": "/v3"}),
+                "http://example.test:8080/v3",
+            ),
+            (
+                json!({"swagger": "2.0", "host": "api.example.test", "schemes": ["https"]}),
+                "https://api.example.test",
+            ),
+        ];
+        for (mut source, base) in cases {
+            source["paths"] = json!({"/items": {"get": {"summary": "Items"}}});
+            let report = import_with_url(&source.to_string(), Some(&document)).unwrap();
+            let request = &report.api.requests[0];
+            let environment = &report.api.environments[0];
+            assert_eq!(environment.variables, [Field::new("baseUrl", base)]);
+            assert_eq!(
+                expand_variables(&request.url, &environment.variables).unwrap(),
+                format!("{base}/items")
+            );
+        }
+    }
+
     #[test]
     fn nested_postman_folders_are_imported_under_the_collection_project() {
         let source = json!({

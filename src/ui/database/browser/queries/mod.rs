@@ -1,6 +1,7 @@
 mod actions;
 mod chat2db;
 mod completion;
+mod explain_view;
 mod view;
 use actions::query_name;
 pub(super) use actions::query_object;
@@ -390,6 +391,7 @@ impl Workbench {
                         }
                         pane.message = format!("已连接 · {target}");
                         pane.execution = Execution::default();
+                        pane.query_report = None;
                         pane.refresh_catalog_after_run = None;
                         pane.selected_result = None;
                         pane.show_output = false;
@@ -654,7 +656,8 @@ impl Workbench {
                 Button::new(("sql-query-close", query))
                     .small()
                     .ghost()
-                    .label("×")
+                    .icon(action_icon(assets::IconName::X, !pane.working()))
+                    .accessibility_label(tr("关闭"))
                     .disabled(pane.working())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();

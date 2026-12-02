@@ -62,6 +62,51 @@ fn sqlite_opens_existing_files_for_writes_and_supports_cancellation() {
 }
 
 #[test]
+fn sqlite_explain_uses_an_index_without_running_writes_or_pragmas() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("explain.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO items VALUES(1, 'original')")
+        .unwrap();
+    let session = connect(config(&path));
+    let explain = |statement: &str| block_on(session.explain(statement.into()).unwrap()).unwrap();
+    let plan = explain(
+        "-- preview\nUPDATE items SET value = 'updated; still a literal' WHERE id = 1; -- trailing comment",
+    );
+    assert!(plan.error.is_none(), "{:?}", plan.error);
+    assert_eq!(
+        plan.results[0].columns,
+        ["id", "parent", "notused", "detail"]
+    );
+    assert!(
+        plan.results[0].rows[0][3]
+            .text()
+            .contains("USING INTEGER PRIMARY KEY")
+    );
+
+    for statement in [
+        "SELECT id FROM items; DELETE FROM items",
+        "PRAGMA foreign_keys = OFF",
+        "SELECT id FROM items; PRAGMA foreign_keys = OFF",
+    ] {
+        let failure = explain(statement);
+        assert!(
+            failure.error.is_some() && failure.results.is_empty(),
+            "{statement}"
+        );
+    }
+    assert_eq!(
+        sql(&session, "PRAGMA foreign_keys").results[0].rows[0][0].text(),
+        "1"
+    );
+    assert_eq!(
+        sql(&session, "SELECT value FROM items").results[0].rows[0][0].text(),
+        "original"
+    );
+}
+
+#[test]
 fn sqlite_design_renames_preserve_references_and_reject_stale_schema() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("field-design.sqlite");

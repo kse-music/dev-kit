@@ -267,6 +267,7 @@ fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result
                     parent: r.get("parent")?,
                     method: r.get("method")?,
                     url: r.get("url")?,
+                    path_params: vec![],
                     query: json(r, "query")?,
                     headers: json(r, "headers")?,
                     raw_headers: None,

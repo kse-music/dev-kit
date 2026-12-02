@@ -10,6 +10,7 @@ use std::time::Instant;
 
 struct Query {
     command: String,
+    explain: bool,
     response: oneshot::Sender<Execution>,
 }
 pub struct Session {
@@ -86,6 +87,8 @@ impl Session {
                             cancelled: true,
                             ..Default::default()
                         }
+                    } else if request.explain {
+                        driver.explain(&request.command, &cancelled)
                     } else {
                         driver.execute(&request.command, &cancelled)
                     };
@@ -110,6 +113,12 @@ impl Session {
         ))
     }
     pub fn execute(&self, command: String) -> Result<oneshot::Receiver<Execution>> {
+        self.submit(command, false)
+    }
+    pub fn explain(&self, command: String) -> Result<oneshot::Receiver<Execution>> {
+        self.submit(command, true)
+    }
+    fn submit(&self, command: String, explain: bool) -> Result<oneshot::Receiver<Execution>> {
         ensure!(!command.trim().is_empty(), "请输入命令");
         ensure!(
             !self.running.swap(true, Ordering::AcqRel),
@@ -117,7 +126,15 @@ impl Session {
         );
         self.cancel.store(false, Ordering::Relaxed);
         let (response, receiver) = oneshot::channel();
-        if self.sender.send(Query { command, response }).is_err() {
+        if self
+            .sender
+            .send(Query {
+                command,
+                explain,
+                response,
+            })
+            .is_err()
+        {
             self.running.store(false, Ordering::Release);
             anyhow::bail!("数据库连接已关闭，请重新连接");
         }

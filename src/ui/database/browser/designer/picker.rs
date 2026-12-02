@@ -637,7 +637,7 @@ impl Render for DesignPicker {
                                     Button::new(("picker-up", pos))
                                         .ghost()
                                         .xsmall()
-                                        .icon(assets::IconName::ArrowUp)
+                                        .icon(action_icon(assets::IconName::ArrowUp, pos > 0))
                                         .accessibility_label(tr("上移字段"))
                                         .tooltip(tr("上移"))
                                         .disabled(pos == 0)
@@ -649,7 +649,10 @@ impl Render for DesignPicker {
                                     Button::new(("picker-down", pos))
                                         .ghost()
                                         .xsmall()
-                                        .icon(assets::IconName::ArrowDown)
+                                        .icon(action_icon(
+                                            assets::IconName::ArrowDown,
+                                            pos + 1 < c.selected.len(),
+                                        ))
                                         .accessibility_label(tr("下移字段"))
                                         .tooltip(tr("下移"))
                                         .disabled(pos + 1 == c.selected.len())
@@ -661,7 +664,7 @@ impl Render for DesignPicker {
                                     Button::new(("picker-remove", pos))
                                         .ghost()
                                         .xsmall()
-                                        .icon(assets::IconName::X)
+                                        .icon(action_icon(assets::IconName::X, true))
                                         .accessibility_label(tr("移除字段"))
                                         .tooltip(tr("移除"))
                                         .on_click(

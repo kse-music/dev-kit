@@ -663,7 +663,9 @@ impl Workbench {
                                     .id("database-object-search")
                                     .small()
                                     .text_size(ui_px(12.))
-                                    .prefix(Icon::new(assets::IconName::Search).size(px(13.)))
+                                    .prefix(
+                                        action_icon(assets::IconName::Search, true).size(px(13.)),
+                                    )
                                     .cleanable(true),
                             ),
                         ),

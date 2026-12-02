@@ -92,6 +92,7 @@ Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are 
 Enter 发送 · Shift+Enter 换行	Enter to send · Shift+Enter for a new line
 新对话	New conversation
 收起	Collapse
+收起全部	Collapse all
 已取消 Chat2DB 请求	Chat2DB request canceled
 模型配置已变更，请重新选择模型	Model settings changed. Select a model again.
 生成 SQL 失败	Could not generate SQL
@@ -163,7 +164,31 @@ API Key 格式无效	Invalid API key format
 已复制请求正文	Request body copied
 媒体类型	Media type
 导入集合	Import collection
-导出全部	Export all
+导出集合	Export collection
+导入	Import
+导入类型	Import format
+导入来源	Source
+本地文件	Local file
+在线地址	Online URL
+文档地址	Document URL
+文件	File
+未选择文件	No file selected
+覆盖同名项目	Replace projects with the same name
+覆盖将替换同名项目及其服务和请求。	Replacing a project also replaces its services and requests.
+打开文件失败	Could not open the file
+正在导入…	Importing…
+无法启动导入	Could not start the import
+导入任务异常结束	The import stopped unexpectedly
+导入成功	Import complete
+保存导入结果失败	Could not save the imported collection
+同名项目中有未保存的请求，请先保存请求或取消覆盖	Save your request or clear the option to replace projects with the same name
+导出格式	Export format
+要导出的项目	Projects to export
+没有可导出的项目	No projects to export
+全选	Select all
+敏感值会从导出文件中移除。	Sensitive values are removed from the exported file.
+保存导出文件失败	Could not save the export file
+导出成功	Export complete
 新建项目	New project
 暂无断言	No assertions
 更多操作	More actions
@@ -177,7 +202,6 @@ API Key 格式无效	Invalid API key format
 请求名称	Request name
 请求地址	Request URL
 运行环境	Environment
-预览导入	Preview import
 保存并继续	Save and continue
 发送文件名	Upload filename
 复制实际值	Copy actual value
@@ -185,7 +209,6 @@ API Key 格式无效	Invalid API key format
 用作预期值	Use as expected value
 请求库操作	Request library actions
 切换字段类型	Change field type
-读取 URL	Load URL
 默认响应视图	Default response view
 Preview（图片 / HTML）	Preview (images / HTML)
 API 请求默认值	API request defaults
@@ -205,14 +228,11 @@ TLS 证书验证始终开启，请求不会自动重试。	TLS certificate verif
 暂无 Cookie，可手动添加或从请求响应中接收。	No cookies yet. Add one manually or receive one in a response.
 点击发送或按 {key}，在这里查看响应	Click Send or press {key} to view the response here.
 项目下可创建请求和服务文件夹，通过各行右侧菜单管理	Create requests and service folders under projects. Use each row menu to manage them.
-导出为 Talend v6 仓库 JSON，敏感值会被移除。	Export as Talend v6 repository JSON with sensitive values redacted.
 独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。	Cookies belong to this app session and are cleared on exit.
 选择器（Header 名称、JSONPath 或 XPath）	Selector (header name, JSONPath, or XPath)
-选择文件、读取 URL，或在左侧粘贴集合内容，再点击“预览导入”。	Select a file, load a URL, or paste a collection, then select Preview import.
 支持 Talend · Postman · OpenAPI · HAR	Talend · Postman · OpenAPI · HAR
 请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。	Saving protects sensitive values and responses. Cookie sessions and private variables last for the current session.
 Cookie（Set-Cookie 格式，例如 session=…; Path=/）	Cookie (Set-Cookie format, for example session=…; Path=/)
-支持 Talend · Postman · Swagger · OpenAPI · HAR	Talend · Postman · Swagger · OpenAPI · HAR
 模式	Schema
 表名	Table name
 表注释	Table comment
@@ -455,6 +475,39 @@ JWT 解析	JWT Inspector
 当前版本	Current version
 运行	Run
 停止	Stop
+美化 SQL	Format SQL
+解释	Explain
+查看执行计划	View the execution plan
+执行计划	Execution plan
+消息	Messages
+摘要	Summary
+连接	Connection
+结果集	Result sets
+可视化	Visualize
+放大	Zoom in
+缩小	Zoom out
+重置缩放	Reset zoom
+节点详情	Node details
+网格	Grid
+已提交	Submitted
+成功	Succeeded
+错误	Errors
+开始时间	Start time
+结束时间	End time
+无法读取 JSON 执行计划	Could not load the JSON execution plan
+暂无执行计划	No execution plan
+仅显示部分计划节点	Only some plan nodes are shown
+这份计划没有可展示的节点	This plan has no displayable nodes
+估算行数	Estimated rows
+估算成本	Estimated cost
+节点类型	Operation
+计数	Count
+最大估算成本	Maximum estimated cost
+已知成本占比	Share of known cost
+计划文本已截断	Plan text truncated
+正在生成执行计划…	Generating the execution plan…
+解释完成	Explain complete
+解释失败	Could not generate the execution plan
 打开	Open
 复制	Copy
 新建连接…	New connection…
@@ -508,6 +561,10 @@ API 设置	API settings
 查看 Hex	View hex
 添加请求头	Add header
 添加查询参数	Add query parameter
+路径参数	Path parameters
+填写路径参数	Enter a path parameter
+查询参数	Query parameters
+暂无查询参数	No query parameters
 添加表单字段	Add form field
 切换 Raw	Switch to Raw
 切换表格	Switch to table
@@ -518,7 +575,6 @@ API 设置	API settings
 
 名称	Name
 导入…	Import…
-导入预览	Import preview
 所在目录	Directory
 目标	Destination
 确定	OK

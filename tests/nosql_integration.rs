@@ -617,6 +617,20 @@ fn real_mongodb_crud() {
         &serde_json::json!({"find":collection,"filter":{"name":"中文"}}).to_string(),
     );
     assert_eq!(result.results[0].row_count, 1);
+    for command in [
+        serde_json::json!({"find":collection,"filter":{"name":"中文"}}),
+        serde_json::json!({"aggregate":collection,"pipeline":[{"$match":{"name":"中文"}}],"cursor":{}}),
+    ] {
+        let result = block_on(session.explain(command.to_string()).unwrap()).unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        let plan = &result.results[0];
+        assert_eq!(plan.row_count, 1);
+        let text = plan.rows[0][0].text();
+        assert!(text.lines().count() > 1);
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(json.get("queryPlanner").is_some() || json.get("stages").is_some());
+        assert!(json.get("executionStats").is_none());
+    }
     let browser = Browser::new(config, password).unwrap();
     let view = TableRef {
         database: database.clone(),

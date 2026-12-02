@@ -151,6 +151,7 @@ impl Palette {
 }
 
 fn apply_theme(dark: bool, window: &mut Window, cx: &mut App) {
+    display::set_dark(dark);
     let mode = if dark {
         ThemeMode::Dark
     } else {

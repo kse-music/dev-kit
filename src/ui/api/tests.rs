@@ -230,6 +230,101 @@ fn new_request_reveals_its_saved_row_in_the_repository(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn repository_collapse_all_folds_projects_and_services_while_filtering(cx: &mut TestAppContext) {
+    use devkit::api::{Container, ContainerKind, Request};
+    use devkit::workspace::{Module, Workspace};
+
+    let mut workspace = Workspace::default();
+    workspace.api.containers = vec![
+        Container {
+            id: "project".into(),
+            name: "Project".into(),
+            ..Container::default()
+        },
+        Container {
+            id: "service".into(),
+            name: "Service".into(),
+            kind: ContainerKind::Service,
+            parent: Some("project".into()),
+            ..Container::default()
+        },
+        Container {
+            id: "other".into(),
+            name: "Other project".into(),
+            ..Container::default()
+        },
+    ];
+    workspace.api.requests = ["service", "other"]
+        .into_iter()
+        .map(|parent| Request {
+            id: format!("request-{parent}"),
+            name: "Search example".into(),
+            parent: Some(parent.into()),
+            ..Request::default()
+        })
+        .collect();
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", Module::Http as usize));
+    h.click(cx, "api-resource-request-service");
+    h.update(cx, |view, window, cx| {
+        let editor = view.api.editor.as_ref().unwrap();
+        editor.name.update(cx, |input, cx| {
+            input.replace_all("Unsaved request", window, cx);
+        });
+        view.api.search.update(cx, |input, cx| {
+            input.replace_all("Search", window, cx);
+        });
+    });
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let collapse = window.find("api-collapse-all");
+        assert_eq!(collapse.label(), Some("收起全部"));
+        assert!(collapse.bounds().right() <= window.find("api-repository-more").bounds().left());
+        assert!(window.find("api-resource-request-service").visible());
+        assert!(window.find("api-resource-request-other").visible());
+    });
+
+    h.click(cx, "api-collapse-all");
+    h.update(cx, |view, window, cx| {
+        assert!(window.find("api-resource-project").visible());
+        assert!(window.find("api-resource-other").visible());
+        assert!(window.try_find("api-resource-service").is_none());
+        assert!(window.try_find("api-resource-request-other").is_none());
+        assert_eq!(view.api.search.read(cx).value(), "Search");
+        let draft = view.api.request().unwrap();
+        assert_eq!(draft.id, "request-service");
+        assert_eq!(draft.name, "Unsaved request");
+        assert!(view.api.request_changed());
+        assert!(window.find("api-send").visible());
+    });
+    h.click(cx, "api-resource-project");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("api-resource-service").visible());
+        assert!(window.try_find("api-resource-request-service").is_none());
+    });
+    h.click(cx, "api-resource-service");
+    h.update(cx, |view, window, cx| {
+        assert!(window.find("api-resource-request-service").visible());
+        view.api.search.update(cx, |input, cx| {
+            input.replace_all("", window, cx);
+        });
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find("api-resource-service").is_none());
+        assert!(window.try_find("api-resource-request-other").is_none());
+        view.api.search.update(cx, |input, cx| {
+            input.replace_all("example", window, cx);
+        });
+    });
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.find("api-resource-request-service").visible());
+        assert!(window.find("api-resource-request-other").visible());
+    });
+}
+
+#[gpui_kit::test]
 fn failed_request_creation_keeps_the_active_request_and_repository(cx: &mut TestAppContext) {
     use devkit::workspace::{Module, Store};
     let h = Harness::with_workspace(cx, Default::default());
@@ -514,10 +609,10 @@ fn resource_modals_preserve_the_editor_block_background_actions_and_confirm_dele
             Some(request.as_str())
         );
     });
-    choose_menu(&h, cx, "api-repository-more", "导出集合");
-    h.click(cx, ("api-export-item", 1usize));
+    let project = h.update(cx, |view, _, _| view.api.project_parent().unwrap());
+    choose_menu(&h, cx, format!("api-resource-more-{project}"), "导出");
     h.update(cx, |view, _, _| {
-        assert_eq!(view.api.export_ids, vec![request.clone()])
+        assert_eq!(view.api.export.as_ref().unwrap().projects, [project]);
     });
     cx.update_window(h.window.into(), |_, window, _| {
         let dialog = window.find("api-modal").bounds();
@@ -1496,23 +1591,169 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
         assert_eq!(view.workspace.tabs[0].input, "{\"kept\":true}");
     });
     page(&h, cx, 3);
-    h.update(cx,|view,window,cx|view.api.source.update(cx,|s,cx|s.replace_all(r#"{"info":{"name":"Imported"},"item":[{"name":"Get","request":{"method":"GET","url":"http://127.0.0.1/example"}}]}"#,window,cx)));
-    h.settle(cx);
-    h.click(cx, "api-import-preview");
+    let file = h.directory.path().join("postman.json");
+    std::fs::write(
+        &file,
+        r#"{"info":{"name":"Imported"},"event":[{"listen":"test"}],"item":[{"name":"Get","request":{"method":"GET","url":"http://127.0.0.1/example"}}]}"#,
+    )
+    .unwrap();
+    h.click(cx, ("api-import-type", 1usize));
+    h.click(cx, "api-import-local");
+    h.click(cx, "api-import-file");
+    h.choose_path(cx, &file);
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.saved.requests.len(), 1);
-        assert_eq!(view.api.import.as_ref().unwrap().api.requests.len(), 1);
     });
     h.click(cx, "api-import-apply");
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.saved.requests.len(), 2);
-        assert!(!view.api.busy);
+        assert!(!view.api_modal_open());
+        assert!(view.api.message.contains("集合级脚本未执行"));
     });
     h.click(cx, ("module", 0usize));
     h.update(cx, |view, _, cx| {
         assert_eq!(view.tabs[0].input.read(cx).value(), "{\"kept\":true}")
     });
 }
+#[gpui_kit::test]
+fn openapi_online_import_reports_http_failure_and_uses_the_document_address(
+    cx: &mut TestAppContext,
+) {
+    use devkit::api::Field;
+
+    let server = api_server::Server::new();
+    let h = Harness::new(cx, Tool::Json, "");
+    h.click(cx, ("module", 2usize));
+    page(&h, cx, 3);
+    h.click(cx, ("api-import-type", 2usize));
+    h.click(cx, "api-import-online");
+    h.update(cx, |view, window, cx| {
+        view.api.import_url.update(cx, |s, cx| {
+            s.replace_all(server.url("/fail"), window, cx);
+        });
+    });
+    h.click(cx, "api-import-apply");
+    h.update(cx, |view, window, cx| {
+        assert!(view.api_modal_open());
+        assert!(view.api.saved.requests.is_empty());
+        let error = window.find("api-modal-message");
+        let error = error.label().unwrap();
+        assert!(error.contains("HTTP 500"), "{error}");
+        view.api.import_url.update(cx, |s, cx| {
+            s.replace_all(server.url("/docs/openapi.json"), window, cx);
+        });
+    });
+    h.click(cx, "api-import-apply");
+    let request_id = h.update(cx, |view, window, _| {
+        assert!(!view.api_modal_open());
+        assert!(window.find("api-workspace-message").visible());
+        let saved = view.store.load().unwrap().api;
+        assert_eq!(saved.requests.len(), 2);
+        assert_eq!(saved.containers.len(), 2);
+        let request = saved
+            .requests
+            .iter()
+            .find(|request| request.name == "Get item")
+            .unwrap();
+        assert_eq!(saved.path(request), ["Items API", "catalog", "Get item"]);
+        assert_eq!(request.path_params, [Field::new("item_id", "")]);
+        assert_eq!(
+            saved.environments[0].variables,
+            [Field::new("baseUrl", server.url(""))]
+        );
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+        request.id.clone()
+    });
+    h.click(cx, format!("api-resource-{request_id}"));
+    h.click(cx, ("api-request-section", 0usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.find(("api-path-value", 0usize)).visible());
+    });
+    h.click(cx, "api-send");
+    h.update(cx, |view, _, _| {
+        assert!(view.api.request_errors[&request_id].contains("item_id"));
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+    });
+    h.update(cx, |view, window, cx| {
+        view.api.editor.as_ref().unwrap().path_values[0].update(cx, |s, cx| {
+            s.replace_all("part/a b", window, cx);
+        });
+    });
+    h.click(cx, "api-save-request");
+    h.update(cx, |view, _, _| {
+        let saved = view.store.load().unwrap();
+        let request = saved
+            .api
+            .requests
+            .iter()
+            .find(|r| r.id == request_id)
+            .unwrap();
+        assert_eq!(request.path_params, [Field::new("item_id", "part/a b")]);
+        assert_eq!(saved.api.environment_variables().len(), 1);
+    });
+    h.click(cx, "api-send");
+    {
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].starts_with(b"GET /items/part%2Fa%20b HTTP/1.1\r\n"));
+    }
+    page(&h, cx, 1);
+    h.click(cx, ("api-history-open", 0usize));
+    h.update(cx, |view, window, _| {
+        assert!(window.find("api-path-parameters").visible());
+        let entry = view.api.history_entry().unwrap();
+        assert_eq!(
+            entry.request.path_params,
+            [Field::new("item_id", "part/a b")]
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn cancelling_online_import_stops_the_download_and_discards_the_form(cx: &mut TestAppContext) {
+    use std::{
+        sync::atomic::Ordering,
+        time::{Duration, Instant},
+    };
+
+    let server = api_server::Server::new();
+    let h = Harness::new(cx, Tool::Json, "");
+    h.click(cx, ("module", 2usize));
+    page(&h, cx, 3);
+    h.click(cx, ("api-import-type", 2usize));
+    h.click(cx, "api-import-online");
+    h.update(cx, |view, window, cx| {
+        view.api.import_url.update(cx, |s, cx| {
+            s.replace_all(server.url("/stall"), window, cx);
+        });
+    });
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.click("api-import-apply", cx);
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.requests.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "import did not start downloading"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.click(cx, "api-collection-cancel");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server.closed.load(Ordering::Relaxed) {
+        assert!(Instant::now() < deadline, "import download did not stop");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    page(&h, cx, 3);
+    h.update(cx, |view, window, cx| {
+        assert!(view.api.import_url.read(cx).value().is_empty());
+        assert!(view.store.load().unwrap().api.requests.is_empty());
+        assert!(window.try_find("api-modal-message").is_none());
+    });
+}
+
 #[gpui_kit::test]
 fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Json, "");
@@ -1525,24 +1766,57 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     )
     .unwrap();
     page(&h, cx, 3);
+    h.click(cx, ("api-import-type", 1usize));
+    h.click(cx, "api-import-local");
+    h.click(cx, "api-import-file");
+    cx.simulate_path_prompt_response(|_| None);
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find("api-import-apply").disabled(), Some(true));
+    });
     h.click(cx, "api-import-file");
     h.choose_path(cx, &file);
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.api.import.as_ref().unwrap().api.requests.len(), 1)
+    h.update(cx, |view, window, _| {
+        assert_eq!(view.api.saved.requests.len(), 1);
+        assert_eq!(window.find("api-import-filename").label(), Some("api.json"));
     });
     h.click(cx, "api-import-apply");
-    page(&h, cx, 4);
-    h.click(cx, "api-export-all");
-    let exported = h.directory.path().join("exported.json");
-    h.save_to(cx, &exported);
-    assert_eq!(
-        devkit::api::exchange::import(&std::fs::read_to_string(exported).unwrap())
-            .unwrap()
-            .api
-            .requests
-            .len(),
-        2
-    );
+    h.update(cx, |view, window, _| {
+        assert!(view.api_modal_open());
+        let message = window.find("api-modal-message");
+        let message = message.label().unwrap();
+        assert!(message.contains("Postman Collection") && message.contains("Talend API Tester"));
+        assert_eq!(view.store.load().unwrap().api.requests.len(), 1);
+    });
+    h.click(cx, ("api-import-type", 0usize));
+    let blocked = h.directory.path().join("blocked");
+    std::fs::write(&blocked, b"file blocks directory").unwrap();
+    let store = h.update(cx, |view, _, _| {
+        std::mem::replace(
+            &mut view.store,
+            devkit::workspace::Store::at(blocked.join("workspace.sqlite3")),
+        )
+    });
+    h.click(cx, "api-import-apply");
+    h.update(cx, |view, window, _| {
+        assert!(view.api_modal_open());
+        assert!(
+            window
+                .find("api-modal-message")
+                .label()
+                .unwrap()
+                .contains("保存导入结果失败")
+        );
+        assert_eq!(view.api.saved.requests.len(), 1);
+        assert_eq!(view.workspace.api.requests.len(), 1);
+        view.store = store;
+    });
+    h.click(cx, "api-import-apply");
+    h.update(cx, |view, _, _| {
+        assert!(!view.api_modal_open());
+        assert_eq!(view.store.load().unwrap().api.requests.len(), 2);
+        assert!(view.api.message.starts_with("导入成功"));
+    });
     let project = h.update(cx, |view, _, _| view.api.project_parent().unwrap());
     choose_menu(
         &h,
@@ -1587,6 +1861,52 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
                 .any(|c| c.name == "Service 副本")
         )
     });
+    page(&h, cx, 4);
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find("api-export-selected").disabled(), Some(true));
+        assert!(
+            window
+                .try_find(format!("api-export-project-{service}"))
+                .is_none()
+        );
+    });
+    h.click(cx, "api-export-toggle-all");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.export.as_ref().unwrap().projects.len(), 2)
+    });
+    h.click(cx, "api-export-toggle-all");
+    h.click(cx, format!("api-export-project-{project}"));
+    h.click(cx, "api-export-selected");
+    cx.simulate_new_path_selection(|_| None);
+    h.settle(cx);
+    h.click(cx, "api-export-selected");
+    h.save_to(cx, &blocked.join("exported.json"));
+    h.update(cx, |view, window, _| {
+        assert!(view.api_modal_open());
+        assert!(
+            window
+                .find("api-modal-message")
+                .label()
+                .unwrap()
+                .contains("保存导出文件失败")
+        );
+    });
+    h.click(cx, "api-export-selected");
+    let exported = h.directory.path().join("exported.json");
+    h.save_to(cx, &exported);
+    h.update(cx, |view, _, _| assert!(!view.api_modal_open()));
+    let exported = devkit::api::exchange::import(&std::fs::read_to_string(exported).unwrap())
+        .unwrap()
+        .api;
+    assert_eq!(exported.requests.len(), 2);
+    assert_eq!(exported.containers.len(), 3);
+    assert!(exported.environments.is_empty());
+    assert!(
+        exported
+            .requests
+            .iter()
+            .all(|request| exported.path(request)[0] == "测试项目")
+    );
     let request = h.update(cx, |view, _, _| view.api.saved.requests[0].id.clone());
     h.click(
         cx,
@@ -3124,13 +3444,46 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                 ),
                 (
                     3,
-                    vec!["api-import-file", "api-import-preview", "api-import-apply"],
-                    480.,
+                    vec![
+                        "api-import-local",
+                        "api-import-online",
+                        "api-import-file",
+                        "api-import-apply",
+                        "api-collection-cancel",
+                    ],
+                    390.,
                 ),
-                (4, vec!["api-export-all", "api-export-selected"], 400.),
+                (
+                    4,
+                    vec![
+                        "api-export-toggle-all",
+                        "api-export-projects",
+                        "api-export-selected",
+                        "api-collection-cancel",
+                    ],
+                    400.,
+                ),
                 (6, vec!["api-cookie-add", "api-cookie-clear"], 400.),
             ] {
                 page(&h, cx, index);
+                if index == 3 {
+                    h.update(cx, |_, window, _| {
+                        assert_eq!(window.find("api-import-local").disabled(), Some(true));
+                        assert_eq!(window.find("api-import-apply").disabled(), Some(true));
+                        assert!(window.try_find("api-import-report").is_none());
+                    });
+                    h.click(cx, ("api-import-type", 0usize));
+                    h.click(cx, "api-import-local");
+                    h.update(cx, |_, window, _| {
+                        let format = window.find(("api-import-type", 0usize)).bounds();
+                        let source = window.find("api-import-local").bounds();
+                        let file = window.find("api-import-file").bounds();
+                        let submit = window.find("api-import-apply").bounds();
+                        assert!(format.bottom() <= source.top() && source.bottom() <= file.top());
+                        assert!(file.bottom() <= submit.top());
+                        assert!(window.try_find("api-import-url").is_none());
+                    });
+                }
                 if index == 2 {
                     h.update(cx, |view, _, _| {
                         assert_eq!(view.api.environment.as_ref().unwrap().id, "layout-env")

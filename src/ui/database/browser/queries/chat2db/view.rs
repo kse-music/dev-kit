@@ -368,7 +368,10 @@ impl Workbench {
                                         .small()
                                         .primary()
                                         .label(tr("执行"))
-                                        .icon(Icon::new(assets::IconName::Play).size(px(13.)))
+                                        .icon(
+                                            action_icon(assets::IconName::Play, can_execute)
+                                                .size(px(13.)),
+                                        )
                                         .disabled(!can_execute)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.execute_chat2db_sql(&target, index, window, cx)
@@ -405,7 +408,7 @@ fn chat_copy(id: (&'static str, usize), label: &'static str, text: &str) -> Butt
     Button::new(id)
         .small()
         .ghost()
-        .icon(Icon::new(assets::IconName::Copy).size(px(13.)))
+        .icon(action_icon(assets::IconName::Copy, true).size(px(13.)))
         .tooltip(tr(label))
         .accessibility_label(tr(label))
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))

@@ -49,6 +49,12 @@ impl DriverKind {
     pub fn has_cell_filters(self) -> bool {
         matches!(self, Self::Mysql | Self::Postgres | Self::Sqlite)
     }
+    pub fn supports_explain(self) -> bool {
+        matches!(
+            self,
+            Self::Mysql | Self::Postgres | Self::Sqlite | Self::Mongodb
+        )
+    }
     pub fn language(self) -> &'static str {
         match self {
             Self::Mysql | Self::Postgres | Self::Sqlite => "sql",

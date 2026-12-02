@@ -26,13 +26,17 @@ impl Workbench {
                     _ => return None,
                 };
                 let target = database.map(|db| TableTarget::new(connection, &mongo_target(db, "")));
-                object_button("mongo-new-collection", I::CirclePlus, "新建集合")
-                    .disabled(database.is_none_or(|db| !connection.catalog_scope_ready(Some(db))))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(target) = &target {
-                            this.open_new_collection_design(target, window, cx);
-                        }
-                    }))
+                object_button(
+                    "mongo-new-collection",
+                    I::CirclePlus,
+                    "新建集合",
+                    database.is_some_and(|db| connection.catalog_scope_ready(Some(db))),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(target) = &target {
+                        this.open_new_collection_design(target, window, cx);
+                    }
+                }))
             }
             (
                 DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite,
@@ -58,13 +62,17 @@ impl Workbench {
                 let folder = scope.and_then(|scope| connection.table_design_folder(scope));
                 let id = connection.profile.id.clone();
                 let generation = connection.generation;
-                object_button("object-new-table", I::CirclePlus, "新建表")
-                    .disabled(folder.is_none())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(folder) = &folder {
-                            this.open_new_table(&id, generation, folder, window, cx);
-                        }
-                    }))
+                object_button(
+                    "object-new-table",
+                    I::CirclePlus,
+                    "新建表",
+                    folder.is_some(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(folder) = &folder {
+                        this.open_new_table(&id, generation, folder, window, cx);
+                    }
+                }))
             }
             _ => return None,
         };
@@ -104,46 +112,52 @@ impl Workbench {
                 .items_center()
                 .gap_1()
                 .child(
-                    object_button("object-open-table", I::FolderOpen, open_label)
-                        .disabled(open.is_none())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(target) =
-                                open.as_ref().filter(|t| t.connection(this).is_some())
-                            {
-                                this.open_database_table(
+                    object_button(
+                        "object-open-table",
+                        I::FolderOpen,
+                        open_label,
+                        open.is_some(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(target) = open.as_ref().filter(|t| t.connection(this).is_some())
+                        {
+                            this.open_database_table(
+                                target.connection.clone(),
+                                target.table.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    })),
+                )
+                .child(
+                    object_button(
+                        "object-design-table",
+                        I::SquarePen,
+                        design_label,
+                        can_design,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(target) =
+                            design.as_ref().filter(|t| t.connection(this).is_some())
+                        {
+                            if mongo {
+                                target.open_mongo_structure(this, 0, window, cx);
+                            } else {
+                                this.open_database_table_mode(
                                     target.connection.clone(),
                                     target.table.clone(),
+                                    TableMode::Structure,
                                     window,
                                     cx,
                                 );
                             }
-                        })),
-                )
-                .child(
-                    object_button("object-design-table", I::SquarePen, design_label)
-                        .disabled(!can_design)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(target) =
-                                design.as_ref().filter(|t| t.connection(this).is_some())
-                            {
-                                if mongo {
-                                    target.open_mongo_structure(this, 0, window, cx);
-                                } else {
-                                    this.open_database_table_mode(
-                                        target.connection.clone(),
-                                        target.table.clone(),
-                                        TableMode::Structure,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }
-                        })),
+                        }
+                    })),
                 )
                 .child(create)
                 .child(
-                    object_button("object-drop-table", I::CircleMinus, drop_label)
-                        .disabled(!can_change)
+                    object_button("object-drop-table", I::CircleMinus, drop_label, can_change)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(target) = drop.clone() {
                                 this.prompt_table_change(target, TableChange::Drop, window, cx);
@@ -170,9 +184,8 @@ impl Workbench {
                     .into_iter()
                     .map(|(direction, id, icon, label, enabled)| {
                         let target = selected.clone();
-                        object_button(id, icon, label)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        object_button(id, icon, label, enabled).on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 if let Some(target) = target.clone() {
                                     if mongo {
                                         this.choose_mongo_format(
@@ -185,7 +198,8 @@ impl Workbench {
                                         this.choose_transfer_format(target, direction, window, cx);
                                     }
                                 }
-                            }))
+                            },
+                        ))
                     }),
                 )
                 .into_any_element(),

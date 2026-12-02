@@ -701,11 +701,7 @@ impl Workbench {
                     .child(kind.value(&s.draft, row).to_owned()),
             )
             .when(has_picker, |d| {
-                d.child(
-                    Icon::new(assets::IconName::ChevronDown)
-                        .size(px(12.))
-                        .text_color(p.muted),
-                )
+                d.child(action_icon(assets::IconName::ChevronDown, !busy).size(px(12.)))
             })
             .when(!busy, |el| {
                 el.on_click(
@@ -1040,12 +1036,11 @@ impl Workbench {
         let using_fields = s.part == 0 && !busy && !read_only;
         let mut bar = designer_toolbar(p);
         use assets::IconName as I;
-        for (id, label, icon, color, action, enabled) in [
+        for (id, label, icon, action, enabled) in [
             (
                 "new-table-save",
                 "保存",
                 I::Save,
-                0x377eb7,
                 EditAction::Save,
                 !busy
                     && !read_only
@@ -1056,7 +1051,6 @@ impl Workbench {
                 "new-table-add-column",
                 "添加字段",
                 I::CirclePlus,
-                0x449b48,
                 EditAction::Add,
                 using_fields,
             ),
@@ -1064,7 +1058,6 @@ impl Workbench {
                 "design-insert",
                 "插入字段",
                 I::CircleArrowLeft,
-                0x368ecc,
                 EditAction::Insert,
                 using_fields && orderable && selected.is_some(),
             ),
@@ -1072,7 +1065,6 @@ impl Workbench {
                 "table-drop-column",
                 "删除字段",
                 I::CircleMinus,
-                0xd05b54,
                 EditAction::Remove,
                 using_fields && s.removable_field(),
             ),
@@ -1080,7 +1072,6 @@ impl Workbench {
                 "design-key",
                 "主键",
                 I::KeyRound,
-                0xca982d,
                 EditAction::Key,
                 using_fields
                     && selected.is_some_and(|i| {
@@ -1091,7 +1082,6 @@ impl Workbench {
                 "design-up",
                 "上移",
                 I::ArrowUp,
-                0x607185,
                 EditAction::Up,
                 using_fields && orderable && selected.is_some_and(|i| i > 0),
             ),
@@ -1099,7 +1089,6 @@ impl Workbench {
                 "design-down",
                 "下移",
                 I::ArrowDown,
-                0x607185,
                 EditAction::Down,
                 using_fields && orderable && selected.is_some_and(|i| i + 1 < s.draft.fields.len()),
             ),
@@ -1111,7 +1100,7 @@ impl Workbench {
                 Button::new(id)
                     .ghost()
                     .small()
-                    .icon(Icon::new(icon).text_color(rgb(color)))
+                    .icon(action_icon(icon, enabled))
                     .label(label)
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, w, cx| this.design_action(action, w, cx))),

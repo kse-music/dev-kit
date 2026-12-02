@@ -9,7 +9,9 @@ use crate::database::catalog::{BrowseReply, BrowseRequest};
 use crate::database::nosql::{
     execution, interruptible, json_rows, no_cancel_connection, syntax_error,
 };
-use crate::database::{CancelAction, DatabaseDriver, Execution, MongoConfig, ROW_LIMIT};
+use crate::database::{
+    CancelAction, Cell, DatabaseDriver, Execution, MongoConfig, ROW_LIMIT, ResultSet,
+};
 use anyhow::{Context, Result, ensure};
 use mongodb::{
     Client,
@@ -174,9 +176,9 @@ fn check_write_reply(reply: &Document) -> Result<()> {
     }
     Ok(())
 }
-impl DatabaseDriver for MongoDriver {
-    fn execute(&mut self, text: &str, cancel: &AtomicBool) -> Execution {
-        let input = match parse_command(text) {
+impl MongoDriver {
+    fn execute_command(&self, input: Result<Document>, cancel: &AtomicBool) -> Execution {
+        let input = match input {
             Ok(value) => value,
             Err(error) => return syntax_error(error),
         };
@@ -184,6 +186,33 @@ impl DatabaseDriver for MongoDriver {
             Ok(json_rows(
                 &command(&self.client, &self.database, input, ROW_LIMIT + 1).await?,
             ))
+        }));
+        execution(result, cancel)
+    }
+}
+
+impl DatabaseDriver for MongoDriver {
+    fn execute(&mut self, text: &str, cancel: &AtomicBool) -> Execution {
+        self.execute_command(parse_command(text), cancel)
+    }
+    fn explain(&mut self, text: &str, cancel: &AtomicBool) -> Execution {
+        let input = match parse_command(text) {
+            Ok(value) => value,
+            Err(error) => return syntax_error(error),
+        };
+        let result = self.runtime.block_on(interruptible(cancel, async {
+            let plan = self
+                .client
+                .database(&self.database)
+                .run_command(doc! { "explain": input, "verbosity": "queryPlanner" })
+                .await?;
+            let json = serde_json::to_string_pretty(&Bson::Document(plan).into_relaxed_extjson())?;
+            let mut result = ResultSet {
+                columns: vec!["EXPLAIN".into()],
+                ..Default::default()
+            };
+            result.push(vec![Cell::Text(json)]);
+            Ok(result)
         }));
         execution(result, cancel)
     }

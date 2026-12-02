@@ -103,9 +103,40 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     fn execute(&mut self, command: &str, _: &AtomicBool) -> Execution {
+        self.execute_command(command, false)
+    }
+
+    fn explain(&mut self, command: &str, _: &AtomicBool) -> Execution {
+        self.execute_command(command, true)
+    }
+}
+
+impl PostgresDriver {
+    fn execute_command(&self, command: &str, explain: bool) -> Execution {
         let mut execution = Execution::default();
         let result = self.runtime.block_on(async {
             tokio::time::timeout(QUERY_TIMEOUT, async {
+                if explain {
+                    // The extended query protocol accepts only one statement.
+                    let sql = format!("EXPLAIN (ANALYZE FALSE, FORMAT JSON)\n{command}");
+                    let stream = self.client.query_typed_raw::<&str, _>(&sql, []).await?;
+                    futures::pin_mut!(stream);
+                    let mut plan = ResultSet {
+                        columns: vec!["QUERY PLAN".into()],
+                        ..Default::default()
+                    };
+                    while let Some(row) = stream.next().await {
+                        let row = row?;
+                        if plan.rows.len() < ROW_LIMIT {
+                            let PlanJson(json) = row.try_get(0)?;
+                            plan.push(vec![Cell::Text(json)]);
+                        } else {
+                            plan.row_count += 1;
+                        }
+                    }
+                    execution.results.push(plan);
+                    return Ok(());
+                }
                 let stream = self.client.simple_query_raw(command).await?;
                 futures::pin_mut!(stream);
                 let mut data = ResultSet::default();
@@ -184,5 +215,20 @@ impl DatabaseDriver for PostgresDriver {
             }
         }
         execution
+    }
+}
+
+struct PlanJson(String);
+
+impl<'a> tokio_postgres::types::FromSql<'a> for PlanJson {
+    fn from_sql(
+        _: &tokio_postgres::types::Type,
+        raw: &'a [u8],
+    ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self(std::str::from_utf8(raw)?.to_owned()))
+    }
+
+    fn accepts(kind: &tokio_postgres::types::Type) -> bool {
+        *kind == tokio_postgres::types::Type::JSON
     }
 }

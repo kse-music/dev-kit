@@ -460,7 +460,7 @@ impl Workbench {
             return;
         };
         if super::completion::is_simple_read_query(&sql, target.kind) {
-            self.run_database_command(Some(sql), window, cx);
+            self.run_database_command(QueryAction::RunGenerated(sql), window, cx);
             return;
         }
         let target = target.clone();
@@ -479,7 +479,7 @@ impl Workbench {
             if confirmed.await.unwrap_or(false) {
                 let _ = view.update_in(cx, |view, window, cx| {
                     if view.chat2db_sql(&target, turn) == Some(sql.as_str()) {
-                        view.run_database_command(Some(sql), window, cx);
+                        view.run_database_command(QueryAction::RunGenerated(sql), window, cx);
                     }
                 });
             }

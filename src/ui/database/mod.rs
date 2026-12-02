@@ -12,7 +12,9 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, T
 use std::collections::BTreeSet;
 
 mod browser;
+mod explain;
 pub(super) use browser::sql_completion_bindings;
+use explain::{ExplainPlan, PlanView, QueryReport, QueryReportPage};
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -20,9 +22,37 @@ mod tests;
 
 const SQL_DEFAULT_LABEL: &str = "(Default)";
 
+fn action_icon(icon: assets::IconName, enabled: bool) -> Icon {
+    use assets::IconName as I;
+
+    let (light, dark) = match icon {
+        I::Check
+        | I::CircleArrowLeft
+        | I::CirclePlus
+        | I::FilePlus
+        | I::FolderPlus
+        | I::Play
+        | I::Plus => (0x21834e, 0x5ccd91),
+        I::CircleMinus | I::Eraser | I::Minus | I::Square | I::Trash | I::X => (0xc24148, 0xf48387),
+        I::FolderPen | I::KeyRound | I::SquarePen | I::Undo2 => (0x9c5b15, 0xf1af62),
+        I::Braces
+        | I::Copy
+        | I::Download
+        | I::FileCode
+        | I::List
+        | I::PanelRightOpen
+        | I::SquareFunction => (0x6f4ab5, 0xbca2f6),
+        I::RefreshCw | I::RotateCcw | I::Search | I::Upload => (0x087b82, 0x5cc9ce),
+        _ => (0x2769b5, 0x83b8f5),
+    };
+    let color: Hsla = rgb(if display::is_dark() { dark } else { light }).into();
+    Icon::new(icon).text_color(if enabled { color } else { color.opacity(0.45) })
+}
+
 #[derive(Default)]
 struct ResultGrid {
     data: ResultSet,
+    query_plan: bool,
     default_cells: BTreeSet<(usize, usize)>,
     inline_cell: Option<(usize, usize, Entity<TextareaState>)>,
     row_marks: Vec<u8>,
@@ -160,10 +190,16 @@ impl TableDelegate for ResultGrid {
                 .movable(false);
         };
         let name = &self.data.columns[index];
-        let width = match name.as_str() {
-            "document" => 600.,
-            "_source" => 480.,
-            "_id" if self.table_data => 200.,
+        let width = match (self.query_plan, name.as_str()) {
+            (true, "id" | "parent" | "rows") => 52.,
+            (true, "type" | "key_len" | "filtered" | "notused") => 68.,
+            (true, "select_type" | "partitions" | "key" | "ref") => 96.,
+            (true, "table" | "possible_keys") => 120.,
+            (true, "Extra") => 240.,
+            (true, "detail") => 500.,
+            (_, "document") => 600.,
+            (_, "_source") => 480.,
+            (_, "_id") if self.table_data => 200.,
             _ if self.table_data => {
                 let label = name
                     .chars()
@@ -193,7 +229,7 @@ impl TableDelegate for ResultGrid {
     ) -> impl IntoElement {
         div()
             .w_full()
-            .when(self.table_data, |label| {
+            .when(self.table_data || self.query_plan, |label| {
                 label
                     .text_ellipsis()
                     .text_size(ui_px(12.))
@@ -218,7 +254,7 @@ impl TableDelegate for ResultGrid {
             return Button::new(("es-document-details", row))
                 .small()
                 .ghost()
-                .icon(Icon::new(assets::IconName::ChevronRight).size(px(14.)))
+                .icon(action_icon(assets::IconName::ChevronRight, true).size(px(14.)))
                 .accessibility_label(tr("查看文档"))
                 .tooltip(tr("查看文档"))
                 .disabled(!available)
@@ -380,6 +416,7 @@ struct CommandPane {
     chat2db: Option<browser::Chat2dbSidebar>,
     refresh_catalog_after_run: Option<browser::Object>,
     execution: Execution,
+    query_report: Option<QueryReport>,
     selected_result: Option<usize>,
     show_output: bool,
     show_snippets: bool,
@@ -452,6 +489,7 @@ impl CommandPane {
             chat2db: None,
             refresh_catalog_after_run: None,
             execution: Execution::default(),
+            query_report: None,
             selected_result: None,
             show_output: false,
             show_snippets: true,
@@ -464,6 +502,12 @@ impl CommandPane {
     fn working(&self) -> bool {
         self.busy || self.cancel_pending || self.switching_database
     }
+}
+
+enum QueryAction {
+    Run,
+    RunGenerated(String),
+    Explain,
 }
 impl DatabaseConnection {
     fn new(profile: ConnectionProfile, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
@@ -1451,6 +1495,7 @@ impl Workbench {
         connection.main.message = "正在连接…".into();
         connection.main.error = false;
         connection.main.execution = Execution::default();
+        connection.main.query_report = None;
         connection.main.selected_result = None;
         connection.main.grid.update(cx, |grid, cx| {
             grid.delegate_mut().data = ResultSet::default();
@@ -1492,12 +1537,12 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn run_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_database_command(None, window, cx);
+        self.run_database_command(QueryAction::Run, window, cx);
     }
 
     fn run_database_command(
         &mut self,
-        generated_sql: Option<String>,
+        action: QueryAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1511,7 +1556,12 @@ impl Workbench {
         let browser::DatabasePage::Query(query) = connection.browse.page else {
             return;
         };
-        if connection.profile.config.kind() == DriverKind::Mongodb {
+        let kind = connection.profile.config.kind();
+        let explain = matches!(action, QueryAction::Explain);
+        if explain && !kind.supports_explain() {
+            return;
+        }
+        if kind == DriverKind::Mongodb {
             let database = query
                 .map(|i| connection.drafts[&i].database.clone())
                 .unwrap_or_else(|| connection.profile.config.database());
@@ -1521,10 +1571,18 @@ impl Workbench {
         }
         let id = connection.profile.id.clone();
         let generation = connection.generation;
-        let run_selection = matches!(
-            connection.profile.config.kind(),
-            DriverKind::Mysql | DriverKind::Sqlite
+        let database = query.map(|query| &connection.drafts[&query]).map_or_else(
+            || connection.profile.config.database(),
+            |draft| {
+                draft.schema.as_ref().map_or_else(
+                    || draft.database.clone(),
+                    |schema| format!("{}.{schema}", draft.database),
+                )
+            },
         );
+        let profile = connection.profile.name.clone();
+        let run_selection = matches!(kind, DriverKind::Mysql | DriverKind::Sqlite)
+            || (explain && kind == DriverKind::Postgres);
         let Some(pane) = connection.pane_mut(query) else {
             return;
         };
@@ -1532,35 +1590,54 @@ impl Workbench {
             return;
         }
         let Some(session) = &pane.session else { return };
-        let command = generated_sql
-            .is_none()
-            .then(|| pane.editor.read(cx).value().to_string());
-        let sql = generated_sql.unwrap_or_else(|| {
-            if run_selection {
-                let selected = pane.editor.read(cx).selected_text().to_string();
-                if !selected.is_empty() {
-                    return selected;
-                }
+        let (command, editor_command) = match action {
+            QueryAction::RunGenerated(sql) => (sql, None),
+            QueryAction::Run | QueryAction::Explain => {
+                let editor = pane.editor.read(cx);
+                let full = editor.value().to_string();
+                let selection = run_selection.then(|| editor.selected_text().to_string());
+                let command = selection
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| full.clone());
+                (command, Some(full))
             }
-            command.as_ref().unwrap().clone()
-        });
+        };
+        let mut report = QueryReport::new(explain, profile, database, command.clone());
         pane.show_output = true;
-        let response = match session.execute(sql) {
+        let response = if explain {
+            session.explain(command)
+        } else {
+            session.execute(command)
+        };
+        let response = match response {
             Ok(response) => response,
             Err(error) => {
                 pane.message = format!("{error:#}");
                 pane.error = true;
+                report.finished = Some(chrono::Local::now());
+                pane.selected_result = None;
+                pane.execution = Execution {
+                    error: Some(pane.message.clone()),
+                    ..Default::default()
+                };
+                pane.query_report = Some(report);
                 cx.notify();
                 return;
             }
         };
         pane.busy = true;
-        pane.message = "正在执行…".into();
+        pane.message = if explain {
+            tr("正在生成执行计划…")
+        } else {
+            "正在执行…"
+        }
+        .into();
         pane.error = false;
         pane.execution = Execution::default();
+        pane.query_report = Some(report);
         pane.selected_result = None;
-        let from_editor = command.is_some();
-        if let Some(command) = command {
+        let refresh_after_run = editor_command.is_some() && !explain;
+        if let Some(command) = editor_command {
             match query {
                 Some(i) => connection.drafts.get_mut(&i).unwrap().command = command,
                 None => connection.profile.command = command,
@@ -1603,27 +1680,67 @@ impl Workbench {
                             .unwrap_or_default()
                     )
                 } else if let Some(error) = &pane.execution.error {
-                    format!("执行失败 · {elapsed} ms · {error}")
+                    let status = if explain {
+                        tr("解释失败")
+                    } else {
+                        "执行失败"
+                    };
+                    format!("{status} · {elapsed} ms · {error}")
                 } else {
-                    format!("执行完成 · {elapsed} ms")
+                    let status = if explain {
+                        tr("解释完成")
+                    } else {
+                        "执行完成"
+                    };
+                    format!("{status} · {elapsed} ms")
                 };
                 if let Some(error) = cancellation_error {
                     pane.error = true;
                     pane.message.push_str(&format!(" · 取消请求失败：{error}"));
                 }
-                pane.selected_result = pane.execution.results.len().checked_sub(1);
-                let result = pane
-                    .selected_result
-                    .map(|index| pane.execution.results[index].clone())
-                    .unwrap_or_default();
+                let data = if let Some(report) = &mut pane.query_report {
+                    report.finished = Some(chrono::Local::now());
+                    if explain && !pane.execution.cancelled {
+                        report.plan =
+                            ExplainPlan::from_execution(kind, &pane.execution, window, cx);
+                    }
+                    let result = if explain {
+                        report.plan.is_some().then_some(0)
+                    } else if pane.execution.error.is_none() && !pane.execution.cancelled {
+                        pane.execution.results.len().checked_sub(1)
+                    } else {
+                        None
+                    };
+                    if report.page == QueryReportPage::Messages && result.is_some() {
+                        pane.selected_result = result;
+                        report.page = QueryReportPage::Results;
+                    }
+                    if explain {
+                        report.plan.as_ref().map(|plan| plan.grid.clone())
+                    } else {
+                        pane.selected_result
+                            .map(|index| pane.execution.results[index].clone())
+                    }
+                } else {
+                    None
+                }
+                .unwrap_or_default();
                 pane.grid.update(cx, |grid, cx| {
-                    grid.delegate_mut().data = result;
+                    let delegate = grid.delegate_mut();
+                    delegate.query_plan = explain;
+                    delegate.data = data;
                     grid.refresh(cx);
+                    if explain && grid.delegate().data.row_count > 0 {
+                        grid.horizontal_scroll_handle
+                            .set_offset(point(px(0.), px(0.)));
+                        grid.scroll_to_row(0, cx);
+                    }
                 });
-                let refresh =
-                    (from_editor && !pane.execution.cancelled && pane.execution.error.is_none())
-                        .then(|| pane.refresh_catalog_after_run.clone())
-                        .flatten();
+                let refresh = (refresh_after_run
+                    && !pane.execution.cancelled
+                    && pane.execution.error.is_none())
+                .then(|| pane.refresh_catalog_after_run.clone())
+                .flatten();
                 if query.is_none()
                     && !pane.connected
                     && connection.browse.page == browser::DatabasePage::Query(None)
@@ -1822,15 +1939,17 @@ impl Workbench {
                     .id("database-connection-form")
                     .test_support()
                     .w(px(640.))
-                    .child(dialogs::header(title, cx).child(
-                        dialogs::style_close(Button::new("database-form-close")).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.database.close_form();
-                                this.focus_current(window, cx);
-                                cx.notify();
-                            }),
+                    .child(
+                        dialogs::header(title, cx).child(
+                            dialogs::style_close(Button::new("database-form-close"))
+                                .icon(action_icon(assets::IconName::X, true))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.database.close_form();
+                                    this.focus_current(window, cx);
+                                    cx.notify();
+                                })),
                         ),
-                    ))
+                    )
                     .child(
                         div()
                             .id("database-form-body")

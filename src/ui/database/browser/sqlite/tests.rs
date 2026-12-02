@@ -1209,6 +1209,111 @@ fn wide_table_scrollbar_reaches_last_column_and_stays_above_paging(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn sqlite_query_formats_the_editor_and_shows_run_reports(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("query-report.sqlite");
+    rusqlite::Connection::open(&path).unwrap();
+    let source = "select '保留  原样' as value, 7 as n; -- keep this comment\nselect 8 as other;";
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "query-report".into(),
+                name: "查询验收".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let query = h.update(cx, |view, window, cx| {
+        view.open_query_text("query-report", "main", None, source.into(), window, cx)
+            .unwrap()
+    });
+    h.settle(cx);
+    h.click(cx, "query-format-sql");
+    let formatted = h.update(cx, |view, _, cx| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        assert!(pane.query_report.is_none());
+        let sql = pane.editor.read(cx).value().to_string();
+        assert!(sql.contains("SELECT\n"), "{sql}");
+        assert!(sql.contains("'保留  原样'"), "{sql}");
+        assert!(sql.contains("-- keep this comment"), "{sql}");
+        sql
+    });
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        assert_eq!(pane.editor.read(cx).value().as_ref(), source);
+    });
+    h.click(cx, "query-format-sql");
+    h.click(cx, "database-execute");
+    h.update(cx, |view, window, _| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        let report = pane.query_report.as_ref().unwrap();
+        assert_eq!(report.command, formatted);
+        assert!(report.finished.is_some());
+        assert!(pane.execution.error.is_none(), "{}", pane.message);
+        assert_eq!(window.find("database-result-info").label(), Some("消息"));
+        assert_eq!(
+            window.find("database-explain-summary").label(),
+            Some("摘要")
+        );
+        for index in 0..2usize {
+            assert!(window.find(("database-result", index)).visible());
+        }
+        assert!(window.find("database-query-grid").visible());
+    });
+    h.click(cx, "database-result-info");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-execution-info").visible())
+    });
+    h.click(cx, "database-explain-summary");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-explain-summary-body").visible())
+    });
+    h.click(cx, ("database-result", 0usize));
+    h.update(cx, |view, _, cx| {
+        let grid = view.database.connections[0].query_tabs[&query]
+            .grid
+            .read(cx);
+        assert_eq!(grid.delegate().data.rows[0][0].text(), "保留  原样");
+    });
+
+    h.update(cx, |view, window, cx| {
+        view.database.connections[0].query_tabs[&query]
+            .editor
+            .update(cx, |editor, cx| {
+                editor.set_value("select * from missing_table", window, cx);
+            });
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |view, window, _| {
+        let pane = &view.database.connections[0].query_tabs[&query];
+        assert!(pane.message.contains("missing_table"));
+        assert!(window.find("database-execution-info").visible());
+        assert!(window.find("database-explain-summary").visible());
+        assert!(window.try_find(("database-result", 0usize)).is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn wide_query_result_scrollbar_reaches_the_last_column(cx: &mut TestAppContext) {
     use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
     use gpui_kit::{point, size};
@@ -1291,6 +1396,36 @@ fn wide_query_result_scrollbar_reaches_the_last_column(cx: &mut TestAppContext) 
             assert!(window.find("table-cell-0:13").visible());
         });
     }
+
+    h.update(cx, |view, window, cx| {
+        view.database.connections[0].query_tabs[&0]
+            .editor
+            .update(cx, |editor, cx| {
+                editor.set_value("SELECT 1;", window, cx);
+            });
+    });
+    h.click(cx, "database-explain");
+    h.click(cx, "database-explain-grid");
+    h.update(cx, |view, window, cx| {
+        let pane = &view.database.connections[0].query_tabs[&0];
+        assert!(pane.execution.error.is_none());
+        assert_eq!(
+            window.find(("database-result", 0usize)).label(),
+            Some("解释 1")
+        );
+        assert!(window.find("database-query-grid").visible());
+        let grid = pane.grid.read(cx);
+        assert_eq!(grid.horizontal_scroll_handle.offset().x, px(0.));
+        assert_eq!(
+            grid.delegate().data.columns,
+            ["id", "parent", "notused", "detail"]
+        );
+        assert!(
+            grid.delegate().data.rows[0][3]
+                .text()
+                .contains("SCAN CONSTANT ROW")
+        );
+    });
 }
 
 #[gpui_kit::test]
