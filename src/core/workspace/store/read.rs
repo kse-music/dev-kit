@@ -1,6 +1,6 @@
 use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests};
-use super::INDEPENDENT_SIDEBAR_SCHEMA_VERSION;
+use super::{ES_INDEX_DETAILS_SCHEMA_VERSION, INDEPENDENT_SIDEBAR_SCHEMA_VERSION};
 use crate::{
     api::{Container, Environment, History, Request},
     database::{
@@ -8,7 +8,9 @@ use crate::{
         TableColumnWidths, catalog::TableRef,
     },
     models::RemoteModel,
-    preferences::{API_SIDEBAR_WIDTH, DATABASE_SIDEBAR_WIDTH, MIN_ES_INDEX_DETAILS_WIDTH},
+    preferences::{
+        API_SIDEBAR_WIDTH, CHAT2DB_WIDTH, DATABASE_SIDEBAR_WIDTH, MIN_ES_INDEX_DETAILS_WIDTH,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -80,10 +82,16 @@ pub(super) fn workspace(db: &Connection, path: &Path, version: i64) -> Result<Wo
             w.database_sidebar_width = w.general.sidebar_width;
             w.api_sidebar_width = w.general.sidebar_width;
         }
-        if version > INDEPENDENT_SIDEBAR_SCHEMA_VERSION {
+        if version >= ES_INDEX_DETAILS_SCHEMA_VERSION {
             w.es_index_details_width = r
                 .get::<_, u16>("es_index_details_width")?
                 .max(MIN_ES_INDEX_DETAILS_WIDTH);
+        }
+        if version > ES_INDEX_DETAILS_SCHEMA_VERSION {
+            w.chat2db_width = r
+                .get::<_, u16>("chat2db_width")?
+                .clamp(*CHAT2DB_WIDTH.start(), *CHAT2DB_WIDTH.end());
+            w.chat2db_model_id = r.get("chat2db_model_id")?;
         }
         w.shortcuts = json(r, "shortcuts")?;
         if let Some(width) = r.get("window_width")? {

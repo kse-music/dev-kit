@@ -1,8 +1,8 @@
 use super::PostgresDriver;
 use crate::database::catalog::edit::EditMetadata;
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, PgCatalogChange, PgObjectKind, SqlObjectKind,
-    TableRef, data_page,
+    BrowseReply, BrowseRequest, CatalogEntry, ChatTable, PgCatalogChange, PgObjectKind,
+    SqlObjectKind, TableRef, data_page,
     mysql_catalog::{Find, Operator},
     quote_identifier, select_page,
 };
@@ -205,6 +205,27 @@ impl PostgresDriver {
             BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
             BrowseRequest::RedisDatabases { .. } | BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
             BrowseRequest::Schemas { .. } => Ok(BrowseReply::Names(self.names("SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname", &[])?)),
+            BrowseRequest::ChatSchema { .. } => {
+                let rows = self.metadata(
+                    "SELECT n.nspname::text, c.relname::text,
+                            pg_catalog.obj_description(c.oid, 'pg_class'),
+                            a.attname::text,
+                            CASE WHEN a.attnum IS NOT NULL THEN pg_catalog.format_type(a.atttypid, a.atttypmod) END,
+                            pg_catalog.col_description(c.oid, a.attnum)
+                     FROM pg_catalog.pg_class c
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     LEFT JOIN pg_catalog.pg_attribute a
+                       ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                      AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')
+                     WHERE c.relkind IN ('r','p','f')
+                       AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
+                       AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+                       AND (a.attnum IS NOT NULL OR pg_catalog.has_table_privilege(c.oid, 'SELECT'))
+                     ORDER BY n.nspname, c.relname, a.attnum",
+                    &[],
+                )?;
+                Ok(BrowseReply::ChatSchema(ChatTable::from_rows(DriverKind::Postgres, rows)?))
+            }
             BrowseRequest::PgObjects { database, schema, kind } => {
                 if *kind == PgObjectKind::Function {
                     let routines = self.metadata(

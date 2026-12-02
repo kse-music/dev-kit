@@ -1,8 +1,10 @@
 mod actions;
+mod chat2db;
 mod completion;
 mod view;
 use actions::query_name;
 pub(super) use actions::query_object;
+pub(in crate::ui::database) use chat2db::Sidebar as Chat2dbSidebar;
 pub(in crate::ui) use completion::bindings as sql_completion_bindings;
 
 use super::*;
@@ -358,6 +360,9 @@ impl Workbench {
             }
         };
         pane.switching_database = true;
+        if let Some(chat) = &mut pane.chat2db {
+            chat.cancel();
+        }
         pane.editor
             .update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
         pane.message = format!("正在切换到 {target}…");
@@ -395,6 +400,9 @@ impl Workbench {
                         let draft = c.drafts.get_mut(&query).unwrap();
                         draft.database = target;
                         draft.schema = None;
+                        if let Some(chat) = &mut pane.chat2db {
+                            chat.reset_scope(window, cx);
+                        }
                         c.refresh_database_pickers(window, cx);
                     }
                     Err(error) => {

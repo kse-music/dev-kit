@@ -502,6 +502,31 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
             );
             assert!(window.try_find("database-result-tabs").is_none());
         });
+        let sql = matches!(
+            kind,
+            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+        );
+        h.update(cx, |_, window, _| {
+            assert_eq!(window.try_find("query-toggle-chat2db").is_some(), sql);
+            assert!(window.try_find("query-chat2db").is_none());
+        });
+        if sql {
+            h.click(cx, "query-toggle-chat2db");
+            h.update(cx, |_, window, _| {
+                let editor = window.find("query-editor").bounds();
+                let chat = window.find("query-chat2db").bounds();
+                let toolbar = window.find("query-execution-toolbar").bounds();
+                assert!(editor.size.width >= px(250.) && editor.right() <= chat.left() + px(1.));
+                assert!(
+                    window
+                        .find("database-cancel")
+                        .bounds()
+                        .is_contained_within(&toolbar)
+                );
+                assert!(window.try_find("query-snippets").is_none());
+            });
+            h.click(cx, "query-toggle-snippets");
+        }
         h.click(cx, ("query-snippet", 0usize));
         h.click(cx, "query-toggle-snippets");
         h.update(cx, |view, window, _| {

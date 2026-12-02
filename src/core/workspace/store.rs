@@ -16,7 +16,8 @@ mod read;
 const DATABASE_FILE: &str = "workspace.sqlite3";
 const SHARED_SIDEBAR_SCHEMA_VERSION: i64 = 4;
 const INDEPENDENT_SIDEBAR_SCHEMA_VERSION: i64 = 5;
-const SCHEMA_VERSION: i64 = 6;
+const ES_INDEX_DETAILS_SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 enum State {
     Unloaded,
@@ -175,9 +176,15 @@ impl Store {
                     [range.start(), range.end()],
                 )?;
             }
-            if version <= INDEPENDENT_SIDEBAR_SCHEMA_VERSION {
+            if version < ES_INDEX_DETAILS_SCHEMA_VERSION {
                 tx.execute_batch(
                     "ALTER TABLE workspace_state ADD COLUMN es_index_details_width INTEGER NOT NULL DEFAULT 510;",
+                )?;
+            }
+            if version <= ES_INDEX_DETAILS_SCHEMA_VERSION {
+                tx.execute_batch(
+                    "ALTER TABLE workspace_state ADD COLUMN chat2db_width INTEGER NOT NULL DEFAULT 327;
+                     ALTER TABLE workspace_state ADD COLUMN chat2db_model_id TEXT;",
                 )?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }

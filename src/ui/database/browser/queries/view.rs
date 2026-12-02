@@ -204,6 +204,7 @@ impl Workbench {
             .map(|d| d.database.clone())
             .unwrap_or_else(|| config.database());
         let waiting_for_database = query_waits_for_database(kind, &database);
+        let chat = pane.chat2db.as_ref().filter(|chat| chat.open);
         let row = || {
             div()
                 .h(px(30.))
@@ -230,11 +231,33 @@ impl Workbench {
                     .disabled(query.is_none() || pane.working())
                     .on_click(cx.listener(|this, _, w, cx| this.save_active_query(w, cx))),
             )
+            .when_some(
+                query.filter(|_| completion::supports(kind)),
+                |row, query| {
+                    row.child(
+                        tool_button(
+                            "query-toggle-chat2db",
+                            assets::IconName::PanelRightOpen,
+                            "Chat2DB",
+                        )
+                        .selected(chat.is_some())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.toggle_chat2db(query, window, cx),
+                        )),
+                    )
+                },
+            )
             .child(
                 tool_button("query-toggle-snippets", assets::IconName::Braces, "代码段")
-                    .selected(pane.show_snippets)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(pane) = this.active_command_pane(query) {
+                    .selected(pane.show_snippets && chat.is_none())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(query) = query
+                            && let Some(pane) = this.active_command_pane(Some(query))
+                            && pane.chat2db.as_ref().is_some_and(|chat| chat.open)
+                        {
+                            pane.show_snippets = true;
+                            this.toggle_chat2db(query, window, cx);
+                        } else if let Some(pane) = this.active_command_pane(query) {
                             pane.show_snippets = !pane.show_snippets;
                             cx.notify();
                         }
@@ -387,6 +410,33 @@ impl Workbench {
         } else {
             editor.into_any_element()
         };
+        let content = if let Some((query, chat)) = query.zip(chat) {
+            let range = devkit::preferences::CHAT2DB_WIDTH;
+            let (min, max) = (*range.start(), *range.end());
+            h_resizable("query-with-chat2db")
+                .on_resize(
+                    cx.listener(move |view, layout: &Entity<ResizableState>, _, cx| {
+                        if let Some(width) = layout.read(cx).sizes().get(1) {
+                            let width = (width.as_f32().round() as u16).clamp(min, max);
+                            if view.workspace.chat2db_width != width {
+                                view.workspace.chat2db_width = width;
+                                view.persist(cx);
+                            }
+                        }
+                    }),
+                )
+                .child(resizable_panel().child(content))
+                .child(
+                    resizable_panel()
+                        .size(px(f32::from(self.workspace.chat2db_width)))
+                        .size_range(px(f32::from(min))..px(f32::from(max)))
+                        .fixed()
+                        .child(self.chat2db_sidebar(connection, query, chat, p, cx)),
+                )
+                .into_any_element()
+        } else {
+            content
+        };
         let center = div()
             .size_full()
             .min_w_0()
@@ -395,7 +445,7 @@ impl Workbench {
             .child(actions)
             .child(run)
             .child(div().flex_1().min_h_0().child(content));
-        let center = if pane.show_snippets {
+        let center = if pane.show_snippets && chat.is_none() {
             h_resizable("query-with-snippets")
                 .child(resizable_panel().child(center))
                 .child(

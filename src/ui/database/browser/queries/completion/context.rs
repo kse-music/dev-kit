@@ -29,6 +29,35 @@ fn tokens_for(kind: DriverKind) -> &'static Regex {
     }
 }
 
+// The shortcut is for ordinary read queries. Anything ambiguous can be reviewed
+// in the confirmation dialog before the SQL is sent to the current connection.
+pub(in crate::ui::database::browser::queries) fn is_simple_read_query(
+    sql: &str,
+    kind: DriverKind,
+) -> bool {
+    if sql.contains("--") || sql.contains("/*") || sql.contains(['#', '$', '@', '\\', '\0']) {
+        return false;
+    }
+    let mut tokens = tokens_for(kind).find_iter(sql).map(|token| token.as_str());
+    if !tokens.next().is_some_and(|head| {
+        head.eq_ignore_ascii_case("select") || head.eq_ignore_ascii_case("with")
+    }) {
+        return false;
+    }
+    const REVIEW: &[&str] = &[
+        "INTO", "UPDATE", "DELETE", "INSERT", "MERGE", "REPLACE", "LOCK", "FOR",
+    ];
+    while let Some(token) = tokens.next() {
+        if token == ";" {
+            return tokens.next().is_none();
+        }
+        if REVIEW.iter().any(|word| token.eq_ignore_ascii_case(word)) {
+            return false;
+        }
+    }
+    true
+}
+
 fn pattern(dialect: &str) -> Regex {
     Regex::new(&format!(
         r"(?x) --[^\n]* | /\*[\s\S]*?(?:\*/|\z) | {dialect} |

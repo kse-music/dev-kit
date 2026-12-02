@@ -755,6 +755,7 @@ impl Workbench {
                         this.status = format!("{label}成功");
                         this.status_error = false;
                         if let PgCatalogChange::Rename { name, new_name } = &change {
+                            let mut changed_queries = BTreeSet::new();
                             for draft in connection
                                 .drafts
                                 .values_mut()
@@ -765,12 +766,23 @@ impl Workbench {
                                         if &draft.database == database
                                             && draft.schema.as_ref() == Some(name) =>
                                     {
-                                        draft.schema = Some(new_name.clone())
+                                        draft.schema = Some(new_name.clone());
+                                        changed_queries.insert(draft.id);
                                     }
                                     None if &draft.database == name => {
-                                        draft.database = new_name.clone()
+                                        draft.database = new_name.clone();
+                                        changed_queries.insert(draft.id);
                                     }
                                     _ => {}
+                                }
+                            }
+                            for query in changed_queries {
+                                if let Some(chat) = connection
+                                    .query_tabs
+                                    .get_mut(&query)
+                                    .and_then(|pane| pane.chat2db.as_mut())
+                                {
+                                    chat.reset_scope(window, cx);
                                 }
                             }
                             if target.database.is_none() {

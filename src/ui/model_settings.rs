@@ -213,6 +213,16 @@ fn field(label: &str, id: &'static str, input: &Entity<InputState>, disabled: bo
 }
 
 impl Workbench {
+    pub(super) fn open_remote_model_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_module(Module::Settings, window, cx);
+        self.settings_category = SettingsCategory::Models;
+        self.model_settings.local_tab = false;
+    }
+
     pub(super) fn refresh_model_localization(
         &mut self,
         window: &mut Window,
@@ -234,6 +244,7 @@ impl Workbench {
             self.workspace.models = previous;
             return Err(error.context("保存模型配置失败"));
         }
+        self.reconcile_chat2db_models();
         cx.notify();
         Ok(())
     }
@@ -316,6 +327,7 @@ impl Workbench {
                                 match this.store.load() {
                                     Ok(workspace) => {
                                         this.workspace.models = workspace.models;
+                                        this.reconcile_chat2db_models();
                                         this.model_settings.feedback = None;
                                     }
                                     Err(error) => {

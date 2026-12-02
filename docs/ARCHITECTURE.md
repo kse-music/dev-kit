@@ -14,6 +14,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
+- `src/core/models/chat2db.rs` 将 SQL 方言、当前数据库结构及对话组装为模型请求，并按模型配置校验上下文预算。`src/core/database/catalog/chat_schema.rs` 将各驱动经浏览会话批量读取的名称、类型和注释转换为模型使用的结构。`src/ui/database/browser/queries/chat2db.rs` 管理各查询标签的侧栏、消息和可取消的请求。草稿的「执行」复用查询标签的会话、取消和结果区。上次选择的模型 ID 与侧栏宽度保存在工作区。
 - `src/core/api/mod.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
 - `src/core/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
 - `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。

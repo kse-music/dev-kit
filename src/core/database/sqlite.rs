@@ -1,7 +1,8 @@
 use super::{
     CancelAction, Cell, DatabaseDriver, DriverKind, Execution, ResultSet, SqliteConfig,
     catalog::{
-        self, BrowseReply, BrowseRequest, CatalogEntry, TABLE_PAGE_SIZE, TableChange, TableRef,
+        self, BrowseReply, BrowseRequest, CatalogEntry, ChatTable, TABLE_PAGE_SIZE, TableChange,
+        TableRef,
         design::{
             DesignCatalog, DesignSnapshot, FieldDesign, ItemGroup, TableDefinition, TableObjects,
             cell,
@@ -438,6 +439,21 @@ impl DatabaseDriver for Sqlite {
                     rows(&mut self.db.prepare(sql)?, [], false)?,
                 )?)
             }
+            BrowseRequest::ChatSchema { .. } => BrowseReply::ChatSchema(ChatTable::from_rows(
+                DriverKind::Sqlite,
+                rows(
+                    &mut self.db.prepare(
+                        "SELECT t.schema, t.name, NULL, c.name, c.type, NULL
+                         FROM pragma_table_list t
+                         LEFT JOIN pragma_table_xinfo(t.name, 'main') c ON c.hidden <> 1
+                         WHERE t.schema = 'main' AND t.type IN ('table', 'virtual')
+                           AND t.name NOT GLOB 'sqlite_*'
+                         ORDER BY t.name, c.cid",
+                    )?,
+                    [],
+                    false,
+                )?,
+            )?),
             BrowseRequest::ColumnNames { table } => {
                 ensure!(
                     table.database == "main" && table.schema.is_none(),

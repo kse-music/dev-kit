@@ -44,6 +44,7 @@ use devkit::database::catalog::mysql_catalog::{
 use editing::{CellEditor, TableDraft};
 use elasticsearch::ElasticsearchFindControls;
 use objects::{CatalogClass, CatalogEditor, object_form, object_icon};
+pub(super) use queries::Chat2dbSidebar;
 use queries::query_object;
 pub(in crate::ui) use queries::sql_completion_bindings;
 use redis::{RedisFilter, RedisFilterControls};

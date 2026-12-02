@@ -407,6 +407,8 @@ fn shared_sidebar_width_is_preserved_when_an_older_workspace_is_saved() {
         "ALTER TABLE workspace_state DROP COLUMN database_sidebar_width;
          ALTER TABLE workspace_state DROP COLUMN api_sidebar_width;
          ALTER TABLE workspace_state DROP COLUMN es_index_details_width;
+         ALTER TABLE workspace_state DROP COLUMN chat2db_width;
+         ALTER TABLE workspace_state DROP COLUMN chat2db_model_id;
          PRAGMA user_version = 4;",
     )
     .unwrap();
@@ -423,7 +425,7 @@ fn shared_sidebar_width_is_preserved_when_an_older_workspace_is_saved() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
 }
 
@@ -442,6 +444,8 @@ fn index_details_width_upgrades_an_independent_sidebar_workspace() {
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
         "ALTER TABLE workspace_state DROP COLUMN es_index_details_width;
+         ALTER TABLE workspace_state DROP COLUMN chat2db_width;
+         ALTER TABLE workspace_state DROP COLUMN chat2db_model_id;
          PRAGMA user_version = 5;",
     )
     .unwrap();
@@ -454,6 +458,29 @@ fn index_details_width_upgrades_an_independent_sidebar_workspace() {
         DEFAULT_ES_INDEX_DETAILS_WIDTH
     );
     loaded.es_index_details_width = 580;
+    store.save(&loaded).unwrap();
+    assert_eq!(Store::at(path).load().unwrap(), loaded);
+}
+
+#[test]
+fn chat2db_preferences_upgrade_a_version_six_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let mut original = Workspace::default();
+    original.es_index_details_width = 570;
+    Store::at(path.clone()).save(&original).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE workspace_state DROP COLUMN chat2db_width;
+         ALTER TABLE workspace_state DROP COLUMN chat2db_model_id;
+         PRAGMA user_version = 6;",
+    )
+    .unwrap();
+    let store = Store::at(path.clone());
+    let mut loaded = store.load().unwrap();
+    assert_eq!(loaded, original);
+    loaded.chat2db_width = 390;
+    loaded.chat2db_model_id = Some("registered-model".to_owned());
     store.save(&loaded).unwrap();
     assert_eq!(Store::at(path).load().unwrap(), loaded);
 }

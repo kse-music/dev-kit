@@ -115,7 +115,15 @@ fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc
         .split_whitespace()
         .nth(1)
         .unwrap();
-    if path.starts_with("/stall") {
+    let chat_question = (path == "/chat2db/chat/completions").then(|| {
+        let (_, body) = request.split_at(headers.len());
+        let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+        request["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    if path.starts_with("/stall") || chat_question.as_deref() == Some("Cancel this request") {
         // Leave enough time to exercise cancellation from the native window.
         stream
             .set_read_timeout(Some(Duration::from_secs(60)))
@@ -144,7 +152,32 @@ fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc
         }
         return;
     }
-    let (status, extra, body) = if path.starts_with("/redirect") {
+    let (status, extra, body) = if let Some(question) = chat_question {
+        let content = if question.starts_with("DevKit model connection test.") {
+            "OK".to_owned()
+        } else {
+            let sql = match question.as_str() {
+                "Add the order count" => "SELECT count(*) FROM orders;",
+                "t_user表有多少数据" => "SELECT COUNT(*) AS total FROM t_user;",
+                "李四今年买了几台电脑，分别多少钱" => concat!(
+                    "SELECT o.total FROM orders o JOIN customers c ON c.id = o.customer_id ",
+                    "JOIN products p ON p.id = o.product_id ",
+                    "WHERE c.name = '李四' AND p.kind = '电脑' ",
+                    "AND o.ordered_at >= date('now', 'start of year') ORDER BY o.id;"
+                ),
+                "Review risky SQL" => "DELETE FROM t_user;",
+                _ => "SELECT total FROM orders ORDER BY id;",
+            };
+            json!({"message": "SQL draft", "sql": sql}).to_string()
+        };
+        (
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            json!({"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+                .to_string()
+                .into_bytes(),
+        )
+    } else if path.starts_with("/redirect") {
         ("302 Found", "Location: /echo\r\n", vec![])
     } else if path.starts_with("/cookie") {
         (

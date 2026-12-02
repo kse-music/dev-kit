@@ -70,6 +70,37 @@ Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are 
 保存模型	Save model
 连接测试通过	Connection test passed
 模型已保存	Model saved
+选择模型	Select model
+更改模型会开始新对话	Changing the model starts a new conversation
+选择已注册模型，然后输入查询问题。	Choose a registered model and enter a question.
+请先连接并选择数据库	Connect and select a database first
+表结构	Table schema
+读取数据库结构失败	Could not read the database schema
+查询问题	Query question
+用自然语言描述要查询的数据	Describe the data you want to query
+请输入查询问题	Enter a query question
+正在生成 SQL…	Generating SQL…
+你	You
+复制问题	Copy question
+复制 SQL	Copy SQL
+用时不到 1 秒	Took less than 1s
+用时 {seconds}秒	Took {seconds}s
+用时 {minutes}分钟 {seconds}秒	Took {minutes}m {seconds}s
+执行	Execute
+执行生成的 SQL？	Execute generated SQL?
+此草稿可能修改数据库或包含多条语句，请核对后执行。	This draft may change the database or contain multiple statements. Review it before executing.
+Enter 发送 · Shift+Enter 换行	Enter to send · Shift+Enter for a new line
+新对话	New conversation
+收起	Collapse
+已取消 Chat2DB 请求	Chat2DB request canceled
+模型配置已变更，请重新选择模型	Model settings changed. Select a model again.
+生成 SQL 失败	Could not generate SQL
+数据库结构超过模型上下文预算，请使用上下文窗口更大的模型	The database schema exceeds the model context budget. Choose a model with a larger context window.
+对话和数据库结构超过模型上下文预算，请缩短问题、开始新对话或换用更大的模型上下文窗口	The conversation and schema exceed the model context budget. Shorten your question, start a new conversation, or choose a model with a larger context window.
+模型没有返回 SQL 草稿或说明	The model returned neither a SQL draft nor an explanation
+模型未按约定返回 SQL 草稿，请重试	The model returned an invalid SQL draft. Try again.
+模型输出达到长度上限，请缩小查询范围或调整模型输出限制	The model reached its output limit. Narrow the query or adjust the model output limit.
+模型服务过滤了本次响应	The model service filtered this response
 删除模型	Delete model
 将删除模型及其保存的 Key	Delete the model and its saved key
 模型已删除	Model deleted
@@ -576,8 +607,8 @@ Cookie 管理	Manage cookies
 放弃更改	Discard changes
 下载响应	Download response
 转请求体	Use as request body
-模型测试返回了工具调用	Model returned a tool call during the test
-模型测试响应超过 256 KiB	Model test response exceeded 256 KiB
+模型返回了工具调用	Model returned a tool call
+模型响应超过 256 KiB	Model response exceeded 256 KiB
 未找到本地 CLI	Local CLI not found
 本地 CLI 路径无法显示	The local CLI path cannot be displayed
 无法启动本地 CLI	Could not start the local CLI

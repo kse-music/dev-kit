@@ -7,6 +7,8 @@ use std::sync::{
     mpsc,
 };
 
+mod chat_schema;
+pub use chat_schema::ChatTable;
 pub mod design;
 pub mod edit;
 mod table_change;
@@ -199,6 +201,9 @@ pub enum BrowseRequest {
         database: String,
         schema: Option<String>,
     },
+    ChatSchema {
+        database: String,
+    },
     Data {
         table: TableRef,
         page: u64,
@@ -254,6 +259,7 @@ impl BrowseRequest {
             Self::PgChange { database, .. } => database.as_deref(),
             Self::Schemas { database }
             | Self::Tables { database, .. }
+            | Self::ChatSchema { database }
             | Self::PgObjects { database, .. }
             | Self::PgFunction { database, .. }
             | Self::PgRoutineCall { database, .. }
@@ -371,6 +377,7 @@ pub enum BrowseReply {
     Names(Vec<String>),
     RedisDatabases(Vec<(String, Option<u64>)>),
     Tables(Vec<CatalogEntry>),
+    ChatSchema(Vec<ChatTable>),
     Data {
         result: ResultSet,
         page: u64,

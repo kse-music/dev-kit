@@ -377,6 +377,7 @@ struct CommandPane {
     cancel_pending: bool,
     switching_database: bool,
     database_picker: Option<Entity<SelectState<SearchableVec<SharedString>>>>,
+    chat2db: Option<browser::Chat2dbSidebar>,
     refresh_catalog_after_run: Option<browser::Object>,
     execution: Execution,
     selected_result: Option<usize>,
@@ -448,6 +449,7 @@ impl CommandPane {
             cancel_pending: false,
             switching_database: false,
             database_picker: None,
+            chat2db: None,
             refresh_catalog_after_run: None,
             execution: Execution::default(),
             selected_result: None,
@@ -1490,6 +1492,15 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn run_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_database_command(None, window, cx);
+    }
+
+    fn run_database_command(
+        &mut self,
+        generated_sql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.database.form_open() || self.database.group_editor.is_some() {
             return;
         }
@@ -1520,18 +1531,19 @@ impl Workbench {
         if pane.working() || !pane.connected {
             return;
         }
-        let command = pane.editor.read(cx).value().to_string();
         let Some(session) = &pane.session else { return };
-        let selected = if run_selection {
-            pane.editor.read(cx).selected_text().to_string()
-        } else {
-            String::new()
-        };
-        let sql = if selected.is_empty() {
-            command.clone()
-        } else {
-            selected
-        };
+        let command = generated_sql
+            .is_none()
+            .then(|| pane.editor.read(cx).value().to_string());
+        let sql = generated_sql.unwrap_or_else(|| {
+            if run_selection {
+                let selected = pane.editor.read(cx).selected_text().to_string();
+                if !selected.is_empty() {
+                    return selected;
+                }
+            }
+            command.as_ref().unwrap().clone()
+        });
         pane.show_output = true;
         let response = match session.execute(sql) {
             Ok(response) => response,
@@ -1547,9 +1559,12 @@ impl Workbench {
         pane.error = false;
         pane.execution = Execution::default();
         pane.selected_result = None;
-        match query {
-            Some(i) => connection.drafts.get_mut(&i).unwrap().command = command,
-            None => connection.profile.command = command,
+        let from_editor = command.is_some();
+        if let Some(command) = command {
+            match query {
+                Some(i) => connection.drafts.get_mut(&i).unwrap().command = command,
+                None => connection.profile.command = command,
+            }
         }
         cx.spawn_in(window, async move |view, cx| {
             let result = response.await;
@@ -1572,6 +1587,9 @@ impl Workbench {
                 if pane.execution.disconnected {
                     pane.connected = false;
                     pane.session = None;
+                    if let Some(chat) = &mut pane.chat2db {
+                        chat.cancel();
+                    }
                 }
                 pane.error = pane.execution.error.is_some();
                 let elapsed = pane.execution.elapsed.as_millis();
@@ -1602,9 +1620,10 @@ impl Workbench {
                     grid.delegate_mut().data = result;
                     grid.refresh(cx);
                 });
-                let refresh = (!pane.execution.cancelled && pane.execution.error.is_none())
-                    .then(|| pane.refresh_catalog_after_run.clone())
-                    .flatten();
+                let refresh =
+                    (from_editor && !pane.execution.cancelled && pane.execution.error.is_none())
+                        .then(|| pane.refresh_catalog_after_run.clone())
+                        .flatten();
                 if query.is_none()
                     && !pane.connected
                     && connection.browse.page == browser::DatabasePage::Query(None)

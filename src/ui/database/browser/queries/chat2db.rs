@@ -1,0 +1,489 @@
+#[cfg(test)]
+mod tests;
+mod view;
+
+use super::super::*;
+use chrono::{DateTime, Utc};
+use devkit::models::{
+    RemoteModel,
+    chat2db::{self, Answer, Turn},
+};
+use std::time::{Duration, Instant};
+
+pub(in crate::ui::database) struct Sidebar {
+    pub(super) open: bool,
+    question: Entity<TextareaState>,
+    model: Option<RemoteModel>,
+    turns: Vec<ChatTurn>,
+    scroll: ScrollHandle,
+    pending: Option<Pending>,
+    status: Option<(String, bool)>,
+    _submit: Subscription,
+}
+
+struct ChatTurn {
+    question: String,
+    sent_at: DateTime<Utc>,
+    reply: Reply,
+}
+
+enum Reply {
+    Waiting,
+    Answered { answer: Answer, elapsed: Duration },
+    Failed(String),
+    Cancelled,
+}
+
+struct Pending {
+    _cancel: oneshot::Sender<()>,
+    _task: Task<()>,
+}
+
+impl Sidebar {
+    fn new(query: usize, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+        let question = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(3)
+                .submit_on_enter(true)
+                .placeholder(tr("用自然语言描述要查询的数据"))
+        });
+        let submit = cx.subscribe_in(
+            &question,
+            window,
+            move |view, input, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                    return;
+                }
+                let Some(index) = view.database.index() else {
+                    return;
+                };
+                let connection = &view.database.connections[index];
+                if let Some(target) = Target::new(connection, query)
+                    && connection.query_tabs[&query]
+                        .chat2db
+                        .as_ref()
+                        .is_some_and(|chat| &chat.question == input)
+                {
+                    view.send_chat2db(&target, window, cx);
+                }
+            },
+        );
+        Self {
+            open: true,
+            question,
+            model: None,
+            turns: Vec::new(),
+            scroll: ScrollHandle::new(),
+            pending: None,
+            status: None,
+            _submit: submit,
+        }
+    }
+
+    pub(in crate::ui::database) fn cancel(&mut self) {
+        if self.pending.take().is_some()
+            && let Some(turn) = self.turns.last_mut()
+            && matches!(turn.reply, Reply::Waiting)
+        {
+            turn.reply = Reply::Cancelled;
+        }
+    }
+
+    pub(in crate::ui::database) fn reset_scope(&mut self, window: &mut Window, cx: &mut App) {
+        self.cancel();
+        self.reset_conversation();
+        self.question
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn reset_conversation(&mut self) {
+        self.turns.clear();
+        self.status = None;
+    }
+
+    fn send_ready(&self) -> bool {
+        self.open && self.pending.is_none() && self.model.is_some()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    connection: String,
+    generation: u64,
+    query: usize,
+    editor: EntityId,
+    kind: DriverKind,
+    database: String,
+    schema: Option<String>,
+}
+
+impl Target {
+    fn new(connection: &DatabaseConnection, query: usize) -> Option<Self> {
+        let pane = connection.query_tabs.get(&query)?;
+        let draft = connection.drafts.get(&query)?;
+        let kind = connection.profile.config.kind();
+        super::completion::supports(kind).then(|| Self {
+            connection: connection.profile.id.clone(),
+            generation: connection.generation,
+            query,
+            editor: pane.editor.entity_id(),
+            kind,
+            database: if kind == DriverKind::Sqlite {
+                "main".into()
+            } else {
+                draft.database.clone()
+            },
+            schema: if kind == DriverKind::Postgres {
+                draft.schema.clone()
+            } else {
+                None
+            },
+        })
+    }
+
+    fn index(&self, view: &Workbench) -> Option<usize> {
+        let index = view.database.connection_index(&self.connection)?;
+        (Self::new(&view.database.connections[index], self.query).as_ref() == Some(self))
+            .then_some(index)
+    }
+
+    fn ready(&self, connection: &DatabaseConnection) -> bool {
+        !self.database.is_empty()
+            && connection.main.connected
+            && !connection.browse.changing_database(&self.database)
+            && connection
+                .query_tabs
+                .get(&self.query)
+                .is_some_and(|pane| pane.connected && !pane.switching_database)
+    }
+
+    fn active_index(&self, view: &Workbench) -> Option<usize> {
+        let index = self.index(view)?;
+        (view.workspace.module == Module::Database
+            && view.database.index() == Some(index)
+            && view.database.connections[index].browse.page
+                == DatabasePage::Query(Some(self.query)))
+        .then_some(index)
+    }
+
+    fn sidebar_mut<'a>(&self, view: &'a mut Workbench, index: usize) -> Option<&'a mut Sidebar> {
+        view.database.connections[index]
+            .query_tabs
+            .get_mut(&self.query)?
+            .chat2db
+            .as_mut()
+    }
+}
+
+impl Workbench {
+    pub(in crate::ui) fn reconcile_chat2db_models(&mut self) {
+        for connection in &mut self.database.connections {
+            for chat in connection
+                .query_tabs
+                .values_mut()
+                .filter_map(|pane| pane.chat2db.as_mut())
+            {
+                if chat
+                    .model
+                    .as_ref()
+                    .is_some_and(|selected| !self.workspace.models.remote.contains(selected))
+                {
+                    chat.cancel();
+                    chat.model = None;
+                    chat.reset_conversation();
+                    chat.status = Some(("模型配置已变更，请重新选择模型".into(), false));
+                }
+            }
+        }
+    }
+
+    pub(super) fn toggle_chat2db(
+        &mut self,
+        query: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.database.index() else {
+            return;
+        };
+        if Target::new(&self.database.connections[index], query)
+            .and_then(|target| target.active_index(self))
+            .is_none()
+        {
+            return;
+        }
+        let remembered = self.workspace.chat2db_model_id.as_ref().and_then(|id| {
+            self.workspace
+                .models
+                .remote
+                .iter()
+                .find(|model| &model.id == id)
+                .cloned()
+        });
+        let pane = self.database.connections[index]
+            .query_tabs
+            .get_mut(&query)
+            .unwrap();
+        match &mut pane.chat2db {
+            Some(chat) if chat.open => {
+                chat.open = false;
+                chat.cancel();
+                pane.editor.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            chat => {
+                let chat = chat.get_or_insert_with(|| Sidebar::new(query, window, cx));
+                if chat.model.is_none() {
+                    chat.model = remembered;
+                }
+                chat.open = true;
+                chat.question.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn choose_chat2db_model(&mut self, target: &Target, id: &str, cx: &mut Context<Self>) {
+        let Some(index) = target.active_index(self) else {
+            return;
+        };
+        let Some(model) = self
+            .workspace
+            .models
+            .remote
+            .iter()
+            .find(|model| model.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(chat) = target.sidebar_mut(self, index)
+            && chat.open
+            && chat.pending.is_none()
+        {
+            if chat.model.as_ref() != Some(&model) {
+                chat.model = Some(model);
+                chat.reset_conversation();
+            }
+            if self.workspace.chat2db_model_id.as_deref() != Some(id) {
+                self.workspace.chat2db_model_id = Some(id.to_owned());
+                self.persist(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn send_chat2db(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = target.active_index(self) else {
+            return;
+        };
+        let connection = &self.database.connections[index];
+        let pane = &connection.query_tabs[&target.query];
+        let Some(chat) = pane.chat2db.as_ref() else {
+            return;
+        };
+        if !chat.send_ready() || !target.ready(connection) {
+            return;
+        }
+        let Some(model) = chat
+            .model
+            .as_ref()
+            .filter(|model| self.workspace.models.remote.contains(model))
+            .cloned()
+        else {
+            return;
+        };
+        let question = chat.question.read(cx).value().trim().to_owned();
+        if question.is_empty() {
+            target.sidebar_mut(self, index).unwrap().status = Some(("请输入查询问题".into(), true));
+            cx.notify();
+            return;
+        }
+        let started = Instant::now();
+        let history: Vec<_> = chat
+            .turns
+            .iter()
+            .filter_map(|turn| match &turn.reply {
+                Reply::Answered { answer, .. } => Some(Turn {
+                    question: turn.question.clone(),
+                    answer: answer.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        let metadata = connection
+            .browse
+            .session
+            .as_ref()
+            .context("数据库目录会话已关闭")
+            .and_then(|browser| {
+                browser.load(BrowseRequest::ChatSchema {
+                    database: target.database.clone(),
+                })
+            });
+        let path = self.store.path().to_owned();
+        let kind = target.kind;
+        let schema = target.schema.clone();
+        let (cancel, cancelled) = oneshot::channel();
+        let ask = question.clone();
+        let chat = target.sidebar_mut(self, index).unwrap();
+        let turn_index = chat.turns.len();
+        chat.turns.push(ChatTurn {
+            question,
+            sent_at: Utc::now(),
+            reply: Reply::Waiting,
+        });
+        chat.question
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        chat.scroll.scroll_to_bottom();
+        chat.status = None;
+        cx.notify();
+
+        let schema_error = tr("读取数据库结构失败");
+        let generate = async move {
+            let schema_reply = async { metadata?.await.context("数据库目录会话已关闭")? }
+                .await
+                .context(schema_error)?;
+            let BrowseReply::ChatSchema(tables) = schema_reply else {
+                anyhow::bail!("数据库目录返回了非预期的表结构");
+            };
+            chat2db::generate(
+                &model,
+                &path,
+                kind,
+                schema.as_deref(),
+                &tables,
+                &history,
+                &ask,
+            )
+            .await
+        };
+        let (reply, outcome) = oneshot::channel();
+        let worker = std::thread::Builder::new()
+            .name("devkit-chat2db".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .context("无法启动模型后台任务")
+                    .and_then(|runtime| {
+                        runtime.block_on(async move {
+                            tokio::select! {
+                                biased;
+                                _ = cancelled => Ok(None),
+                                result = generate => result.map(Some),
+                            }
+                        })
+                    });
+                let _ = reply.send(result);
+            });
+        if let Err(error) = worker {
+            target.sidebar_mut(self, index).unwrap().turns[turn_index].reply =
+                Reply::Failed(format!("{}: {error}", tr("无法启动模型后台任务")));
+            cx.notify();
+            return;
+        }
+        let request_target = target.clone();
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let result = outcome
+                .await
+                .context("模型后台线程意外退出")
+                .and_then(|result| result);
+            let _ = view.update_in(cx, |this, _, cx| {
+                if let Some(index) = request_target.index(this)
+                    && let Some(chat) = request_target.sidebar_mut(this, index)
+                    && let Some(turn) = chat.turns.get_mut(turn_index)
+                    && matches!(turn.reply, Reply::Waiting)
+                {
+                    chat.pending = None;
+                    turn.reply = match result {
+                        Ok(Some(answer)) => Reply::Answered {
+                            answer,
+                            elapsed: started.elapsed(),
+                        },
+                        Ok(None) => Reply::Cancelled,
+                        Err(error) => Reply::Failed(format!("{error:#}")),
+                    };
+                    chat.scroll.scroll_to_bottom();
+                    cx.notify();
+                }
+            });
+        });
+        let chat = target.sidebar_mut(self, index).unwrap();
+        chat.pending = Some(Pending {
+            _cancel: cancel,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    fn cancel_chat2db(&mut self, target: &Target, cx: &mut Context<Self>) {
+        if let Some(index) = target.active_index(self)
+            && let Some(chat) = target.sidebar_mut(self, index)
+        {
+            chat.cancel();
+            cx.notify();
+        }
+    }
+
+    fn new_chat2db_conversation(&mut self, target: &Target, cx: &mut Context<Self>) {
+        if let Some(index) = target.active_index(self)
+            && let Some(chat) = target.sidebar_mut(self, index)
+            && chat.pending.is_none()
+        {
+            chat.reset_conversation();
+            cx.notify();
+        }
+    }
+
+    fn chat2db_sql(&self, target: &Target, turn: usize) -> Option<&str> {
+        let index = target.active_index(self)?;
+        let connection = &self.database.connections[index];
+        let pane = &connection.query_tabs[&target.query];
+        let chat = pane.chat2db.as_ref()?;
+        if !target.ready(connection) || pane.working() || !chat.open {
+            return None;
+        }
+        match &chat.turns.get(turn)?.reply {
+            Reply::Answered { answer, .. } => answer.sql.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn execute_chat2db_sql(
+        &mut self,
+        target: &Target,
+        turn: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sql) = self.chat2db_sql(target, turn).map(str::to_owned) else {
+            return;
+        };
+        if super::completion::is_simple_read_query(&sql, target.kind) {
+            self.run_database_command(Some(sql), window, cx);
+            return;
+        }
+        let target = target.clone();
+        let confirmed = dialogs::confirm(
+            tr("执行生成的 SQL？"),
+            format!(
+                "{}\n\n{sql}",
+                tr("此草稿可能修改数据库或包含多条语句，请核对后执行。")
+            ),
+            Some("取消"),
+            "执行",
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |view, cx| {
+            if confirmed.await.unwrap_or(false) {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if view.chat2db_sql(&target, turn) == Some(sql.as_str()) {
+                        view.run_database_command(Some(sql), window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+}

@@ -1,5 +1,6 @@
 mod catalog;
 mod context;
+pub(super) use context::is_simple_read_query;
 #[cfg(test)]
 mod tests;
 

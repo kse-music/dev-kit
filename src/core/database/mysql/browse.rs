@@ -1,6 +1,6 @@
 use super::{MysqlDriver, mysql_cell};
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, SqlObjectKind, data_page,
+    BrowseReply, BrowseRequest, CatalogEntry, ChatTable, SqlObjectKind, data_page,
 };
 use crate::database::{DriverKind, ResultSet};
 use ::mysql::prelude::Queryable;
@@ -96,6 +96,26 @@ impl MysqlDriver {
                 Ok(BrowseReply::Tables(CatalogEntry::from_rows(
                     database, None, rows,
                 )?))
+            }
+            BrowseRequest::ChatSchema { database } => {
+                let rows = self.metadata(
+                    "SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_COMMENT, c.COLUMN_NAME,
+                            c.COLUMN_TYPE, c.COLUMN_COMMENT
+                     FROM information_schema.TABLES t
+                     JOIN information_schema.COLUMNS c
+                       ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+                      AND CAST(c.TABLE_SCHEMA AS BINARY) = CAST(t.TABLE_SCHEMA AS BINARY)
+                      AND CAST(c.TABLE_NAME AS BINARY) = CAST(t.TABLE_NAME AS BINARY)
+                     WHERE t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
+                       AND CASE WHEN @@lower_case_table_names = 0
+                           THEN CAST(t.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+                           ELSE CAST(LOWER(t.TABLE_SCHEMA) AS BINARY) = CAST(LOWER(?) AS BINARY)
+                           END
+                       AND FIND_IN_SET('select', c.PRIVILEGES) > 0
+                     ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION",
+                    (database, database).into(),
+                )?;
+                Ok(BrowseReply::ChatSchema(ChatTable::from_rows(DriverKind::Mysql, rows)?))
             }
             BrowseRequest::Data { table, page } => {
                 let editing = self.edit_metadata(table)?;

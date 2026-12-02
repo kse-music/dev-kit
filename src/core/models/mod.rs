@@ -1,5 +1,5 @@
 use crate::workspace::protected::protect;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use reqwest::{Client, Url, header::HeaderValue};
@@ -11,6 +11,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub mod chat2db;
 pub mod local;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -227,19 +228,36 @@ impl TestReceipt {
 }
 
 async fn probe(endpoint: Url, model: &str, key: &[u8]) -> Result<()> {
+    let body = post_completion(
+        endpoint,
+        key,
+        &serde_json::json!({
+            "model": model,
+            "messages": [{"role":"user", "content":"DevKit model connection test. Reply OK."}],
+            "max_completion_tokens": 256,
+            "stream": false,
+            "store": false,
+        }),
+        Duration::from_secs(25),
+    )
+    .await?;
+    completion_text(&body)?;
+    Ok(())
+}
+
+async fn post_completion(
+    endpoint: Url,
+    key: &[u8],
+    payload: &serde_json::Value,
+    timeout: Duration,
+) -> Result<serde_json::Value> {
     let client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(25))
+        .timeout(timeout)
         .build()?;
-    let mut request = client.post(endpoint).json(&serde_json::json!({
-        "model": model,
-        "messages": [{"role":"user", "content":"DevKit model connection test. Reply OK."}],
-        "max_completion_tokens": 256,
-        "stream": false,
-        "store": false,
-    }));
+    let mut request = client.post(endpoint).json(payload);
     if !key.is_empty() {
         let mut authorization = Zeroizing::new(b"Bearer ".to_vec());
         authorization.extend_from_slice(key);
@@ -266,27 +284,25 @@ async fn probe(endpoint: Url, model: &str, key: &[u8]) -> Result<()> {
     {
         ensure!(
             bytes.len() + chunk.len() <= 256 * 1024,
-            "模型测试响应超过 256 KiB"
+            "模型响应超过 256 KiB"
         );
         bytes.extend_from_slice(&chunk);
     }
-    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        bail!("模型返回的 JSON 格式无效")
-    };
+    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("模型返回的 JSON 格式无效"))
+}
+
+fn completion_text(body: &serde_json::Value) -> Result<&str> {
     let message = &body["choices"][0]["message"];
     ensure!(
         message["tool_calls"].is_null()
             || message["tool_calls"].as_array().is_some_and(Vec::is_empty),
-        "模型测试返回了工具调用"
+        "模型返回了工具调用"
     );
-    ensure!(message["function_call"].is_null(), "模型测试返回了工具调用");
-    ensure!(
-        message["content"]
-            .as_str()
-            .is_some_and(|text| !text.trim().is_empty()),
-        "模型没有返回有效文本"
-    );
-    Ok(())
+    ensure!(message["function_call"].is_null(), "模型返回了工具调用");
+    message["content"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .context("模型没有返回有效文本")
 }
 
 #[cfg(test)]
