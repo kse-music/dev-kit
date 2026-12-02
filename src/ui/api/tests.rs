@@ -1141,17 +1141,13 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
     });
     page(&h, cx, 1);
     h.click(cx, ("api-history-open", 0usize));
-    h.update(cx, |view, _, cx| {
-        assert!(
-            view.api
-                .history_detail
-                .as_ref()
-                .unwrap()
-                .content
-                .read(cx)
-                .value()
-                .contains("合成请求超时")
-        );
+    h.update(cx, |_, window, _| {
+        let empty = window.find("api-response-empty");
+        assert!(empty.visible());
+        assert!(texts(window).iter().any(|text| {
+            text.visible() && text.path().starts_with(empty.path()) && text.text() == "合成请求超时"
+        }));
+        assert_eq!(window.find("api-response-download").disabled(), Some(true));
     });
     choose_menu(&h, cx, ("api-history-more", 0usize), "打开原请求");
     h.update(cx, |view, _, _| {
@@ -1802,7 +1798,7 @@ fn failed_send_never_displays_an_earlier_successful_response(cx: &mut TestAppCon
         assert!(view.api.error);
         assert!(view.api.steps[0].error.is_some());
         assert!(view.api.responses.is_empty());
-        assert!(view.api.output.read(cx).value().is_empty());
+        assert!(view.api.response_display.body.read(cx).value().is_empty());
         let disk = view.store.load().unwrap().api;
         let failure = disk.history[0].output.as_ref();
         assert!(failure.response.is_none());
@@ -1944,11 +1940,14 @@ fn response_views_follow_media_type_and_hex_is_in_the_menu(cx: &mut TestAppConte
     .unwrap();
     h.update(cx, |view, _, cx| {
         assert_eq!(
-            view.api.response_headers.read(cx).value(),
+            view.api.response_display.headers.read(cx).value(),
             "Content-Type: text/event-stream\nCache-Control: no-cache\nCache-Control: private"
         );
-        assert_eq!(view.api.response_view, "pretty");
-        assert_eq!(view.api.output.read(cx).value(), "data: hello\n\n");
+        assert_eq!(view.api.response_display.view, "pretty");
+        assert_eq!(
+            view.api.response_display.body.read(cx).value(),
+            "data: hello\n\n"
+        );
     });
     h.click(cx, "api-response-view-sent");
     cx.update_window(h.window.into(), |_, window, _| {
@@ -1980,7 +1979,7 @@ fn response_views_follow_media_type_and_hex_is_in_the_menu(cx: &mut TestAppConte
     .unwrap();
     choose_menu(&h, cx, "api-response-more", "查看 Hex");
     h.update(cx, |view, _, cx| {
-        let text = view.api.output.read(cx).value();
+        let text = view.api.response_display.body.read(cx).value();
         assert!(text.starts_with("00000000  64 61 74 61"), "{text}");
     });
 
@@ -1998,7 +1997,14 @@ fn response_views_follow_media_type_and_hex_is_in_the_menu(cx: &mut TestAppConte
     })
     .unwrap();
     h.update(cx, |view, _, cx| {
-        assert!(view.api.output.read(cx).value().contains(r#""answer": 42"#));
+        assert!(
+            view.api
+                .response_display
+                .body
+                .read(cx)
+                .value()
+                .contains(r#""answer": 42"#)
+        );
     });
     h.click(cx, "api-response-copy");
     h.update(cx, |view, _, cx| {
@@ -2321,6 +2327,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
     h.click(cx, ("module", 0usize));
     h.click(cx, "api-action-confirm");
     h = h.reopen(cx);
+    cx.simulate_window_resize(h.window.into(), size(px(1440.), px(940.)));
     h.click(cx, ("module", 2usize));
     page(&h, cx, 1);
     h.click(cx, ("api-history-open", 0usize));
@@ -2333,15 +2340,30 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
             "api-send-more",
             "api-save-request",
             "api-request-more",
+            "api-add-query",
+            "api-response-to-body",
         ] {
             assert!(window.try_find(id).is_none());
         }
+        let field = window.find(("api-history-field-query", 0usize));
+        let response = window.find("api-response-summary").bounds();
+        let headers = window.find("api-response-headers-panel").bounds();
+        let body = window.find("api-response-body-panel").bounds();
+        assert!(field.visible());
+        assert!(field.bounds().bottom() < response.top());
+        assert!(headers.right() <= body.left());
+        assert_eq!(headers.top(), body.top());
+        for expected in ["page", "2"] {
+            assert!(texts(window).iter().any(|cell| {
+                cell.visible() && cell.path().starts_with(field.path()) && cell.text() == expected
+            }));
+        }
+        let detail = view.api.history_detail.as_ref().unwrap();
+        assert_eq!(detail.address.read(cx).value(), binary.url);
         assert!(
-            view.api
-                .history_detail
-                .as_ref()
-                .unwrap()
-                .content
+            detail
+                .response
+                .body
                 .read(cx)
                 .value()
                 .contains("00 ff 0d 0a 80 2a")
@@ -2349,58 +2371,71 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
         view.run_api(window, cx);
         assert!(!view.api.busy);
     });
-    h.click(cx, ("api-history-section", 1usize));
-    h.update(cx, |view, _, cx| {
+    choose_menu(&h, cx, "api-response-headers-format", "Raw");
+    h.update(cx, |view, window, cx| {
+        assert!(window.find("api-received-headers-raw").visible());
+        assert!(window.find("api-response-content").visible());
         assert!(
             view.api
-                .history_detail
-                .as_ref()
-                .unwrap()
-                .content
+                .displayed_response()
+                .headers
                 .read(cx)
                 .value()
                 .contains("application/octet-stream")
-        )
+        );
     });
+    h.click(cx, "api-response-download");
+    h.click(cx, "api-action-confirm");
+    let binary_path = h.directory.path().join("history-response.bin");
+    h.save_to(cx, &binary_path);
+    assert_eq!(std::fs::read(binary_path).unwrap(), binary.body);
+    h.click(cx, "api-modal-close");
+
     h.click(cx, ("api-history-open", 1usize));
+    h.update(cx, |view, window, cx| {
+        assert!(window.find("api-received-headers-pretty").visible());
+        assert_eq!(
+            view.api.displayed_response().body.read(cx).value().as_ref(),
+            devkit::api::preview::pretty(echo)
+        );
+    });
+    h.click(cx, "api-response-view-raw");
+    h.click(cx, "api-response-copy");
     h.update(cx, |view, _, cx| {
         assert_eq!(
-            view.api
-                .history_detail
-                .as_ref()
-                .unwrap()
-                .content
-                .read(cx)
-                .value()
-                .as_ref(),
-            echo.text()
-        )
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(echo.text().as_str())
+        );
+        assert_eq!(view.api.response_display.view, "pretty");
     });
-    h.click(cx, ("api-history-section", 4usize));
-    h.update(cx, |view, _, cx| {
+    h.click(cx, ("api-request-section", 1usize));
+    h.click(cx, "api-toggle-raw-headers");
+    h.update(cx, |view, window, cx| {
+        assert!(window.find("api-raw-headers-editor").visible());
         assert!(
             view.api
                 .history_detail
                 .as_ref()
                 .unwrap()
-                .content
+                .raw_headers
                 .read(cx)
                 .value()
                 .contains("Authorization: Bearer synthetic-history")
         );
     });
-    h.click(cx, ("api-history-section", 2usize));
-    h.update(cx, |view, _, cx| {
-        assert!(
-            view.api
-                .history_detail
-                .as_ref()
-                .unwrap()
-                .content
-                .read(cx)
-                .value()
-                .contains("Bearer synthetic-history")
-        )
+    h.click(cx, ("api-request-section", 3usize));
+    h.click(cx, "api-response-view-sent");
+    h.update(cx, |_, window, _| {
+        assert!(window.find(("api-history-assertion", 0usize)).visible());
+        let sent = window.find("api-history-sent-headers");
+        assert!(sent.visible());
+        assert!(texts(window).iter().any(|cell| {
+            cell.visible()
+                && cell.path().starts_with(sent.path())
+                && cell.text() == request.headers[0].value
+        }));
+        assert!(window.try_find(("api-sent-reuse", 0usize)).is_none());
+        assert!(window.find("api-response-content").visible());
     });
     h.click(cx, "api-history-save-as");
     h.click(cx, "api-resource-dismiss");
@@ -2517,12 +2552,20 @@ fn save_and_reopen_restores_raw_authorization_and_the_response_at_save(cx: &mut 
         );
         assert!(
             view.api
-                .response_headers
+                .response_display
+                .headers
                 .read(cx)
                 .value()
                 .contains("application/json")
         );
-        assert!(view.api.output.read(cx).value().contains(authorization));
+        assert!(
+            view.api
+                .response_display
+                .body
+                .read(cx)
+                .value()
+                .contains(authorization)
+        );
         assert!(view.api.verdicts[&id][0].passed);
     });
     assert_eq!(server.requests.lock().unwrap().len(), 2);
@@ -3200,7 +3243,12 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
         assert_eq!(settings.methods, ["POST", "REPORT"]);
         assert!(settings.follow_redirects);
         assert_eq!(settings.response_view, "preview");
-        assert_eq!(view.api.visible_response_view(None), "pretty");
+        assert_eq!(
+            view.api
+                .response_display
+                .visible_view(None, view.api.batch_run),
+            "pretty"
+        );
         assert_eq!(view.workspace.module, Module::Settings);
         assert_eq!(
             window.find("api-settings-feedback").label(),
@@ -3284,7 +3332,7 @@ fn api_default_response_view_keeps_saved_selection_on_write_failure(cx: &mut Tes
                 .unwrap()
                 .contains("保存 API 设置失败")
         );
-        assert_eq!(view.api.response_view, "raw");
+        assert_eq!(view.api.response_display.view, "raw");
         view.store = Store::at(h.directory.path().join("workspace.sqlite3"));
         assert_eq!(view.store.load().unwrap().api.settings.response_view, "raw");
     });

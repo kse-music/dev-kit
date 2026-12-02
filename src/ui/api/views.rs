@@ -95,6 +95,52 @@ fn labeled(label: &str, control: impl IntoElement) -> AnyElement {
         .child(control)
         .into_any_element()
 }
+fn request_name_row(name: impl IntoElement, action: impl IntoElement) -> impl IntoElement {
+    div()
+        .id("api-request-name-row")
+        .test_support()
+        .px_4()
+        .py_2()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(name))
+        .child(action)
+}
+fn request_address_row(
+    method: impl IntoElement,
+    address: impl IntoElement,
+    action: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .px_4()
+        .pb_2()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .id("api-request-address")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("api-request-method")
+                        .test_support()
+                        .w(px(120.))
+                        .flex_none()
+                        .child(method),
+                )
+                .child(div().flex_1().min_w_0().child(address)),
+        )
+        .child(action)
+}
 fn request_section_toolbar(
     leading: impl IntoElement,
     actions: impl IntoElement,
@@ -127,11 +173,7 @@ fn request_section_list(id: impl Into<ElementId>) -> impl ParentElement + IntoEl
         .px_4()
         .py_2()
 }
-fn request_text_editor(
-    id: &'static str,
-    state: &Entity<EditorState>,
-    p: Palette,
-) -> impl IntoElement {
+fn request_text_editor(id: &'static str, editor: Editor, p: Palette) -> impl IntoElement {
     div()
         .id(id)
         .test_support()
@@ -143,7 +185,7 @@ fn request_text_editor(
         .rounded_md()
         .border_1()
         .border_color(p.border)
-        .child(Editor::new(state).size_full())
+        .child(editor.size_full())
 }
 fn request_field_columns(
     environment: bool,
@@ -167,6 +209,23 @@ fn request_field_columns(
                 .child(actions),
         )
 }
+fn request_field_heading(environment: bool, p: Palette) -> Div {
+    request_field_columns(
+        environment,
+        div(),
+        section_title("名称", p)
+            .id(("api-field-column", 0usize))
+            .test_support(),
+        section_title("值", p)
+            .id(("api-field-column", 1usize))
+            .test_support(),
+        div(),
+    )
+    .h(px(28.))
+    .flex_none()
+    .rounded_sm()
+    .bg(p.background)
+}
 fn assertion_columns(
     enabled: impl IntoElement,
     fields: [AnyElement; 4],
@@ -180,6 +239,48 @@ fn assertion_columns(
         .child(div().w(px(28.)).flex_none().child(enabled))
         .children(fields.map(|field| div().flex_1().min_w_0().child(field)))
         .child(div().w(px(28.)).flex_none().child(delete))
+}
+fn assertion_heading(p: Palette) -> Div {
+    assertion_columns(
+        div(),
+        ["目标", "运算符", "选择器", "预期值"].map(|label| {
+            section_title(label, p)
+                .id((ElementId::from("api-assertion-column"), label))
+                .test_support()
+                .into_any_element()
+        }),
+        div(),
+    )
+    .h(px(28.))
+    .flex_none()
+    .rounded_sm()
+    .bg(p.background)
+}
+fn assertion_result(v: &Verdict, p: Palette) -> Div {
+    div()
+        .ml(px(44.))
+        .mr(px(44.))
+        .mt_1()
+        .px_2()
+        .rounded_sm()
+        .bg(p.background)
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            hint(
+                &format!(
+                    "{} · {}：{} · {}",
+                    tr(if v.passed { "通过" } else { "失败" }),
+                    tr("实际"),
+                    api::assertions::display(&v.actual),
+                    v.message
+                ),
+                p,
+            )
+            .flex_1()
+            .min_w_0(),
+        )
 }
 fn request_row_toggle(id: impl Into<ElementId>, enabled: bool) -> Button {
     let (label, icon) = if enabled {
@@ -221,6 +322,163 @@ fn method_badge(method: &str, p: Palette, dark: bool) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_center()
         .child(method.to_string())
+}
+fn response_header_rows<'a>(
+    id: &'static str,
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+    p: Palette,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .px_3()
+        .py_2()
+        .overflow_y_scroll()
+        .font_family("Consolas")
+        .text_size(ui_px(12.))
+        .children(headers.map(|(name, value)| {
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .py_1()
+                .border_b_1()
+                .border_color(p.border)
+                .child(Label::new(name.to_owned()).w(relative(0.38)).flex_none())
+                .child(Label::new(value.to_owned()).flex_1().min_w_0())
+        }))
+}
+fn history_timestamp(entry: &api::History) -> String {
+    entry
+        .timestamp
+        .get(..19)
+        .unwrap_or(&entry.timestamp)
+        .replace('T', " ")
+}
+fn history_row_state(enabled: bool, p: Palette) -> Div {
+    div()
+        .w(px(28.))
+        .flex()
+        .justify_center()
+        .text_color(if enabled { p.accent } else { p.muted })
+        .child(
+            Icon::new(if enabled {
+                assets::IconName::SquareCheck
+            } else {
+                assets::IconName::Square
+            })
+            .size(px(14.)),
+        )
+}
+fn history_field_value(value: &str, encoded: bool, p: Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(Label::new(value.to_owned()).flex_1().min_w_0())
+        .when(encoded, |field| {
+            field.child(hint("%", p).px_1().rounded_sm().bg(p.tint))
+        })
+}
+fn history_field_rows(kind: &str, fields: &[ApiField], p: Palette) -> AnyElement {
+    let list = request_section_list(format!("api-row-scroll-{kind}"));
+    if fields.is_empty() {
+        let empty = match kind {
+            "query" => "暂无查询参数",
+            "headers" => "暂无请求头",
+            _ => "暂无表单字段",
+        };
+        return list.child(hint(empty, p).px_2().py_3()).into_any_element();
+    }
+    list.child(request_field_heading(false, p))
+        .children(fields.iter().enumerate().map(|(i, field)| {
+            div()
+                .id((SharedString::from(format!("api-history-field-{kind}")), i))
+                .test_support()
+                .flex_none()
+                .py_2()
+                .border_b_1()
+                .border_color(p.border)
+                .when(!field.enabled, |row| row.text_color(p.muted))
+                .child(request_field_columns(
+                    false,
+                    history_row_state(field.enabled, p),
+                    history_field_value(&field.name, kind == "query" && field.name_encoded, p),
+                    history_field_value(&field.value, kind == "query" && field.value_encoded, p),
+                    div(),
+                ))
+                .when(field.file, |row| {
+                    row.child(
+                        div()
+                            .pl(px(44.))
+                            .py_1()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .children(
+                                [
+                                    (
+                                        "上传文件",
+                                        field.path.as_ref().map(|path| path.display().to_string()),
+                                    ),
+                                    ("发送文件名", Some(field.filename.clone())),
+                                    ("媒体类型", Some(field.content_type.clone())),
+                                ]
+                                .into_iter()
+                                .filter_map(|(label, value)| {
+                                    let value = value.filter(|value| !value.is_empty())?;
+                                    Some(hint(&format!("{} · {value}", tr(label)), p))
+                                }),
+                            ),
+                    )
+                })
+        }))
+        .into_any_element()
+}
+fn history_assertions(entry: &api::History, p: Palette) -> AnyElement {
+    let list = request_section_list("api-assertions-scroll");
+    if entry.request.assertions.is_empty() {
+        return list
+            .child(hint("暂无断言", p).px_2().py_3())
+            .into_any_element();
+    }
+    let mut verdicts = entry.output.verdicts.iter();
+    list.child(assertion_heading(p))
+        .children(
+            entry
+                .request
+                .assertions
+                .iter()
+                .enumerate()
+                .map(|(i, assertion)| {
+                    div()
+                        .id(("api-history-assertion", i))
+                        .test_support()
+                        .flex_none()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(p.border)
+                        .when(!assertion.enabled, |row| row.text_color(p.muted))
+                        .child(assertion_columns(
+                            history_row_state(assertion.enabled, p),
+                            [
+                                tr(assertion.target.label()),
+                                tr(assertion.operator.label()),
+                                &assertion.selector,
+                                &assertion.expected,
+                            ]
+                            .map(|value| Label::new(value.to_owned()).into_any_element()),
+                            div(),
+                        ))
+                        .when_some(
+                            assertion.enabled.then(|| verdicts.next()).flatten(),
+                            |row, verdict| row.child(assertion_result(verdict, p).py_1()),
+                        )
+                }),
+        )
+        .into_any_element()
 }
 impl Workbench {
     fn api_page_button(
@@ -688,7 +946,7 @@ impl Workbench {
                     ResourceAction::Curl => tr("复制为 cURL"),
                     ResourceAction::DeleteHistory => "删除历史记录",
                     ResourceAction::ClearHistory => "清空请求历史",
-                    ResourceAction::DownloadResponse => "下载响应",
+                    ResourceAction::DownloadResponse { .. } => "下载响应",
                     ResourceAction::ResponseToBody => "转为请求体",
                     ResourceAction::LeaveRequest => "有未保存的更改",
                 },
@@ -829,7 +1087,7 @@ impl Workbench {
                 format!("确认删除“{name}”的这条执行记录？已保存的请求会保留。")
             }
             ResourceAction::ClearHistory => "确认清空全部执行记录？已保存的请求会保留。".into(),
-            ResourceAction::DownloadResponse => "点击后选择响应正文的保存位置。".into(),
+            ResourceAction::DownloadResponse { .. } => "点击后选择响应正文的保存位置。".into(),
             ResourceAction::ResponseToBody => {
                 "使用当前响应替换请求正文？GET / HEAD 方法会改为 POST。".into()
             }
@@ -870,7 +1128,7 @@ impl Workbench {
                                 ResourceAction::ClearHistory => "清空",
                                 ResourceAction::Run => "执行",
                                 ResourceAction::Curl => tr("复制"),
-                                ResourceAction::DownloadResponse => "选择保存位置",
+                                ResourceAction::DownloadResponse { .. } => "选择保存位置",
                                 ResourceAction::ResponseToBody => "替换请求体",
                                 ResourceAction::LeaveRequest => "放弃更改",
                             })
@@ -1009,11 +1267,7 @@ impl Workbench {
             .flex_col()
             .text_size(ui_px(12.))
             .bg(p.panel);
-        let selected = self
-            .api
-            .selected_history
-            .as_ref()
-            .and_then(|id| self.api.saved.history.iter().find(|entry| &entry.id == id));
+        let selected = self.api.history_entry();
         let content = if let Some((detail, entry)) = self.api.history_detail.as_ref().zip(selected)
         {
             self.api_history_detail_view(detail, entry, p, cx)
@@ -1043,7 +1297,7 @@ impl Workbench {
     }
     fn api_request_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let mut root = div()
+        let root = div()
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -1141,7 +1395,14 @@ impl Workbench {
                 )
                 .into_any_element();
         };
-        root = root.child(self.api_request_toolbar(cx));
+        let content = self.api_request_pane(cx);
+        root.child(self.api_request_toolbar(cx))
+            .child(self.api_request_sections(self.api.section, cx))
+            .child(self.api_request_panels(content, None, cx))
+            .into_any_element()
+    }
+    fn api_request_sections(&self, selected: &str, cx: &Context<Self>) -> AnyElement {
+        let p = Palette::new(self.workspace.dark);
         let mut nav = div()
             .id("api-request-sections")
             .test_support()
@@ -1164,24 +1425,27 @@ impl Workbench {
                     .rounded_none()
                     .h(px(32.))
                     .border_b_2()
-                    .border_color(if self.api.section == section {
+                    .border_color(if selected == section {
                         p.accent
                     } else {
                         p.panel
                     })
-                    .text_color(if self.api.section == section {
+                    .text_color(if selected == section {
                         p.accent
                     } else {
                         p.muted
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.api.section = section;
+                        if let Some(detail) = &mut this.api.history_detail {
+                            detail.section = section;
+                        } else {
+                            this.api.section = section;
+                        }
                         cx.notify();
                     })),
             );
         }
-        root = root.child(nav);
-        root.child(self.api_request_panels(cx)).into_any_element()
+        nav.into_any_element()
     }
     fn api_request_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let (Some(e), Some(r)) = (&self.api.editor, self.api.request()) else {
@@ -1276,75 +1540,40 @@ impl Workbench {
             .flex_col()
             .flex_none()
             .min_w_0()
-            .child(
-                div()
-                    .id("api-request-name-row")
-                    .test_support()
-                    .px_4()
-                    .pt_2()
-                    .pb_2()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            api_input(&e.name)
-                                .id("api-request-name")
-                                .aria_label(tr("请求名称"))
-                                .h_8(),
-                        ),
-                    )
-                    .child(save),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .pb_2()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("api-request-address")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("api-request-method")
-                                    .test_support()
-                                    .w(px(120.))
-                                    .flex_none()
-                                    .child(Select::new(&e.method).small().h(px(32.))),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    api_input(&e.url)
-                                        .id("api-request-url")
-                                        .aria_label(tr("请求地址"))
-                                        .h_8(),
-                                ),
-                            ),
-                    )
-                    .child(send),
-            )
+            .child(request_name_row(
+                api_input(&e.name)
+                    .id("api-request-name")
+                    .aria_label(tr("请求名称"))
+                    .h_8(),
+                save,
+            ))
+            .child(request_address_row(
+                Select::new(&e.method).small().h(px(32.)),
+                api_input(&e.url)
+                    .id("api-request-url")
+                    .aria_label(tr("请求地址"))
+                    .h_8(),
+                send,
+            ))
             .into_any_element()
     }
-    fn api_request_panels(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_request_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = &self.api.editor else {
             return div().into_any_element();
         };
-        let content = match self.api.section {
+        match self.api.section {
             "Params" => self.api_rows_view("query", &e.query, cx),
             "Headers" => self.api_headers_view(cx),
             "断言" => self.api_assertions_view(cx),
             _ => self.api_body_view(cx),
-        };
+        }
+    }
+    fn api_request_panels(
+        &self,
+        content: AnyElement,
+        history: Option<&api::History>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("api-request-response")
             .test_support()
@@ -1368,7 +1597,7 @@ impl Workbench {
                             .flex_1()
                             .size_range(px(160.)..Pixels::MAX)
                             .overflow_hidden()
-                            .child(self.api_response_view(cx)),
+                            .child(self.api_response_view(history, cx)),
                     ),
             )
             .into_any_element()
@@ -1409,23 +1638,7 @@ impl Workbench {
                     .py_3(),
             );
         } else {
-            list = list.child(
-                request_field_columns(
-                    kind == "environment",
-                    div(),
-                    section_title(tr("名称"), p)
-                        .id(("api-field-column", 0usize))
-                        .test_support(),
-                    section_title(tr("值"), p)
-                        .id(("api-field-column", 1usize))
-                        .test_support(),
-                    div(),
-                )
-                .h(px(28.))
-                .flex_none()
-                .rounded_sm()
-                .bg(p.background),
-            );
+            list = list.child(request_field_heading(kind == "environment", p));
         }
         for (i, r) in rows.iter().enumerate() {
             list = list.child(self.api_row_view(kind, i, r, cx));
@@ -1743,7 +1956,7 @@ impl Workbench {
             ))
             .child(request_text_editor(
                 "api-raw-headers-editor",
-                &e.raw_headers,
+                Editor::new(&e.raw_headers),
                 p,
             ))
             .into_any_element()
@@ -1905,7 +2118,7 @@ impl Workbench {
                     )
                     .into_any_element()
             }
-            _ => request_text_editor("api-body-editor", &e.body, p).into_any_element(),
+            _ => request_text_editor("api-body-editor", Editor::new(&e.body), p).into_any_element(),
         };
         div()
             .size_full()
@@ -1941,22 +2154,7 @@ impl Workbench {
         if e.assertions.is_empty() {
             list = list.child(hint(tr("暂无断言"), p).px_2().py_3());
         } else {
-            list = list.child(
-                assertion_columns(
-                    div(),
-                    ["目标", "运算符", "选择器", "预期值"].map(|label| {
-                        section_title(label, p)
-                            .id((ElementId::from("api-assertion-column"), label))
-                            .test_support()
-                            .into_any_element()
-                    }),
-                    div(),
-                )
-                .h(px(28.))
-                .flex_none()
-                .rounded_sm()
-                .bg(p.background),
-            );
+            list = list.child(assertion_heading(p));
         }
         for (i, a) in e.assertions.iter().enumerate() {
             let verdict =
@@ -2017,29 +2215,7 @@ impl Workbench {
                 let actual_copy = actual.clone();
                 let expected = a.expected.clone();
                 row = row.child(
-                    div()
-                        .ml(px(44.))
-                        .mr(px(44.))
-                        .mt_1()
-                        .px_2()
-                        .rounded_sm()
-                        .bg(p.background)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            hint(
-                                &format!(
-                                    "{} · 实际：{} · {}",
-                                    if v.passed { "通过" } else { "失败" },
-                                    actual,
-                                    v.message
-                                ),
-                                p,
-                            )
-                            .flex_1()
-                            .min_w_0(),
-                        )
+                    assertion_result(v, p)
                         .child(
                             api_button(("api-actual-copy", i))
                                 .label(tr("复制实际值"))
@@ -2076,15 +2252,23 @@ impl Workbench {
             .child(list)
             .into_any_element()
     }
-    fn api_response_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_response_view(
+        &self,
+        history: Option<&api::History>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let response = self
-            .api
-            .saved
-            .active_request
-            .as_ref()
-            .and_then(|id| self.api.responses.get(id));
-        let response_view = self.api.visible_response_view(response);
+        let response = match history {
+            Some(entry) => entry.output.response.as_ref(),
+            None => self
+                .api
+                .saved
+                .active_request
+                .as_ref()
+                .and_then(|id| self.api.responses.get(id)),
+        };
+        let batch = history.is_none() && self.api.batch_run;
+        let response_view = self.api.displayed_response().visible_view(response, batch);
         let preview = response.and_then(PreviewKind::detect);
         let root = div()
             .id("api-response-panel")
@@ -2109,7 +2293,7 @@ impl Workbench {
             ("pretty", "Pretty", true),
             ("raw", "Raw", true),
             ("preview", "Preview", preview.is_some()),
-            ("results", "运行结果", self.api.batch_run),
+            ("results", "运行结果", batch),
         ] {
             if !visible {
                 continue;
@@ -2154,8 +2338,12 @@ impl Workbench {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr("响应")),
             );
-        if let Some(r) = response {
-            let color = if (200..400).contains(&r.status) {
+        if let Some(status) = response
+            .map(|r| r.status)
+            .or(history.and_then(|entry| entry.status))
+        {
+            let status_text = response.map(|r| r.status_text.as_str()).unwrap_or_default();
+            let color = if (200..400).contains(&status) {
                 rgb(if self.workspace.dark {
                     0x78d9b0
                 } else {
@@ -2168,24 +2356,36 @@ impl Workbench {
                     0xc3455b
                 })
             };
+            bar = bar.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(Hsla::from(color).opacity(0.1))
+                    .text_color(color)
+                    .text_size(ui_px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex_none()
+                    .child(format!("{status} {status_text}").trim_end().to_owned()),
+            );
+        } else if history.is_some() {
+            bar = bar.child(hint("未收到响应", p).flex_none());
+        }
+        if let Some(r) = response {
             bar = bar
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(Hsla::from(color).opacity(0.1))
-                        .text_color(color)
-                        .text_size(ui_px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{} {}", r.status, r.status_text)),
-                )
-                .child(
-                    div()
-                        .text_size(ui_px(10.))
-                        .text_color(p.muted)
-                        .child(format!("{} ms · {} B", r.duration_ms, r.body.len())),
-                );
+                .child(hint(&format!("{} ms · {} B", r.duration_ms, r.body.len()), p).flex_none());
+        } else if let Some(entry) = history {
+            bar = bar.child(hint(&format!("{} ms", entry.duration_ms), p).flex_none());
+        }
+        if let Some(entry) = history {
+            bar = bar
+                .child(hint(&entry.outcome, p).flex_none())
+                .child(hint(&history_timestamp(entry), p).flex_none());
+            if let Some(r) =
+                response.filter(|r| !r.url.is_empty() && r.url != request_address(&entry.request))
+            {
+                bar = bar.child(hint(&r.url, p).min_w_0().text_ellipsis());
+            }
         }
         let view = cx.entity().downgrade();
         let disabled = response.is_none();
@@ -2204,37 +2404,52 @@ impl Workbench {
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.api_copy_response_body(cx))),
             )
-            .children(
-                [
-                    (
-                        "api-response-download",
-                        "下载",
-                        assets::IconName::Download,
-                        ResourceAction::DownloadResponse,
-                    ),
-                    (
-                        "api-response-to-body",
-                        "转请求体",
-                        assets::IconName::FileInput,
-                        ResourceAction::ResponseToBody,
-                    ),
-                ]
-                .into_iter()
-                .map(|(id, label, icon, action)| {
-                    api_button(id)
-                        .icon(Icon::new(icon))
+            .child(
+                api_button("api-response-download")
+                    .icon(Icon::new(assets::IconName::Download))
+                    .w(px(28.))
+                    .accessibility_label(tr("下载"))
+                    .tooltip(tr("下载"))
+                    .ghost()
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let history = this.api.history_detail.is_some();
+                        let id = if history {
+                            &this.api.selected_history
+                        } else {
+                            &this.api.saved.active_request
+                        };
+                        if let Some(id) = id.clone() {
+                            this.api_resource_action(
+                                ResourceAction::DownloadResponse { history },
+                                id,
+                                window,
+                                cx,
+                            );
+                        }
+                    })),
+            )
+            .when(history.is_none(), |actions| {
+                actions.child(
+                    api_button("api-response-to-body")
+                        .icon(Icon::new(assets::IconName::FileInput))
                         .w(px(28.))
-                        .accessibility_label(label)
-                        .tooltip(label)
+                        .accessibility_label(tr("转请求体"))
+                        .tooltip(tr("转请求体"))
                         .ghost()
                         .disabled(disabled)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(id) = this.api.saved.active_request.clone() {
-                                this.api_resource_action(action, id, window, cx);
+                                this.api_resource_action(
+                                    ResourceAction::ResponseToBody,
+                                    id,
+                                    window,
+                                    cx,
+                                );
                             }
-                        }))
-                }),
-            )
+                        })),
+                )
+            })
             .child(
                 api_button("api-response-more")
                     .accessibility_label(tr("响应操作"))
@@ -2274,7 +2489,7 @@ impl Workbench {
                     .child(views)
                     .child(actions),
             )
-            .child(self.api_response_body_content(response, response_view, preview, cx));
+            .child(self.api_response_body_content(response, response_view, preview, history, cx));
         root.child(bar)
             .child(
                 div().flex_1().min_h_0().min_w_0().child(
@@ -2293,7 +2508,11 @@ impl Workbench {
                                     .unwrap_or(496.)))
                                 .size_range(px(200.)..Pixels::MAX)
                                 .overflow_hidden()
-                                .child(self.api_response_headers_view(response, cx)),
+                                .child(self.api_response_headers_view(
+                                    response,
+                                    history.is_some(),
+                                    cx,
+                                )),
                         )
                         .child(
                             resizable_panel()
@@ -2312,25 +2531,32 @@ impl Workbench {
         response: Option<&api::Response>,
         response_view: &str,
         preview: Option<PreviewKind>,
+        history: Option<&api::History>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         if response.is_none() && response_view != "results" {
-            let message = self
-                .api
-                .saved
-                .active_request
-                .as_ref()
-                .and_then(|id| self.api.request_errors.get(id))
-                .map(String::as_str)
-                .unwrap_or(if self.api.busy {
-                    "正在等待本次响应…"
-                } else {
-                    "等待发送请求"
-                });
+            let message = if let Some(entry) = history {
+                entry.output.error.as_deref().unwrap_or(tr("未收到响应"))
+            } else {
+                self.api
+                    .saved
+                    .active_request
+                    .as_ref()
+                    .and_then(|id| self.api.request_errors.get(id))
+                    .map(String::as_str)
+                    .unwrap_or(if self.api.busy {
+                        "正在等待本次响应…"
+                    } else {
+                        "等待发送请求"
+                    })
+            };
             return div()
+                .id("api-response-empty")
+                .test_support()
                 .flex_1()
                 .min_h_0()
+                .overflow_y_scroll()
                 .p_4()
                 .flex()
                 .flex_col()
@@ -2339,15 +2565,22 @@ impl Workbench {
                 .gap_2()
                 .text_color(p.muted)
                 .child(Icon::new(assets::IconName::Inbox).size(px(24.)))
-                .child(div().text_size(ui_px(12.)).child(message.to_string()))
-                .when(!self.api.busy && message == "等待发送请求", |el| {
-                    el.child(
-                        div().text_size(ui_px(10.)).child(
-                            tr("点击发送或按 {key}，在这里查看响应")
-                                .replace("{key}", &self.shortcut_label(Shortcut::Run)),
-                        ),
-                    )
-                })
+                .child(
+                    Label::new(message.to_owned())
+                        .text_size(ui_px(12.))
+                        .text_color(p.muted),
+                )
+                .when(
+                    history.is_none() && !self.api.busy && message == "等待发送请求",
+                    |el| {
+                        el.child(
+                            div().text_size(ui_px(10.)).child(
+                                tr("点击发送或按 {key}，在这里查看响应")
+                                    .replace("{key}", &self.shortcut_label(Shortcut::Run)),
+                            ),
+                        )
+                    },
+                )
                 .into_any_element();
         }
         if response_view == "results" {
@@ -2387,7 +2620,7 @@ impl Workbench {
             return list.into_any_element();
         }
         if response_view == "preview" {
-            if let Some(path) = &self.api.image {
+            if let Some(path) = &self.api.displayed_response().image {
                 return div()
                     .id("api-image-preview")
                     .test_support()
@@ -2410,14 +2643,20 @@ impl Workbench {
                                 .child(
                                     TextView::html("api-safe-html", preview.html).on_link_click(
                                         move |url, _, window, cx| {
-                                            let url = url.to_string();
                                             let _ = weak.update(cx, |this, cx| {
-                                                this.api_follow_link(&url, window, cx)
+                                                if this.api.history_detail.is_none() {
+                                                    this.api_follow_link(url.as_ref(), window, cx);
+                                                }
                                             });
                                         },
                                     ),
                                 );
-                            for (i, form) in preview.forms.into_iter().enumerate() {
+                            for (i, form) in preview
+                                .forms
+                                .into_iter()
+                                .enumerate()
+                                .filter(|_| history.is_none())
+                            {
                                 let request = form.request;
                                 body = body.child(
                                     api_button(("api-html-form", i))
@@ -2465,8 +2704,12 @@ impl Workbench {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(Editor::new(&self.api.output).readonly(true).size_full());
-        if response_view == "pretty" {
+            .child(
+                Editor::new(&self.api.displayed_response().body)
+                    .readonly(true)
+                    .size_full(),
+            );
+        if history.is_none() && response_view == "pretty" {
             if let Some(r) = response {
                 let text = r.text();
                 let matcher = regex::Regex::new(r#"https?://[^\s\"<>]+"#).unwrap();
@@ -2492,9 +2735,11 @@ impl Workbench {
     fn api_response_headers_view(
         &self,
         response: Option<&api::Response>,
+        history: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
+        let display = self.api.displayed_response();
         let mut bar = div()
             .px_2()
             .h(px(32.))
@@ -2512,15 +2757,15 @@ impl Workbench {
                 api_button(id)
                     .label(label)
                     .ghost()
-                    .selected(self.api.show_sent_headers == sent)
+                    .selected(display.show_sent_headers == sent)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.api.show_sent_headers = sent;
+                        this.api.displayed_response_mut().show_sent_headers = sent;
                         cx.notify();
                     })),
             );
         }
-        let raw = self.api.response_headers_raw;
-        if !self.api.show_sent_headers {
+        let raw = display.headers_raw;
+        if !display.show_sent_headers {
             let view = cx.weak_entity();
             bar = bar.child(div().flex_1()).child(
                 api_button("api-response-headers-format")
@@ -2534,7 +2779,7 @@ impl Workbench {
                             |menu, (label, mode)| {
                                 menu.item(
                                     menu_item(&view, label, move |this, _, cx| {
-                                        this.api.response_headers_raw = mode;
+                                        this.api.displayed_response_mut().headers_raw = mode;
                                         cx.notify();
                                     })
                                     .checked(raw == mode),
@@ -2553,7 +2798,20 @@ impl Workbench {
             .flex_col()
             .overflow_hidden()
             .child(bar);
-        let content = if self.api.show_sent_headers {
+        let content = if display.show_sent_headers && history {
+            response_header_rows(
+                "api-history-sent-headers",
+                response.into_iter().flat_map(|response| {
+                    response
+                        .sent_headers
+                        .iter()
+                        .filter(|field| field.enabled)
+                        .map(|field| (field.name.as_str(), field.value.as_str()))
+                }),
+                p,
+            )
+            .into_any_element()
+        } else if display.show_sent_headers {
             let mut sent = panel()
                 .id("api-sent-headers")
                 .flex_1()
@@ -2601,37 +2859,20 @@ impl Workbench {
                 .test_support()
                 .flex_1()
                 .min_h_0()
-                .child(
-                    Editor::new(&self.api.response_headers)
-                        .readonly(true)
-                        .size_full(),
-                )
+                .child(Editor::new(&display.headers).readonly(true).size_full())
                 .into_any_element()
         } else {
-            div()
-                .id("api-received-headers-pretty")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .px_3()
-                .py_2()
-                .overflow_y_scroll()
-                .font_family("Consolas")
-                .text_size(ui_px(12.))
-                .children(response.into_iter().flat_map(|response| {
-                    response.headers.iter().map(|(name, value)| {
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(p.border)
-                            .child(Label::new(name.clone()).w(relative(0.38)).flex_none())
-                            .child(Label::new(value.clone()).flex_1().min_w_0())
-                    })
-                }))
-                .into_any_element()
+            response_header_rows(
+                "api-received-headers-pretty",
+                response.into_iter().flat_map(|response| {
+                    response
+                        .headers
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_str()))
+                }),
+                p,
+            )
+            .into_any_element()
         };
         root.child(content).into_any_element()
     }
@@ -2770,126 +3011,149 @@ impl Workbench {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let response = entry.output.response.as_ref();
-        let url = response
-            .map(|r| r.url.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&entry.request.url);
-        let mut tabs = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .px_3()
-            .border_b_1()
-            .border_color(p.border);
-        for (i, (section, label)) in HistorySection::TABS.into_iter().enumerate() {
-            let id = entry.id.clone();
-            tabs = tabs.child(
-                api_button(("api-history-section", i))
-                    .ghost()
-                    .label(tr(label))
-                    .selected(detail.section == section)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api_show_history_detail(&id, section, window, cx)
-                    })),
-            );
-        }
         let save_id = entry.id.clone();
+        let save_as = api_action_button("api-history-save-as", "另存为", assets::IconName::Save)
+            .w(px(112.))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.api_resource_form(
+                    ResourceOperation::SaveHistoryAs(save_id.clone()),
+                    window,
+                    cx,
+                );
+            }));
+        let badge = div()
+            .id("api-history-badge")
+            .test_support()
+            .text_center()
+            .w(px(112.))
+            .flex_none()
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(p.tint)
+                    .py_1()
+                    .text_color(p.accent)
+                    .child(tr("历史请求")),
+            );
+        let content = self.api_history_request_pane(detail, entry, p, cx);
         div()
             .id("api-history-detail")
             .test_support()
             .size_full()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .id("api-history-request-name")
-                            .test_support()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(entry.request.name.clone()),
+            .child(request_name_row(
+                api_input(&detail.name)
+                    .id("api-history-request-name")
+                    .aria_label(tr("请求名称"))
+                    .readonly(true)
+                    .h_8(),
+                save_as,
+            ))
+            .child(request_address_row(
+                api_input(&detail.method)
+                    .aria_label(tr("方法"))
+                    .readonly(true)
+                    .h_8(),
+                api_input(&detail.address)
+                    .id("api-history-address")
+                    .aria_label(tr("请求地址"))
+                    .readonly(true)
+                    .h_8(),
+                badge,
+            ))
+            .child(self.api_request_sections(detail.section, cx))
+            .child(self.api_request_panels(content, Some(entry), cx))
+            .into_any_element()
+    }
+    fn api_history_request_pane(
+        &self,
+        detail: &HistoryDetail,
+        entry: &api::History,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let request = &entry.request;
+        let (title, action, content) = match detail.section {
+            "Params" => (
+                format!("{} · {}", tr("查询参数"), request.query.len()),
+                div().into_any_element(),
+                history_field_rows("query", &request.query, p),
+            ),
+            "Headers" => {
+                let raw = detail.show_raw_headers;
+                let action = api_button("api-toggle-raw-headers")
+                    .min_w(px(84.))
+                    .label(tr(if raw { "切换表格" } else { "切换 Raw" }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(detail) = &mut this.api.history_detail {
+                            detail.show_raw_headers = !detail.show_raw_headers;
+                            cx.notify();
+                        }
+                    }));
+                let (title, content) = if raw {
+                    (
+                        tr("请求头 · Raw").into(),
+                        request_text_editor(
+                            "api-raw-headers-editor",
+                            Editor::new(&detail.raw_headers).readonly(true),
+                            p,
+                        )
+                        .into_any_element(),
                     )
-                    .child(
-                        div()
-                            .id("api-history-badge")
-                            .test_support()
-                            .flex_none()
-                            .rounded_md()
-                            .px_2()
-                            .text_size(ui_px(11.))
-                            .bg(p.tint)
-                            .text_color(p.accent)
-                            .child(tr("历史请求")),
+                } else {
+                    (
+                        format!("{} · {}", tr("请求头"), request.headers.len()),
+                        history_field_rows("headers", &request.headers, p),
                     )
-                    .child(div().flex_1()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .bg(p.soft)
-                    .child(method_badge(&entry.request.method, p, self.workspace.dark))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .child(url.to_owned()),
+                };
+                (title, action.into_any_element(), content)
+            }
+            "Body" => {
+                let body = &request.body;
+                let content = match body.kind {
+                    BodyKind::None => request_section_list("api-empty-body")
+                        .child(hint("此请求没有正文", p).px_2().py_3())
+                        .into_any_element(),
+                    BodyKind::Urlencoded | BodyKind::Multipart => {
+                        history_field_rows("form", &body.fields, p)
+                    }
+                    BodyKind::Binary if body.binary.is_none() => {
+                        request_section_list("api-binary-body")
+                            .child(div().px_2().py_3().child(match &body.path {
+                                Some(path) => path.display().to_string(),
+                                None => tr("未选择文件").into(),
+                            }))
+                            .into_any_element()
+                    }
+                    _ => request_text_editor(
+                        "api-body-editor",
+                        Editor::new(&detail.body).readonly(true),
+                        p,
                     )
-                    .child(
-                        api_action_button("api-history-save-as", "另存为", assets::IconName::Save)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.api_resource_form(
-                                    ResourceOperation::SaveHistoryAs(save_id.clone()),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .text_color(p.muted)
-                    .child(entry.timestamp.clone())
-                    .child(
-                        entry
-                            .status
-                            .map(|s| {
-                                response
-                                    .map(|r| format!("{s} {}", r.status_text))
-                                    .unwrap_or_else(|| s.to_string())
-                            })
-                            .unwrap_or_else(|| tr("未收到响应").into()),
-                    )
-                    .child(format!("{} ms", entry.duration_ms))
-                    .child(tr(&entry.outcome).to_string()),
-            )
-            .child(tabs)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(Editor::new(&detail.content).readonly(true).size_full()),
-            )
+                    .into_any_element(),
+                };
+                (
+                    format!("{} · {}", tr("正文类型"), tr(body.kind.label())),
+                    div().into_any_element(),
+                    content,
+                )
+            }
+            _ => (
+                format!("{} · {}", tr("断言规则"), request.assertions.len()),
+                div().into_any_element(),
+                history_assertions(entry, p),
+            ),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(request_section_toolbar(section_title(&title, p), action, p))
+            .child(content)
             .into_any_element()
     }
     fn api_history_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3053,12 +3317,7 @@ impl Workbench {
                             .items_center()
                             .gap_2()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.api_show_history_detail(
-                                    &open,
-                                    HistorySection::Body,
-                                    window,
-                                    cx,
-                                )
+                                this.api_show_history_detail(&open, window, cx)
                             }))
                             .child(method_badge(&entry.request.method, p, self.workspace.dark))
                             .child(
@@ -3095,13 +3354,10 @@ impl Workbench {
                                             ),
                                     )
                                     .child(
-                                        div().text_size(ui_px(9.)).text_color(p.muted).child(
-                                            entry
-                                                .timestamp
-                                                .get(..19)
-                                                .unwrap_or(&entry.timestamp)
-                                                .replace('T', " "),
-                                        ),
+                                        div()
+                                            .text_size(ui_px(9.))
+                                            .text_color(p.muted)
+                                            .child(history_timestamp(entry)),
                                     ),
                             ),
                     )

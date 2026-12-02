@@ -13,7 +13,7 @@ use gpui_kit::component::select::SelectItem;
 use std::cell::Cell;
 
 mod history;
-use history::{HistoryDetail, HistorySection};
+use history::HistoryDetail;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -43,7 +43,7 @@ enum ResourceAction {
     Curl,
     DeleteHistory,
     ClearHistory,
-    DownloadResponse,
+    DownloadResponse { history: bool },
     ResponseToBody,
     LeaveRequest,
 }
@@ -140,6 +140,124 @@ struct RequestEditor {
     form: Vec<Row>,
     assertions: Vec<AssertionRow>,
     _subscriptions: Vec<Subscription>,
+}
+fn request_address(request: &api::Request) -> String {
+    let query = api::query_string(&request.query);
+    if query.is_empty() {
+        request.url.clone()
+    } else {
+        format!("{}?{}", request.url, query)
+    }
+}
+fn body_language(kind: BodyKind) -> &'static str {
+    match kind {
+        BodyKind::Json => "json",
+        BodyKind::Xml => "xml",
+        BodyKind::Html => "html",
+        _ => "text",
+    }
+}
+struct ResponseDisplay {
+    view: String,
+    show_sent_headers: bool,
+    headers_raw: bool,
+    body: Entity<EditorState>,
+    headers: Entity<EditorState>,
+    image: Option<PathBuf>,
+}
+impl ResponseDisplay {
+    fn new(view: &str, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+        Self {
+            view: view.into(),
+            show_sent_headers: false,
+            headers_raw: false,
+            body: cx.new(|cx| EditorState::new(window, cx).language("json")),
+            headers: cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("text")
+                    .line_number(false)
+            }),
+            image: None,
+        }
+    }
+    fn visible_view(&self, response: Option<&api::Response>, batch: bool) -> &'static str {
+        match self.view.as_str() {
+            "raw" => "raw",
+            "hex" if response.is_some() => "hex",
+            "preview" if response.and_then(PreviewKind::detect).is_some() => "preview",
+            "results" if batch => "results",
+            _ => "pretty",
+        }
+    }
+    fn pretty_text(&self, response: &api::Response, batch: bool, cx: &App) -> Option<String> {
+        (self.visible_view(Some(response), batch) == "pretty")
+            .then(|| self.body.read(cx).text().to_string())
+    }
+    fn refresh(
+        &mut self,
+        response: Option<&api::Response>,
+        batch: bool,
+        preview_directory: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Result<()> {
+        let view = self.visible_view(response, batch);
+        let preview = response.and_then(PreviewKind::detect);
+        let headers = response
+            .map(|r| {
+                r.headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        if self.headers.read(cx).value().as_ref() != headers {
+            self.headers
+                .update(cx, |s, cx| s.set_value(headers, window, cx));
+        }
+        let text = response
+            .map(|r| match view {
+                "raw" => r.text(),
+                "hex" => api::preview::hex(&r.body),
+                "preview" | "results" => String::new(),
+                _ => api::preview::pretty(r),
+            })
+            .unwrap_or_default();
+        let language = if view == "hex" {
+            "text"
+        } else if preview == Some(PreviewKind::Html) {
+            "html"
+        } else if response.is_some_and(|r| r.header("content-type").contains("xml")) {
+            "xml"
+        } else {
+            "json"
+        };
+        self.body.update(cx, |s, cx| {
+            s.set_highlighter(language, cx);
+            s.set_value(text, window, cx);
+        });
+        self.image = None;
+        if view == "preview"
+            && preview == Some(PreviewKind::Image)
+            && let Some(r) = response
+        {
+            let path = preview_directory.join(format!(
+                "api-image-{}.{}",
+                api::id(),
+                match r.media_type().to_ascii_lowercase().as_str() {
+                    "image/svg+xml" => "svg",
+                    "image/jpeg" => "jpg",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    _ => "png",
+                }
+            ));
+            std::fs::write(&path, &r.body).context("写入预览失败")?;
+            self.image = Some(path);
+        }
+        Ok(())
+    }
 }
 struct EnvironmentEditor {
     id: String,
@@ -253,9 +371,7 @@ pub(super) struct ApiState {
     action_output: Entity<EditorState>,
     dialog_focus: FocusHandle,
     section: &'static str,
-    response_view: String,
-    show_sent_headers: bool,
-    response_headers_raw: bool,
+    response_display: ResponseDisplay,
     selected_container: Option<String>,
     collapsed: Vec<String>,
     tree_scroll: ScrollHandle,
@@ -271,8 +387,6 @@ pub(super) struct ApiState {
     setting_response_view: Entity<SelectState<Vec<ResponseViewOption>>>,
     cookie_url: Entity<InputState>,
     cookie_value: Entity<InputState>,
-    output: Entity<EditorState>,
-    response_headers: Entity<EditorState>,
     pub(super) responses: BTreeMap<String, api::Response>,
     verdicts: BTreeMap<String, Vec<Verdict>>,
     request_errors: BTreeMap<String, String>,
@@ -284,7 +398,6 @@ pub(super) struct ApiState {
     generation: u64,
     message: String,
     error: bool,
-    image: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 fn input(
@@ -487,12 +600,6 @@ impl RequestEditor {
             .iter()
             .position(|s| s == &request.method)
             .unwrap_or(0);
-        let query = api::query_string(&request.query);
-        let url = if query.is_empty() {
-            request.url.clone()
-        } else {
-            format!("{}?{}", request.url, query)
-        };
         let body_kind = choice(
             BodyKind::ALL.iter().map(|k| tr(k.label()).into()).collect(),
             BodyKind::ALL
@@ -514,7 +621,7 @@ impl RequestEditor {
                 cx,
             ),
             url: input(
-                url,
+                request_address(request),
                 Change::Request(request.id.clone(), true),
                 &mut subscriptions,
                 window,
@@ -531,12 +638,7 @@ impl RequestEditor {
             body_kind,
             body: editor(
                 request.body.text.clone(),
-                match request.body.kind {
-                    BodyKind::Json => "json",
-                    BodyKind::Xml => "xml",
-                    BodyKind::Html => "html",
-                    _ => "text",
-                },
+                body_language(request.body.kind),
                 change.clone(),
                 &mut subscriptions,
                 window,
@@ -665,9 +767,7 @@ impl ApiState {
                 .iter()
                 .filter_map(|(id, output)| output.error.clone().map(|error| (id.clone(), error)))
                 .collect(),
-            response_view: saved.settings.response_view.clone(),
-            show_sent_headers: false,
-            response_headers_raw: false,
+            response_display: ResponseDisplay::new(&saved.settings.response_view, window, cx),
             setting_methods: input(
                 saved.settings.methods.join(", "),
                 Change::General,
@@ -716,12 +816,6 @@ impl ApiState {
             export_ids: vec![],
             cookie_url: input("", Change::General, &mut subscriptions, window, cx),
             cookie_value: input("", Change::General, &mut subscriptions, window, cx),
-            output: cx.new(|cx| EditorState::new(window, cx).language("json")),
-            response_headers: cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language("text")
-                    .line_number(false)
-            }),
             steps: vec![],
             batch_run: false,
             session: Arc::new(Session::default()),
@@ -730,7 +824,6 @@ impl ApiState {
             generation: 0,
             message: String::new(),
             error: false,
-            image: None,
             _subscriptions: subscriptions,
         }
     }
@@ -750,7 +843,7 @@ impl ApiState {
     }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(detail) = &self.history_detail {
-            detail.content.read(cx).focus_handle(cx).focus(window, cx);
+            detail.address.read(cx).focus_handle(cx).focus(window, cx);
         } else if let Some(e) = &self.editor {
             e.url.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -833,19 +926,27 @@ impl ApiState {
             self.error = true;
         }
     }
-    fn visible_response_view(&self, response: Option<&api::Response>) -> &'static str {
-        match self.response_view.as_str() {
-            "raw" => "raw",
-            "hex" if response.is_some() => "hex",
-            "preview" if response.and_then(PreviewKind::detect).is_some() => "preview",
-            "results" if self.batch_run => "results",
-            _ => "pretty",
-        }
+    fn history_entry(&self) -> Option<&api::History> {
+        let id = self.selected_history.as_ref()?;
+        self.saved.history.iter().find(|entry| &entry.id == id)
+    }
+    fn displayed_response(&self) -> &ResponseDisplay {
+        self.history_detail
+            .as_ref()
+            .map_or(&self.response_display, |detail| &detail.response)
+    }
+    fn displayed_response_mut(&mut self) -> &mut ResponseDisplay {
+        self.history_detail
+            .as_mut()
+            .map_or(&mut self.response_display, |detail| &mut detail.response)
     }
     fn pretty_response_text(&self, id: &str, response: &api::Response, cx: &App) -> Option<String> {
-        (self.saved.active_request.as_deref() == Some(id)
-            && self.visible_response_view(Some(response)) == "pretty")
-            .then(|| self.output.read(cx).text().to_string())
+        if self.saved.active_request.as_deref() == Some(id) {
+            self.response_display
+                .pretty_text(response, self.batch_run, cx)
+        } else {
+            None
+        }
     }
     fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -941,7 +1042,7 @@ impl Workbench {
                 .update(cx, |state, cx| state.set_items(methods, window, cx));
         }
         if settings.response_view != previous.response_view {
-            self.api.response_view = settings.response_view.clone();
+            self.api.response_display.view = settings.response_view.clone();
             self.api_refresh_output(window, cx);
         }
         Ok(())
@@ -1555,17 +1656,45 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.api.response_view = view.into();
-        self.api_refresh_output(window, cx);
+        self.api.displayed_response_mut().view = view.into();
+        if self.api.history_detail.is_some() {
+            let response = self.api.history_entry().map(|entry| entry.output.clone());
+            let result = self.api.displayed_response_mut().refresh(
+                response
+                    .as_deref()
+                    .and_then(|output| output.response.as_ref()),
+                false,
+                self.preview_directory.path(),
+                window,
+                cx,
+            );
+            self.api.result(result);
+        } else {
+            self.api_refresh_output(window, cx);
+        }
         cx.notify();
     }
     fn api_copy_response_body(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = &self.api.saved.active_request
-            && let Some(response) = self.api.responses.get(id)
-        {
+        let response = if self.api.history_detail.is_some() {
+            self.api
+                .history_entry()
+                .and_then(|entry| entry.output.response.as_ref())
+        } else {
+            self.api
+                .saved
+                .active_request
+                .as_ref()
+                .and_then(|id| self.api.responses.get(id))
+        };
+        if let Some(response) = response {
             let text = self
                 .api
-                .pretty_response_text(id, response, cx)
+                .displayed_response()
+                .pretty_text(
+                    response,
+                    self.api.history_detail.is_none() && self.api.batch_run,
+                    cx,
+                )
                 .unwrap_or_else(|| response.text());
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.api.message = "已复制响应正文".into();
@@ -1574,73 +1703,20 @@ impl Workbench {
         }
     }
     pub(super) fn api_refresh_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.api.image = None;
         let response = self
             .api
             .saved
             .active_request
             .as_ref()
             .and_then(|id| self.api.responses.get(id));
-        let view = self.api.visible_response_view(response);
-        let preview = response.and_then(PreviewKind::detect);
-        let headers = response
-            .map(|r| {
-                r.headers
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {v}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        if self.api.response_headers.read(cx).value().as_ref() != headers {
-            self.api
-                .response_headers
-                .update(cx, |s, cx| s.set_value(headers, window, cx));
-        }
-        let text = response
-            .map(|r| match view {
-                "raw" => r.text(),
-                "hex" => api::preview::hex(&r.body),
-                "preview" | "results" => String::new(),
-                _ => api::preview::pretty(r),
-            })
-            .unwrap_or_default();
-        if view == "preview"
-            && preview == Some(PreviewKind::Image)
-            && let Some(r) = response
-        {
-            let path = self.preview_directory.path().join(format!(
-                "api-image-{}.{}",
-                api::id(),
-                match r.media_type().to_ascii_lowercase().as_str() {
-                    "image/svg+xml" => "svg",
-                    "image/jpeg" => "jpg",
-                    "image/gif" => "gif",
-                    "image/webp" => "webp",
-                    _ => "png",
-                }
-            ));
-            match std::fs::write(&path, &r.body) {
-                Ok(()) => self.api.image = Some(path),
-                Err(e) => {
-                    self.api.message = format!("写入预览失败：{e}");
-                    self.api.error = true;
-                }
-            }
-        }
-        let language = if view == "hex" {
-            "text"
-        } else if preview == Some(PreviewKind::Html) {
-            "html"
-        } else if response.is_some_and(|r| r.header("content-type").contains("xml")) {
-            "xml"
-        } else {
-            "json"
-        };
-        self.api.output.update(cx, |s, cx| {
-            s.set_highlighter(language, cx);
-            s.set_value(text, window, cx)
-        });
+        let result = self.api.response_display.refresh(
+            response,
+            self.api.batch_run,
+            self.preview_directory.path(),
+            window,
+            cx,
+        );
+        self.api.result(result);
     }
     pub(super) fn run_api(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.api.page != Page::Requests
@@ -2298,14 +2374,28 @@ impl Workbench {
                 self.api_close_overlay();
                 self.api.focus(window, cx);
             }
-            ResourceAction::DownloadResponse => {
-                if let Some(response) = self.api.responses.get(&id) {
-                    let pretty = self
-                        .api
-                        .pretty_response_text(&id, response, cx)
-                        .filter(|text| {
-                            !response_has_binary_body(response) && text != &response.text()
-                        });
+            ResourceAction::DownloadResponse { history } => {
+                let response = if history {
+                    self.api
+                        .saved
+                        .history
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .and_then(|entry| entry.output.response.as_ref())
+                } else {
+                    self.api.responses.get(&id)
+                };
+                if let Some(response) = response {
+                    let pretty = if history {
+                        self.api
+                            .history_detail
+                            .as_ref()
+                            .filter(|_| self.api.selected_history.as_deref() == Some(&id))
+                            .and_then(|detail| detail.response.pretty_text(response, false, cx))
+                    } else {
+                        self.api.pretty_response_text(&id, response, cx)
+                    }
+                    .filter(|text| !response_has_binary_body(response) && text != &response.text());
                     let (bytes, filename) = match pretty {
                         Some(text) => (text.into_bytes(), "response.txt"),
                         None => (response.body.clone(), "response.bin"),
