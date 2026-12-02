@@ -15,8 +15,9 @@ __pycache__/
 /.aws/
 /.cargo/config
 /.cargo/config.toml
-/workspace.json
-/workspace-*.json
+/storage-location.json
+/workspace.sqlite3
+/workspace.sqlite3-*
 .env
 .env.*
 !.env.example

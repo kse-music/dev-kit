@@ -36,8 +36,8 @@ struct GitHubRelease {
 fn release_status(response: &[u8], current: &Version) -> Result<ReleaseStatus> {
     let GitHubRelease { tag_name } =
         serde_json::from_slice(response).context("GitHub 的发布信息格式无效")?;
-    let version = Version::parse(tag_name.strip_prefix('v').unwrap_or(&tag_name))
-        .context("发布标签不是有效的版本号")?;
+    let version = tag_name.strip_prefix('v').context("发布标签缺少 v 前缀")?;
+    let version = Version::parse(version).context("发布标签不是有效的版本号")?;
     Ok(if version.cmp_precedence(current).is_gt() {
         ReleaseStatus::Available {
             tag: tag_name,
@@ -326,13 +326,14 @@ mod tests {
                 version: Version::parse("1.10.0").unwrap(),
             }
         );
-        for tag in ["1.9.0+build.2", "v1.9.0-rc.1", "v1.8.9"] {
+        for tag in ["v1.9.0+build.2", "v1.9.0-rc.1", "v1.8.9"] {
             let body = serde_json::json!({ "tag_name": tag }).to_string();
             assert_eq!(
                 release_status(body.as_bytes(), &current).unwrap(),
                 ReleaseStatus::UpToDate,
             );
         }
+        assert!(release_status(br#"{"tag_name":"1.10.0"}"#, &current).is_err());
         assert!(release_status(br#"{"tag_name":"devkit/nightly"}"#, &current).is_err());
         assert!(release_status(br#"{"tag":"v1.10.0"}"#, &current).is_err());
     }
@@ -343,7 +344,7 @@ mod tests {
         let endpoint = format!("http://{}/releases/latest", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             for (status, body) in [
-                ("200 OK", r#"{"tag_name":"999.0.0"}"#),
+                ("200 OK", r#"{"tag_name":"v999.0.0"}"#),
                 ("404 Not Found", ""),
                 ("403 Forbidden", ""),
             ] {
@@ -373,7 +374,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             fetch_release(&client, &endpoint).await.unwrap(),
-            ReleaseStatus::Available { tag, .. } if tag == "999.0.0"
+            ReleaseStatus::Available { tag, .. } if tag == "v999.0.0"
         ));
         assert_eq!(
             fetch_release(&client, &endpoint).await.unwrap(),

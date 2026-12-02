@@ -395,114 +395,59 @@ fn object_updates_are_atomic_and_leave_other_tabs_untouched() {
 }
 
 #[test]
-fn shared_sidebar_width_is_preserved_when_an_older_workspace_is_saved() {
+fn workspace_layout_and_chat2db_preferences_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("workspace.sqlite3");
     let store = Store::at(path.clone());
-    let mut previous = Workspace::default();
-    previous.general.sidebar_width = 318;
-    store.save(&previous).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "ALTER TABLE workspace_state DROP COLUMN database_sidebar_width;
-         ALTER TABLE workspace_state DROP COLUMN api_sidebar_width;
-         ALTER TABLE workspace_state DROP COLUMN es_index_details_width;
-         ALTER TABLE workspace_state DROP COLUMN chat2db_width;
-         ALTER TABLE workspace_state DROP COLUMN chat2db_model_id;
-         PRAGMA user_version = 4;",
-    )
-    .unwrap();
-
-    let store = Store::at(path.clone());
-    let mut workspace = store.load().unwrap();
-    assert_eq!(workspace.general.sidebar_width, 318);
-    assert_eq!(workspace.database_sidebar_width, 318);
-    assert_eq!(workspace.api_sidebar_width, 318);
-
-    workspace.general.sidebar_width = 275;
-    store.save(&workspace).unwrap();
-    assert_eq!(Store::at(path).load().unwrap(), workspace);
-    assert_eq!(
-        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        7
-    );
-}
-
-#[test]
-fn index_details_width_upgrades_an_independent_sidebar_workspace() {
-    use crate::preferences::DEFAULT_ES_INDEX_DETAILS_WIDTH;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("workspace.sqlite3");
-    let previous = Workspace {
+    let mut workspace = Workspace {
         database_sidebar_width: 332,
         api_sidebar_width: 279,
+        es_index_details_width: 580,
+        chat2db_width: 390,
+        chat2db_model_id: Some("registered-model".to_owned()),
         ..Workspace::default()
     };
-    Store::at(path.clone()).save(&previous).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "ALTER TABLE workspace_state DROP COLUMN es_index_details_width;
-         ALTER TABLE workspace_state DROP COLUMN chat2db_width;
-         ALTER TABLE workspace_state DROP COLUMN chat2db_model_id;
-         PRAGMA user_version = 5;",
-    )
-    .unwrap();
+    workspace.general.sidebar_width = 318;
+    store.save(&workspace).unwrap();
+    assert_eq!(Store::at(path.clone()).load().unwrap(), workspace);
 
-    let store = Store::at(path.clone());
-    let mut loaded = store.load().unwrap();
-    assert_eq!(loaded, previous);
-    assert_eq!(
-        loaded.es_index_details_width,
-        DEFAULT_ES_INDEX_DETAILS_WIDTH
-    );
-    loaded.es_index_details_width = 580;
-    store.save(&loaded).unwrap();
-    assert_eq!(Store::at(path).load().unwrap(), loaded);
-}
-
-#[test]
-fn chat2db_preferences_upgrade_a_version_six_workspace() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("workspace.sqlite3");
-    let mut original = Workspace::default();
-    original.es_index_details_width = 570;
-    Store::at(path.clone()).save(&original).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "ALTER TABLE workspace_state DROP COLUMN chat2db_width;
-         ALTER TABLE workspace_state DROP COLUMN chat2db_model_id;
-         PRAGMA user_version = 6;",
-    )
-    .unwrap();
-    let store = Store::at(path.clone());
-    let mut loaded = store.load().unwrap();
-    assert_eq!(loaded, original);
-    loaded.chat2db_width = 390;
-    loaded.chat2db_model_id = Some("registered-model".to_owned());
-    store.save(&loaded).unwrap();
-    assert_eq!(Store::at(path).load().unwrap(), loaded);
+    workspace.general.sidebar_width = 275;
+    workspace.chat2db_model_id = None;
+    store.save(&workspace).unwrap();
+    assert_eq!(Store::at(path).load().unwrap(), workspace);
 }
 
 #[test]
 fn unreadable_or_unknown_database_blocks_all_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
-    store.save(&Workspace::default()).unwrap();
+    let workspace = Workspace::default();
+    store.save(&workspace).unwrap();
+    let updated = Workspace {
+        dark: !workspace.dark,
+        ..workspace.clone()
+    };
     {
         let db = rusqlite::Connection::open(store.path()).unwrap();
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        for unsupported in [3, version + 1] {
+        for unsupported in [version - 1, version + 1] {
             db.pragma_update(None, "user_version", unsupported).unwrap();
             let original = fs::read(store.path()).unwrap();
-            let error = store.load().unwrap_err();
-            assert_eq!(error.to_string(), "不支持此工作区数据库版本");
+            assert_eq!(
+                store.save(&updated).unwrap_err().to_string(),
+                "工作区数据库版本无效"
+            );
+            assert_eq!(
+                store.load().unwrap_err().to_string(),
+                "工作区数据库版本无效"
+            );
             assert!(store.unavailable());
-            assert!(store.save(&Workspace::default()).is_err());
+            assert!(store.save(&updated).is_err());
             assert_eq!(fs::read(store.path()).unwrap(), original);
+            db.pragma_update(None, "user_version", version).unwrap();
+            assert_eq!(store.load().unwrap(), workspace);
         }
     }
     fs::write(store.path(), b"damaged").unwrap();

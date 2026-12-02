@@ -20,7 +20,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 脚本读取 Cargo 版本，编译锁定依赖的 Release，并将 `DevKit-v<版本>-windows-x64-setup.exe` 和便携 ZIP 写入 `dist/`。
 
-脚本依次查找 `PATH`、NSIS 默认安装目录和 `%LOCALAPPDATA%\tauri\NSIS`（`operations` 使用的缓存）。找不到编译器时可以安装 [NSIS 3](https://nsis.sourceforge.io/Download)，也可以用 `-MakeNsis` 指定自定义路径。复用已编译的 Windows x64 程序时，通过 `-Binary` 指定 `devkit.exe`。
+脚本在 `PATH` 和 NSIS 默认安装目录查找编译器。使用自定义安装位置时，通过 `-MakeNsis` 指定编译器路径。复用已编译的 Windows x64 程序时，通过 `-Binary` 指定 `devkit.exe`。 [NSIS 3 下载](https://nsis.sourceforge.io/Download)
 
 安装器按当前用户安装。向导可以选择安装目录，首次默认使用 `%LOCALAPPDATA%\Programs\DevKit`，覆盖升级会预填上次的目录。安装后会创建开始菜单快捷方式和「已安装的应用」卸载条目。覆盖升级请先关闭 DevKit。卸载移除安装器写入的程序文件和快捷方式，工作区数据由 DevKit 管理。Windows Release 从资源管理器或快捷方式启动时只打开应用窗口，Debug 构建可在控制台查看日志。
 
@@ -30,7 +30,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 1. 在源码仓库更新 `Cargo.toml` 和 `Cargo.lock` 中的应用版本，并将提交合并到默认分支。
 2. 在 Actions 的「DevKit release」中点 **Run workflow**，按需填写发布说明，并勾选 **Build Linux package**、**Build macOS packages**。发布说明留空时使用版本号。所有选中的包构建成功后，从默认分支运行的任务会把包和 `SHA256SUMS` 上传到 [devkit-releases](https://github.com/kse-music/devkit-releases/releases) 的 Release 草稿。在 Releases 页面确认附件后即可公开。其他分支的手动运行可以从 Artifacts 下载候选包。
-3. 也可以直接推送与 Cargo 版本一致的标签，例如 `v0.1.0`，自动公开默认的 Windows 包。
+3. 也可以直接推送 `v<版本>` 标签，自动公开默认的 Windows 包。标签中的版本须与 Cargo 一致。
 
 上传中断后，从同一提交以相同的平台选项重跑。已公开的同名版本保留原有附件。
 

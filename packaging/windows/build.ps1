@@ -25,12 +25,6 @@ try {
             }
         }
     }
-    if (-not $MakeNsis -and $env:LOCALAPPDATA) {
-        $candidate = Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            $MakeNsis = $candidate
-        }
-    }
     if (-not $MakeNsis) {
         throw 'Install NSIS 3 or specify the path to makensis.exe with -MakeNsis.'
     }

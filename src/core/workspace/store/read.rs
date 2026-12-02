@@ -1,6 +1,5 @@
 use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests};
-use super::{ES_INDEX_DETAILS_SCHEMA_VERSION, INDEPENDENT_SIDEBAR_SCHEMA_VERSION};
 use crate::{
     api::{Container, Environment, History, Request},
     database::{
@@ -55,7 +54,7 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(db: &Connection, path: &Path, version: i64) -> Result<Workspace> {
+pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.active_tab = r.get("active_tab")?;
@@ -70,29 +69,20 @@ pub(super) fn workspace(db: &Connection, path: &Path, version: i64) -> Result<Wo
         w.general.sidebar_width = r.get("sidebar_width")?;
         w.general.font_scale = r.get("font_scale")?;
         w.general.clamp_sizes();
-        if version >= INDEPENDENT_SIDEBAR_SCHEMA_VERSION {
-            w.database_sidebar_width = r.get::<_, u16>("database_sidebar_width")?.clamp(
-                *DATABASE_SIDEBAR_WIDTH.start(),
-                *DATABASE_SIDEBAR_WIDTH.end(),
-            );
-            w.api_sidebar_width = r
-                .get::<_, u16>("api_sidebar_width")?
-                .clamp(*API_SIDEBAR_WIDTH.start(), *API_SIDEBAR_WIDTH.end());
-        } else {
-            w.database_sidebar_width = w.general.sidebar_width;
-            w.api_sidebar_width = w.general.sidebar_width;
-        }
-        if version >= ES_INDEX_DETAILS_SCHEMA_VERSION {
-            w.es_index_details_width = r
-                .get::<_, u16>("es_index_details_width")?
-                .max(MIN_ES_INDEX_DETAILS_WIDTH);
-        }
-        if version > ES_INDEX_DETAILS_SCHEMA_VERSION {
-            w.chat2db_width = r
-                .get::<_, u16>("chat2db_width")?
-                .clamp(*CHAT2DB_WIDTH.start(), *CHAT2DB_WIDTH.end());
-            w.chat2db_model_id = r.get("chat2db_model_id")?;
-        }
+        w.database_sidebar_width = r.get::<_, u16>("database_sidebar_width")?.clamp(
+            *DATABASE_SIDEBAR_WIDTH.start(),
+            *DATABASE_SIDEBAR_WIDTH.end(),
+        );
+        w.api_sidebar_width = r
+            .get::<_, u16>("api_sidebar_width")?
+            .clamp(*API_SIDEBAR_WIDTH.start(), *API_SIDEBAR_WIDTH.end());
+        w.es_index_details_width = r
+            .get::<_, u16>("es_index_details_width")?
+            .max(MIN_ES_INDEX_DETAILS_WIDTH);
+        w.chat2db_width = r
+            .get::<_, u16>("chat2db_width")?
+            .clamp(*CHAT2DB_WIDTH.start(), *CHAT2DB_WIDTH.end());
+        w.chat2db_model_id = r.get("chat2db_model_id")?;
         w.shortcuts = json(r, "shortcuts")?;
         if let Some(width) = r.get("window_width")? {
             w.window_size = Some(WindowSize {
