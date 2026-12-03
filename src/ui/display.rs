@@ -21,6 +21,40 @@ pub(super) fn is_dark() -> bool {
     DARK.get()
 }
 
+pub(super) fn action_icon(icon: assets::IconName, enabled: bool) -> Icon {
+    let color = action_icon_color(icon, is_dark());
+    Icon::new(icon).text_color(if enabled { color } else { color.opacity(0.45) })
+}
+
+pub(super) fn action_icon_color(icon: assets::IconName, dark_surface: bool) -> Hsla {
+    use assets::IconName as I;
+
+    let (light, dark) = match icon {
+        I::Check
+        | I::CircleArrowLeft
+        | I::CirclePlus
+        | I::FilePlus
+        | I::FolderPlus
+        | I::Play
+        | I::Plus => (0x21834e, 0x5ccd91),
+        I::CircleAlert | I::CircleMinus | I::Eraser | I::Minus | I::Square | I::Trash | I::X => {
+            (0xc24148, 0xf48387)
+        }
+        I::FolderPen | I::KeyRound | I::Shuffle | I::SquarePen | I::Undo2 => (0x9c5b15, 0xf1af62),
+        I::Binary
+        | I::Braces
+        | I::Copy
+        | I::Download
+        | I::FileCode
+        | I::List
+        | I::PanelRightOpen
+        | I::SquareFunction => (0x6f4ab5, 0xbca2f6),
+        I::Link2 | I::RefreshCw | I::RotateCcw | I::Search | I::Upload => (0x087b82, 0x5cc9ce),
+        _ => (0x2769b5, 0x83b8f5),
+    };
+    rgb(if dark_surface { dark } else { light }).into()
+}
+
 pub(super) fn tr<'a>(original: &'a str) -> &'a str {
     if DISPLAY.get().language == Language::English {
         english().get(original).copied().unwrap_or(original)

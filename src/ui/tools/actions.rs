@@ -22,20 +22,12 @@ impl Workbench {
         if let Some(control) = self.tabs[index]
             .controls
             .iter()
-            .find(|c| c.field().key == key)
+            .find(|c| c.field.key == key)
         {
-            match control {
-                Control::Text(_, s) => s.update(cx, |s, cx| s.set_value(value, window, cx)),
-                Control::Choice(field, s) => {
-                    let label = field
-                        .choices
-                        .iter()
-                        .find(|(v, _)| *v == value)
-                        .map(|(_, label)| SharedString::from(*label));
-                    if let Some(label) = label {
-                        s.update(cx, |s, cx| s.set_selected_value(&label, window, cx));
-                    }
-                }
+            if let Some((_, label)) = control.field.choices.iter().find(|(v, _)| *v == value) {
+                control.state.update(cx, |state, cx| {
+                    state.set_selected_value(&SharedString::from(*label), window, cx)
+                });
             }
         }
     }
@@ -137,7 +129,6 @@ impl Workbench {
                 Tool::Json | Tool::Jwt => "json",
                 Tool::Markdown => "md",
                 Tool::Mermaid => "mmd",
-                Tool::Html => "html",
                 Tool::Diff if action == "save" => "diff",
                 Tool::Config if action == "save-source" => tab.draft.option("from"),
                 Tool::Config => tab.draft.option("to"),
@@ -154,8 +145,6 @@ impl Workbench {
                     "revised".into()
                 } else if action == "save-source" {
                     format!("{}-source", tool.id())
-                } else if tool == Tool::Html {
-                    "formatted".into()
                 } else {
                     tool.id().into()
                 },

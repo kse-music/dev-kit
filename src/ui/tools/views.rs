@@ -1,5 +1,10 @@
 use super::*;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::resizable::resize_handle_appearance;
+
+const TOOL_PANEL_HEADER_HEIGHT: Pixels = px(32.);
+const SWAP_BUTTON_SIZE: Pixels = px(24.);
+const SWAP_HEADER_INSET: Pixels = px(20.);
 
 impl Workbench {
     pub(in crate::ui) fn tool_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -247,18 +252,13 @@ impl Workbench {
             .when(has_actions, |bar| bar.child(actions))
             .when(!self.preview_expanded, |bar| {
                 bar.children(tab.controls.iter().enumerate().map(|(index, control)| {
-                    let label = control.field().label;
-                    let field = match control {
-                        Control::Text(_, state) => {
-                            div().w(px(64.)).child(Input::new(state).small())
-                        }
-                        Control::Choice(_, state) => div().w(px(112.)).child(
-                            Select::new(state)
-                                .small()
-                                .w_full()
-                                .accessibility_label(label),
-                        ),
-                    };
+                    let label = control.field.label;
+                    let field = div().w(px(112.)).child(
+                        Select::new(&control.state)
+                            .small()
+                            .w_full()
+                            .accessibility_label(label),
+                    );
                     div()
                         .id(("option", index))
                         .test_support()
@@ -273,6 +273,40 @@ impl Workbench {
             .when(tool == Tool::Mermaid, |bar| bar.child(preview_actions))
             .into_any_element();
         Some(bar)
+    }
+
+    fn tool_swap_button_builder(
+        &self,
+        index: usize,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl Fn() -> Button + 'static + use<>> {
+        let tab = &self.tabs[index];
+        let tool = tab.draft.tool;
+        let label = tr(match tool {
+            Tool::Config => "用结果反向转换",
+            Tool::Base64 => "用结果切换编码／解码",
+            Tool::Diff => "交换左右文本",
+            _ => return None,
+        });
+        let no_result = tab.full_output.is_none() && tab.output.read(cx).value().is_empty();
+        let disabled = tab.busy || (tool != Tool::Diff && no_result);
+        let view = cx.entity().downgrade();
+        Some(move || {
+            let view = view.clone();
+            Button::new("tool-action-swap")
+                .icon(Icon::new(assets::IconName::ArrowRightLeft))
+                .accessibility_label(label)
+                .tooltip(label)
+                .small()
+                .size(SWAP_BUTTON_SIZE)
+                .outline()
+                .bg(p.panel)
+                .disabled(disabled)
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.run_action("swap", window, cx));
+                })
+        })
     }
 
     fn tool_clear_button(
@@ -333,11 +367,11 @@ impl Workbench {
         label: &'static str,
         actions: Option<Div>,
         p: Palette,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + Styled + ParentElement + FluentBuilder + use<> {
         div()
             .id(id)
             .test_support()
-            .h(px(32.))
+            .h(TOOL_PANEL_HEADER_HEIGHT)
             .flex_none()
             .flex()
             .items_center()
@@ -361,7 +395,7 @@ impl Workbench {
         label: &'static str,
         p: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + Styled + ParentElement + FluentBuilder + use<> {
         Self::tool_panel_header(
             "tool-result-header",
             label,
@@ -457,17 +491,20 @@ impl Workbench {
     fn unified_diff(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let tab = &self.tabs[index];
-        if tab.diff_uses_text_preview() {
-            let label = if tab.full_output.is_some() {
-                "差异文本（部分预览）"
-            } else {
-                "差异文本"
-            };
-            return Self::editor_panel(
-                Self::tool_result_header(label, p, cx),
-                Editor::new(&tab.output).readonly(true),
-                p,
-            );
+        let text_preview = tab.diff_uses_text_preview();
+        let label = if tab.full_output.is_some() {
+            "差异文本（部分预览）"
+        } else if text_preview {
+            "差异文本"
+        } else {
+            "差异结果"
+        };
+        let header = Self::tool_result_header(label, p, cx).children(
+            self.tool_swap_button_builder(index, p, cx)
+                .map(|button| button()),
+        );
+        if text_preview {
+            return Self::editor_panel(header, Editor::new(&tab.output).readonly(true), p);
         }
         let mut elements = Vec::new();
         if let Some(rows) = tab.details["rows"].as_array() {
@@ -517,7 +554,7 @@ impl Workbench {
             .size_full()
             .flex()
             .flex_col()
-            .child(Self::tool_result_header("差异结果", p, cx))
+            .child(header)
             .child(
                 div()
                     .id("unified-diff")
@@ -560,6 +597,7 @@ impl Workbench {
         if tool == Tool::Diff && tab.draft.option("view") == "unified" {
             return self.unified_diff(index, cx);
         }
+        let swap = self.tool_swap_button_builder(index, p, cx);
         let source_tool = matches!(tool, Tool::Markdown | Tool::Mermaid);
         let input_limited = tab.input.read(cx).presentation().is_readonly();
         let secondary_limited = tab.secondary.read(cx).presentation().is_readonly();
@@ -595,7 +633,8 @@ impl Workbench {
                 },
                 Some(input_actions),
                 p,
-            ),
+            )
+            .when(swap.is_some(), |header| header.pr(SWAP_HEADER_INSET)),
             self.source_editor(index, false, cx),
             p,
         );
@@ -755,7 +794,8 @@ impl Workbench {
                             )),
                     ),
                     p,
-                ),
+                )
+                .pl(SWAP_HEADER_INSET),
                 self.source_editor(index, true, cx),
                 p,
             ),
@@ -768,7 +808,8 @@ impl Workbench {
                     },
                     p,
                     cx,
-                ),
+                )
+                .when(swap.is_some(), |header| header.pl(SWAP_HEADER_INSET)),
                 Editor::new(&tab.output).readonly(true),
                 p,
             ),
@@ -812,6 +853,28 @@ impl Workbench {
         let usable = |sizes: &[f32; 2]| sizes.iter().all(|&size| size.is_finite() && size > 0.);
         let editor_sizes = memory.and_then(|memory| memory.editor_sizes).filter(usable);
         let pair = h_resizable(("editors", tool as usize))
+            .when_some(swap, |pair, button| {
+                let divider = resize_handle_appearance();
+                pair.with_handle_appearance(Rc::new(move |handle, window, cx| {
+                    Some(
+                        div()
+                            .relative()
+                            .w(px(1.))
+                            .h_full()
+                            .children(divider(handle, window, cx))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left((px(1.) - SWAP_BUTTON_SIZE) * 0.5)
+                                    .top((TOOL_PANEL_HEADER_HEIGHT - SWAP_BUTTON_SIZE) * 0.5)
+                                    .size(SWAP_BUTTON_SIZE)
+                                    .occlude()
+                                    .child(button()),
+                            )
+                            .into_any_element(),
+                    )
+                }))
+            })
             .on_resize(cx.listener(move |this, state, window, cx| {
                 this.remember_tool_sizes(tool, Axis::Horizontal, state, window, cx);
             }))

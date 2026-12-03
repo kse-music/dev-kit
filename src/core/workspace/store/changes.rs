@@ -1,7 +1,7 @@
 use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, Workspace, api_requests};
 use crate::{
-    api::{History, Request, SavedApi},
+    api::SavedApi,
     database::{DriverKind, SavedDatabase},
     models::ModelCatalog,
 };
@@ -156,10 +156,10 @@ impl WorkspaceChanges {
             );
             let clean = next.api.disk_snapshot();
             let old_clean = previous.map(|w| w.api.disk_snapshot());
-            if let Some((old, old_clean)) = previous.zip(old_clean.as_ref()) {
-                api(&mut before, old_clean, &old.api.history)?;
+            if let Some(old_clean) = old_clean.as_ref() {
+                api(&mut before, old_clean)?;
             }
-            api(&mut after, &clean, &next.api.history)?;
+            api(&mut after, &clean)?;
             changes.snapshots(
                 previous.map(|w| &w.api),
                 old_clean.as_ref(),
@@ -167,7 +167,6 @@ impl WorkspaceChanges {
                 &clean,
                 path,
             )?;
-            changes.history_snapshots(previous.map(|w| &w.api), &next.api, path)?;
         }
         for (table, rows) in after.0 {
             let mut old = before.0.remove(&table).unwrap_or_default();
@@ -279,52 +278,23 @@ impl WorkspaceChanges {
         Ok(())
     }
 
-    fn history_snapshots(
-        &mut self,
-        old: Option<&SavedApi>,
-        next: &SavedApi,
-        path: &Path,
-    ) -> Result<()> {
-        let table = table!(api_history_snapshots, "history_id", "ciphertext");
-        let mut previous: BTreeMap<_, _> = old
-            .into_iter()
-            .flat_map(|api| &api.history)
-            .map(|h| (h.id.as_str(), h))
-            .collect();
-        for entry in &next.history {
-            if previous
-                .remove(entry.id.as_str())
-                .is_some_and(|old| old.output == entry.output && old.request == entry.request)
-            {
-                continue;
-            }
-            let bytes = api_requests::seal(
-                path,
-                SnapshotKey::History(&entry.id),
-                &entry.request,
-                Some(&entry.output),
-            )?;
-            self.0.push(Operation {
-                table,
-                key: vec![entry.id.clone()],
-                fields: Some(vec![Value::Blob(bytes)]),
-            });
-        }
-        for id in previous.into_keys() {
-            self.0.push(Operation {
-                table,
-                key: vec![id.into()],
-                fields: None,
-            });
-        }
-        Ok(())
-    }
-
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     pub(super) fn apply(&self, db: &Connection) -> Result<()> {
+        if self.0.iter().any(|op| op.table.name == "tool_tabs") {
+            // The in-memory order omits retired tabs. Match those positions before applying changes.
+            db.execute(
+                "UPDATE tool_tabs SET position = ordered.position
+                 FROM (SELECT id, row_number() OVER (ORDER BY position, id) - 1 AS position
+                       FROM tool_tabs WHERE tool <> 'html') AS ordered
+                 WHERE tool_tabs.id = ordered.id AND tool_tabs.position <> ordered.position
+                   AND EXISTS (SELECT 1 FROM tool_tabs WHERE tool = 'html')",
+                [],
+            )
+            .context("整理工具标签位置失败")?;
+        }
         for op in &self.0 {
             op.execute(db)
                 .with_context(|| format!("写入工作区表 {} 失败", op.table.name))?;
@@ -525,7 +495,7 @@ fn models(rows: &mut Rows, m: &ModelCatalog) -> Result<()> {
     Ok(())
 }
 
-fn api(rows: &mut Rows, api: &SavedApi, history: &[History]) -> Result<()> {
+fn api(rows: &mut Rows, api: &SavedApi) -> Result<()> {
     rows.add(
         table!(
             api_state,
@@ -592,28 +562,6 @@ fn api(rows: &mut Rows, api: &SavedApi, history: &[History]) -> Result<()> {
             table!(api_open_tabs, "request_id", "position"),
             vec![id.clone()],
             params![i64::try_from(pos)?],
-        )?;
-    }
-    for (pos, h) in history.iter().enumerate() {
-        let summary = Request {
-            id: h.request.id.clone(),
-            ..Request::default()
-        };
-        rows.add(
-            table!(
-                api_history,
-                "id",
-                "position timestamp request status duration_ms outcome"
-            ),
-            vec![h.id.clone()],
-            params![
-                i64::try_from(pos)?,
-                h.timestamp,
-                json(&summary)?,
-                h.status,
-                i64::try_from(h.duration_ms)?,
-                h.outcome
-            ],
         )?;
     }
     Ok(())

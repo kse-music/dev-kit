@@ -163,17 +163,6 @@ pub fn pretty(response: &Response) -> String {
         }
         return text;
     }
-    if content_type.contains("html") {
-        let mut draft = crate::workspace::Draft::new(crate::catalog::Tool::Html);
-        draft.input = text.clone();
-        let request = crate::engine::Request::from_draft(&draft, "format");
-        if let Ok(output) = crate::native::execute(
-            &request,
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        ) {
-            return output.text;
-        }
-    }
     text
 }
 pub fn hex(bytes: &[u8]) -> String {
@@ -246,6 +235,18 @@ pub fn format_xml(source: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pretty_preserves_html_source() {
+        let source = "<main><p>示例</p><p>  两个空格</p></main>";
+        let response = Response {
+            headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
+            body: source.as_bytes().to_vec(),
+            ..Response::default()
+        };
+        assert_eq!(pretty(&response), source);
+        assert!(PreviewKind::detect(&response) == Some(PreviewKind::Html));
+    }
+
     #[test]
     fn safe_html_links_and_form_conversion() {
         let response=Response {url:"https://example.test/base/page".into(),body:br#"<script>bad()</script><a href="../next">Next</a><a href="javascript:bad()">Bad</a><form action="/login" method="POST"><input name="user" value="demo"><input type="password" name="password" value="secret"><input name="off" disabled><input name="check" type="checkbox" checked></form>"#.to_vec(),..Response::default()};

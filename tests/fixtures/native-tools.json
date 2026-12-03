@@ -1,14 +1,12 @@
 [
   {
-    "name": "json-2-format",
+    "name": "json-format",
     "request": {
       "tool": "json",
       "action": "format",
       "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
       "secondary": "",
-      "options": {
-        "indent": "2"
-      }
+      "options": {}
     },
     "expected": {
       "text": "{\n  \"1\": 1,\n  \"2\": \"index\",\n  \"email\": \"a@example.com\",\n  \"arr\": [\n    1,\n    \"x\",\n    null,\n    true\n  ],\n  \"nested\": {\n    \"a\": 2\n  },\n  \"large\": 9007199254740992,\n  \"n\": 0,\n  \"tiny\": 1e-7,\n  \"big\": 1e+22\n}"
@@ -16,34 +14,34 @@
     "comparison": "exact"
   },
   {
-    "name": "json-4-format",
+    "name": "json-format-ignores-legacy-four-space-indent",
     "request": {
       "tool": "json",
       "action": "format",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "input": "{\"nested\":[1]}",
       "secondary": "",
       "options": {
         "indent": "4"
       }
     },
     "expected": {
-      "text": "{\n    \"1\": 1,\n    \"2\": \"index\",\n    \"email\": \"a@example.com\",\n    \"arr\": [\n        1,\n        \"x\",\n        null,\n        true\n    ],\n    \"nested\": {\n        \"a\": 2\n    },\n    \"large\": 9007199254740992,\n    \"n\": 0,\n    \"tiny\": 1e-7,\n    \"big\": 1e+22\n}"
+      "text": "{\n  \"nested\": [\n    1\n  ]\n}"
     },
     "comparison": "exact"
   },
   {
-    "name": "json-tab-format",
+    "name": "json-format-ignores-legacy-tab-indent",
     "request": {
       "tool": "json",
       "action": "format",
-      "input": "{\"2\":\"index\",\"1\":1,\"email\":\"a@example.com\",\"arr\":[1,\"x\",null,true],\"nested\":{\"a\":2},\"large\":9007199254740993,\"n\":-0,\"tiny\":1e-7,\"big\":1e22}",
+      "input": "{\"nested\":[1]}",
       "secondary": "",
       "options": {
         "indent": "tab"
       }
     },
     "expected": {
-      "text": "{\n\t\"1\": 1,\n\t\"2\": \"index\",\n\t\"email\": \"a@example.com\",\n\t\"arr\": [\n\t\t1,\n\t\t\"x\",\n\t\tnull,\n\t\ttrue\n\t],\n\t\"nested\": {\n\t\t\"a\": 2\n\t},\n\t\"large\": 9007199254740992,\n\t\"n\": 0,\n\t\"tiny\": 1e-7,\n\t\"big\": 1e+22\n}"
+      "text": "{\n  \"nested\": [\n    1\n  ]\n}"
     },
     "comparison": "exact"
   },
@@ -76,7 +74,7 @@
     "comparison": "error"
   },
   {
-    "name": "json-to-json",
+    "name": "json-to-json-ignores-legacy-indent",
     "request": {
       "tool": "config-converter",
       "action": "convert",
@@ -84,7 +82,8 @@
       "secondary": "",
       "options": {
         "from": "json",
-        "to": "json"
+        "to": "json",
+        "indent": "4"
       }
     },
     "expected": {
@@ -127,7 +126,7 @@
     "comparison": "config"
   },
   {
-    "name": "json-to-xml",
+    "name": "json-to-xml-ignores-legacy-indent",
     "request": {
       "tool": "config-converter",
       "action": "convert",
@@ -135,7 +134,8 @@
       "secondary": "",
       "options": {
         "from": "json",
-        "to": "xml"
+        "to": "xml",
+        "indent": "4"
       }
     },
     "expected": {
@@ -502,57 +502,6 @@
     "comparison": "diff"
   },
   {
-    "name": "html-2",
-    "request": {
-      "tool": "html",
-      "action": "format",
-      "input": "<main><style>p{color:red}</style><script>const x={a:1};</script><p>中文</p></main>",
-      "secondary": "",
-      "options": {
-        "indent": "2",
-        "printWidth": "100"
-      }
-    },
-    "expected": {
-      "text": "<main>\n  <style>\n    p {\n      color: red;\n    }\n  </style>\n  <script>\n    const x = { a: 1 };\n  </script>\n  <p>中文</p>\n</main>\n"
-    },
-    "comparison": "html"
-  },
-  {
-    "name": "html-4",
-    "request": {
-      "tool": "html",
-      "action": "format",
-      "input": "<main><style>p{color:red}</style><script>const x={a:1};</script><p>中文</p></main>",
-      "secondary": "",
-      "options": {
-        "indent": "4",
-        "printWidth": "100"
-      }
-    },
-    "expected": {
-      "text": "<main>\n    <style>\n        p {\n            color: red;\n        }\n    </style>\n    <script>\n        const x = { a: 1 };\n    </script>\n    <p>中文</p>\n</main>\n"
-    },
-    "comparison": "html"
-  },
-  {
-    "name": "html-tab",
-    "request": {
-      "tool": "html",
-      "action": "format",
-      "input": "<main><style>p{color:red}</style><script>const x={a:1};</script><p>中文</p></main>",
-      "secondary": "",
-      "options": {
-        "indent": "tab",
-        "printWidth": "100"
-      }
-    },
-    "expected": {
-      "text": "<main>\n\t<style>\n\t\tp {\n\t\t\tcolor: red;\n\t\t}\n\t</style>\n\t<script>\n\t\tconst x = { a: 1 };\n\t</script>\n\t<p>中文</p>\n</main>\n"
-    },
-    "comparison": "html"
-  },
-  {
     "name": "xml-namespaces",
     "request": {
       "tool": "config-converter",
@@ -655,25 +604,7 @@
     "comparison": "error"
   },
   {
-    "name": "yaml-indent-2",
-    "request": {
-      "tool": "config-converter",
-      "action": "convert",
-      "input": "{\"a\":{\"b\":[{\"n\":2},\"a:b\",\"false\",\"two\\nlines\"]}}",
-      "secondary": "",
-      "options": {
-        "from": "json",
-        "to": "yaml",
-        "indent": "2"
-      }
-    },
-    "expected": {
-      "text": "a:\n  b:\n    - n: 2\n    - a:b\n    - \"false\"\n    - |-\n      two\n      lines"
-    },
-    "comparison": "config"
-  },
-  {
-    "name": "yaml-indent-4",
+    "name": "json-to-yaml-ignores-legacy-indent",
     "request": {
       "tool": "config-converter",
       "action": "convert",
@@ -686,8 +617,8 @@
       }
     },
     "expected": {
-      "text": "a:\n    b:\n        - n: 2\n        - a:b\n        - \"false\"\n        - |-\n          two\n          lines"
+      "text": "a:\n  b:\n    - n: 2\n    - a:b\n    - 'false'\n    - |-\n        two\n        lines"
     },
-    "comparison": "config"
+    "comparison": "exact"
   }
 ]

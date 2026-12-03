@@ -97,7 +97,6 @@ pub struct Workbench {
     api: api::ApiState,
     settings_category: SettingsCategory,
     preferences_scroll: ScrollHandle,
-    scroll_to_api_preferences: bool,
     shortcut_recorder: Option<shortcuts::Recorder>,
     settings_feedback: Option<(String, bool)>,
     storage_feedback: Option<(String, bool)>,
@@ -335,7 +334,6 @@ impl Workbench {
             api,
             settings_category: SettingsCategory::Preferences,
             preferences_scroll: ScrollHandle::new(),
-            scroll_to_api_preferences: false,
             shortcut_recorder: None,
             settings_feedback: None,
             storage_feedback: None,
@@ -454,15 +452,32 @@ impl Workbench {
         database: devkit::database::SavedDatabase,
         api: devkit::api::SavedApi,
     ) -> anyhow::Result<()> {
+        self.save_workspace_data_with_history(database, api, None)
+    }
+
+    fn save_workspace_data_with_history(
+        &mut self,
+        database: devkit::database::SavedDatabase,
+        api: devkit::api::SavedApi,
+        history: Option<devkit::workspace::HistoryChange<'_>>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.moving_storage, "正在更改数据目录，请稍后再保存");
         self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
         let previous_db = std::mem::replace(&mut self.workspace.database, database);
         let previous_api = std::mem::replace(&mut self.workspace.api, api);
-        if let Err(error) = self.store.save(&self.workspace) {
+        let mut changes = Vec::new();
+        if !self.api.pending_history.is_empty() {
+            changes.push(devkit::workspace::HistoryChange::Append(
+                &self.api.pending_history,
+            ));
+        }
+        changes.extend(history);
+        if let Err(error) = self.store.save_with_history(&self.workspace, &changes) {
             self.workspace.database = previous_db;
             self.workspace.api = previous_api;
             return Err(error);
         }
+        self.api.pending_history.clear();
         Ok(())
     }
     fn open_command(&mut self, _: &OpenCommand, window: &mut Window, cx: &mut Context<Self>) {
@@ -521,6 +536,9 @@ impl Workbench {
         if !self.guard_api_module_change(module, window, cx) {
             return;
         }
+        if self.workspace.module == Module::Http && module != Module::Http {
+            self.cancel_api_history_loads();
+        }
         self.database.sidebar_open = false;
         self.workspace.module = module;
         self.shortcut_recorder = None;
@@ -532,6 +550,7 @@ impl Workbench {
             self.restore_output(window, cx);
         } else if module == Module::Http {
             self.api_refresh_output(window, cx);
+            self.refresh_api_history(window, cx);
         }
         self.persist(cx);
         cx.notify();
@@ -855,7 +874,6 @@ fn tool_icon(tool: Tool) -> assets::IconName {
     match tool {
         Tool::Json => assets::IconName::Braces,
         Tool::Config => assets::IconName::Repeat,
-        Tool::Html => assets::IconName::Code,
         Tool::Diff => assets::IconName::GitCompare,
         Tool::Markdown => assets::IconName::FileText,
         Tool::Mermaid => assets::IconName::Workflow,

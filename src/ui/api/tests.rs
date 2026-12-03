@@ -1,11 +1,29 @@
 use crate::ui::Tool;
 use crate::ui::test_support::Harness;
+use devkit::api::exchange::ImportFormat;
 use gpui_kit::{
     AppContext, TestAppContext, base::test_support::texts, point, px, size, test::TestWindowExt,
 };
 #[allow(dead_code)]
 #[path = "../../../tests/support/api_server.rs"]
 mod api_server;
+
+fn history_page(store: &devkit::workspace::Store) -> devkit::workspace::HistoryPage {
+    store
+        .history_reader()
+        .unwrap()
+        .page("", 0, &Default::default())
+        .unwrap()
+}
+
+fn history_entries(store: &devkit::workspace::Store) -> Vec<devkit::api::History> {
+    let reader = store.history_reader().unwrap();
+    history_page(store)
+        .entries
+        .iter()
+        .map(|row| reader.entry(&row.id).unwrap())
+        .collect()
+}
 
 fn open_menu(h: &Harness, cx: &mut TestAppContext, trigger: impl Into<gpui_kit::ElementId>) {
     if h.update(cx, |view, _, _| view.api_modal_open()) {
@@ -32,6 +50,10 @@ fn choose_menu(
     label: &str,
 ) {
     open_menu(h, cx, trigger);
+    click_menu_item(h, cx, label);
+}
+
+fn click_menu_item(h: &Harness, cx: &mut TestAppContext, label: &str) {
     cx.update_window(h.window.into(), |_, window, cx| {
         let target = window.within("popup-menu").find_by_label(label);
         assert!(target.visible());
@@ -41,6 +63,19 @@ fn choose_menu(
     .unwrap();
     h.settle(cx);
 }
+
+fn select_import_format(h: &Harness, cx: &mut TestAppContext, format: ImportFormat) {
+    h.click(cx, "api-import-type");
+    click_menu_item(h, cx, format.label());
+}
+
+fn assert_format_menu_aligned(window: &gpui_kit::Window, id: &'static str) {
+    let trigger = window.find(id).bounds();
+    let popup = window.find("popup-menu").bounds();
+    assert_eq!(trigger.size.width, popup.size.width);
+    assert_eq!(trigger.left(), popup.left());
+}
+
 fn page(h: &Harness, cx: &mut TestAppContext, index: usize) {
     use devkit::workspace::Module;
 
@@ -68,7 +103,7 @@ fn page(h: &Harness, cx: &mut TestAppContext, index: usize) {
             h,
             cx,
             "api-repository-more",
-            ["导入集合", "导出集合", "工作区设置", "Cookie 管理"][index - 3],
+            ["导入集合", "导出集合"][index - 3],
         );
     }
 }
@@ -425,7 +460,7 @@ fn api_compact_repository_menus_enforce_project_and_folder_hierarchy(cx: &mut Te
         }
     })
     .unwrap();
-    for index in 0..7 {
+    for index in 0..5 {
         page(&h, cx, index);
     }
 }
@@ -440,35 +475,37 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
         view.api.editor.as_ref().unwrap().url.update(cx, |s, cx| {
             s.replace_all("http://example.test/current", window, cx)
         });
-        for (i, (url, status)) in [
+        let entries = [
             ("http://example.test/items?x=1", Some(200)),
             ("http://example.test/missing", Some(404)),
             ("https://other.test/timeout", None),
         ]
         .into_iter()
         .enumerate()
-        {
-            view.api.saved.history.push(devkit::api::History {
-                id: format!("history-{i}"),
-                timestamp: "2026-11-15T16:30:00+08:00".into(),
-                request: devkit::api::Request {
-                    name: format!("执行 {i}"),
-                    url: url.into(),
+        .rev()
+        .map(|(i, (url, status))| devkit::api::History {
+            id: format!("history-{i}"),
+            timestamp: "2026-11-15T16:30:00+08:00".into(),
+            request: devkit::api::Request {
+                name: format!("执行 {i}"),
+                url: url.into(),
+                ..Default::default()
+            },
+            status,
+            duration_ms: 1200,
+            outcome: "完成".into(),
+            output: devkit::api::RequestOutput {
+                response: status.map(|status| devkit::api::Response {
+                    status,
                     ..Default::default()
-                },
-                status,
-                duration_ms: 1200,
-                outcome: "完成".into(),
-                output: devkit::api::RequestOutput {
-                    response: status.map(|status| devkit::api::Response {
-                        status,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            });
-        }
+                }),
+                ..Default::default()
+            }
+            .into(),
+        })
+        .collect::<Vec<_>>();
+        view.api_write_history(devkit::workspace::HistoryChange::Append(&entries))
+            .unwrap();
         view.api.saved.active_request.clone().unwrap()
     });
     h.settle(cx);
@@ -496,29 +533,28 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
     h.update(cx, |view, window, cx| {
         view.api
             .search
-            .update(cx, |s, cx| s.set_value("missing", window, cx))
+            .update(cx, |s, cx| s.replace_all("missing", window, cx))
     });
     h.settle(cx);
     cx.update_window(h.window.into(), |_, window, _| {
-        assert!(window.try_find(("api-history-row", 0usize)).is_none());
-        assert!(window.find(("api-history-row", 1usize)).visible());
-        assert!(window.try_find(("api-history-row", 2usize)).is_none());
+        assert!(window.find(("api-history-row", 0usize)).visible());
+        assert!(window.try_find(("api-history-row", 1usize)).is_none());
     })
     .unwrap();
-    h.click(cx, ("api-history-open", 1usize));
+    h.click(cx, ("api-history-open", 0usize));
     h.update(cx, |view, window, _| {
         assert!(window.find("api-history-detail").visible());
         assert_eq!(view.api.saved.requests.len(), 1);
         assert!(!view.api.error);
     });
-    choose_menu(&h, cx, ("api-history-more", 1usize), "打开原请求");
+    choose_menu(&h, cx, ("api-history-more", 0usize), "打开原请求");
     h.update(cx, |view, _, _| {
         assert!(view.api.error);
         assert!(!view.api_modal_open());
         assert_eq!(view.api.request().unwrap().id, active);
         assert_eq!(view.api.saved.requests.len(), 1);
     });
-    choose_menu(&h, cx, ("api-history-more", 1usize), "恢复为新请求");
+    choose_menu(&h, cx, ("api-history-more", 0usize), "恢复为新请求");
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
         assert!(view.api.history_open);
@@ -529,7 +565,7 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
         );
         view.api.saved.validate().unwrap();
     });
-    h.click(cx, ("api-history-open", 1usize));
+    h.click(cx, ("api-history-open", 0usize));
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.saved.requests.len(), 2);
         let saved = view.store.load().unwrap().api;
@@ -546,6 +582,105 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
     });
     page(&h, cx, 0);
     h.update(cx, |view, _, _| assert!(!view.api.history_open));
+}
+
+#[gpui_kit::test]
+fn history_pages_after_reopen_and_an_unreadable_detail_keeps_the_editor(cx: &mut TestAppContext) {
+    use devkit::{
+        api::{History, Request, RequestOutput},
+        workspace::HistoryChange,
+    };
+
+    let h = Harness::new(cx, Tool::Json, "");
+    h.click(cx, ("module", 2usize));
+    new_request(&h, cx);
+    let request_id = h.update(cx, |view, _, _| {
+        let entries = (0..51)
+            .map(|n| History {
+                id: format!("history-{n}"),
+                timestamp: String::new(),
+                request: Request {
+                    name: format!("测试历史 {n}"),
+                    url: format!("https://example.test/entry/{n}"),
+                    ..Request::default()
+                },
+                status: None,
+                duration_ms: 0,
+                outcome: "失败".into(),
+                output: RequestOutput {
+                    error: Some("合成超时".into()),
+                    ..Default::default()
+                }
+                .into(),
+            })
+            .collect::<Vec<_>>();
+        view.api_write_history(HistoryChange::Append(&entries))
+            .unwrap();
+        rusqlite::Connection::open(view.store.path())
+            .unwrap()
+            .execute(
+                "DELETE FROM api_history_snapshots WHERE history_id = 'history-0'",
+                [],
+            )
+            .unwrap();
+        view.api.saved.active_request.clone().unwrap()
+    });
+
+    let h = h.reopen(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.workspace.module, devkit::workspace::Module::Home);
+        assert!(!view.store.unavailable());
+        assert!(view.api.history_list.data.entries.is_empty());
+        assert!(view.api.history_entry().is_none());
+    });
+    h.click(cx, ("module", 2usize));
+    page(&h, cx, 1);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.history_list.data.entries.len(), 50);
+        assert!(view.api.history_list.data.has_next);
+        assert!(view.api.history_entry().is_none());
+    });
+    h.click(cx, "api-history-next");
+    h.update(cx, |view, _, _| {
+        let entries = &view.api.history_list.data.entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "history-0");
+        assert!(!view.api.history_list.data.has_next);
+    });
+    h.update(cx, |view, window, cx| {
+        view.api
+            .search
+            .update(cx, |s, cx| s.replace_all("entry/0", window, cx));
+    });
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.history_list.page, 0);
+        assert_eq!(view.api.history_list.data.entries.len(), 1);
+        assert_eq!(view.api.history_list.data.entries[0].id, "history-0");
+    });
+    h.update(cx, |view, window, cx| {
+        view.api.search.update(cx, |s, cx| s.clean(window, cx));
+    });
+    h.settle(cx);
+    h.click(cx, "api-history-next");
+    h.click(cx, ("api-history-open", 0usize));
+    h.update(cx, |view, window, _| {
+        assert!(view.api.history_entry().is_none());
+        assert!(view.api.error);
+        assert!(view.api.message.contains("执行历史缺少快照"));
+        assert_eq!(
+            view.api.saved.active_request.as_deref(),
+            Some(request_id.as_str())
+        );
+        assert!(window.find("api-send").visible());
+    });
+    choose_menu(&h, cx, ("api-history-more", 0usize), "删除记录");
+    h.click(cx, "api-action-confirm");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.history_list.page, 0);
+        assert_eq!(view.api.history_list.data.entries.len(), 50);
+        assert!(!history_page(&view.store).has_next);
+    });
 }
 
 #[gpui_kit::test]
@@ -1107,7 +1242,7 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
     h.update(cx, |view, window, cx| {
         view.run_api(window, cx);
         assert!(!view.api.busy);
-        assert!(view.api.saved.history.is_empty());
+        assert!(history_page(&view.store).entries.is_empty());
     });
     cx.update_window(h.window.into(), |_, window, _| {
         assert!(window.try_find("api-response-view-results").is_none());
@@ -1115,8 +1250,9 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
     .unwrap();
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
-        assert_eq!(view.api.saved.history.len(), 1);
-        assert_eq!(view.api.saved.history[0].status, Some(200));
+        let page = history_page(&view.store);
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].status, Some(200));
     });
     h.click(cx, "api-response-view-results");
     cx.update_window(h.window.into(), |_, window, _| {
@@ -1126,11 +1262,13 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
     page(&h, cx, 1);
     choose_menu(&h, cx, ("api-history-more", 0usize), "删除记录");
     h.click(cx, "api-action-cancel");
-    h.update(cx, |view, _, _| assert_eq!(view.api.saved.history.len(), 1));
+    h.update(cx, |view, _, _| {
+        assert_eq!(history_page(&view.store).entries.len(), 1)
+    });
     choose_menu(&h, cx, "api-history-more", "清空历史");
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
-        assert!(view.api.saved.history.is_empty());
+        assert!(history_page(&view.store).entries.is_empty());
         assert_eq!(view.api.saved.requests.len(), 1);
     });
     h.click(cx, "api-send");
@@ -1220,7 +1358,7 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
     h.update(cx, |view, _, _| {
-        view.api.saved.history.push(devkit::api::History {
+        let entry = devkit::api::History {
             id: "failed-execution".into(),
             timestamp: "2026-11-15T10:00:00Z".into(),
             request: devkit::api::Request::default(),
@@ -1232,7 +1370,9 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
                 ..Default::default()
             }
             .into(),
-        });
+        };
+        view.api_write_history(devkit::workspace::HistoryChange::Append(&[entry]))
+            .unwrap();
     });
     page(&h, cx, 1);
     h.click(cx, ("api-history-open", 0usize));
@@ -1279,12 +1419,14 @@ fn project_bar_tracks_the_open_request_when_browsing_other_projects(cx: &mut Tes
     let first_request = h.update(cx, |view, _, _| view.api.request().unwrap().id.clone());
     open_menu(&h, cx, "api-repository-more");
     cx.update_window(h.window.into(), |_, window, cx| {
-        assert!(
-            window
-                .within("popup-menu")
-                .try_find_by_label("环境管理")
-                .is_none()
-        );
+        let menu = window.within("popup-menu");
+        let items = menu.find_all_by_role(gpui_kit::Role::MenuItem);
+        let labels: Vec<_> = items
+            .iter()
+            .filter(|item| item.visible())
+            .filter_map(|item| item.label())
+            .collect();
+        assert_eq!(labels, ["新建项目", "导入集合", "导出集合"]);
         window.press("escape", cx);
     })
     .unwrap();
@@ -1597,7 +1739,7 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
         r#"{"info":{"name":"Imported"},"event":[{"listen":"test"}],"item":[{"name":"Get","request":{"method":"GET","url":"http://127.0.0.1/example"}}]}"#,
     )
     .unwrap();
-    h.click(cx, ("api-import-type", 1usize));
+    select_import_format(&h, cx, ImportFormat::Postman);
     h.click(cx, "api-import-local");
     h.click(cx, "api-import-file");
     h.choose_path(cx, &file);
@@ -1625,7 +1767,7 @@ fn openapi_online_import_reports_http_failure_and_uses_the_document_address(
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
     page(&h, cx, 3);
-    h.click(cx, ("api-import-type", 2usize));
+    select_import_format(&h, cx, ImportFormat::OpenApi);
     h.click(cx, "api-import-online");
     h.update(cx, |view, window, cx| {
         view.api.import_url.update(cx, |s, cx| {
@@ -1720,7 +1862,7 @@ fn cancelling_online_import_stops_the_download_and_discards_the_form(cx: &mut Te
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
     page(&h, cx, 3);
-    h.click(cx, ("api-import-type", 2usize));
+    select_import_format(&h, cx, ImportFormat::OpenApi);
     h.click(cx, "api-import-online");
     h.update(cx, |view, window, cx| {
         view.api.import_url.update(cx, |s, cx| {
@@ -1766,7 +1908,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     )
     .unwrap();
     page(&h, cx, 3);
-    h.click(cx, ("api-import-type", 1usize));
+    select_import_format(&h, cx, ImportFormat::Postman);
     h.click(cx, "api-import-local");
     h.click(cx, "api-import-file");
     cx.simulate_path_prompt_response(|_| None);
@@ -1788,7 +1930,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
         assert!(message.contains("Postman Collection") && message.contains("Talend API Tester"));
         assert_eq!(view.store.load().unwrap().api.requests.len(), 1);
     });
-    h.click(cx, ("api-import-type", 0usize));
+    select_import_format(&h, cx, ImportFormat::Talend);
     let blocked = h.directory.path().join("blocked");
     std::fs::write(&blocked, b"file blocks directory").unwrap();
     let store = h.update(cx, |view, _, _| {
@@ -1864,6 +2006,14 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     page(&h, cx, 4);
     h.update(cx, |_, window, _| {
         assert_eq!(window.find("api-export-selected").disabled(), Some(true));
+        assert_eq!(
+            window.find("api-export-format").label(),
+            Some("Talend v6 JSON")
+        );
+        assert_eq!(
+            window.find("api-export-count").label(),
+            Some("已选项目 0 / 2")
+        );
         assert!(
             window
                 .try_find(format!("api-export-project-{service}"))
@@ -1871,11 +2021,56 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
         );
     });
     h.click(cx, "api-export-toggle-all");
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.api.export.as_ref().unwrap().projects.len(), 2)
+    h.update(cx, |view, window, _| {
+        assert_eq!(view.api.export.as_ref().unwrap().projects.len(), 2);
+        assert_eq!(
+            window.find("api-export-count").label(),
+            Some("已选项目 2 / 2")
+        );
     });
     h.click(cx, "api-export-toggle-all");
     h.click(cx, format!("api-export-project-{project}"));
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window.find("api-export-count").label(),
+            Some("已选项目 1 / 2")
+        );
+    });
+    h.click(cx, "api-export-format");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert_format_menu_aligned(window, "api-export-format");
+        let mut menu = window.within("popup-menu");
+        for label in [
+            "Talend v6 JSON",
+            "Postman v2.1 JSON",
+            "OpenAPI 3.1 JSON",
+            "HAR 1.2",
+        ] {
+            assert!(menu.find_by_label(label).visible());
+        }
+        let id = menu
+            .find_by_label("OpenAPI 3.1 JSON")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        menu.click(id, cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window.find("api-export-format").label(),
+            Some("OpenAPI 3.1 JSON")
+        );
+    });
+    h.click(cx, "api-export-format");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert_format_menu_aligned(window, "api-export-format");
+        window.press("escape", cx);
+    })
+    .unwrap();
+    h.settle(cx);
     h.click(cx, "api-export-selected");
     cx.simulate_new_path_selection(|_| None);
     h.settle(cx);
@@ -1892,12 +2087,16 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
         );
     });
     h.click(cx, "api-export-selected");
-    let exported = h.directory.path().join("exported.json");
+    let exported = h.directory.path().join("openapi.json");
     h.save_to(cx, &exported);
     h.update(cx, |view, _, _| assert!(!view.api_modal_open()));
-    let exported = devkit::api::exchange::import(&std::fs::read_to_string(exported).unwrap())
-        .unwrap()
-        .api;
+    let exported = devkit::api::exchange::import_as(
+        &std::fs::read_to_string(exported).unwrap(),
+        None,
+        devkit::api::exchange::CollectionFormat::OpenApi,
+    )
+    .unwrap()
+    .api;
     assert_eq!(exported.requests.len(), 2);
     assert_eq!(exported.containers.len(), 3);
     assert!(exported.environments.is_empty());
@@ -1950,7 +2149,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
         assert_eq!(view.api.request().unwrap().body.path.as_ref(), Some(&file));
     });
     h.click(cx, "api-save-request");
-    for i in 0..7usize {
+    for i in 0..5usize {
         page(&h, cx, i);
     }
 }
@@ -1972,7 +2171,7 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     h.click(cx, "api-send");
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.responses.len(), 1);
-        assert_eq!(view.api.saved.history.len(), 1);
+        assert_eq!(history_page(&view.store).entries.len(), 1);
         assert!(!view.api.error, "{}", view.api.message);
         assert!(view.store.load().unwrap().api.requests[0].url.is_empty());
     });
@@ -2009,7 +2208,7 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     h.update(cx, |view, _, _| {
         assert!(!view.api.busy);
         assert!(view.api.request().unwrap().url.ends_with("/echo"));
-        assert_eq!(view.api.saved.history.len(), 1);
+        assert_eq!(history_page(&view.store).entries.len(), 1);
     });
     h.update(cx, |view, window, cx| {
         view.api
@@ -2033,7 +2232,7 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     h.click(cx, "api-cancel");
     h.update(cx, |view, _, _| {
         assert!(!view.api.busy);
-        assert_eq!(view.api.saved.history.len(), 1);
+        assert_eq!(history_page(&view.store).entries.len(), 1);
     });
 }
 
@@ -2119,11 +2318,11 @@ fn failed_send_never_displays_an_earlier_successful_response(cx: &mut TestAppCon
         assert!(view.api.steps[0].error.is_some());
         assert!(view.api.responses.is_empty());
         assert!(view.api.response_display.body.read(cx).value().is_empty());
-        let disk = view.store.load().unwrap().api;
-        let failure = disk.history[0].output.as_ref();
+        let history = history_entries(&view.store);
+        let failure = history[0].output.as_ref();
         assert!(failure.response.is_none());
         assert_eq!(failure.error, view.api.steps[0].error);
-        assert!(disk.history[1].output.as_ref().response.is_some());
+        assert!(history[1].output.as_ref().response.is_some());
     });
 }
 
@@ -2617,13 +2816,12 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
         });
     });
     h.click(cx, "api-send");
-    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
-        .load()
-        .unwrap()
-        .api;
+    let store = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let saved = store.load().unwrap().api;
     assert_eq!(saved.requests, [request.clone()]);
     assert!(saved.request_outputs.is_empty());
-    let [second, first] = saved.history.as_slice() else {
+    let history = history_entries(&store);
+    let [second, first] = history.as_slice() else {
         panic!("each completed execution needs one history entry")
     };
     assert_ne!(first.id, second.id);
@@ -2777,7 +2975,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
     assert_eq!(copy.name, "第一次响应");
     assert_eq!(copy.url, request.url);
     assert_eq!(saved_copy.request_outputs[&copy.id].as_ref(), first_output);
-    assert_eq!(saved_copy.history, saved.history);
+    assert_eq!(history_entries(&store), history);
     assert_eq!(server.requests.lock().unwrap().len(), 2);
 }
 
@@ -3310,6 +3508,14 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
     h.update(cx, |view, window, cx| {
         view.api
             .saved
+            .containers
+            .extend((0..12).map(|i| devkit::api::Container {
+                id: format!("layout-project-{i:02}"),
+                name: format!("参考项目 {i:02}"),
+                ..devkit::api::Container::default()
+            }));
+        view.api
+            .saved
             .requests
             .extend((0..10).map(|i| devkit::api::Request {
                 name: format!("参考请求 {i}"),
@@ -3445,43 +3651,112 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                 (
                     3,
                     vec![
+                        "api-import-type",
                         "api-import-local",
                         "api-import-online",
                         "api-import-file",
                         "api-import-apply",
                         "api-collection-cancel",
                     ],
-                    390.,
+                    420.,
                 ),
                 (
                     4,
                     vec![
+                        "api-export-format",
                         "api-export-toggle-all",
                         "api-export-projects",
                         "api-export-selected",
                         "api-collection-cancel",
                     ],
-                    400.,
+                    490.,
                 ),
-                (6, vec!["api-cookie-add", "api-cookie-clear"], 400.),
             ] {
                 page(&h, cx, index);
                 if index == 3 {
                     h.update(cx, |_, window, _| {
+                        assert_eq!(
+                            window.find("api-import-type").label(),
+                            Some("请选择导入类型")
+                        );
                         assert_eq!(window.find("api-import-local").disabled(), Some(true));
                         assert_eq!(window.find("api-import-apply").disabled(), Some(true));
                         assert!(window.try_find("api-import-report").is_none());
                     });
-                    h.click(cx, ("api-import-type", 0usize));
+                    h.click(cx, "api-import-type");
+                    cx.update_window(h.window.into(), |_, window, _| {
+                        assert_format_menu_aligned(window, "api-import-type");
+                        let menu = window.within("popup-menu");
+                        for format in ImportFormat::ALL {
+                            assert!(menu.find_by_label(format.label()).visible());
+                        }
+                    })
+                    .unwrap();
+                    click_menu_item(&h, cx, ImportFormat::Talend.label());
+                    h.click(cx, "api-import-type");
+                    cx.update_window(h.window.into(), |_, window, cx| {
+                        assert_format_menu_aligned(window, "api-import-type");
+                        assert_eq!(
+                            window.find("api-import-type").label(),
+                            Some("Talend API Tester")
+                        );
+                        window.press("escape", cx);
+                    })
+                    .unwrap();
+                    h.settle(cx);
                     h.click(cx, "api-import-local");
                     h.update(cx, |_, window, _| {
-                        let format = window.find(("api-import-type", 0usize)).bounds();
+                        let format = window.find("api-import-type").bounds();
                         let source = window.find("api-import-local").bounds();
                         let file = window.find("api-import-file").bounds();
                         let submit = window.find("api-import-apply").bounds();
                         assert!(format.bottom() <= source.top() && source.bottom() <= file.top());
                         assert!(file.bottom() <= submit.top());
                         assert!(window.try_find("api-import-url").is_none());
+                    });
+                    h.click(cx, "api-import-online");
+                    h.update(cx, |_, window, _| {
+                        let url = window.find("api-import-url");
+                        assert!(url.visible());
+                        assert!(
+                            url.bounds().bottom()
+                                <= window.find("api-import-replace").bounds().top()
+                        );
+                        assert!(window.try_find("api-import-file").is_none());
+                    });
+                    h.click(cx, "api-import-local");
+                }
+                if matches!(index, 3 | 4) {
+                    h.update(cx, |_, window, _| {
+                        let body = window.find("api-collection-body").bounds();
+                        let footer = window.find("api-collection-footer").bounds();
+                        assert_eq!(body.bottom(), footer.top());
+                        assert!(footer.bottom() <= window.find("api-modal").bounds().bottom());
+                    });
+                }
+                if index == 4 {
+                    let (list, footer) = cx
+                        .update_window(h.window.into(), |_, window, cx| {
+                            let list = window.find("api-export-projects").bounds();
+                            let footer = window.find("api-collection-footer").bounds();
+                            let first =
+                                window.find("api-export-project-layout-project-00").bounds();
+                            let last = window.find("api-export-project-layout-project-11").bounds();
+                            assert!(first.top() >= list.top() && first.bottom() <= list.bottom());
+                            assert!(last.bottom() > list.bottom());
+                            window.scroll(
+                                "api-export-projects",
+                                gpui_kit::ScrollDelta::Lines(point(0., -50.)),
+                                cx,
+                            );
+                            (list, footer)
+                        })
+                        .unwrap();
+                    h.settle(cx);
+                    h.update(cx, |_, window, _| {
+                        let last = window.find("api-export-project-layout-project-11").bounds();
+                        assert!(last.top() >= list.top() && last.bottom() <= list.bottom());
+                        assert_eq!(window.find("api-collection-footer").bounds(), footer);
                     });
                 }
                 if index == 2 {
@@ -3523,19 +3798,12 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
 }
 
 #[gpui_kit::test]
-fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
-    cx: &mut TestAppContext,
-) {
+fn api_preferences_save_defaults_without_reopening_the_active_request(cx: &mut TestAppContext) {
+    use crate::ui::SettingsCategory;
     use devkit::workspace::Module;
+    use gpui_kit::ScrollDelta;
 
     let h = Harness::new(cx, Tool::Json, "");
-    let finish_scroll = |cx: &mut TestAppContext| {
-        cx.update_window(h.window.into(), |_, window, cx| {
-            window.simulate_next_frame(cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
-    };
     h.click(cx, ("module", Module::Http as usize));
     new_request(&h, cx);
     let (id, editor) = h.update(cx, |view, _, _| {
@@ -3545,8 +3813,19 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
 
     choose_menu(&h, cx, "api-send-more", "跟随重定向");
     cx.simulate_window_resize(h.window.into(), size(px(1050.), px(650.)));
-    page(&h, cx, 5);
-    finish_scroll(cx);
+    h.click(cx, ("module", Module::Settings as usize));
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let pane = ("settings-content", SettingsCategory::Preferences as usize);
+        let viewport = window.find(pane).bounds();
+        let api = window.find("api-settings-form").bounds();
+        window.scroll(
+            pane,
+            ScrollDelta::Pixels(point(px(0.), viewport.top() + px(12.) - api.top())),
+            cx,
+        );
+    })
+    .unwrap();
+    h.settle(cx);
     h.update(cx, |view, window, _| {
         assert_eq!(view.workspace.module, Module::Settings);
         assert!(matches!(
@@ -3631,7 +3910,7 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
             state.replace_all("https://example.test/draft", window, cx)
         });
     });
-    page(&h, cx, 5);
+    h.click(cx, ("module", Module::Settings as usize));
     h.click(cx, "api-modal-close");
     h.update(cx, |view, _, _| {
         assert_eq!(view.workspace.module, Module::Http);
@@ -3640,9 +3919,8 @@ fn api_settings_shortcut_saves_defaults_without_reopening_the_active_request(
             "https://example.test/draft"
         );
     });
-    page(&h, cx, 5);
+    h.click(cx, ("module", Module::Settings as usize));
     h.click(cx, "api-close-save");
-    finish_scroll(cx);
     h.update(cx, |_, window, _| {
         let response_view = window.find("api-setting-view");
         assert_eq!(response_view.expanded(), Some(false));

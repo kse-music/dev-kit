@@ -1,7 +1,7 @@
 use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests};
 use crate::{
-    api::{Container, Environment, History, Request},
+    api::{Container, Environment, Request},
     database::{
         ConnectionGroup, ConnectionProfile, DriverKind, ProtectedPassword, SqlDraft,
         TableColumnWidths, catalog::TableRef,
@@ -92,20 +92,31 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
         }
         Ok(())
     })?;
-    each(db, "SELECT * FROM tool_tabs ORDER BY position", |r| {
-        let draft = Draft {
-            id: r.get("id")?,
-            tool: tag(r.get("tool")?)?,
-            input: r.get("input")?,
-            secondary: r.get("secondary")?,
-            options: json(r, "options")?,
-            comparison_cleared: r.get("comparison_cleared")?,
-        };
-        ensure!(!draft.tool.sensitive(), "工作区中包含无效的工具草稿");
-        w.tabs.push(draft);
-        Ok(())
-    })?;
-    each(db, "SELECT * FROM tool_memory", |r| {
+    // Keep retired tool drafts in the database without opening them.
+    each(
+        db,
+        "SELECT * FROM tool_tabs WHERE tool <> 'html' ORDER BY position, id",
+        |r| {
+            let draft = Draft {
+                id: r.get("id")?,
+                tool: tag(r.get("tool")?)?,
+                input: r.get("input")?,
+                secondary: r.get("secondary")?,
+                options: json(r, "options")?,
+                comparison_cleared: r.get("comparison_cleared")?,
+            };
+            ensure!(!draft.tool.sensitive(), "工作区中包含无效的工具草稿");
+            w.tabs.push(draft);
+            Ok(())
+        },
+    )?;
+    if w.active_tab
+        .as_ref()
+        .is_some_and(|id| !w.tabs.iter().any(|draft| draft.id == *id))
+    {
+        w.active_tab = w.tabs.first().map(|draft| draft.id.clone());
+    }
+    each(db, "SELECT * FROM tool_memory WHERE tool <> 'html'", |r| {
         let tool = tag(r.get("tool")?)?;
         let memory = ToolMemory {
             last_closed: optional_json(r, "last_closed")?,
@@ -297,30 +308,6 @@ fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result
         "SELECT request_id FROM api_open_tabs ORDER BY position",
         |r| {
             saved.open_tabs.push(r.get(0)?);
-            Ok(())
-        },
-    )?;
-    each(
-        db,
-        "SELECT h.*, s.ciphertext FROM api_history h LEFT JOIN api_history_snapshots s ON s.history_id=h.id ORDER BY h.position",
-        |r| {
-            let id: String = r.get("id")?;
-            let summary: Request = json(r, "request")?;
-            let ciphertext = r
-                .get::<_, Option<Vec<u8>>>("ciphertext")?
-                .context("执行历史缺少快照")?;
-            let (request, output) =
-                api_requests::open(path, SnapshotKey::History(&id), &summary.id, ciphertext)
-                    .context("恢复 API 执行历史失败")?;
-            saved.history.push(History {
-                id,
-                timestamp: r.get("timestamp")?,
-                request,
-                output: Arc::new(output.context("执行历史快照缺少结果")?),
-                status: r.get("status")?,
-                duration_ms: u64::try_from(r.get::<_, i64>("duration_ms")?)?,
-                outcome: r.get("outcome")?,
-            });
             Ok(())
         },
     )?;

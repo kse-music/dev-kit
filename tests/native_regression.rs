@@ -66,13 +66,6 @@ fn native_tool_input_and_output() {
                     Err(e) => failures.push(format!("{name}: roundtrip {e:#}")),
                 }
             }
-            "html" => {
-                for needle in ["color: red", "const x", ">中文</p>"] {
-                    if !output.text.contains(needle) {
-                        failures.push(format!("{name}: missing {needle:?}: {}", output.text));
-                    }
-                }
-            }
             "diff" => {
                 if output.text != expected {
                     failures.push(format!("{name}: diff text differs"));

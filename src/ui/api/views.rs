@@ -17,6 +17,15 @@ fn menu_item(
     })
 }
 
+fn icon_menu_item(
+    view: &WeakEntity<Workbench>,
+    label: &str,
+    icon: assets::IconName,
+    action: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+) -> PopupMenuItem {
+    menu_item(view, label, action).icon(display::action_icon(icon, true))
+}
+
 fn panel() -> Div {
     div().flex().flex_col().gap_3().p_4().min_w_0()
 }
@@ -61,6 +70,155 @@ fn api_action_button(id: &'static str, label: &'static str, icon: assets::IconNa
 fn api_input(state: &Entity<InputState>) -> Input {
     Input::new(state).small().h_7().text_size(ui_px(12.))
 }
+
+fn collection_label(label: &str) -> Div {
+    div()
+        .text_size(ui_px(13.))
+        .line_height(relative(1.3))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(tr(label).to_string())
+}
+
+fn collection_format_icon(format: CollectionFormat) -> assets::IconName {
+    match format {
+        CollectionFormat::Talend => assets::IconName::Layers,
+        CollectionFormat::Postman => assets::IconName::Send,
+        CollectionFormat::OpenApi => assets::IconName::FileCode,
+        CollectionFormat::Har => assets::IconName::Globe,
+    }
+}
+
+fn collection_format_picker(
+    id: &'static str,
+    selected: Option<CollectionFormat>,
+    label: fn(CollectionFormat) -> &'static str,
+    busy: bool,
+    cx: &Context<Workbench>,
+    select: fn(&mut Workbench, CollectionFormat, &mut Context<Workbench>),
+) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    let width = ui_px(192.);
+    let icon = selected.map_or(assets::IconName::List, collection_format_icon);
+    api_button(id)
+        .w(width)
+        .h(ui_px(34.))
+        .label(selected.map_or_else(|| tr("请选择导入类型"), label))
+        .icon(display::action_icon(icon, !busy))
+        .dropdown_caret(true)
+        .outline()
+        .disabled(busy)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            CollectionFormat::ALL.into_iter().fold(
+                menu.min_w(width)
+                    .max_w(width)
+                    .check_side(gpui_kit::component::Side::Right),
+                |menu, format| {
+                    menu.item(
+                        icon_menu_item(
+                            &view,
+                            label(format),
+                            collection_format_icon(format),
+                            move |this, _, cx| {
+                                select(this, format, cx);
+                            },
+                        )
+                        .checked(selected == Some(format)),
+                    )
+                },
+            )
+        })
+}
+
+fn collection_format_panel(title: &str, picker: impl IntoElement, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(p.background)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(collection_label(title))
+                .child(picker),
+        )
+}
+
+fn collection_choice(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    icon: assets::IconName,
+    selected: bool,
+    enabled: bool,
+    p: Palette,
+) -> Button {
+    Button::new(id)
+        .outline()
+        .rounded_md()
+        .flex_1()
+        .min_w_0()
+        .h(ui_px(36.))
+        .px_3()
+        .accessibility_label(label)
+        .selected(selected)
+        .disabled(!enabled)
+        .when(selected, |button| {
+            button
+                .bg(p.tint)
+                .border_color(p.accent)
+                .text_color(p.accent)
+        })
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(ui_px(13.))
+                .child(
+                    display::action_icon(icon, enabled)
+                        .size(ui_px(16.))
+                        .flex_none(),
+                )
+                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                .when(selected, |row| {
+                    row.child(
+                        display::action_icon(assets::IconName::Check, enabled)
+                            .size(ui_px(14.))
+                            .flex_none(),
+                    )
+                }),
+        )
+}
+
+fn collection_submit(
+    id: &'static str,
+    label: &'static str,
+    icon: assets::IconName,
+    enabled: bool,
+    cx: &App,
+) -> Button {
+    let icon = if enabled {
+        let theme = Theme::global(cx);
+        let color = display::action_icon_color(icon, theme.primary.l < 0.5)
+            .mix_oklab(theme.primary_foreground, 0.75);
+        Icon::new(icon).text_color(color)
+    } else {
+        display::action_icon(icon, false)
+    };
+    dialogs::button(id)
+        .label(tr(label))
+        .icon(icon)
+        .primary()
+        .disabled(!enabled)
+}
+
 fn api_list_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
     api_button(id).accessibility_label(label.clone()).child(
@@ -369,12 +527,8 @@ fn response_header_rows<'a>(
                 .child(Label::new(value.to_owned()).flex_1().min_w_0())
         }))
 }
-fn history_timestamp(entry: &api::History) -> String {
-    entry
-        .timestamp
-        .get(..19)
-        .unwrap_or(&entry.timestamp)
-        .replace('T', " ")
+fn history_timestamp(timestamp: &str) -> String {
+    timestamp.get(..19).unwrap_or(timestamp).replace('T', " ")
 }
 fn history_row_state(enabled: bool, p: Palette) -> Div {
     div()
@@ -538,12 +692,7 @@ impl Workbench {
             .bg(if active { p.tint } else { p.background })
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.api.history_open = history;
-                if !history && this.api.history_detail.take().is_some() {
-                    this.api.selected_history = None;
-                    this.api.focus(window, cx);
-                }
-                cx.notify();
+                this.api_set_history_open(history, window, cx);
             }))
             .into_any_element()
     }
@@ -556,25 +705,35 @@ impl Workbench {
             .small()
             .ghost()
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let mut menu = menu
-                    .item(menu_item(&view, "新建项目", |this, window, cx| {
+                menu.item(icon_menu_item(
+                    &view,
+                    "新建项目",
+                    assets::IconName::FolderPlus,
+                    |this, window, cx| {
                         this.api_resource_form(
                             ResourceOperation::Create(ContainerKind::Project),
                             window,
                             cx,
                         );
-                    }))
-                    .separator();
-                for (page, label) in [(Page::Import, "导入集合"), (Page::Export, "导出集合")]
-                {
-                    menu = menu.item(menu_item(&view, label, move |this, window, cx| {
-                        this.api_open_page(page, window, cx);
-                    }));
-                }
-                menu.item(menu_item(&view, "工作区设置", Workbench::open_api_settings))
-                    .item(menu_item(&view, "Cookie 管理", |this, window, cx| {
-                        this.api_open_page(Page::Cookies, window, cx);
-                    }))
+                    },
+                ))
+                .separator()
+                .item(icon_menu_item(
+                    &view,
+                    "导入集合",
+                    assets::IconName::Upload,
+                    |this, window, cx| {
+                        this.api_open_page(Page::Import, window, cx);
+                    },
+                ))
+                .item(icon_menu_item(
+                    &view,
+                    "导出集合",
+                    assets::IconName::Download,
+                    |this, window, cx| {
+                        this.api_open_page(Page::Export, window, cx);
+                    },
+                ))
             })
             .into_any_element()
     }
@@ -619,87 +778,118 @@ impl Workbench {
         let busy = self.api.busy;
         move |menu, _, _| {
             let copy = id.clone();
-            let duplicate = menu_item(&view, "复制", move |this, window, cx| {
-                this.api_resource_form(ResourceOperation::Copy(copy.clone()), window, cx);
-            });
+            let duplicate = icon_menu_item(
+                &view,
+                "复制",
+                assets::IconName::Copy,
+                move |this, window, cx| {
+                    this.api_resource_form(ResourceOperation::Copy(copy.clone()), window, cx);
+                },
+            );
             let delete = id.clone();
-            let remove = menu_item(&view, "删除", move |this, window, cx| {
-                this.api_resource_action(ResourceAction::Delete, delete.clone(), window, cx);
-            });
+            let remove = icon_menu_item(
+                &view,
+                "删除",
+                assets::IconName::Trash,
+                move |this, window, cx| {
+                    this.api_resource_action(ResourceAction::Delete, delete.clone(), window, cx);
+                },
+            );
             let Some(kind) = kind else {
                 let source = id.clone();
                 let rename = id.clone();
                 return menu
-                    .item(duplicate.icon(Icon::new(assets::IconName::Copy)))
-                    .item(
-                        menu_item(&view, "移动", move |this, window, cx| {
+                    .item(duplicate)
+                    .item(icon_menu_item(
+                        &view,
+                        "移动",
+                        assets::IconName::Shuffle,
+                        move |this, window, cx| {
                             this.api_resource_form(
                                 ResourceOperation::Move(source.clone()),
                                 window,
                                 cx,
                             );
-                        })
-                        .icon(Icon::new(assets::IconName::Shuffle)),
-                    )
-                    .item(
-                        menu_item(&view, "重命名", move |this, window, cx| {
+                        },
+                    ))
+                    .item(icon_menu_item(
+                        &view,
+                        "重命名",
+                        assets::IconName::SquarePen,
+                        move |this, window, cx| {
                             this.api_resource_form(
                                 ResourceOperation::Rename(rename.clone()),
                                 window,
                                 cx,
                             );
-                        })
-                        .icon(Icon::new(assets::IconName::SquarePen)),
-                    )
-                    .item(remove.icon(Icon::new(assets::IconName::Trash)));
+                        },
+                    ))
+                    .item(remove);
             };
             let parent = id.clone();
-            let mut menu = menu.item(menu_item(&view, "新建请求", move |this, window, cx| {
-                this.api_new_request(Some(parent.clone()), window, cx);
-            }));
+            let mut menu = menu.item(icon_menu_item(
+                &view,
+                "新建请求",
+                assets::IconName::FilePlus,
+                move |this, window, cx| {
+                    this.api_new_request(Some(parent.clone()), window, cx);
+                },
+            ));
             if kind == ContainerKind::Project {
                 let parent = id.clone();
-                menu = menu.item(menu_item(&view, "新建服务", move |this, window, cx| {
-                    this.api.selected_container = Some(parent.clone());
-                    this.api_resource_form(
-                        ResourceOperation::Create(ContainerKind::Service),
-                        window,
-                        cx,
-                    );
-                }));
+                menu = menu.item(icon_menu_item(
+                    &view,
+                    "新建服务",
+                    assets::IconName::FolderPlus,
+                    move |this, window, cx| {
+                        this.api.selected_container = Some(parent.clone());
+                        this.api_resource_form(
+                            ResourceOperation::Create(ContainerKind::Service),
+                            window,
+                            cx,
+                        );
+                    },
+                ));
             }
             let edit = id.clone();
             let export = id.clone();
             let run = id.clone();
             let mut menu = menu
                 .separator()
-                .item(menu_item(
+                .item(icon_menu_item(
                     &view,
                     if kind == ContainerKind::Project {
                         "重命名 / 说明"
                     } else {
                         "重命名 / 移动"
                     },
+                    assets::IconName::SquarePen,
                     move |this, window, cx| {
                         this.api_resource_form(ResourceOperation::Edit(edit.clone()), window, cx);
                     },
                 ))
                 .item(duplicate);
             if kind == ContainerKind::Project {
-                menu = menu.item(menu_item(&view, "导出", move |this, window, cx| {
-                    this.api_open_page(Page::Export, window, cx);
-                    this.api
-                        .export
-                        .as_mut()
-                        .unwrap()
-                        .projects
-                        .push(export.clone());
-                }));
+                menu = menu.item(icon_menu_item(
+                    &view,
+                    "导出",
+                    assets::IconName::Download,
+                    move |this, window, cx| {
+                        this.api_open_page(Page::Export, window, cx);
+                        this.api
+                            .export
+                            .as_mut()
+                            .unwrap()
+                            .projects
+                            .push(export.clone());
+                    },
+                ));
             }
             menu.item(
                 menu_item(&view, "执行全部请求", move |this, window, cx| {
                     this.api_resource_action(ResourceAction::Run, run.clone(), window, cx);
                 })
+                .icon(display::action_icon(assets::IconName::Play, !busy))
                 .disabled(busy),
             )
             .separator()
@@ -995,6 +1185,9 @@ impl Workbench {
     }
     pub(crate) fn api_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
+        let collection = matches!(self.api.page, Page::Import | Page::Export)
+            && self.api.resource.is_none()
+            && self.api.action.is_none();
         let (title, height, width) = if let Some(form) = &self.api.resource {
             (
                 match form.operation {
@@ -1036,7 +1229,6 @@ impl Workbench {
                     Page::Environments => tr("环境管理"),
                     Page::Import => tr("导入集合"),
                     Page::Export => tr("导出集合"),
-                    Page::Cookies => "Cookie 管理",
                     Page::Requests => unreachable!(),
                 },
                 match self.api.page {
@@ -1047,12 +1239,13 @@ impl Workbench {
                             .clamp(300., 440.),
                     ),
                     Page::Import | Page::Export => None,
-                    _ => Some(400.),
+                    Page::Requests => unreachable!(),
                 },
                 match self.api.page {
                     Page::Environments => 800.,
-                    Page::Import | Page::Export => 560.,
-                    _ => 640.,
+                    Page::Import => 600.,
+                    Page::Export => 540.,
+                    Page::Requests => unreachable!(),
                 },
             )
         };
@@ -1065,7 +1258,6 @@ impl Workbench {
                 Page::Environments => self.api_environments_view(cx),
                 Page::Import => self.api_import_view(cx),
                 Page::Export => self.api_export_view(cx),
-                Page::Cookies => self.api_cookies_view(cx),
                 Page::Requests => unreachable!(),
             }
         };
@@ -1103,7 +1295,8 @@ impl Workbench {
                             .when(height.is_some(), |body| body.flex_1())
                             .min_h_0()
                             .min_w_0()
-                            .overflow_y_scroll()
+                            .when(collection, |body| body.flex().flex_col().overflow_hidden())
+                            .when(!collection, |body| body.overflow_y_scroll())
                             .child(content),
                     )
                     .when(
@@ -1148,11 +1341,12 @@ impl Workbench {
             })
             .or_else(|| {
                 self.api
-                    .saved
-                    .history
+                    .history_list
+                    .data
+                    .entries
                     .iter()
                     .find(|h| &h.id == id)
-                    .map(|h| h.request.name.as_str())
+                    .map(|h| h.name.as_str())
             })
             .unwrap_or("请求历史");
         let description = match action {
@@ -1356,6 +1550,15 @@ impl Workbench {
             self.api_request_view(cx)
         };
         root = root.child(div().flex_1().min_h_0().min_w_0().child(content));
+        if self.api.history_load.is_some() {
+            root = root.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(p.muted)
+                    .child(tr("正在读取执行历史…")),
+            );
+        }
         if !self.api_modal_open() && !self.api.message.is_empty() {
             root = root.child(
                 div()
@@ -2498,7 +2701,7 @@ impl Workbench {
         if let Some(entry) = history {
             bar = bar
                 .child(hint(&entry.outcome, p).flex_none())
-                .child(hint(&history_timestamp(entry), p).flex_none());
+                .child(hint(&history_timestamp(&entry.timestamp), p).flex_none());
             if let Some(r) =
                 response.filter(|r| !r.url.is_empty() && r.url != request_address(&entry.request))
             {
@@ -2576,10 +2779,15 @@ impl Workbench {
                     .ghost()
                     .disabled(disabled)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                        menu.item(
-                            menu_item(&view, "查看 Hex", |this, window, cx| {
-                                this.api_select_response_view("hex", window, cx);
-                            })
+                        menu.check_side(gpui_kit::component::Side::Right).item(
+                            icon_menu_item(
+                                &view,
+                                "查看 Hex",
+                                assets::IconName::Binary,
+                                |this, window, cx| {
+                                    this.api_select_response_view("hex", window, cx);
+                                },
+                            )
                             .checked(response_view == "hex"),
                         )
                     }),
@@ -3299,7 +3507,7 @@ impl Workbench {
     }
     fn api_history_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let query = self.api.search.read(cx).value().to_lowercase();
+        let history = &self.api.history_list;
         let view = cx.entity().downgrade();
         let mut body = div()
             .id("api-history")
@@ -3329,14 +3537,19 @@ impl Workbench {
                             .small()
                             .ghost()
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                menu.item(menu_item(&view, "清空历史", |this, window, cx| {
-                                    this.api_resource_action(
-                                        ResourceAction::ClearHistory,
-                                        String::new(),
-                                        window,
-                                        cx,
-                                    );
-                                }))
+                                menu.item(icon_menu_item(
+                                    &view,
+                                    "清空历史",
+                                    assets::IconName::Trash,
+                                    |this, window, cx| {
+                                        this.api_resource_action(
+                                            ResourceAction::ClearHistory,
+                                            String::new(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ))
                             }),
                     ),
             );
@@ -3345,24 +3558,11 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&history.scroll)
             .px_2();
         let mut group = String::new();
-        let mut count = 0;
-        for (i, entry) in self.api.saved.history.iter().enumerate() {
-            let address = entry
-                .output
-                .response
-                .as_ref()
-                .map(|r| r.url.as_str())
-                .unwrap_or(&entry.request.url);
-            if !query.is_empty()
-                && !address.to_lowercase().contains(&query)
-                && !entry.request.url.to_lowercase().contains(&query)
-                && !entry.request.name.to_lowercase().contains(&query)
-            {
-                continue;
-            }
-            count += 1;
+        for (i, entry) in history.data.entries.iter().enumerate() {
+            let address = &entry.address;
             let (origin, path) = url::Url::parse(address)
                 .map(|url| {
                     let mut path = url.path().to_string();
@@ -3390,7 +3590,7 @@ impl Workbench {
                 group = origin;
             }
             let open = entry.id.clone();
-            let original = entry.request.id.clone();
+            let original = entry.request_id.clone();
             let history_id = entry.id.clone();
             let view = cx.entity().downgrade();
             let color: Hsla = match entry.status {
@@ -3458,9 +3658,9 @@ impl Workbench {
                             .items_center()
                             .gap_2()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.api_show_history_detail(&open, window, cx)
+                                this.api_load_history_entry(&open, false, window, cx)
                             }))
-                            .child(method_badge(&entry.request.method, p, self.workspace.dark))
+                            .child(method_badge(&entry.method, p, self.workspace.dark))
                             .child(
                                 div()
                                     .flex_1()
@@ -3498,14 +3698,14 @@ impl Workbench {
                                         div()
                                             .text_size(ui_px(9.))
                                             .text_color(p.muted)
-                                            .child(history_timestamp(entry)),
+                                            .child(history_timestamp(&entry.timestamp)),
                                     ),
                             ),
                     )
                     .child(
                         api_button(("api-history-more", i))
                             .icon(Icon::new(assets::IconName::EllipsisVertical))
-                            .accessibility_label(format!("{}的历史操作", entry.request.name))
+                            .accessibility_label(format!("{}的历史操作", entry.name))
                             .small()
                             .ghost()
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -3513,23 +3713,26 @@ impl Workbench {
                                 let original = original.clone();
                                 let restore = history_id.clone();
                                 let remove = history_id.clone();
-                                menu.item(menu_item(
+                                menu.item(icon_menu_item(
                                     &view,
                                     "打开原请求",
+                                    assets::IconName::ArrowUpRight,
                                     move |this, window, cx| {
                                         this.api_open_request(&original, Some(&open), window, cx);
                                     },
                                 ))
-                                .item(menu_item(
+                                .item(icon_menu_item(
                                     &view,
                                     "恢复为新请求",
+                                    assets::IconName::RotateCcw,
                                     move |this, window, cx| {
-                                        this.api_restore_history(&restore, window, cx);
+                                        this.api_load_history_entry(&restore, true, window, cx);
                                     },
                                 ))
-                                .item(menu_item(
+                                .item(icon_menu_item(
                                     &view,
                                     "删除记录",
+                                    assets::IconName::Trash,
                                     move |this, window, cx| {
                                         this.api_resource_action(
                                             ResourceAction::DeleteHistory,
@@ -3543,16 +3746,65 @@ impl Workbench {
                     ),
             );
         }
-        if count == 0 {
-            list = list.child(div().p_4().text_size(ui_px(12.)).text_color(p.muted).child(
-                if query.is_empty() {
-                    "暂无请求历史"
-                } else {
-                    "没有匹配的历史记录"
-                },
-            ));
+        if history.data.entries.is_empty() {
+            let message = if history.loading() {
+                tr("正在读取执行历史…").to_owned()
+            } else if let Some(error) = &history.error {
+                error.clone()
+            } else if self.api.search.read(cx).value().is_empty() {
+                tr("暂无请求历史").to_owned()
+            } else {
+                tr("没有匹配的历史记录").to_owned()
+            };
+            list = list.child(
+                div()
+                    .p_4()
+                    .text_size(ui_px(12.))
+                    .text_color(p.muted)
+                    .child(message),
+            );
         }
         body = body.child(list);
+        if history.page > 0 || history.data.has_next {
+            let page = history.page;
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(
+                        api_button("api-history-prev")
+                            .label(tr("上一页"))
+                            .xsmall()
+                            .ghost()
+                            .disabled(page == 0 || history.loading())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.api_history_page(page.saturating_sub(1), window, cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_px(11.))
+                            .text_color(p.muted)
+                            .child((page + 1).to_string()),
+                    )
+                    .child(
+                        api_button("api-history-next")
+                            .label(tr("下一页"))
+                            .xsmall()
+                            .ghost()
+                            .disabled(!history.data.has_next || history.loading())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.api_history_page(page + 1, window, cx)
+                            })),
+                    ),
+            );
+        }
         body.into_any_element()
     }
     fn api_environments_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3630,70 +3882,82 @@ impl Workbench {
                 Some(ImportSource::Url) => !self.api.import_url.read(cx).value().trim().is_empty(),
                 None => false,
             };
-        let formats = div().flex().flex_wrap().gap_2().children(
-            ImportFormat::ALL
-                .into_iter()
-                .enumerate()
-                .map(|(index, format)| {
-                    api_button(("api-import-type", index))
-                        .label(format.label())
-                        .selected(form.format == Some(format))
-                        .toggled(form.format == Some(format))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.api.import {
-                                form.format = Some(format);
-                                this.api.transfer_error = None;
-                                cx.notify();
-                            }
-                        }))
-                }),
+        let format_picker = collection_format_picker(
+            "api-import-type",
+            form.format,
+            CollectionFormat::label,
+            busy,
+            cx,
+            |this, format, cx| {
+                if let Some(form) = &mut this.api.import {
+                    form.format = Some(format);
+                    this.api.transfer_error = None;
+                    cx.notify();
+                }
+            },
         );
         let sources = div().flex().gap_2().children(
             [
-                ("api-import-local", "本地文件", ImportSource::File),
-                ("api-import-online", "在线地址", ImportSource::Url),
+                (
+                    "api-import-local",
+                    "本地文件",
+                    assets::IconName::FolderOpen,
+                    ImportSource::File,
+                ),
+                (
+                    "api-import-online",
+                    "在线地址",
+                    assets::IconName::Link2,
+                    ImportSource::Url,
+                ),
             ]
             .into_iter()
-            .map(|(id, label, source)| {
-                api_button(id)
-                    .label(tr(label))
-                    .selected(form.source == Some(source))
-                    .toggled(form.source == Some(source))
-                    .disabled(busy || form.format.is_none())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(form) = &mut this.api.import {
-                            form.source = Some(source);
-                            this.api.transfer_error = None;
-                            cx.notify();
-                        }
-                    }))
+            .map(|(id, label, icon, source)| {
+                collection_choice(
+                    id,
+                    tr(label),
+                    icon,
+                    form.source == Some(source),
+                    !busy && form.format.is_some(),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.api.import {
+                        form.source = Some(source);
+                        this.api.transfer_error = None;
+                        cx.notify();
+                    }
+                }))
             }),
         );
-        let body = dialogs::body()
+        let mut source = div()
+            .flex()
+            .flex_col()
             .gap_2()
-            .child(labeled("导入类型", formats))
-            .child(labeled("导入来源", sources))
-            .when(form.source == Some(ImportSource::File), |body| {
+            .child(collection_label("导入来源"))
+            .child(sources);
+        match form.source {
+            Some(ImportSource::File) => {
                 let file = form
                     .file
                     .as_deref()
                     .and_then(Path::file_name)
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| tr("未选择文件").into());
-                body.child(labeled(
-                    "文件",
+                source = source.child(
                     div()
+                        .min_h(ui_px(44.))
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_3()
+                        .rounded_md()
+                        .bg(p.background)
+                        .border_1()
+                        .border_color(p.border)
+                        .px_3()
                         .child(
-                            api_button("api-import-file")
-                                .label(tr("选择文件"))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.api_file_import(window, cx)
-                                })),
+                            display::action_icon(assets::IconName::FileText, !busy)
+                                .size(ui_px(16.)),
                         )
                         .child(
                             div()
@@ -3703,45 +3967,79 @@ impl Workbench {
                                 .flex_1()
                                 .min_w_0()
                                 .text_ellipsis()
-                                .text_color(p.muted)
+                                .text_color(if form.file.is_some() { p.text } else { p.muted })
                                 .child(file),
+                        )
+                        .child(
+                            dialogs::button("api-import-file")
+                                .label(tr("选择文件"))
+                                .outline()
+                                .flex_none()
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.api_file_import(window, cx)
+                                })),
                         ),
-                ))
-            })
-            .when(form.source == Some(ImportSource::Url), |body| {
-                body.child(labeled(
-                    "文档地址",
-                    api_input(&self.api.import_url)
+                );
+            }
+            Some(ImportSource::Url) => {
+                source = source.child(
+                    Input::new(&self.api.import_url)
                         .id("api-import-url")
                         .aria_label(tr("文档地址"))
+                        .prefix(
+                            display::action_icon(assets::IconName::Link2, !busy).size(ui_px(16.)),
+                        )
+                        .h(ui_px(40.))
+                        .text_size(ui_px(13.))
                         .disabled(busy),
-                ))
-            })
+                );
+            }
+            None => {}
+        }
+        let body = dialogs::body()
+            .child(collection_format_panel("导入类型", format_picker, p))
+            .child(source)
             .child(
-                Checkbox::new("api-import-replace")
-                    .label(tr("覆盖同名项目"))
-                    .checked(form.replace)
-                    .disabled(busy)
-                    .on_change(cx.listener(|this, checked, _, cx| {
-                        if let Some(form) = &mut this.api.import {
-                            form.replace = *checked;
-                            this.api.transfer_error = None;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .when(form.replace, |body| {
-                body.child(hint("覆盖将替换同名项目及其服务和请求。", p))
-            });
-        let submit = dialogs::button("api-import-apply")
-            .label(tr(if form.worker.is_some() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(
+                        Checkbox::new("api-import-replace")
+                            .label(tr("覆盖同名项目"))
+                            .checked(form.replace)
+                            .disabled(busy)
+                            .on_change(cx.listener(|this, checked, _, cx| {
+                                if let Some(form) = &mut this.api.import {
+                                    form.replace = *checked;
+                                    this.api.transfer_error = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(form.replace, |options| {
+                        options.child(
+                            dialogs::description(cx)
+                                .child(tr("覆盖将替换同名项目及其服务和请求。")),
+                        )
+                    }),
+            );
+        let submit = collection_submit(
+            "api-import-apply",
+            if form.worker.is_some() {
                 "正在导入…"
             } else {
                 "导入"
-            }))
-            .primary()
-            .disabled(!ready || busy)
-            .on_click(cx.listener(|this, _, window, cx| this.api_import_apply(window, cx)));
+            },
+            assets::IconName::Upload,
+            ready && !busy,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.api_import_apply(window, cx)));
         self.api_collection_dialog(body, submit, cx)
     }
 
@@ -3749,6 +4047,21 @@ impl Workbench {
         let form = self.api.export.as_ref().unwrap();
         let p = Palette::new(self.workspace.dark);
         let busy = form.save.is_some();
+        let format = form.format;
+        let format_picker = collection_format_picker(
+            "api-export-format",
+            Some(format),
+            CollectionFormat::export_label,
+            busy,
+            cx,
+            |this, format, cx| {
+                if let Some(form) = &mut this.api.export {
+                    form.format = format;
+                    this.api.transfer_error = None;
+                    cx.notify();
+                }
+            },
+        );
         let mut projects: Vec<_> = self
             .api
             .saved
@@ -3757,57 +4070,46 @@ impl Workbench {
             .filter(|container| container.kind == ContainerKind::Project)
             .collect();
         projects.sort_by(|left, right| left.name.cmp(&right.name));
-        let all_selected = !projects.is_empty()
-            && projects
-                .iter()
-                .all(|project| form.projects.contains(&project.id));
+        let selected = projects
+            .iter()
+            .filter(|project| form.projects.contains(&project.id))
+            .count();
+        let all_selected = selected > 0 && selected == projects.len();
+        let count = format!("{} {selected} / {}", tr("已选项目"), projects.len());
         let ids: Vec<_> = projects.iter().map(|project| project.id.clone()).collect();
-        let list = div()
-            .id("api-export-projects")
-            .test_support()
-            .max_h(px(220.))
-            .overflow_y_scroll()
+        let projects = div()
             .border_1()
             .border_color(p.border)
             .rounded_md()
-            .p_2()
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .gap_1()
-            .children(projects.iter().map(|project| {
-                let id = project.id.clone();
-                Checkbox::new(format!("api-export-project-{id}"))
-                    .label(project.name.clone())
-                    .checked(form.projects.contains(&id))
-                    .disabled(busy)
-                    .w_full()
-                    .py_1()
-                    .on_change(cx.listener(move |this, checked, _, cx| {
-                        if let Some(form) = &mut this.api.export {
-                            if *checked {
-                                form.projects.push(id.clone());
-                            } else {
-                                form.projects.retain(|project| project != &id);
-                            }
-                            this.api.transfer_error = None;
-                            cx.notify();
-                        }
-                    }))
-            }));
-        let body = dialogs::body()
-            .gap_2()
-            .child(labeled("导出格式", div().child("Talend v6 (JSON)")))
-            .child(labeled(
-                "要导出的项目",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .when(projects.is_empty(), |section| {
-                        section.child(hint("没有可导出的项目", p))
-                    })
-                    .when(!projects.is_empty(), |section| {
-                        section
+            .when(projects.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .p_5()
+                        .text_color(p.muted)
+                        .child(display::action_icon(assets::IconName::Inbox, true).size(ui_px(22.)))
+                        .child(tr("没有可导出的项目")),
+                )
+            })
+            .when(!projects.is_empty(), |panel| {
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .bg(p.background)
+                            .border_b_1()
+                            .border_color(p.border)
                             .child(
                                 Checkbox::new("api-export-toggle-all")
                                     .label(tr("全选"))
@@ -3822,15 +4124,101 @@ impl Workbench {
                                         }
                                     })),
                             )
-                            .child(list)
+                            .child(
+                                div()
+                                    .id("api-export-count")
+                                    .test_support()
+                                    .aria_label(count.clone())
+                                    .text_color(p.muted)
+                                    .child(count),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("api-export-projects")
+                            .test_support()
+                            .max_h(ui_px(180.))
+                            .overflow_y_scroll()
+                            .p_1()
+                            .children(projects.iter().map(|project| {
+                                let id = project.id.clone();
+                                let checked = form.projects.contains(&id);
+                                Checkbox::new(format!("api-export-project-{id}"))
+                                    .accessibility_label(project.name.clone())
+                                    .checked(checked)
+                                    .disabled(busy)
+                                    .w_full()
+                                    .px_2()
+                                    .py_2()
+                                    .when(checked, |row| row.bg(p.tint))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                display::action_icon(
+                                                    assets::IconName::FolderClosed,
+                                                    !busy,
+                                                )
+                                                .size(ui_px(16.)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .text_ellipsis()
+                                                    .child(project.name.clone()),
+                                            ),
+                                    )
+                                    .on_change(cx.listener(move |this, checked, _, cx| {
+                                        if let Some(form) = &mut this.api.export {
+                                            if *checked {
+                                                form.projects.push(id.clone());
+                                            } else {
+                                                form.projects.retain(|project| project != &id);
+                                            }
+                                            this.api.transfer_error = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+            });
+        let body = dialogs::body()
+            .gap_4()
+            .child(
+                collection_format_panel("导出格式", format_picker, p)
+                    .child(dialogs::description(cx).child(tr("敏感值会从导出文件中移除。")))
+                    .when(format == CollectionFormat::OpenApi, |row| {
+                        row.child(
+                            dialogs::description(cx)
+                                .child(tr("重复操作和自定义方法可通过 DevKit 扩展还原。")),
+                        )
+                    })
+                    .when(format == CollectionFormat::Har, |row| {
+                        row.child(
+                            dialogs::description(cx)
+                                .child(tr("HAR 导出保存的请求定义，不包含响应和耗时。")),
+                        )
                     }),
-            ))
-            .child(hint("敏感值会从导出文件中移除。", p));
-        let submit = dialogs::button("api-export-selected")
-            .label(tr("导出"))
-            .primary()
-            .disabled(busy || form.projects.is_empty())
-            .on_click(cx.listener(|this, _, window, cx| this.api_export_apply(window, cx)));
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(collection_label("要导出的项目"))
+                    .child(projects),
+            );
+        let submit = collection_submit(
+            "api-export-selected",
+            "导出",
+            assets::IconName::Download,
+            !busy && !form.projects.is_empty(),
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.api_export_apply(window, cx)));
         self.api_collection_dialog(body, submit, cx)
     }
 
@@ -3840,26 +4228,55 @@ impl Workbench {
         submit: Button,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let danger = cx.global::<Theme>().danger;
+        let body = body.when_some(self.api.transfer_error.as_ref(), |body, error| {
+            body.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(danger.opacity(0.28))
+                    .bg(danger.opacity(0.07))
+                    .p_2()
+                    .text_color(danger)
+                    .child(
+                        display::action_icon(assets::IconName::CircleAlert, true)
+                            .size(ui_px(16.))
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .id("api-modal-message")
+                            .test_support()
+                            .aria_label(error.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .max_h(px(80.))
+                            .overflow_y_scroll()
+                            .child(error.clone()),
+                    ),
+            )
+        });
         div()
+            .flex_auto()
+            .min_h_0()
             .flex()
             .flex_col()
-            .child(body)
-            .when_some(self.api.transfer_error.as_ref(), |dialog, error| {
-                dialog.child(
-                    div()
-                        .id("api-modal-message")
-                        .test_support()
-                        .aria_label(error.clone())
-                        .px(px(20.))
-                        .pb_3()
-                        .max_h(px(80.))
-                        .overflow_y_scroll()
-                        .text_color(cx.global::<Theme>().danger)
-                        .child(error.clone()),
-                )
-            })
+            .child(
+                div()
+                    .id("api-collection-body")
+                    .test_support()
+                    .flex_auto()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(
                 dialogs::footer(cx)
+                    .id("api-collection-footer")
+                    .test_support()
                     .child(
                         dialogs::button("api-collection-cancel")
                             .label(tr("取消"))
@@ -3969,87 +4386,5 @@ impl Workbench {
                 ),
         )
             .into_any_element()
-    }
-    fn api_cookies_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let body = dialogs::body()
-            .size_full()
-            .child(hint(
-                tr("独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。"),
-                p,
-            ))
-            .child(labeled(
-                tr("站点地址"),
-                api_input(&self.api.cookie_url).small(),
-            ))
-            .child(labeled(
-                tr("Cookie（Set-Cookie 格式，例如 session=…; Path=/）"),
-                api_input(&self.api.cookie_value).small(),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        api_button("api-cookie-add")
-                            .label(tr("添加 Cookie"))
-                            .primary()
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let result = this.api.session.add_cookie(
-                                    this.api.cookie_url.read(cx).value().as_ref(),
-                                    this.api.cookie_value.read(cx).value().as_ref(),
-                                );
-                                if result.is_ok() {
-                                    this.api
-                                        .cookie_value
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                    this.api.message = "Cookie 已添加".into();
-                                    this.api.error = false;
-                                }
-                                this.api.result(result);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        api_button("api-cookie-clear")
-                            .label(tr("清空全部 Cookie"))
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.api.session.clear_cookies();
-                                this.api.message = "Cookie 会话已清空".into();
-                                cx.notify();
-                            })),
-                    ),
-            );
-        let entries = self.api.session.cookie_entries();
-        let mut list = div()
-            .id("api-cookie-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_3()
-            .rounded_md()
-            .bg(p.background)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section_title(&format!("当前会话 · {}", entries.len()), p));
-        if entries.is_empty() {
-            list = list.child(hint(tr("暂无 Cookie，可手动添加或从请求响应中接收。"), p));
-        }
-        for (origin, value) in entries {
-            let name = value.split('=').next().unwrap_or_default();
-            list = list.child(
-                div()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .text_size(ui_px(12.))
-                    .child(format!("{origin} · {name}=••••••")),
-            );
-        }
-        body.child(list).into_any_element()
     }
 }

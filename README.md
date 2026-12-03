@@ -10,7 +10,7 @@ DevKit is a local-first desktop workbench built with Rust and GPUI Kit. It bring
 
 | Module | Capabilities |
 | --- | --- |
-| Developer tools | JSON and HTML formatting, JWT structure inspection (parsing only), and 12 built-in Mermaid templates with SVG, PNG, JPEG, and PDF export |
+| Developer tools | JSON formatting, JWT structure inspection (parsing only), and 12 built-in Mermaid templates with SVG, PNG, JPEG, and PDF export |
 | Converters | Conversion between YAML, TOML, Properties, JSON, and XML, plus Base64 and Base64URL encoding and decoding |
 | Text tools | Text comparison, live Markdown preview, and PDF export |
 | Databases | Connections and command execution for MySQL, MariaDB, PostgreSQL, local SQLite files, MongoDB, Redis, and Elasticsearch. Includes database object browsing, SQL table design and management, MongoDB collection and index management, JSON import and export for MongoDB, pagination, staged inserts, updates, and deletions in the UI, SQL transaction commits, and connection groups. |

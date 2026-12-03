@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 mod api_requests;
 mod store;
-pub use store::Store;
+pub use store::{HistoryChange, HistoryPage, HistoryReader, Store};
 pub(crate) mod protected;
 #[cfg(test)]
 mod tests;

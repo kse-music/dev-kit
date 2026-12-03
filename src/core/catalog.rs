@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub enum Tool {
     Json,
     Config,
-    Html,
     Diff,
     Markdown,
     Mermaid,
@@ -16,7 +15,6 @@ pub enum Tool {
 // The sidebar and search results share this order. Tools in each group are contiguous.
 pub const TOOLS: &[Tool] = &[
     Tool::Json,
-    Tool::Html,
     Tool::Jwt,
     Tool::Mermaid,
     Tool::Config,
@@ -34,14 +32,6 @@ pub struct Field {
 }
 
 impl Field {
-    pub const fn text(key: &'static str, label: &'static str, default: &'static str) -> Self {
-        Self {
-            key,
-            label,
-            default,
-            choices: &[],
-        }
-    }
     pub const fn choice(
         key: &'static str,
         label: &'static str,
@@ -57,7 +47,6 @@ impl Field {
     }
 }
 
-const INDENT: &[(&str, &str)] = &[("2", "2 空格"), ("4", "4 空格"), ("tab", "Tab")];
 const BOOL: &[(&str, &str)] = &[("false", "关闭"), ("true", "开启")];
 const FORMATS: &[(&str, &str)] = &[
     ("yaml", "YAML"),
@@ -72,7 +61,6 @@ impl Tool {
         let aliases = match self {
             Self::Json => "format beautify 格式化",
             Self::Config => "yaml toml properties xml cfg",
-            Self::Html => "htm format beautify 网页",
             Self::Diff => "diff compare",
             Self::Markdown => "md pdf editor",
             Self::Mermaid => "diagram flowchart sequence 流程图 时序图",
@@ -87,7 +75,6 @@ impl Tool {
         match self {
             Self::Json => "json",
             Self::Config => "config-converter",
-            Self::Html => "html",
             Self::Diff => "text-diff",
             Self::Markdown => "markdown",
             Self::Mermaid => "mermaid",
@@ -99,7 +86,6 @@ impl Tool {
         match self {
             Self::Json => "JSON 格式化",
             Self::Config => "配置格式转换",
-            Self::Html => "HTML 格式化",
             Self::Diff => "文本比较",
             Self::Markdown => "Markdown 编辑器",
             Self::Mermaid => "Mermaid 编辑器",
@@ -109,7 +95,7 @@ impl Tool {
     }
     pub fn group(self) -> &'static str {
         match self {
-            Self::Json | Self::Html | Self::Jwt | Self::Mermaid => "开发",
+            Self::Json | Self::Jwt | Self::Mermaid => "开发",
             Self::Config | Self::Base64 => "转化器",
             Self::Diff | Self::Markdown => "文本",
         }
@@ -120,7 +106,6 @@ impl Tool {
     pub fn language(self) -> &'static str {
         match self {
             Self::Json | Self::Jwt => "json",
-            Self::Html => "html",
             Self::Config => "yaml",
             Self::Markdown => "markdown",
             _ => "plain_text",
@@ -141,7 +126,7 @@ impl Tool {
     }
     pub fn primary_action(self) -> &'static str {
         match self {
-            Self::Json | Self::Html => "format",
+            Self::Json => "format",
             Self::Config => "convert",
             Self::Base64 | Self::Jwt => "run",
             Self::Diff => "compare",
@@ -150,8 +135,9 @@ impl Tool {
     }
     pub fn toolbar_actions(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Json | Self::Html | Self::Jwt | Self::Markdown => &[],
-            Self::Config | Self::Base64 | Self::Diff => &[("swap", "交换")],
+            Self::Json | Self::Jwt | Self::Markdown | Self::Config | Self::Base64 | Self::Diff => {
+                &[]
+            }
             Self::Mermaid => &[
                 ("format-source", "整理源码"),
                 ("reset-template", "重置模板"),
@@ -166,15 +152,9 @@ impl Tool {
     pub fn fields(self) -> Vec<Field> {
         use Field as F;
         match self {
-            Self::Json => vec![F::choice("indent", "缩进", "2", INDENT)],
             Self::Config => vec![
                 F::choice("from", "源格式", "yaml", FORMATS),
                 F::choice("to", "目标格式", "json", FORMATS),
-                F::choice("indent", "缩进", "2", &INDENT[..2]),
-            ],
-            Self::Html => vec![
-                F::choice("indent", "缩进", "2", INDENT),
-                F::text("printWidth", "换行宽度", "100"),
             ],
             Self::Diff => vec![
                 F::choice("ignoreWhitespace", "忽略空白", "false", BOOL),
@@ -220,7 +200,7 @@ impl Tool {
                     ("quadrant", "象限图"),
                 ],
             )],
-            Self::Markdown | Self::Jwt => vec![],
+            Self::Json | Self::Markdown | Self::Jwt => vec![],
         }
     }
 }

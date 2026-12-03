@@ -5,15 +5,20 @@ use super::{
 };
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImportFormat {
+mod formats;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CollectionFormat {
+    #[default]
     Talend,
     Postman,
     OpenApi,
     Har,
 }
 
-impl ImportFormat {
+pub use CollectionFormat as ImportFormat;
+
+impl CollectionFormat {
     pub const ALL: [Self; 4] = [Self::Talend, Self::Postman, Self::OpenApi, Self::Har];
 
     pub fn label(self) -> &'static str {
@@ -22,6 +27,24 @@ impl ImportFormat {
             Self::Postman => "Postman Collection",
             Self::OpenApi => "OpenAPI / Swagger",
             Self::Har => "HAR 1.2",
+        }
+    }
+
+    pub fn export_label(self) -> &'static str {
+        match self {
+            Self::Talend => "Talend v6 JSON",
+            Self::Postman => "Postman v2.1 JSON",
+            Self::OpenApi => "OpenAPI 3.1 JSON",
+            Self::Har => "HAR 1.2",
+        }
+    }
+
+    pub fn export_filename(self) -> &'static str {
+        match self {
+            Self::Talend => "api-repository.json",
+            Self::Postman => "api-repository.postman_collection.json",
+            Self::OpenApi => "openapi.json",
+            Self::Har => "api-repository.har",
         }
     }
 
@@ -132,6 +155,10 @@ fn import_document(
         format: format.label().into(),
         ..ImportReport::default()
     };
+    if let Some(api) = formats::restore_collection(&value, format)? {
+        report.api = api;
+        return Ok(report);
+    }
     match format {
         ImportFormat::Talend => {
             for entity in list(&value, "entities") {
@@ -418,22 +445,26 @@ fn talend_node(api: &SavedApi, id: &str) -> Value {
     }
 }
 pub fn export(api: &SavedApi, selected: Option<&str>) -> Result<String> {
-    api.validate()?;
-    let api = api.disk_snapshot();
     if let Some(id) = selected {
-        return export_selected(&api, &[id.to_string()]);
+        return export_selected(api, &[id.to_string()]);
     }
+    api.validate()?;
+    serialize_export(talend_document(&api.disk_snapshot()))
+}
+
+fn serialize_export(value: Value) -> Result<String> {
+    serde_json::to_string_pretty(&value).context("序列化导出失败")
+}
+
+fn talend_document(api: &SavedApi) -> Value {
     let entities: Vec<_> = api
         .containers
         .iter()
         .filter(|c| c.parent.is_none())
-        .map(|c| talend_node(&api, &c.id))
+        .map(|c| talend_node(api, &c.id))
         .collect();
     let environments:Vec<_>=api.environments.iter().map(|env| {let variables=env.variables.iter().map(|f|(id(),json!({"name":f.name,"value":f.value,"enabled":f.enabled,"private":f.secret}))).collect::<serde_json::Map<_,_>>();json!({"id":env.id,"name":env.name,"variables":variables})}).collect();
-    serde_json::to_string_pretty(
-        &json!({"version":6,"entities":entities,"environments":environments}),
-    )
-    .context("序列化导出失败")
+    json!({"version":6,"entities":entities,"environments":environments})
 }
 pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Result<()> {
     let mut next = target.clone();
@@ -503,6 +534,30 @@ pub fn export_selected(api: &SavedApi, selected: &[String]) -> Result<String> {
     if selected.is_empty() {
         return export(api, None);
     }
+    serialize_export(talend_document(&export_subset(api, selected)?))
+}
+
+pub fn export_projects(
+    api: &SavedApi,
+    selected: &[String],
+    format: CollectionFormat,
+) -> Result<String> {
+    ensure!(!selected.is_empty(), "请选择要导出的项目");
+    ensure!(
+        selected.iter().all(|id| api
+            .containers
+            .iter()
+            .any(|c| { c.kind == ContainerKind::Project && &c.id == id })),
+        "导出项目不存在"
+    );
+    let clean = export_subset(api, selected)?;
+    serialize_export(match format {
+        CollectionFormat::Talend => talend_document(&clean),
+        _ => formats::export_collection(&clean, format),
+    })
+}
+
+fn export_subset(api: &SavedApi, selected: &[String]) -> Result<SavedApi> {
     api.validate()?;
     for id in selected {
         ensure!(
@@ -525,12 +580,16 @@ pub fn export_selected(api: &SavedApi, selected: &[String]) -> Result<String> {
             }
         }
     }
-    let mut subset = api.clone();
-    subset.requests.retain(|r| {
-        included.contains(&r.id) || r.parent.as_ref().is_some_and(|p| included.contains(p))
-    });
-    let mut parents = included.clone();
-    parents.extend(subset.requests.iter().filter_map(|r| r.parent.clone()));
+    let requests: Vec<_> = api
+        .requests
+        .iter()
+        .filter(|r| {
+            included.contains(&r.id) || r.parent.as_ref().is_some_and(|p| included.contains(p))
+        })
+        .cloned()
+        .collect();
+    let mut parents = included;
+    parents.extend(requests.iter().filter_map(|r| r.parent.clone()));
     for _ in 0..api.containers.len() {
         for container in &api.containers {
             if parents.contains(&container.id) {
@@ -542,9 +601,20 @@ pub fn export_selected(api: &SavedApi, selected: &[String]) -> Result<String> {
             }
         }
     }
-    subset.containers.retain(|c| parents.contains(&c.id));
-    subset.environments.retain(|e| selected.contains(&e.id));
-    export(&subset, None)
+    let subset = SavedApi {
+        requests,
+        containers: api
+            .containers
+            .iter()
+            .filter(|c| parents.contains(&c.id))
+            .cloned()
+            .collect(),
+        environments: api.environments.clone(),
+        ..SavedApi::default()
+    };
+    let mut clean = subset.disk_snapshot();
+    clean.environments.retain(|e| selected.contains(&e.id));
+    Ok(clean)
 }
 fn postman_text(value: &str) -> String {
     regex::Regex::new(r"\{\{([^{}]+)\}\}")

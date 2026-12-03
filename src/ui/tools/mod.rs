@@ -30,33 +30,19 @@ fn editor_preview(text: &str) -> &str {
     &text[..text.floor_char_boundary(text.len().min(EDITOR_MAX_BYTES))]
 }
 
-enum Control {
-    Text(Field, Entity<InputState>),
-    Choice(Field, Entity<ChoiceState>),
+struct Control {
+    field: Field,
+    state: Entity<ChoiceState>,
 }
 impl Control {
-    fn field(&self) -> &Field {
-        match self {
-            Self::Text(f, _) | Self::Choice(f, _) => f,
-        }
-    }
     fn value(&self, cx: &App) -> String {
-        match self {
-            Self::Text(_, state) => state.read(cx).value().to_string(),
-            Self::Choice(field, state) => {
-                let selected = state
-                    .read(cx)
-                    .selected_value()
-                    .map(|s| s.as_ref())
-                    .unwrap_or("");
-                field
-                    .choices
-                    .iter()
-                    .find(|(_, label)| *label == selected)
-                    .map(|(value, _)| (*value).into())
-                    .unwrap_or_else(|| field.default.into())
-            }
-        }
+        let selected = self.state.read(cx).selected_value().map(|s| s.as_ref());
+        self.field
+            .choices
+            .iter()
+            .find(|(_, label)| Some(*label) == selected)
+            .map(|(value, _)| (*value).into())
+            .unwrap_or_else(|| self.field.default.into())
     }
 }
 pub(super) struct Tab {
@@ -151,7 +137,7 @@ impl Tab {
         let options: BTreeMap<_, _> = self
             .controls
             .iter()
-            .map(|control| (control.field().key.into(), control.value(cx)))
+            .map(|control| (control.field.key.into(), control.value(cx)))
             .collect();
         changed |= options
             .iter()
@@ -170,44 +156,29 @@ impl Workbench {
         cx: &mut Context<Self>,
         subscriptions: &mut Vec<Subscription>,
     ) -> Control {
-        if field.choices.is_empty() {
-            let state = cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()));
-            let tab_id = id.to_string();
-            subscriptions.push(cx.subscribe_in(
-                &state,
-                window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.changed(&tab_id, window, cx)
-                    }
-                },
-            ));
-            Control::Text(field, state)
-        } else {
-            let items = field
-                .choices
-                .iter()
-                .map(|(_, label)| SharedString::from(*label))
-                .collect::<Vec<_>>();
-            let selected = field
-                .choices
-                .iter()
-                .position(|(key, _)| *key == value)
-                .unwrap_or(0);
-            let state = cx.new(|cx| {
-                SelectState::new(items, Some(IndexPath::new(selected)), window, cx)
-                    .searchable(field.choices.len() > 7)
-            });
-            let tab_id = id.to_string();
-            subscriptions.push(cx.subscribe_in(
-                &state,
-                window,
-                move |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-                    this.changed(&tab_id, window, cx)
-                },
-            ));
-            Control::Choice(field, state)
-        }
+        let items = field
+            .choices
+            .iter()
+            .map(|(_, label)| SharedString::from(*label))
+            .collect::<Vec<_>>();
+        let selected = field
+            .choices
+            .iter()
+            .position(|(key, _)| *key == value)
+            .unwrap_or(0);
+        let state = cx.new(|cx| {
+            SelectState::new(items, Some(IndexPath::new(selected)), window, cx)
+                .searchable(field.choices.len() > 7)
+        });
+        let tab_id = id.to_string();
+        subscriptions.push(cx.subscribe_in(
+            &state,
+            window,
+            move |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                this.changed(&tab_id, window, cx)
+            },
+        ));
+        Control { field, state }
     }
     pub(super) fn make_tab(
         &mut self,

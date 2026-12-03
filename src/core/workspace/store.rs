@@ -10,8 +10,11 @@ use std::{
 };
 
 mod changes;
+mod history;
 mod location;
 mod read;
+
+pub use history::{HistoryChange, HistoryPage, HistoryReader};
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
 const SCHEMA_VERSION: i64 = 7;
@@ -108,6 +111,14 @@ impl Store {
     }
 
     pub fn save(&self, workspace: &Workspace) -> Result<()> {
+        self.save_with_history(workspace, &[])
+    }
+
+    pub fn save_with_history(
+        &self,
+        workspace: &Workspace,
+        history: &[HistoryChange<'_>],
+    ) -> Result<()> {
         if matches!(*self.state.borrow(), State::Unloaded) {
             self.load()?;
         }
@@ -125,8 +136,11 @@ impl Store {
         }
         let changes =
             WorkspaceChanges::between(revision.map(|_| previous.as_ref()), workspace, &self.path)?;
-        if !changes.is_empty() {
-            *revision = Some(self.apply(&changes, *revision)?);
+        let workspace_changed = !changes.is_empty();
+        if workspace_changed || !history.is_empty() {
+            *revision = Some(self.apply(&changes, history, *revision)?);
+        }
+        if workspace_changed {
             **previous = workspace.clone();
         }
         Ok(())
@@ -139,7 +153,12 @@ impl Store {
         Ok(())
     }
 
-    fn apply(&self, changes: &WorkspaceChanges, expected: Option<i64>) -> Result<i64> {
+    fn apply(
+        &self,
+        changes: &WorkspaceChanges,
+        history: &[HistoryChange<'_>],
+        expected: Option<i64>,
+    ) -> Result<i64> {
         let temporary = if expected.is_none() {
             Some(
                 tempfile::NamedTempFile::new_in(self.path.parent().context("配置路径无效")?)?
@@ -165,6 +184,9 @@ impl Store {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         changes.apply(&tx)?;
+        for change in history {
+            change.apply(&tx, &self.path).context("写入执行历史失败")?;
+        }
         let rev: i64 = tx.query_row(
             "UPDATE workspace_state SET revision=revision+1 WHERE id=1 RETURNING revision",
             [],

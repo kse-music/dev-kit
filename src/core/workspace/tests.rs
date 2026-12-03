@@ -30,7 +30,7 @@ fn shortcuts_round_trip_without_changing_tool_drafts() {
 }
 
 #[test]
-fn execution_history_requires_an_encrypted_snapshot() {
+fn execution_history_reads_encrypted_details_only_on_request() {
     use crate::api::{Field, History, Request, RequestOutput, Response};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
@@ -47,6 +47,8 @@ fn execution_history_requires_an_encrypted_snapshot() {
     };
     entry.request.body.kind = crate::api::BodyKind::Text;
     entry.request.body.text = "SYNTHETIC_HISTORY_INPUT".into();
+    entry.request.name = "SYNTHETIC_HISTORY_NAME".into();
+    entry.request.url = "https://example.test/SYNTHETIC_HISTORY_REQUEST_URL".into();
     entry
         .request
         .headers
@@ -60,16 +62,21 @@ fn execution_history_requires_an_encrypted_snapshot() {
                 ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_2".into()),
             ],
             body: b"SYNTHETIC_HISTORY_BODY".to_vec(),
+            url: "https://example.test/SYNTHETIC_HISTORY_RESPONSE_URL".into(),
             ..Default::default()
         }),
         ..Default::default()
     }
     .into();
-    workspace.api.history.push(entry.clone());
-    store.save(&workspace).unwrap();
+    store
+        .save_with_history(
+            &workspace,
+            &[HistoryChange::Append(std::slice::from_ref(&entry))],
+        )
+        .unwrap();
     assert_eq!(
-        Store::at(path.clone()).load().unwrap().api.history,
-        [entry.clone()]
+        store.history_reader().unwrap().entry(&entry.id).unwrap(),
+        entry
     );
     let bytes = fs::read(&path).unwrap();
     let public = String::from_utf8_lossy(&bytes);
@@ -78,6 +85,9 @@ fn execution_history_requires_an_encrypted_snapshot() {
         "SYNTHETIC_HISTORY_COOKIE",
         "SYNTHETIC_HISTORY_BODY",
         "SYNTHETIC_HISTORY_INPUT",
+        "SYNTHETIC_HISTORY_NAME",
+        "SYNTHETIC_HISTORY_REQUEST_URL",
+        "SYNTHETIC_HISTORY_RESPONSE_URL",
     ] {
         assert!(!public.contains(marker));
     }
@@ -89,35 +99,165 @@ fn execution_history_requires_an_encrypted_snapshot() {
         .unwrap()
     };
     assert_eq!(count(), 1);
-    workspace.api.history.clear();
-    store.save(&workspace).unwrap();
-    assert_eq!(count(), 0);
-    assert!(
-        Store::at(path.clone())
-            .load()
-            .unwrap()
-            .api
-            .history
-            .is_empty()
-    );
-
-    workspace.api.history.push(entry);
-    store.save(&workspace).unwrap();
     db.execute("DELETE FROM api_history_snapshots", []).unwrap();
     let store = Store::at(path);
+    assert_eq!(store.load().unwrap(), workspace);
+    let reader = store.history_reader().unwrap();
+    for query in [
+        "history_name",
+        "history_request_url",
+        "history_response_url",
+    ] {
+        let page = reader.page(query, 0, &Default::default()).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(
+            page.entries[0].address,
+            entry.output.response.as_ref().unwrap().url
+        );
+        assert_eq!(page.entries[0].status, Some(204));
+    }
     assert!(
-        store
-            .load()
+        reader
+            .entry(&entry.id)
             .unwrap_err()
             .to_string()
             .contains("执行历史缺少快照")
     );
-    assert!(store.save(&Workspace::default()).is_err());
+    workspace.dark = !workspace.dark;
+    store.save(&workspace).unwrap();
+    assert_eq!(
+        reader
+            .page("", 0, &Default::default())
+            .unwrap()
+            .entries
+            .len(),
+        1
+    );
+    store
+        .save_with_history(&workspace, &[HistoryChange::Delete(&entry.id)])
+        .unwrap();
+    assert_eq!(count(), 0);
+    assert!(
+        reader
+            .page("", 0, &Default::default())
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+}
+
+#[test]
+fn history_pages_search_across_pages_and_preserve_existing_order() {
+    use crate::api::{History, Request, RequestOutput};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite3");
+    let store = Store::at(path.clone());
+    let workspace = Workspace::default();
+    let entries = (0..52)
+        .map(|n| History {
+            id: format!("history-{n}"),
+            timestamp: String::new(),
+            request: Request {
+                id: format!("request-{n}"),
+                name: format!("合成请求 {n}"),
+                ..Default::default()
+            },
+            status: None,
+            duration_ms: 0,
+            outcome: "失败".into(),
+            output: RequestOutput {
+                error: Some(format!("Synthetic error {n}")),
+                ..Default::default()
+            }
+            .into(),
+        })
+        .collect::<Vec<_>>();
+    store
+        .save_with_history(&workspace, &[HistoryChange::Append(&entries)])
+        .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    // Rows already written by this schema may have only a request ID in the index.
+    db.execute(
+        "UPDATE api_history SET request = ?1 WHERE id = 'history-0'",
+        [serde_json::to_string(&Request {
+            id: "request-0".into(),
+            ..Default::default()
+        })
+        .unwrap()],
+    )
+    .unwrap();
+    let reader = store.history_reader().unwrap();
+    let cancel = Default::default();
+    let first = reader.page("", 0, &cancel).unwrap();
+    let second = reader.page("", 1, &cancel).unwrap();
+    assert_eq!(first.entries.len(), 50);
+    assert!(first.has_next);
+    assert_eq!(first.entries[0].id, "history-51");
+    assert_eq!(
+        second
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["history-1", "history-0"]
+    );
+    assert!(!second.has_next);
+    let search = reader.page("合成请求 0", 0, &cancel).unwrap();
+    assert_eq!(search.entries.len(), 1);
+    assert_eq!(search.entries[0].id, "history-0");
+    assert_eq!(reader.entry("history-0").unwrap(), entries[0]);
+    let position = || {
+        db.query_row(
+            "SELECT position FROM api_history WHERE id = 'history-51'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let original_position = position();
+    let mut new = entries[0].clone();
+    new.id = "new-record".into();
+    let stale = Store::at(path.clone());
+    stale.load().unwrap();
+    let failed = [new.clone(), entries[0].clone()];
+    assert!(
+        store
+            .save_with_history(&workspace, &[HistoryChange::Append(&failed)])
+            .is_err()
+    );
+    assert!(reader.entry("new-record").is_err());
+    store
+        .save_with_history(
+            &workspace,
+            &[HistoryChange::Append(std::slice::from_ref(&new))],
+        )
+        .unwrap();
+    assert_eq!(position(), original_position);
+    assert_eq!(
+        reader.page("", 0, &cancel).unwrap().entries[0].id,
+        "new-record"
+    );
+    assert!(
+        stale
+            .save_with_history(&workspace, &[HistoryChange::Clear])
+            .is_err()
+    );
+    assert_eq!(reader.entry("new-record").unwrap(), new);
+    store
+        .save_with_history(&workspace, &[HistoryChange::Clear])
+        .unwrap();
+    assert!(reader.page("", 0, &cancel).unwrap().entries.is_empty());
+    let snapshots: i64 = db
+        .query_row("SELECT count(*) FROM api_history_snapshots", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(snapshots, 0);
 }
 
 #[test]
 fn changing_data_directory_preserves_encrypted_data_and_redirects_saves() {
-    use crate::api::{Container, Field, Request, RequestOutput, Response};
+    use crate::api::{Container, Field, History, Request, RequestOutput, Response};
 
     let root = tempfile::tempdir().unwrap();
     let source_dir = root.path().join("config");
@@ -143,8 +283,22 @@ fn changing_data_directory_preserves_encrypted_data_and_redirects_saves() {
         }
         .into(),
     );
+    let history = History {
+        id: "relocated-history".into(),
+        timestamp: String::new(),
+        output: workspace.api.request_outputs[&request.id].clone(),
+        request: request.clone(),
+        status: None,
+        duration_ms: 0,
+        outcome: "完成".into(),
+    };
     workspace.api.requests.push(request);
-    source.save(&workspace).unwrap();
+    source
+        .save_with_history(
+            &workspace,
+            &[HistoryChange::Append(std::slice::from_ref(&history))],
+        )
+        .unwrap();
     let stale = Store::in_config_dir(source_dir.clone());
     stale.load().unwrap();
     let before = fs::read(source.path()).unwrap();
@@ -157,6 +311,11 @@ fn changing_data_directory_preserves_encrypted_data_and_redirects_saves() {
         source.local_tools_directory()
     );
     assert_eq!(destination.load().unwrap(), workspace);
+    let reader = destination.history_reader().unwrap();
+    let page = reader.page("", 0, &Default::default()).unwrap();
+    assert_eq!(page.entries[0].id, history.id);
+    assert_eq!(reader.entry(&history.id).unwrap(), history);
+    assert!(stale.history_reader().unwrap().entry(&history.id).is_err());
 
     workspace.dark = !workspace.dark;
     assert!(
@@ -222,6 +381,58 @@ fn new_workspace_starts_on_home_without_tool_drafts() {
     assert!(workspace.tabs.is_empty());
     assert!(workspace.active_tab.is_none());
     assert!(!store.path().exists());
+}
+
+#[test]
+fn retired_tool_drafts_are_preserved_and_skipped_when_loading() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().join("workspace.sqlite3"));
+    let mut workspace = Workspace::default();
+    for (id, tool) in [
+        ("tab-z", Tool::Json),
+        ("tab-b", Tool::Diff),
+        ("tab-a", Tool::Config),
+    ] {
+        workspace.tabs.push(Draft {
+            id: id.into(),
+            ..Draft::new(tool)
+        });
+    }
+    store.save(&workspace).unwrap();
+    let db = rusqlite::Connection::open(store.path()).unwrap();
+    db.execute_batch(
+        "UPDATE tool_tabs SET position = position + 1;
+         INSERT INTO tool_tabs (id, position, tool, input, secondary, options, comparison_cleared)
+         VALUES ('tab-html', 0, 'html', '<p>old draft</p>', '', '{}', 0);
+         INSERT INTO tool_memory (tool, editor_sizes) VALUES ('html', '[320,480]');
+         UPDATE workspace_state SET active_tab = 'tab-html' WHERE id = 1;",
+    )
+    .unwrap();
+
+    let mut loaded = store.load().unwrap();
+    assert_eq!(loaded.tabs, workspace.tabs);
+    assert_eq!(loaded.active_tab.as_deref(), Some("tab-z"));
+    assert!(loaded.tool_memory.is_empty());
+
+    loaded.tabs.remove(1);
+    store.save(&loaded).unwrap();
+    assert_eq!(store.load().unwrap(), loaded);
+    let input: String = db
+        .query_row(
+            "SELECT input FROM tool_tabs WHERE tool = 'html'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(input, "<p>old draft</p>");
+    let sizes: String = db
+        .query_row(
+            "SELECT editor_sizes FROM tool_memory WHERE tool = 'html'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sizes, "[320,480]");
 }
 
 #[test]
@@ -507,7 +718,7 @@ fn connections_queries_widths_and_api_history_round_trip() {
         );
     }
     w.database.active_connection = Some("first".into());
-    w.api.history.push(api::History {
+    let entry = api::History {
         id: "h".into(),
         timestamp: "now".into(),
         request: api::Request {
@@ -518,13 +729,16 @@ fn connections_queries_widths_and_api_history_round_trip() {
         duration_ms: 4,
         outcome: "ok".into(),
         output: Default::default(),
-    });
+    };
     w.database.object_column_widths = BTreeMap::from([
         ("first".into(), BTreeMap::from([("名称".into(), 280)])),
         ("second".into(), BTreeMap::from([("名称".into(), 160)])),
     ]);
-    store.save(&w).unwrap();
+    store
+        .save_with_history(&w, &[HistoryChange::Append(std::slice::from_ref(&entry))])
+        .unwrap();
     assert_eq!(store.load().unwrap(), w);
+    assert_eq!(store.history_reader().unwrap().entry("h").unwrap(), entry);
 
     let mut invalid = w.clone();
     invalid

@@ -167,6 +167,7 @@ API Key 格式无效	Invalid API key format
 导出集合	Export collection
 导入	Import
 导入类型	Import format
+请选择导入类型	Choose an import format
 导入来源	Source
 本地文件	Local file
 在线地址	Online URL
@@ -182,11 +183,14 @@ API Key 格式无效	Invalid API key format
 导入成功	Import complete
 保存导入结果失败	Could not save the imported collection
 同名项目中有未保存的请求，请先保存请求或取消覆盖	Save your request or clear the option to replace projects with the same name
-导出格式	Export format
 要导出的项目	Projects to export
+导出格式	Export format
 没有可导出的项目	No projects to export
 全选	Select all
+已选项目	Selected projects
 敏感值会从导出文件中移除。	Sensitive values are removed from the exported file.
+重复操作和自定义方法可通过 DevKit 扩展还原。	DevKit restores duplicate operations and custom methods using the collection extension.
+HAR 导出保存的请求定义，不包含响应和耗时。	HAR exports saved request definitions only.
 保存导出文件失败	Could not save the export file
 导出成功	Export complete
 新建项目	New project
@@ -197,8 +201,13 @@ API Key 格式无效	Invalid API key format
 新建环境	New environment
 环境名称	Environment name
 确认导入	Confirm import
-站点地址	Site address
 请求历史	Request history
+暂无请求历史	No request history
+没有匹配的历史记录	No matching history entries
+正在读取执行历史…	Loading request history…
+读取执行历史失败	Could not load request history
+上一页	Previous page
+下一页	Next page
 请求名称	Request name
 请求地址	Request URL
 运行环境	Environment
@@ -214,9 +223,7 @@ Preview（图片 / HTML）	Preview (images / HTML)
 API 请求默认值	API request defaults
 此请求没有正文	This request has no body.
 默认超时（毫秒）	Default timeout (ms)
-添加 Cookie	Add cookie
 请求头 · Raw	Request headers · Raw
-清空全部 Cookie	Clear all cookies
 私密值仅在当前会话保留	Private values last for the current session.
 保存时保留所选文件的路径	Saving retains the selected file path.
 保存当前请求和响应到请求库	Save the current request and response to the library
@@ -225,14 +232,11 @@ API 请求默认值	API request defaults
 HTTP 方法（逗号分隔，可添加自定义方法）	HTTP methods (comma-separated, custom methods supported)
 TLS 证书验证始终开启，请求不会自动重试。	TLS certificate verification is always enabled. Requests run once.
 图片预览不可用，可用正文栏的下载按钮保存原始响应。	Image preview is unavailable. Download the original response from the body toolbar.
-暂无 Cookie，可手动添加或从请求响应中接收。	No cookies yet. Add one manually or receive one in a response.
 点击发送或按 {key}，在这里查看响应	Click Send or press {key} to view the response here.
 项目下可创建请求和服务文件夹，通过各行右侧菜单管理	Create requests and service folders under projects. Use each row menu to manage them.
-独立 Cookie 会话，不读取浏览器登录态，关闭程序即清空。	Cookies belong to this app session and are cleared on exit.
 选择器（Header 名称、JSONPath 或 XPath）	Selector (header name, JSONPath, or XPath)
 支持 Talend · Postman · OpenAPI · HAR	Talend · Postman · OpenAPI · HAR
 请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。	Saving protects sensitive values and responses. Cookie sessions and private variables last for the current session.
-Cookie（Set-Cookie 格式，例如 session=…; Path=/）	Cookie (Set-Cookie format, for example session=…; Path=/)
 模式	Schema
 表名	Table name
 表注释	Table comment
@@ -437,7 +441,6 @@ JSON 格式错误	Invalid JSON
 API 调试	API testing
 JSON 格式化	JSON Formatter
 配置格式转换	Config Converter
-HTML 格式化	HTML Formatter
 文本比较	Text Comparison
 Markdown 编辑器	Markdown Editor
 Mermaid 编辑器	Mermaid Editor
@@ -451,7 +454,9 @@ JWT 解析	JWT Inspector
 源码	Source
 输入	Input
 输出	Output
-交换	Swap
+用结果反向转换	Reverse conversion using the result
+用结果切换编码／解码	Switch encoding or decoding using the result
+交换左右文本	Swap left and right text
 整理源码	Format source
 差异结果	Differences
 保存	Save
@@ -538,7 +543,6 @@ JWT 解析	JWT Inspector
 项目	Project
 环境管理	Manage environments
 API 设置	API settings
-工作区设置	Workspace settings
 移动	Move
 重命名	Rename
 移动请求	Move request
@@ -657,7 +661,6 @@ SEARCH · 查询文档	SEARCH · Find documents
 新建服务	New service
 运行结果	Run results
 清空历史	Clear history
-Cookie 管理	Manage cookies
 跟随重定向	Follow redirects
 不跟随重定向	Don't follow redirects
 放弃更改	Discard changes

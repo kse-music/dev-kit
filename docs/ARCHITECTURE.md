@@ -1,6 +1,6 @@
 # 架构说明
 
-DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格式化、Mermaid 及文档导出均由 Rust 实现；构建和运行不依赖 Node.js、浏览器或 JavaScript 运行时。HTML 中的脚本只作为格式化输入，不会执行。
+DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格式化、Mermaid 及文档导出均由 Rust 实现，构建和运行不依赖 Node.js、浏览器或 JavaScript 运行时。
 
 ## 模块职责
 
@@ -11,6 +11,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
 - `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化完整的 SQLite 数据库。读取和保存使用同一表结构，变更在事务中提交，修订号用于检测多实例的保存冲突。`src/core/workspace/api_requests.rs` 按请求 ID 加密保存敏感请求字段与输出，按执行历史 ID 加密保存每次执行的完整请求与结果。
+- `src/core/workspace/store/history.rs` 负责 API 执行历史的事务写入、分页查询和单条快照读取。工作区启动跳过历史。列表在后台读取加密摘要，详情根据历史 ID 按需读取加密快照。同一结构中尚无独立摘要的记录，在列表或搜索遇到时从快照生成摘要。普通工作区保存不会改写历史记录，追加历史时沿用旧记录的位置。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
@@ -42,14 +43,14 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/database/catalog/edit.rs` 定义行编辑能力、主键元数据、改动校验和提交结果。各驱动的 `edit.rs` 根据这些信息执行原行冲突检查和写入。
 - `src/ui/database/browser/editing/mod.rs`：表标签暂存、单元格编辑、新增/删除/恢复、提交/撤销及退出保护。
 - `src/core/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
-- `src/core/native/`：Rust 实现的 JSON 格式化、配置转换、代码格式化和文本比较。JSON 保留 IEEE-754 数值、数字键排序与缩进规则。
+- `src/core/native/`：Rust 实现的 JSON 格式化、配置转换和文本比较。JSON 格式化保留 IEEE-754 数值和数字键排序，每级缩进固定为 2 个空格。
 - `src/core/documents.rs`：Rust Mermaid → SVG，resvg 图片栅格化、svg2pdf 矢量 PDF、pulldown-cmark / ironpress Markdown PDF；无需外部浏览器渲染进程。字体使用本机字体库，支持中文。
 - `assets/`：12 个内置 Mermaid 模板、工具示例和应用图标；没有可执行脚本。
 - `build.rs` / `assets/devkit.rc`：将 `assets/devkit.ico` 编译到 Windows EXE 的资源 1，供资源管理器和 GPUI 窗口使用；Debug、Release 均包含图标。
 - `vendor/accesskit_windows/`：固定版本的 Windows 无障碍适配器补丁，将已销毁窗口的坐标查询转换为 UI Automation 的元素失效错误，保留上游许可证和原生回归。
 - `vendor/gpui-pre-windows/`：固定版本的 Windows 平台生命周期补丁，在窗口销毁前释放原生资源，并避免重复销毁及退出后焦点回调。
 
-主要 Rust 库包括 serde_json、serde_yaml_ng、toml、roxmltree、markup_fmt、malva、dprint-plugin-typescript 和 similar。嵌入 HTML 的脚本仅作为文本交给 Rust 解析器格式化。无法解析的嵌入语法保留原文。
+工具计算使用 serde_json、serde_yaml_ng、toml、roxmltree 和 similar 等 Rust 库。
 
 数据库的连接配置按驱动使用带类型标签的数据，各驱动实现自己的会话、命令执行与取消操作。连接列表和任务回调复用通用生命周期，编辑器语言与连接字段由驱动决定。Redis 保存单机、集群或哨兵拓扑。集群客户端按槽路由，浏览按主节点维护扫描游标，Lua 编辑使用与目标键同槽的临时键。哨兵在建连时发现主节点。MongoDB 单独保存认证库，Elasticsearch 不保存数据库名。MongoDB、Redis 和 Elasticsearch 在取消或网络故障后丢弃整个后台运行时/连接，服务端明确拒绝的命令允许修正后继续执行；不自动重放写入。
 

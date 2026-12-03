@@ -3,17 +3,18 @@ use anyhow::{Context as _, Result, ensure};
 use devkit::api::{
     self, BodyKind, ContainerKind, Field as ApiField, SavedApi,
     assertions::{Assertion, Operator, Target, Verdict},
-    exchange::{ImportFormat, ImportReport},
+    exchange::{CollectionFormat, ImportFormat, ImportReport},
     preview::PreviewKind,
     transport::{Session, Step},
 };
+use devkit::workspace::HistoryChange;
 use futures::StreamExt;
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use gpui_kit::component::select::SelectItem;
 use std::{cell::Cell, io::Write, path::Path};
 
 mod history;
-use history::HistoryDetail;
+use history::{HistoryDetail, HistoryList};
 #[cfg(test)]
 mod tests;
 mod views;
@@ -34,7 +35,6 @@ enum Page {
     Environments,
     Import,
     Export,
-    Cookies,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,7 @@ impl Drop for ImportForm {
 
 #[derive(Default)]
 struct ExportForm {
+    format: CollectionFormat,
     projects: Vec<String>,
     save: Option<Task<()>>,
 }
@@ -84,10 +85,13 @@ enum ResourceAction {
 }
 enum RequestDestination {
     Open(String, Option<String>),
-    Create(Box<api::Request>, Option<String>),
+    Create(Box<api::Request>, Option<RestoredHistory>),
     Module(Module),
-    ApiSettings,
     Exit,
+}
+struct RestoredHistory {
+    id: String,
+    output: Arc<api::RequestOutput>,
 }
 #[derive(Clone)]
 enum Change {
@@ -402,6 +406,9 @@ pub(super) struct ApiState {
     resource: Option<ResourceEditor>,
     page: Page,
     history_open: bool,
+    pub(super) pending_history: Vec<api::History>,
+    history_list: HistoryList,
+    history_load: Option<Task<()>>,
     selected_history: Option<String>,
     history_detail: Option<HistoryDetail>,
     action: Option<(ResourceAction, String)>,
@@ -422,8 +429,6 @@ pub(super) struct ApiState {
     setting_methods: Entity<InputState>,
     setting_timeout: Entity<InputState>,
     setting_response_view: Entity<SelectState<Vec<ResponseViewOption>>>,
-    cookie_url: Entity<InputState>,
-    cookie_value: Entity<InputState>,
     pub(super) responses: BTreeMap<String, api::Response>,
     verdicts: BTreeMap<String, Vec<Verdict>>,
     request_errors: BTreeMap<String, String>,
@@ -847,6 +852,9 @@ impl ApiState {
             resource: None,
             page: Page::Requests,
             history_open: false,
+            pending_history: Vec::new(),
+            history_list: HistoryList::default(),
+            history_load: None,
             selected_history: None,
             history_detail: None,
             action: None,
@@ -865,12 +873,16 @@ impl ApiState {
                 });
                 search
             },
-            import_url: input("", Change::ImportUrl, &mut subscriptions, window, cx),
+            import_url: {
+                let url = input("", Change::ImportUrl, &mut subscriptions, window, cx);
+                url.update(cx, |input, cx| {
+                    input.set_placeholder("https://example.com/openapi.json", window, cx)
+                });
+                url
+            },
             import: None,
             export: None,
             transfer_error: None,
-            cookie_url: input("", Change::General, &mut subscriptions, window, cx),
-            cookie_value: input("", Change::General, &mut subscriptions, window, cx),
             steps: vec![],
             batch_run: false,
             session: Arc::new(Session::default()),
@@ -987,14 +999,15 @@ impl ApiState {
     #[cfg(test)]
     pub(super) fn working(&self) -> bool {
         self.busy
+            || self.history_list.loading()
+            || self.history_load.is_some()
             || self
                 .import
                 .as_ref()
                 .is_some_and(|form| form.worker.is_some())
     }
     fn history_entry(&self) -> Option<&api::History> {
-        let id = self.selected_history.as_ref()?;
-        self.saved.history.iter().find(|entry| &entry.id == id)
+        self.history_detail.as_ref().map(|detail| &detail.entry)
     }
     fn displayed_response(&self) -> &ResponseDisplay {
         self.history_detail
@@ -1178,6 +1191,7 @@ impl Workbench {
                 || self.api.page != Page::Requests)
     }
     fn api_open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.api.history_load = None;
         self.api.page = page;
         self.api.resource = None;
         self.api.action = None;
@@ -1233,7 +1247,12 @@ impl Workbench {
                 }
             }
             Change::ImportUrl => self.api.transfer_error = None,
-            Change::Search => self.api.search_collapsed.clear(),
+            Change::Search => {
+                self.api.search_collapsed.clear();
+                if self.api.history_open {
+                    self.api_history_page(0, window, cx);
+                }
+            }
             Change::General => (),
         }
         cx.notify();
@@ -1364,6 +1383,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.api.history_load = None;
         if self.api.request_by_id(id).is_none() {
             if history.is_some() {
                 self.api.message =
@@ -1389,6 +1409,7 @@ impl Workbench {
         }
     }
     fn api_show_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.api.history_load = None;
         if self.api.saved.active_request.as_deref() != Some(id) {
             self.api.edited = None;
         }
@@ -1440,7 +1461,7 @@ impl Workbench {
     fn api_create_request(
         &mut self,
         request: api::Request,
-        history: Option<String>,
+        history: Option<RestoredHistory>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1490,16 +1511,14 @@ impl Workbench {
                 if request.name.trim().is_empty() {
                     request.name = api::Request::default().name;
                 }
-                let output = history
-                    .as_ref()
-                    .and_then(|id| self.api.saved.history.iter().find(|h| &h.id == id))
-                    .map(|h| h.output.clone());
                 let mut saved = self.api.snapshot();
                 saved.requests.push(*request);
                 saved.open_tabs.push(id.clone());
                 saved.active_request = Some(id.clone());
-                if let Some(output) = &output {
-                    saved.request_outputs.insert(id.clone(), output.clone());
+                if let Some(history) = &history {
+                    saved
+                        .request_outputs
+                        .insert(id.clone(), history.output.clone());
                 }
                 if let Err(error) = self.api_write_requests(saved).context("新建请求失败") {
                     self.api.result(Err(error));
@@ -1512,14 +1531,13 @@ impl Workbench {
                 if let Some(history) = history {
                     self.api_load_request_output(&id);
                     self.api_show_request(&id, window, cx);
-                    self.api.selected_history = Some(history);
+                    self.api.selected_history = Some(history.id);
                     cx.notify();
                 } else {
                     self.api_reveal_request(&id, window, cx);
                 }
             }
             RequestDestination::Module(module) => self.select_module(module, window, cx),
-            RequestDestination::ApiSettings => self.show_api_preferences(window, cx),
             RequestDestination::Exit => {
                 if self.request_close(window, cx) {
                     window.remove_window();
@@ -1547,6 +1565,7 @@ impl Workbench {
             id != parent && id != project
         });
         self.api.history_open = false;
+        self.cancel_api_history_loads();
         if !self.api.search.read(cx).value().is_empty() {
             self.api
                 .search
@@ -1554,11 +1573,6 @@ impl Workbench {
         }
         self.api.reveal_request.set(true);
         self.api_show_request(id, window, cx);
-    }
-    fn open_api_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.api_defer_navigation(RequestDestination::ApiSettings, window, cx) {
-            self.show_api_preferences(window, cx);
-        }
     }
     pub(super) fn guard_api_module_change(
         &mut self,
@@ -1591,7 +1605,6 @@ impl Workbench {
                 destination,
                 RequestDestination::Create(..)
                     | RequestDestination::Module(_)
-                    | RequestDestination::ApiSettings
                     | RequestDestination::Exit
             ) {
                 self.api_show_request(&id, window, cx);
@@ -1905,26 +1918,23 @@ impl Workbench {
                     }
                     match event {
                         ApiEvent::Step(step) => {
-                            this.api.saved.history.insert(
-                                0,
-                                api::History {
-                                    id: api::id(),
-                                    timestamp: chrono::Local::now().to_rfc3339(),
-                                    request: step.request.clone(),
-                                    output: Arc::new(api::RequestOutput {
-                                        response: step.response.clone(),
-                                        verdicts: step.verdicts.clone(),
-                                        error: step.error.clone(),
-                                    }),
-                                    status: step.response.as_ref().map(|r| r.status),
-                                    duration_ms: step
-                                        .response
-                                        .as_ref()
-                                        .map(|r| r.duration_ms)
-                                        .unwrap_or(0),
-                                    outcome: if step.passed() { "通过" } else { "失败" }.into(),
-                                },
-                            );
+                            let entry = api::History {
+                                id: api::id(),
+                                timestamp: chrono::Local::now().to_rfc3339(),
+                                request: step.request.clone(),
+                                output: Arc::new(api::RequestOutput {
+                                    response: step.response.clone(),
+                                    verdicts: step.verdicts.clone(),
+                                    error: step.error.clone(),
+                                }),
+                                status: step.response.as_ref().map(|r| r.status),
+                                duration_ms: step
+                                    .response
+                                    .as_ref()
+                                    .map(|r| r.duration_ms)
+                                    .unwrap_or(0),
+                                outcome: if step.passed() { "通过" } else { "失败" }.into(),
+                            };
                             if let Some(response) = &step.response {
                                 this.api
                                     .responses
@@ -1945,6 +1955,7 @@ impl Workbench {
                                 this.api.steps.len()
                             );
                             this.api_refresh_output(window, cx);
+                            this.api.pending_history.push(entry);
                             history_save_error = this
                                 .save_workspace(this.database.snapshot())
                                 .context("执行历史自动保存失败")
@@ -1952,6 +1963,8 @@ impl Workbench {
                             if let Some(error) = &history_save_error {
                                 this.api.error = true;
                                 this.api.message = format!("{error:#}");
+                            } else {
+                                this.refresh_api_history(window, cx);
                             }
                         }
                         ApiEvent::Done => {
@@ -2134,10 +2147,8 @@ impl Workbench {
             ResourceOperation::SaveAs(id) => self.api.request_by_id(id),
             ResourceOperation::SaveHistoryAs(id) => self
                 .api
-                .saved
-                .history
-                .iter()
-                .find(|entry| &entry.id == id)
+                .history_entry()
+                .filter(|entry| &entry.id == id)
                 .map(|entry| &entry.request),
             _ => self.api.saved.requests.iter().find(|r| Some(&r.id) == id),
         };
@@ -2271,10 +2282,8 @@ impl Workbench {
                 let result = (|| -> Result<()> {
                     let entry = self
                         .api
-                        .saved
-                        .history
-                        .iter()
-                        .find(|h| h.id == id)
+                        .history_entry()
+                        .filter(|h| h.id == id)
                         .context("历史记录不存在")?;
                     let mut request = entry.request.clone();
                     request.id = api::id();
@@ -2454,9 +2463,12 @@ impl Workbench {
             }
             ResourceAction::DeleteHistory | ResourceAction::ClearHistory => {
                 let clear = matches!(action, ResourceAction::ClearHistory);
-                let mut saved = self.api.snapshot();
-                saved.history.retain(|entry| !clear && entry.id != id);
-                if let Err(error) = self.api_write_requests(saved).context("删除执行历史失败")
+                let change = if clear {
+                    HistoryChange::Clear
+                } else {
+                    HistoryChange::Delete(&id)
+                };
+                if let Err(error) = self.api_write_history(change).context("删除执行历史失败")
                 {
                     self.api.result(Err(error));
                     cx.notify();
@@ -2468,14 +2480,14 @@ impl Workbench {
                 }
                 self.api_close_overlay();
                 self.api.focus(window, cx);
+                let page = if clear { 0 } else { self.api.history_list.page };
+                self.api_history_page(page, window, cx);
             }
             ResourceAction::DownloadResponse { history } => {
                 let response = if history {
                     self.api
-                        .saved
-                        .history
-                        .iter()
-                        .find(|entry| entry.id == id)
+                        .history_entry()
+                        .filter(|entry| entry.id == id)
                         .and_then(|entry| entry.output.response.as_ref())
                 } else {
                     self.api.responses.get(&id)
@@ -2505,11 +2517,13 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn api_restore_history(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.api.saved.history.iter().find(|h| h.id == id) else {
-            return;
-        };
-        let mut request = entry.request.clone();
+    fn api_restore_history_entry(
+        &mut self,
+        entry: api::History,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut request = entry.request;
         request.id = api::id();
         request.parent = self.api.request_parent();
         if request.parent.is_none() {
@@ -2520,7 +2534,11 @@ impl Workbench {
             );
             return;
         }
-        self.api_create_request(request, Some(id.into()), window, cx);
+        let history = RestoredHistory {
+            id: entry.id,
+            output: entry.output,
+        };
+        self.api_create_request(request, Some(history), window, cx);
     }
     fn api_file_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.api.import else {
@@ -2665,16 +2683,17 @@ impl Workbench {
         if form.projects.is_empty() || form.save.is_some() {
             return;
         }
-        let source = match api::exchange::export_selected(&self.api.saved, &form.projects) {
-            Ok(source) => source,
-            Err(error) => {
-                self.api.transfer_result(Err(error));
-                cx.notify();
-                return;
-            }
-        };
+        let source =
+            match api::exchange::export_projects(&self.api.saved, &form.projects, form.format) {
+                Ok(source) => source,
+                Err(error) => {
+                    self.api.transfer_result(Err(error));
+                    cx.notify();
+                    return;
+                }
+            };
         self.api.transfer_error = None;
-        let prompt = dialogs::save_file("api-repository.json", cx);
+        let prompt = dialogs::save_file(form.format.export_filename(), cx);
         form.save = Some(cx.spawn_in(window, async move |view, cx| {
             let selected = prompt.await;
             let _ = view.update_in(cx, |this, window, cx| {

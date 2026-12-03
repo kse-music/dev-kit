@@ -67,6 +67,7 @@ CREATE TABLE api_history (
     id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, timestamp TEXT NOT NULL, request TEXT NOT NULL,
     status INTEGER, duration_ms INTEGER NOT NULL, outcome TEXT NOT NULL
 );
+CREATE INDEX api_history_position ON api_history(position, id);
 CREATE TABLE api_history_snapshots (
     history_id TEXT PRIMARY KEY NOT NULL REFERENCES api_history(id) DEFERRABLE INITIALLY DEFERRED,
     ciphertext BLOB NOT NULL

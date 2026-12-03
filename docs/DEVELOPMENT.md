@@ -68,9 +68,6 @@ cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --lib --target-di
 # 原生工具输入与输出
 cargo test --test native_regression --locked
 
-# HTML 格式化与保留内容的对照样本
-cargo test --test formatting_acceptance --locked
-
 # 12 种 Mermaid 模板与图片、PDF 导出
 cargo test --lib documents::tests::document_exports_and_all_templates --locked
 

@@ -43,7 +43,7 @@ fn tool_sidebar_groups_are_in_display_order(cx: &mut TestAppContext) {
     let h = Harness::with_workspace(cx, super::Workspace::default());
     h.click(cx, ("module", Module::Tools as usize));
     let groups: [(&str, &[Tool]); 3] = [
-        ("开发", &[Tool::Json, Tool::Html, Tool::Jwt, Tool::Mermaid]),
+        ("开发", &[Tool::Json, Tool::Jwt, Tool::Mermaid]),
         ("转化器", &[Tool::Config, Tool::Base64]),
         ("文本", &[Tool::Diff, Tool::Markdown]),
     ];
@@ -117,7 +117,7 @@ fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestA
 
 #[gpui_kit::test]
 fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut TestAppContext) {
-    use super::{Control, Module, TOOLS};
+    use super::{Module, TOOLS};
     use gpui_kit::{point, px};
 
     let h = Harness::new(cx, Tool::Json, "");
@@ -125,12 +125,6 @@ fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut T
     let diff = TOOLS.iter().position(|tool| *tool == Tool::Diff).unwrap();
     h.update(cx, |view, window, cx| {
         let tab = &view.tabs[0];
-        let Control::Choice(_, indent) = &tab.controls[0] else {
-            panic!("missing JSON indent")
-        };
-        indent.update(cx, |state, cx| {
-            state.set_selected_value(&"4 空格".into(), window, cx)
-        });
         tab.input.update(cx, |state, cx| {
             state.replace_all(r#"{"count":3}"#, window, cx)
         });
@@ -198,8 +192,7 @@ fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut T
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[view.index().unwrap()];
         assert_eq!(tab.input.read(cx).value(), r#"{"count":3}"#);
-        assert_eq!(tab.draft.option("indent"), "4");
-        assert_eq!(tab.output.read(cx).value(), "{\n    \"count\": 3\n}");
+        assert_eq!(tab.output.read(cx).value(), "{\n  \"count\": 3\n}");
     });
 }
 
@@ -260,7 +253,7 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
             h.update(cx, |_, window, _| {
                 let tabs = window.find("workspace-tabs").bounds();
                 let input_header = window.find("tool-input-header").bounds();
-                if matches!(tool, Tool::Jwt | Tool::Markdown) {
+                if matches!(tool, Tool::Json | Tool::Jwt | Tool::Markdown) {
                     assert!(window.try_find("tool-toolbar").is_none());
                     assert_eq!(input_header.top(), tabs.bottom());
                 } else {
@@ -268,13 +261,12 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
                     assert_eq!(toolbar.top(), tabs.bottom(), "{}", tool.name());
                     let items = window.within("tool-toolbar");
                     let (primary, actions): (_, &[_]) = match tool {
-                        Tool::Json | Tool::Html => ("格式化", &[]),
-                        Tool::Config | Tool::Base64 => ("转换", &["swap"]),
-                        Tool::Diff => ("比较", &["swap"]),
+                        Tool::Config | Tool::Base64 => ("转换", &[]),
+                        Tool::Diff => ("比较", &[]),
                         Tool::Mermaid => {
                             ("渲染", &["format-source", "reset-template", "fullscreen"])
                         }
-                        Tool::Jwt | Tool::Markdown => unreachable!(),
+                        Tool::Json | Tool::Jwt | Tool::Markdown => unreachable!(),
                     };
                     assert!(items.try_find_by_label(primary).is_none());
                     for id in [
@@ -283,11 +275,17 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
                         "tool-clear-secondary",
                         "tool-copy",
                         "tool-save",
+                        "tool-action-swap",
                     ] {
                         assert!(items.try_find(id).is_none());
                     }
                     assert!(items.try_find_by_label("导入").is_none());
                     assert!(items.try_find_by_label("示例").is_none());
+                    if *tool == Tool::Config {
+                        assert!(items.find_by_label("源格式").visible());
+                        assert!(items.find_by_label("目标格式").visible());
+                        assert!(items.try_find_by_label("缩进").is_none());
+                    }
                     let buttons = actions
                         .iter()
                         .map(|action| items.find(format!("tool-action-{action}")));
@@ -307,7 +305,7 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
                             tool.name(),
                             item.path()
                         );
-                        if width == 1440. || *tool == Tool::Json {
+                        if width == 1440. {
                             assert_eq!(
                                 bounds.center().y,
                                 *center_y.get_or_insert(bounds.center().y),
@@ -328,6 +326,29 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
                                 .contains(&(toolbar.right() - export.right()))
                         );
                     }
+                }
+
+                let swap_header = match tool {
+                    Tool::Config => Some(("tool-result-header", "用结果反向转换")),
+                    Tool::Base64 => Some(("tool-result-header", "用结果切换编码／解码")),
+                    Tool::Diff => Some(("tool-secondary-header", "交换左右文本")),
+                    _ => None,
+                };
+                if let Some((header, label)) = swap_header {
+                    let right = window.find(header).bounds();
+                    let button = window.find("tool-action-swap");
+                    let bounds = button.bounds();
+                    assert!(button.visible());
+                    assert_eq!(button.label(), Some(label));
+                    if *tool != Tool::Diff {
+                        assert_eq!(button.disabled(), Some(true));
+                    }
+                    assert_eq!(bounds.center().y, input_header.center().y);
+                    assert!((bounds.center().x - right.left()).abs() <= px(1.));
+                    assert!(bounds.left() < input_header.right() && bounds.right() > right.left());
+                    assert!(window.find("tool-clear-input").bounds().right() <= bounds.left());
+                } else {
+                    assert!(window.try_find("tool-action-swap").is_none());
                 }
 
                 if *tool == Tool::Markdown {
@@ -395,6 +416,45 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
 }
 
 #[gpui_kit::test]
+fn split_diff_swap_follows_the_divider_and_reverses_the_comparison(cx: &mut TestAppContext) {
+    use gpui_kit::{point, px};
+
+    let h = Harness::new(cx, Tool::Diff, "before");
+    h.update(cx, |view, window, cx| {
+        view.tabs[0]
+            .secondary
+            .update(cx, |state, cx| state.replace_all("after", window, cx));
+    });
+    h.settle_live(cx);
+    let divider = h.update(cx, |view, window, cx| {
+        assert_eq!(view.tabs[0].output.read(cx).value(), "- before\n+ after");
+        window.find("tool-secondary-header").bounds().left()
+    });
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let header = window.find("tool-secondary-header").bounds();
+        let start = point(divider, header.bottom() + px(60.));
+        window.drag(start, start + point(px(70.), px(0.)), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    let moved = h.update(cx, |_, window, _| {
+        let right_header = window.find("tool-secondary-header").bounds();
+        let button = window.find("tool-action-swap").bounds();
+        assert!(right_header.left() > divider + px(40.));
+        assert!((button.center().x - right_header.left()).abs() <= px(1.));
+        right_header.left()
+    });
+    h.click(cx, "tool-action-swap");
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.input.read(cx).value(), "after");
+        assert_eq!(tab.secondary.read(cx).value(), "before");
+        assert_eq!(tab.output.read(cx).value(), "- after\n+ before");
+        assert_eq!(window.find("tool-secondary-header").bounds().left(), moved);
+    });
+}
+
+#[gpui_kit::test]
 fn unified_diff_actions_use_only_the_comparison_result(cx: &mut TestAppContext) {
     use super::{Module, Workspace};
     use gpui_kit::ClipboardItem;
@@ -415,6 +475,7 @@ fn unified_diff_actions_use_only_the_comparison_result(cx: &mut TestAppContext) 
         assert!(window.try_find("tool-clear-input").is_none());
         assert!(window.try_find("tool-clear-secondary").is_none());
         let result = window.within("tool-result-header");
+        assert!(result.find("tool-action-swap").visible());
         assert!(result.find("tool-copy").visible());
         assert!(result.find("tool-save").visible());
         assert_eq!(view.tabs[0].output.read(cx).value(), "+ revised");
@@ -440,6 +501,13 @@ fn unified_diff_actions_use_only_the_comparison_result(cx: &mut TestAppContext) 
             Some(output.as_ref())
         );
     });
+    h.click(cx, "tool-action-swap");
+    h.update(cx, |view, _, cx| {
+        assert_eq!(
+            view.tabs[0].output.read(cx).value(),
+            "- revised\n+ original"
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -451,7 +519,6 @@ fn clear_input_removes_all_tool_results_and_previews(cx: &mut TestAppContext) {
     for (index, &tool) in TOOLS.iter().enumerate() {
         let source = match tool {
             Tool::Json => r#"{"ready":true}"#,
-            Tool::Html => "<p>clear test</p>",
             Tool::Jwt => "eyJhbGciOiJub25lIn0.e30.",
             Tool::Mermaid => "flowchart LR\n  A --> B",
             Tool::Config => "ready: true",
@@ -572,9 +639,9 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
             format!(r#"{{"body":"{}"}}"#, "x".repeat(EDITOR_MAX_BYTES * 12)),
         ),
         (
-            Tool::Html,
+            Tool::Config,
             false,
-            "<p>ready</p>",
+            "ready: true",
             "x".repeat(EDITOR_MAX_LINE_BYTES),
         ),
         (Tool::Diff, true, "revised", "\n".repeat(EDITOR_MAX_LINES)),
@@ -597,7 +664,7 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
         let output = h.update(cx, |view, _, cx| {
             view.tabs[view.index().unwrap()].output_text(cx)
         });
-        let select = tool != Tool::Html;
+        let select = tool != Tool::Config;
         paste_tool_text(&h, cx, secondary, select, oversized);
         h.update(cx, |view, _, cx| {
             let tab = &view.tabs[view.index().unwrap()];
@@ -785,12 +852,8 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, window, cx| {
         assert!(window.try_find_by_label("工作模式").is_none());
-        assert_eq!(view.tabs[0].controls.len(), 1);
-        assert_eq!(view.tabs[0].controls[0].field().key, "indent");
-        assert_eq!(
-            view.tabs[0].output.read(cx).value(),
-            "{\n    \"中文\": 1\n}"
-        );
+        assert!(window.try_find("tool-toolbar").is_none());
+        assert_eq!(view.tabs[0].output.read(cx).value(), "{\n  \"中文\": 1\n}");
     });
 
     let set_source = |cx: &mut TestAppContext, source: &'static str| {
@@ -814,7 +877,7 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     h.update(cx, |view, _, cx| {
         assert_eq!(
             view.tabs[0].output.read(cx).value(),
-            "{\n    \"auto\": true\n}"
+            "{\n  \"auto\": true\n}"
         );
     });
 
@@ -824,7 +887,7 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     })
     .unwrap();
     h.settle(cx);
-    let formatted = "{\n    \"$schema\": \"example\",\n    \"ready\": true\n}";
+    let formatted = "{\n  \"$schema\": \"example\",\n  \"ready\": true\n}";
     h.click(cx, "tool-copy");
     h.update(cx, |_, _, cx| {
         assert_eq!(
@@ -834,8 +897,19 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     });
     h.click(cx, "tool-save");
     let path = h.directory.path().join("formatted.json");
+    cx.simulate_new_path_selection(|_| None);
+    h.settle(cx);
+    assert!(!path.exists());
+    h.click(cx, "tool-save");
     h.save_to(cx, &path);
     assert_eq!(fs::read_to_string(path).unwrap(), formatted);
+    h.click(cx, "tool-save");
+    h.save_to(cx, h.directory.path());
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.error && tab.message.starts_with("保存失败："));
+        assert_eq!(tab.output.read(cx).value(), formatted);
+    });
 
     h.click(cx, "tool-clear-input");
     cx.executor().advance_clock(Duration::from_millis(280));
@@ -865,7 +939,6 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
             Some(formatted)
         );
         let saved = view.store.load().unwrap();
-        assert_eq!(saved.tabs[0].option("indent"), "4");
         assert_eq!(saved.tabs[0].secondary, r#"{"type":"object"}"#);
     });
 }
@@ -979,7 +1052,7 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
 
     let h = Harness::new(cx, Tool::Base64, "保留当前草稿");
     h.update(cx, |view, window, cx| {
-        for tool in [Tool::Config, Tool::Json, Tool::Html, Tool::Diff] {
+        for tool in [Tool::Config, Tool::Json, Tool::Markdown, Tool::Diff] {
             view.open_tool(tool, window, cx);
         }
     });
@@ -1073,43 +1146,6 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
     choose(cx, "全部关闭");
     assert_tabs(cx, &[], None);
     assert!(reopened_cancel.load(Ordering::Relaxed));
-}
-
-#[gpui_kit::test]
-fn html_saves_the_formatted_result_and_handles_cancel_and_write_failure(cx: &mut TestAppContext) {
-    let source = "<!doctype html><html><body><h1>界面保存验收</h1><script>const n={a:1};</script></body></html>";
-    let h = Harness::new(cx, Tool::Html, "");
-    h.update(cx, |view, window, cx| {
-        view.tabs[0]
-            .input
-            .update(cx, |state, cx| state.replace_all(source, window, cx));
-    });
-    h.settle_live(cx);
-    let formatted = h.update(cx, |view, _, cx| {
-        assert!(!view.tabs[0].error, "{}", view.tabs[0].message);
-        view.tabs[0].output.read(cx).value().to_string()
-    });
-    assert_ne!(formatted, source);
-    assert!(formatted.contains("界面保存验收") && formatted.contains("const n ="));
-    h.click(cx, "tool-save");
-    cx.simulate_new_path_selection(|_| None);
-    h.settle(cx);
-    let saved = h.artifact("formatted.html");
-    h.click(cx, "tool-save");
-    h.save_to(cx, &saved);
-    assert_eq!(fs::read_to_string(&saved).unwrap(), formatted);
-    h.update(cx, |view, _, _| {
-        assert!(!view.tabs[0].error);
-        assert!(view.tabs[0].message.starts_with("已保存 "));
-        assert_eq!(view.tabs[0].draft.input, source);
-    });
-    h.click(cx, "tool-save");
-    h.save_to(cx, h.directory.path());
-    h.update(cx, |view, _, cx| {
-        assert!(view.tabs[0].error);
-        assert!(view.tabs[0].message.starts_with("保存失败："));
-        assert_eq!(view.tabs[0].output.read(cx).value(), formatted);
-    });
 }
 
 #[gpui_kit::test]

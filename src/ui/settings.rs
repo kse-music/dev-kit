@@ -458,13 +458,6 @@ fn setting_slider_label(label: &'static str, value: String, p: Palette) -> Div {
 }
 
 impl Workbench {
-    pub(super) fn show_api_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_category = SettingsCategory::Preferences;
-        self.settings_feedback = None;
-        self.scroll_to_api_preferences = true;
-        self.select_module(Module::Settings, window, cx);
-    }
-
     pub(super) fn resizable_sidebar(
         &self,
         module: Module,
@@ -660,18 +653,7 @@ impl Workbench {
                 .track_scroll(&self.preferences_scroll)
                 .child(column_item(self.general_settings(p, cx)))
                 .child(column_item(self.api_settings_view(p, cx)))
-                .child(column_item(self.storage_settings(p, cx)))
-                .when(
-                    std::mem::take(&mut self.scroll_to_api_preferences),
-                    |pane| {
-                        let scroll = self.preferences_scroll.clone();
-                        pane.on_prepaint(move |_, window, _| {
-                            // The scroll handle knows the viewport once the page has been laid out.
-                            scroll.scroll_to_top_of_item(2);
-                            window.request_animation_frame();
-                        })
-                    },
-                ),
+                .child(column_item(self.storage_settings(p, cx))),
             SettingsCategory::Models => pane.child(column_item(self.models_settings(p, cx))),
             SettingsCategory::Shortcuts => pane.child(column_item(self.shortcut_settings(p, cx))),
             SettingsCategory::About => pane.child(column_item(self.about_settings(p, cx))),

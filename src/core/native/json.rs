@@ -112,10 +112,5 @@ pub fn execute(r: &Request) -> Result<Output> {
     );
     ensure!(!r.input.trim().is_empty(), "请先输入 JSON 内容");
     let value = parse(&r.input)?;
-    let indent = match r.option("indent") {
-        "tab" => "\t",
-        "4" => "    ",
-        _ => "  ",
-    };
-    Ok(Output::text(stringify(&value, indent)))
+    Ok(Output::text(stringify(&value, "  ")))
 }

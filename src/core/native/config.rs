@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
 const UNSAFE: [&str; 3] = ["__proto__", "prototype", "constructor"];
+const INDENT: &str = "  ";
 pub fn execute(r: &Request) -> Result<Output> {
     ensure!(!r.input.trim().is_empty(), "请先输入需要转换的内容");
     let value = match r.option("from") {
@@ -21,10 +22,9 @@ pub fn execute(r: &Request) -> Result<Output> {
         "properties" => from_properties(&r.input)?,
         f => bail!("不支持的配置格式：{f}"),
     };
-    let width = r.option("indent").parse::<usize>().unwrap_or(2).min(10);
     let text = match r.option("to") {
-        "json" | "" => stringify(&value, &" ".repeat(width)),
-        "yaml" => to_yaml(&value, width.max(1))?,
+        "json" | "" => stringify(&value, INDENT),
+        "yaml" => to_yaml(&value)?,
         "toml" => {
             ensure!(
                 value.is_object(),
@@ -36,7 +36,7 @@ pub fn execute(r: &Request) -> Result<Output> {
                 .trim_end()
                 .into()
         }
-        "xml" => to_xml(&value, width)?,
+        "xml" => to_xml(&value)?,
         "properties" => to_properties(&value)?,
         f => bail!("不支持的配置格式：{f}"),
     };
@@ -76,7 +76,7 @@ fn from_yaml(v: serde_yaml_ng::Value) -> Result<Value> {
         _ => serde_json::to_value(v).context("YAML 含有无法转换的值")?,
     })
 }
-fn to_yaml(v: &Value, width: usize) -> Result<String> {
+fn to_yaml(v: &Value) -> Result<String> {
     fn scalar(v: &Value) -> Result<String> {
         if v.is_string() {
             Ok(serde_yaml_ng::to_string(v)?.trim_end().into())
@@ -84,9 +84,8 @@ fn to_yaml(v: &Value, width: usize) -> Result<String> {
             Ok(stringify(v, ""))
         }
     }
-    fn lines(v: &Value, width: usize) -> Result<Vec<String>> {
+    fn lines(v: &Value) -> Result<Vec<String>> {
         let mut out = Vec::new();
-        let padding = " ".repeat(width);
         match v {
             Value::Object(o) if !o.is_empty() => {
                 for (k, v) in o {
@@ -99,32 +98,28 @@ fn to_yaml(v: &Value, width: usize) -> Result<String> {
                         || v.as_array().is_some_and(|v| !v.is_empty())
                     {
                         out.push(format!("{key}:"));
-                        out.extend(
-                            lines(v, width)?
-                                .into_iter()
-                                .map(|line| format!("{padding}{line}")),
-                        );
+                        out.extend(lines(v)?.into_iter().map(|line| format!("{INDENT}{line}")));
                     } else {
                         let s = scalar(v)?;
                         let mut ls = s.lines();
                         out.push(format!("{key}: {}", ls.next().unwrap_or("")));
-                        out.extend(ls.map(|s| format!("{padding}{s}")));
+                        out.extend(ls.map(|s| format!("{INDENT}{s}")));
                     }
                 }
             }
             Value::Array(a) if !a.is_empty() => {
                 for v in a {
-                    let children = lines(v, width)?;
+                    let children = lines(v)?;
                     let mut children = children.into_iter();
                     out.push(format!("- {}", children.next().unwrap_or_default()));
-                    out.extend(children.map(|s| format!("  {s}")));
+                    out.extend(children.map(|s| format!("{INDENT}{s}")));
                 }
             }
             _ => out.extend(scalar(v)?.lines().map(str::to_string)),
         }
         Ok(out)
     }
-    Ok(lines(v, width)?.join("\n"))
+    Ok(lines(v)?.join("\n"))
 }
 fn from_toml(v: toml::Value, path: &str) -> Result<Value> {
     Ok(match v {
@@ -556,7 +551,7 @@ fn escape_xml(s: &str, attr: bool) -> String {
     }
 }
 const MARKER: &str = "data-devkit-name-encoding";
-fn to_xml(v: &Value, indent: usize) -> Result<String> {
+fn to_xml(v: &Value) -> Result<String> {
     fn element(name: &str, v: &Value, encoded: &mut bool, root: bool) -> Result<String> {
         ensure!(
             !name.is_empty() && !name.starts_with(['@', '#']),
@@ -648,7 +643,7 @@ fn to_xml(v: &Value, indent: usize) -> Result<String> {
             if line.starts_with("</") {
                 depth = depth.saturating_sub(1);
             }
-            let s = format!("{}{line}", " ".repeat(depth * indent));
+            let s = format!("{}{line}", INDENT.repeat(depth));
             if line.starts_with('<')
                 && !["</", "<!", "<?"].iter().any(|s| line.starts_with(s))
                 && line.ends_with('>')

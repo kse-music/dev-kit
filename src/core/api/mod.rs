@@ -432,7 +432,7 @@ pub enum ContainerKind {
     Project,
     Service,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Container {
     pub id: String,
     pub name: String,
@@ -513,7 +513,6 @@ pub struct SavedApi {
     pub active_environment: Option<String>,
     pub active_request: Option<String>,
     pub open_tabs: Vec<String>,
-    pub history: Vec<History>,
     pub settings: Settings,
     pub request_pane_height: Option<f32>,
     pub response_headers_width: Option<f32>,
@@ -536,7 +535,6 @@ impl SavedApi {
                 field.scrub();
             }
         }
-        out.history.clear();
         out
     }
     pub fn current_environment(&self) -> Option<&Environment> {
