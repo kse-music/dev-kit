@@ -2,15 +2,16 @@ use super::tab_menu::{TabClose, tab_close_menu};
 use super::*;
 
 mod actions;
+mod diff;
 #[cfg(test)]
 mod tests;
 mod views;
 use actions::mermaid_template;
+use diff::{DiffHunk, DiffScroll};
 
 const EDITOR_MAX_BYTES: usize = 256 * 1024;
 const EDITOR_MAX_LINE_BYTES: usize = 64 * 1024;
 const EDITOR_MAX_LINES: usize = 4_000;
-const DIFF_MAX_RENDERED_ROWS: usize = 500;
 
 // Bound the work the editor does on the UI thread, including for minified text.
 fn editor_preview(text: &str) -> &str {
@@ -55,6 +56,8 @@ pub(super) struct Tab {
     _subscriptions: Vec<Subscription>,
     left_marks: RangeDecorationCollection,
     right_marks: RangeDecorationCollection,
+    diff_hunks: Rc<[DiffHunk]>,
+    diff_scroll: DiffScroll,
     pub(super) generation: u64,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) busy: bool,
@@ -76,6 +79,8 @@ impl Tab {
         self.output.update(cx, |s, cx| s.set_value("", window, cx));
         self.full_output = None;
         self.details = Value::Null;
+        self.diff_hunks = Rc::default();
+        self.diff_scroll.syncing = None;
         self.image = None;
     }
 
@@ -96,13 +101,6 @@ impl Tab {
         self.full_output
             .clone()
             .unwrap_or_else(|| self.output.read(cx).value().to_string())
-    }
-
-    fn diff_uses_text_preview(&self) -> bool {
-        self.full_output.is_some()
-            || self.details["rows"]
-                .as_array()
-                .is_some_and(|rows| rows.len() > DIFF_MAX_RENDERED_ROWS)
     }
 
     fn set_source(&mut self, secondary: bool, text: String, window: &mut Window, cx: &mut App) {
@@ -165,17 +163,20 @@ impl Workbench {
             .choices
             .iter()
             .position(|(key, _)| *key == value)
-            .unwrap_or(0);
+            .or_else(|| (!field.default.is_empty()).then_some(0))
+            .map(IndexPath::new);
         let state = cx.new(|cx| {
-            SelectState::new(items, Some(IndexPath::new(selected)), window, cx)
-                .searchable(field.choices.len() > 7)
+            SelectState::new(items, selected, window, cx).searchable(field.choices.len() > 7)
         });
         let tab_id = id.to_string();
+        let is_template = field.key == "template";
         subscriptions.push(cx.subscribe_in(
             &state,
             window,
-            move |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-                this.changed(&tab_id, window, cx)
+            move |this, _, event: &SelectEvent<Vec<SharedString>>, window, cx| {
+                let template_confirmed =
+                    is_template && matches!(event, SelectEvent::Confirm(Some(_)));
+                this.changed(&tab_id, template_confirmed, window, cx)
             },
         ));
         Control { field, state }
@@ -186,6 +187,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Tab {
+        let is_diff = draft.tool == Tool::Diff;
+        if is_diff {
+            for key in ["view", "ignoreWhitespace", "ignoreCase", "ignoreBlankLines"] {
+                draft.options.remove(key);
+            }
+        }
+        if draft.tool == Tool::Mermaid && draft.input.is_empty() {
+            draft.options.remove("template");
+        }
         for field in draft.tool.fields() {
             draft
                 .options
@@ -198,6 +208,13 @@ impl Workbench {
                 let mut state = EditorState::new(window, cx)
                     .language(draft.tool.language())
                     .default_value(preview.to_owned());
+                if is_diff {
+                    state = state
+                        .soft_wrap(false)
+                        .scroll_bounce(false)
+                        .scroll_beyond_last_line(Some(0));
+                    state.set_folding(false, window, cx);
+                }
                 state.set_readonly(preview.len() < text.len(), cx);
                 state
             })
@@ -212,14 +229,20 @@ impl Workbench {
             state.create_range_decorations_collection(vec![], cx)
         });
         let mut subscriptions = vec![];
-        for editor in [&input, &secondary] {
+        for (side, editor) in [&input, &secondary].into_iter().enumerate() {
             let id = draft.id.clone();
+            if is_diff {
+                let id = id.clone();
+                subscriptions.push(cx.observe_in(editor, window, move |this, _, _, cx| {
+                    this.sync_diff_scroll(&id, side, cx);
+                }));
+            }
             subscriptions.push(cx.subscribe_in(
                 editor,
                 window,
                 move |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.changed(&id, window, cx)
+                        this.changed(&id, false, window, cx)
                     }
                 },
             ));
@@ -246,6 +269,8 @@ impl Workbench {
             _subscriptions: subscriptions,
             left_marks,
             right_marks,
+            diff_hunks: Rc::default(),
+            diff_scroll: DiffScroll::default(),
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             busy: false,
@@ -264,21 +289,31 @@ impl Workbench {
             .as_ref()
             .and_then(|id| self.tabs.iter().position(|tab| &tab.draft.id == id))
     }
-    fn changed(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn changed(
+        &mut self,
+        id: &str,
+        template_confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.tabs.iter().position(|t| t.draft.id == id) else {
             return;
         };
-        let previous_template = self.tabs[index].draft.option("template").to_owned();
-        if !self.tabs[index].sync_draft(cx) {
+        let tab = &mut self.tabs[index];
+        let previous_template = template_confirmed.then(|| tab.draft.option("template").to_owned());
+        let mut changed = tab.sync_draft(cx);
+        if let Some(previous) = previous_template {
+            let template = tab.draft.option("template");
+            if previous != template || tab.draft.input.is_empty() {
+                tab.set_source(false, mermaid_template(template), window, cx);
+                tab.zoom = 1.;
+                changed = true;
+            }
+        }
+        if !changed {
             return;
         }
-        let tool = self.tabs[index].draft.tool;
-        if tool == Tool::Mermaid && previous_template != self.tabs[index].draft.option("template") {
-            let source = mermaid_template(self.tabs[index].draft.option("template"));
-            self.tabs[index].set_source(false, source, window, cx);
-            self.tabs[index].zoom = 1.;
-        }
-        let tab = &mut self.tabs[index];
+        let tool = tab.draft.tool;
         tab.draft.comparison_cleared = false;
         tab.error = false;
         tab.message.clear();

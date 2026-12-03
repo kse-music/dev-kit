@@ -77,6 +77,7 @@ fn tool_sidebar_groups_are_in_display_order(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestAppContext) {
     use super::{Module, TOOLS, Workspace};
+    use gpui_kit::test::TestQueryExt;
 
     let h = Harness::with_workspace(cx, Workspace::default());
     h.click(cx, ("module", Module::Tools as usize));
@@ -94,17 +95,37 @@ fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestA
         .position(|tool| *tool == Tool::Mermaid)
         .unwrap();
     h.click(cx, ("tool-nav", mermaid));
-    h.click(cx, "tool-action-reset-template");
-    h.update(cx, |view, _, cx| {
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find_by_label("图表模板").value(), Some("请选择模板"));
+    });
+    h.select(cx, ("option", 0usize), 1);
+    h.settle_live(cx);
+    h.update(cx, |view, window, cx| {
         let tab = &view.tabs[view.index().unwrap()];
         assert!(tab.preview_ready);
         assert!(tab.input.read(cx).value().starts_with("flowchart TD"));
+        assert_eq!(window.find_by_label("图表模板").value(), Some("流程图"));
+    });
+    h.click(cx, "tool-clear-input");
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        assert!(tab.input.read(cx).value().is_empty());
+        assert!(!tab.preview_ready);
+        assert!(tab.draft.option("template").is_empty());
+        assert_eq!(window.find_by_label("图表模板").value(), Some("请选择模板"));
+    });
+    h.select(cx, ("option", 0usize), 1);
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[view.index().unwrap()];
+        assert!(tab.input.read(cx).value().starts_with("flowchart TD"));
+        assert!(tab.preview_ready);
     });
     h.click(cx, "tool-clear-input");
     let index = h.update(cx, |view, _, _| view.index().unwrap());
     h.click(cx, ("close-tab", index));
     h.click(cx, ("tool-nav", mermaid));
-    h.update(cx, |view, _, cx| {
+    h.update(cx, |view, window, cx| {
         assert!(
             view.tabs[view.index().unwrap()]
                 .input
@@ -112,11 +133,12 @@ fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestA
                 .value()
                 .is_empty()
         );
+        assert_eq!(window.find_by_label("图表模板").value(), Some("请选择模板"));
     });
 }
 
 #[gpui_kit::test]
-fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut TestAppContext) {
+fn closed_tools_recover_their_drafts_and_editor_widths_after_restart(cx: &mut TestAppContext) {
     use super::{Module, TOOLS};
     use gpui_kit::{point, px};
 
@@ -129,31 +151,23 @@ fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut T
             state.replace_all(r#"{"count":3}"#, window, cx)
         });
     });
-    let bounds = |h: &Harness, cx: &mut TestAppContext| {
+    let width = |h: &Harness, cx: &mut TestAppContext| {
         h.update(cx, |_, window, _| {
-            (
-                window.find("tool-input-header").bounds().size.width,
-                window.find("tool-result-header").bounds().top(),
-            )
+            window.find("tool-input-header").bounds().size.width
         })
     };
-    let drag = |h: &Harness, cx: &mut TestAppContext, dx, dy| {
+    let drag = |h: &Harness, cx: &mut TestAppContext, dx| {
         cx.update_window(h.window.into(), |_, window, cx| {
             let input = window.find("tool-input-header").bounds();
-            let result = window.find("tool-result-header").bounds();
-            let start = if dy == px(0.) {
-                point(input.right(), input.bottom() + px(60.))
-            } else {
-                point(result.left() + px(60.), result.top())
-            };
-            window.drag(start, start + point(dx, dy), cx);
+            let start = point(input.right(), input.bottom() + px(60.));
+            window.drag(start, start + point(dx, px(0.)), cx);
         })
         .unwrap();
         h.settle_live(cx);
     };
-    let (json_default, _) = bounds(&h, cx);
-    drag(&h, cx, px(70.), px(0.));
-    let (json_width, _) = bounds(&h, cx);
+    let json_default = width(&h, cx);
+    drag(&h, cx, px(70.));
+    let json_width = width(&h, cx);
     assert!(json_width > json_default);
 
     h.click(cx, ("tool-nav", diff));
@@ -164,23 +178,20 @@ fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut T
         tab.secondary
             .update(cx, |state, cx| state.replace_all("after", window, cx));
     });
-    let (diff_default, result_default) = bounds(&h, cx);
-    drag(&h, cx, px(-60.), px(0.));
-    drag(&h, cx, px(0.), px(-45.));
-    let (diff_width, result_top) = bounds(&h, cx);
-    assert!(diff_width < diff_default && result_top < result_default);
+    let diff_default = width(&h, cx);
+    drag(&h, cx, px(-60.));
+    let diff_width = width(&h, cx);
+    assert!(diff_width < diff_default);
     h.click(cx, ("tool-nav", json));
-    assert!((bounds(&h, cx).0 - json_width).abs() <= px(1.));
+    assert!((width(&h, cx) - json_width).abs() <= px(1.));
     h.click(cx, ("close-tab", 0usize));
-    assert!((bounds(&h, cx).0 - diff_width).abs() <= px(1.));
+    assert!((width(&h, cx) - diff_width).abs() <= px(1.));
     h.click(cx, ("close-tab", 0usize));
 
     let h = h.reopen(cx);
     h.click(cx, ("module", Module::Tools as usize));
     h.click(cx, ("tool-nav", diff));
-    let (width, top) = bounds(&h, cx);
-    assert!((width - diff_width).abs() <= px(1.));
-    assert!((top - result_top).abs() <= px(1.));
+    assert!((width(&h, cx) - diff_width).abs() <= px(1.));
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[view.index().unwrap()];
         assert_eq!(tab.input.read(cx).value(), "before");
@@ -188,7 +199,7 @@ fn closed_tools_recover_their_drafts_and_both_splitters_after_restart(cx: &mut T
         assert_eq!(tab.output.read(cx).value(), "- before\n+ after");
     });
     h.click(cx, ("tool-nav", json));
-    assert!((bounds(&h, cx).0 - json_width).abs() <= px(1.));
+    assert!((width(&h, cx) - json_width).abs() <= px(1.));
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[view.index().unwrap()];
         assert_eq!(tab.input.read(cx).value(), r#"{"count":3}"#);
@@ -253,7 +264,7 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
             h.update(cx, |_, window, _| {
                 let tabs = window.find("workspace-tabs").bounds();
                 let input_header = window.find("tool-input-header").bounds();
-                if matches!(tool, Tool::Json | Tool::Jwt | Tool::Markdown) {
+                if matches!(tool, Tool::Json | Tool::Jwt | Tool::Markdown | Tool::Diff) {
                     assert!(window.try_find("tool-toolbar").is_none());
                     assert_eq!(input_header.top(), tabs.bottom());
                 } else {
@@ -262,11 +273,8 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
                     let items = window.within("tool-toolbar");
                     let (primary, actions): (_, &[_]) = match tool {
                         Tool::Config | Tool::Base64 => ("转换", &[]),
-                        Tool::Diff => ("比较", &[]),
-                        Tool::Mermaid => {
-                            ("渲染", &["format-source", "reset-template", "fullscreen"])
-                        }
-                        Tool::Json | Tool::Jwt | Tool::Markdown => unreachable!(),
+                        Tool::Mermaid => ("渲染", &["fullscreen"]),
+                        Tool::Json | Tool::Jwt | Tool::Markdown | Tool::Diff => unreachable!(),
                     };
                     assert!(items.try_find_by_label(primary).is_none());
                     for id in [
@@ -315,6 +323,9 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
                         }
                     }
                     if *tool == Tool::Mermaid {
+                        assert!(items.try_find_by_label("整理源码").is_none());
+                        assert!(items.try_find_by_label("重置模板").is_none());
+                        assert!(items.find_by_label("图表模板").visible());
                         let template = items.find(("option", 0usize)).bounds();
                         let fullscreen = items.find("tool-action-fullscreen").bounds();
                         let export = items.find("mermaid-export").bounds();
@@ -392,6 +403,7 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
 
                 let (header_id, copy_label, save_label) = match tool {
                     Tool::Markdown | Tool::Mermaid => ("tool-input-header", "复制源码", "保存源码"),
+                    Tool::Diff => ("tool-secondary-header", "复制结果", "保存结果"),
                     _ => ("tool-result-header", "复制结果", "保存结果"),
                 };
                 let header = window.find(header_id).bounds();
@@ -455,13 +467,16 @@ fn split_diff_swap_follows_the_divider_and_reverses_the_comparison(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn unified_diff_actions_use_only_the_comparison_result(cx: &mut TestAppContext) {
-    use super::{Module, Workspace};
-    use gpui_kit::ClipboardItem;
+fn diff_paints_change_blocks_and_scrolls_by_matching_lines(cx: &mut TestAppContext) {
+    use super::{Module, Palette, Workspace};
+    use gpui_kit::{ScrollDelta, point, px};
 
+    let common = (0..100)
+        .map(|line| format!("context {line}\n"))
+        .collect::<String>();
     let mut draft = Draft::new(Tool::Diff);
-    draft.secondary = "revised".into();
-    draft.options.insert("view".into(), "unified".into());
+    draft.input = format!("start\nremove this\nkeep 1\nvalue old here\nkeep 2\n{common}");
+    draft.secondary = format!("start\nkeep 1\nvalue new here\nkeep 2\nadd one\nadd two\n{common}");
     let h = Harness::with_workspace(
         cx,
         Workspace {
@@ -472,13 +487,100 @@ fn unified_diff_actions_use_only_the_comparison_result(cx: &mut TestAppContext) 
     );
     h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, window, cx| {
-        assert!(window.try_find("tool-clear-input").is_none());
-        assert!(window.try_find("tool-clear-secondary").is_none());
-        let result = window.within("tool-result-header");
-        assert!(result.find("tool-action-swap").visible());
+        let tab = &view.tabs[0];
+        let hunks: Vec<_> = tab
+            .diff_hunks
+            .iter()
+            .map(|hunk| hunk.lines.clone())
+            .collect();
+        assert_eq!(hunks, [[1..2, 1..1], [3..4, 2..3], [5..5, 4..6]]);
+
+        let scale = window.scale_factor();
+        let color = Palette::new(view.workspace.dark)
+            .accent
+            .opacity(0.12)
+            .into();
+        let quads = window.painted_quads();
+        for (editor, line, marks, word) in [
+            (&tab.input, 3., &tab.left_marks, "old"),
+            (&tab.secondary, 2., &tab.right_marks, "new"),
+        ] {
+            let state = editor.read(cx);
+            let viewport = state.input_bounds();
+            let line_height = state.line_height().unwrap();
+            let top = viewport.top() + line_height * line;
+            assert!(
+                quads.iter().any(|quad| {
+                    quad.background == color
+                        && quad.bounds.left() == viewport.left().scale(scale)
+                        && quad.bounds.top() == top.scale(scale)
+                        && quad.bounds.size.width == viewport.size.width.scale(scale)
+                        && quad.bounds.size.height == line_height.scale(scale)
+                }),
+                "missing full-width row highlight"
+            );
+            let text = state.value();
+            let start = text.find(word).unwrap();
+            assert_eq!(marks.get_ranges(cx), [start..start + word.len()]);
+        }
+    });
+
+    let scroll = |cx: &mut TestAppContext, editor, delta| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.scroll(editor, ScrollDelta::Lines(point(0., delta)), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    };
+    let assert_offsets = |cx: &mut TestAppContext, left_lines, right_lines| {
+        h.update(cx, |view, _, cx| {
+            let tab = &view.tabs[0];
+            for (editor, lines) in [(&tab.input, left_lines), (&tab.secondary, right_lines)] {
+                let state = editor.read(cx);
+                let expected = -state.line_height().unwrap() * lines;
+                let actual = state.scroll_offset().y;
+                assert!(
+                    (actual - expected).abs() <= px(1.),
+                    "{actual:?} vs {expected:?}"
+                );
+            }
+        });
+    };
+    scroll(cx, "tool-primary-editor", -35.);
+    assert_offsets(cx, 35., 36.);
+    scroll(cx, "tool-secondary-editor", 8.);
+    assert_offsets(cx, 27., 28.);
+}
+
+#[gpui_kit::test]
+fn legacy_diff_draft_opens_in_two_panes_and_copies_only_the_current_diff(cx: &mut TestAppContext) {
+    use super::{Module, Workspace};
+    use gpui_kit::ClipboardItem;
+
+    let mut draft = Draft::new(Tool::Diff);
+    draft.input = "REVISED".into();
+    draft.secondary = "revised".into();
+    draft.options.insert("view".into(), "unified".into());
+    draft.options.insert("ignoreCase".into(), "true".into());
+    let h = Harness::with_workspace(
+        cx,
+        Workspace {
+            active_tab: Some(draft.id.clone()),
+            tabs: vec![draft],
+            ..Workspace::default()
+        },
+    );
+    h.click(cx, ("module", Module::Tools as usize));
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find("tool-toolbar").is_none());
+        assert!(window.try_find("tool-result-header").is_none());
+        assert!(window.find("tool-clear-input").visible());
+        assert!(window.find("tool-clear-secondary").visible());
+        assert!(window.find("tool-action-swap").visible());
+        let result = window.within("tool-secondary-header");
         assert!(result.find("tool-copy").visible());
         assert!(result.find("tool-save").visible());
-        assert_eq!(view.tabs[0].output.read(cx).value(), "+ revised");
+        assert_eq!(view.tabs[0].output.read(cx).value(), "- REVISED\n+ revised");
         cx.write_to_clipboard(ClipboardItem::new_string("previous copy".into()));
         view.tabs[0]
             .input
@@ -801,14 +903,14 @@ fn oversized_markdown_output_keeps_pdf_export_available(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn large_unified_diff_uses_the_text_result(cx: &mut TestAppContext) {
-    use super::{DIFF_MAX_RENDERED_ROWS, Module, Workspace};
+fn large_diff_retains_the_full_export_and_marks_the_last_change(cx: &mut TestAppContext) {
+    use super::{Module, Workspace};
 
-    let common = "same\n".repeat(DIFF_MAX_RENDERED_ROWS);
+    let common_lines = 800;
+    let common = "same\n".repeat(common_lines);
     let mut draft = Draft::new(Tool::Diff);
     draft.input = format!("{common}before");
     draft.secondary = format!("{common}after");
-    draft.options.insert("view".into(), "unified".into());
     let h = Harness::with_workspace(
         cx,
         Workspace {
@@ -821,13 +923,17 @@ fn large_unified_diff_uses_the_text_result(cx: &mut TestAppContext) {
     h.update(cx, |view, window, cx| {
         let tab = &view.tabs[0];
         assert!(tab.full_output.is_none());
-        assert!(window.try_find("unified-diff").is_none());
+        assert!(window.try_find("tool-result-header").is_none());
+        assert_eq!(
+            tab.diff_hunks[0].lines,
+            [
+                common_lines..common_lines + 1,
+                common_lines..common_lines + 1
+            ]
+        );
         assert_eq!(
             tab.output_text(cx),
-            format!(
-                "{}- before\n+ after",
-                "  same\n".repeat(DIFF_MAX_RENDERED_ROWS)
-            )
+            format!("{}- before\n+ after", "  same\n".repeat(common_lines))
         );
     });
 }
@@ -1205,6 +1311,69 @@ fn markdown_previews_saves_source_and_exports_pdf(cx: &mut TestAppContext) {
     h.save_to(cx, &pdf);
     assert!(fs::read(pdf).unwrap().starts_with(b"%PDF-"));
     assert_eq!(h.preview(cx), preview);
+}
+
+#[gpui_kit::test]
+fn mermaid_template_preview_keeps_workspace_layout_stable(cx: &mut TestAppContext) {
+    use super::{Module, Workspace, mermaid_template};
+    use gpui_kit::test::TestQueryExt;
+
+    let mut draft = Draft::new(Tool::Mermaid);
+    draft.input = mermaid_template("flowchart");
+    draft.options.insert("template".into(), "flowchart".into());
+    let h = Harness::with_workspace(
+        cx,
+        Workspace {
+            active_tab: Some(draft.id.clone()),
+            tabs: vec![draft, Draft::new(Tool::Json)],
+            ..Workspace::default()
+        },
+    );
+    h.click(cx, ("module", Module::Tools as usize));
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find_by_label("图表模板").value(), Some("流程图"));
+    });
+    let layout = |cx: &mut TestAppContext| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            [
+                window.find("workspace-tabs").bounds(),
+                window.find(("tab", 0usize)).bounds(),
+                window.find(("tab", 1usize)).bounds(),
+                window.find(("option", 0usize)).bounds(),
+                window.find("tool-input-header").bounds(),
+            ]
+        })
+        .unwrap()
+    };
+    let idle = layout(cx);
+    h.click(cx, "zoom-in");
+    h.update(cx, |view, _, _| assert!(view.tabs[0].zoom > 1.));
+    h.select(cx, ("option", 0usize), 1);
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.input.read(cx).value(), mermaid_template("sequence"));
+        assert_eq!(tab.zoom, 1.);
+        assert!(tab.live.is_some());
+        view.run_action("preview", window, cx);
+        assert!(view.tabs[0].busy);
+    });
+    assert_eq!(layout(cx), idle);
+    h.update(cx, |_, window, _| {
+        assert!(
+            window
+                .within("diagram-preview-header")
+                .find("cancel-job")
+                .visible()
+        );
+    });
+    h.settle(cx);
+    assert_eq!(layout(cx), idle);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.preview_ready);
+        assert!(tab.output.read(cx).value().contains("<svg"));
+    });
 }
 
 #[gpui_kit::test]

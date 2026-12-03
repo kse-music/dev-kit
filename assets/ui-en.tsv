@@ -444,6 +444,7 @@ JSON 格式化	JSON Formatter
 文本比较	Text Comparison
 Markdown 编辑器	Markdown Editor
 Mermaid 编辑器	Mermaid Editor
+请选择模板	Choose a template
 Base64 编解码	Base64 Codec
 JWT 解析	JWT Inspector
 开发	Developer tools
@@ -451,13 +452,14 @@ JWT 解析	JWT Inspector
 文本	Text
 原始文本	Original text
 修改后文本	Modified text
+无差异	No differences
+{count} 处差异	Changes ({count})
 源码	Source
 输入	Input
 输出	Output
 用结果反向转换	Reverse conversion using the result
 用结果切换编码／解码	Switch encoding or decoding using the result
 交换左右文本	Swap left and right text
-整理源码	Format source
 差异结果	Differences
 保存	Save
 发送	Send

@@ -28,6 +28,10 @@ impl Workbench {
                 control.state.update(cx, |state, cx| {
                     state.set_selected_value(&SharedString::from(*label), window, cx)
                 });
+            } else if value.is_empty() && control.field.default.is_empty() {
+                control
+                    .state
+                    .update(cx, |state, cx| state.set_selected_index(None, window, cx));
             }
         }
     }
@@ -46,6 +50,9 @@ impl Workbench {
         tab.draft.comparison_cleared = tab.draft.tool == Tool::Diff && tab.has_input();
         tab.message.clear();
         tab.error = false;
+        if !secondary && tab.draft.tool == Tool::Mermaid {
+            self.set_option(index, "template", String::new(), window, cx);
+        }
         self.tool_input_changed(index, cx);
         self.autosave = None;
         self.persist(cx);
@@ -60,19 +67,6 @@ impl Workbench {
         let Some(index) = self.index() else { return };
         self.tabs[index].sync_draft(cx);
         let tool = self.tabs[index].draft.tool;
-        if tool == Tool::Mermaid && matches!(action, "format-source" | "reset-template") {
-            let source = if action == "reset-template" {
-                self.tabs[index].zoom = 1.;
-                mermaid_template(self.tabs[index].draft.option("template"))
-            } else {
-                documents::format_mermaid_source(&self.tabs[index].draft.input)
-            };
-            self.tabs[index].set_source(false, source, window, cx);
-            self.tool_input_changed(index, cx);
-            self.schedule_save(window, cx);
-            self.run_action("preview", window, cx);
-            return;
-        }
         if action == "fullscreen" {
             self.preview_expanded = !self.preview_expanded;
             if self.preview_expanded != window.is_fullscreen() {
@@ -413,66 +407,53 @@ impl Workbench {
         cx.notify();
     }
     fn apply_highlights(&mut self, index: usize, cx: &mut Context<Self>) {
-        let tab = &self.tabs[index];
-        let mut left = vec![];
-        let mut right = vec![];
-        let mut red: Hsla = rgb(0xe26a79).into();
-        red.a = 0.17;
-        let mut green: Hsla = rgb(0x55b79b).into();
-        green.a = 0.17;
-        if tab.draft.tool == Tool::Diff && !tab.diff_uses_text_preview() {
-            if let Some(rows) = tab.details["rows"].as_array() {
-                for row in rows {
-                    if row["type"] == "equal" {
-                        continue;
+        let tab = &mut self.tabs[index];
+        if tab.draft.tool != Tool::Diff {
+            return;
+        }
+        let rows = tab.details["rows"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        tab.diff_hunks = DiffHunk::collect(rows);
+        for (side, (key, parts_key, editor, marks)) in [
+            ("left", "leftParts", &tab.input, &tab.left_marks),
+            ("right", "rightParts", &tab.secondary, &tab.right_marks),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = editor.read(cx).text();
+            let length = text.len_utf16();
+            let color = super::diff::word_change_color(side, self.workspace.dark);
+            let mut decorations = Vec::new();
+            for row in rows.iter().filter(|row| row["type"] == "changed") {
+                let Some(start) = row[key]["from"].as_u64().map(|start| start as usize) else {
+                    continue;
+                };
+                let Some(parts) = row[parts_key].as_array() else {
+                    continue;
+                };
+                let mut offset = start;
+                for part in parts {
+                    if offset >= length {
+                        break;
                     }
-                    for (side, state, color, dest) in [
-                        ("left", tab.input.read(cx), red, &mut left),
-                        ("right", tab.secondary.read(cx), green, &mut right),
-                    ] {
-                        if state.presentation().is_readonly() {
-                            continue;
-                        }
-                        let text = state.text();
-                        let byte =
-                            |offset: usize| text.utf16_to_byte_idx(offset.min(text.len_utf16()));
-                        let mark = |from, to, color| {
-                            RangeDecoration::new(byte(from)..byte(to))
-                                .with_style(RangeDecorationStyle::Fill)
-                                .with_color(color)
-                        };
-                        if let Some(from) = row[side]["from"].as_u64() {
-                            let length = row[side]["text"]
-                                .as_str()
-                                .unwrap_or("")
-                                .encode_utf16()
-                                .count();
-                            dest.push(mark(from as usize, from as usize + length, color));
-                            let parts = if side == "left" {
-                                "leftParts"
-                            } else {
-                                "rightParts"
-                            };
-                            let mut offset = from as usize;
-                            if let Some(parts) = row[parts].as_array() {
-                                for part in parts {
-                                    let length =
-                                        part["value"].as_str().unwrap_or("").encode_utf16().count();
-                                    if part["changed"] == true {
-                                        let mut strong = color;
-                                        strong.a = 0.32;
-                                        dest.push(mark(offset, offset + length, strong));
-                                    }
-                                    offset += length;
-                                }
-                            }
-                        }
+                    let end = offset + part["value"].as_str().unwrap_or("").encode_utf16().count();
+                    if part["changed"] == true && end > offset {
+                        decorations.push(
+                            RangeDecoration::new(
+                                text.utf16_to_byte_idx(offset)
+                                    ..text.utf16_to_byte_idx(end.min(length)),
+                            )
+                            .with_style(RangeDecorationStyle::Fill)
+                            .with_color(color),
+                        );
                     }
+                    offset = end;
                 }
             }
+            marks.set(decorations, cx);
         }
-        tab.left_marks.set(left, cx);
-        tab.right_marks.set(right, cx);
     }
 }
 

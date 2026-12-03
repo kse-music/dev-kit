@@ -114,19 +114,6 @@ pub fn source_filename(r: &Request) -> String {
         .collect()
 }
 
-pub fn format_mermaid_source(source: &str) -> String {
-    let source = source
-        .replace("\r\n", "\n")
-        .lines()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n");
-    regex::Regex::new("\\n{3,}")
-        .unwrap()
-        .replace_all(source.trim(), "\n\n")
-        .into_owned()
-}
-
 fn validate_mermaid(source: &str) -> Result<()> {
     let mut frontmatter = false;
     let mut header = None;
@@ -638,10 +625,6 @@ mod tests {
         assert_eq!(
             source_filename(&Request::from_draft(&draft, "pdf")),
             "markdown-document"
-        );
-        assert_eq!(
-            format_mermaid_source("  flowchart TD  \r\n A --> B  \r\n\r\n\r\n B --> C  \r\n"),
-            "flowchart TD\n A --> B\n\n B --> C"
         );
     }
 

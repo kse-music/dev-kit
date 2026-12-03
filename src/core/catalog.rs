@@ -47,7 +47,6 @@ impl Field {
     }
 }
 
-const BOOL: &[(&str, &str)] = &[("false", "关闭"), ("true", "开启")];
 const FORMATS: &[(&str, &str)] = &[
     ("yaml", "YAML"),
     ("toml", "TOML"),
@@ -133,39 +132,12 @@ impl Tool {
             Self::Markdown | Self::Mermaid => "preview",
         }
     }
-    pub fn toolbar_actions(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Self::Json | Self::Jwt | Self::Markdown | Self::Config | Self::Base64 | Self::Diff => {
-                &[]
-            }
-            Self::Mermaid => &[
-                ("format-source", "整理源码"),
-                ("reset-template", "重置模板"),
-                ("svg", "SVG"),
-                ("png", "PNG"),
-                ("jpeg", "JPG"),
-                ("pdf", "PDF"),
-                ("fullscreen", "全屏"),
-            ],
-        }
-    }
     pub fn fields(self) -> Vec<Field> {
         use Field as F;
         match self {
             Self::Config => vec![
                 F::choice("from", "源格式", "yaml", FORMATS),
                 F::choice("to", "目标格式", "json", FORMATS),
-            ],
-            Self::Diff => vec![
-                F::choice("ignoreWhitespace", "忽略空白", "false", BOOL),
-                F::choice("ignoreCase", "忽略大小写", "false", BOOL),
-                F::choice("ignoreBlankLines", "忽略空行", "false", BOOL),
-                F::choice(
-                    "view",
-                    "视图",
-                    "split",
-                    &[("split", "左右分栏"), ("unified", "统一视图")],
-                ),
             ],
             Self::Base64 => vec![
                 F::choice(
@@ -184,7 +156,7 @@ impl Tool {
             Self::Mermaid => vec![F::choice(
                 "template",
                 "图表模板",
-                "flowchart",
+                "",
                 &[
                     ("flowchart", "流程图"),
                     ("sequence", "时序图"),
@@ -200,7 +172,7 @@ impl Tool {
                     ("quadrant", "象限图"),
                 ],
             )],
-            Self::Json | Self::Markdown | Self::Jwt => vec![],
+            Self::Json | Self::Markdown | Self::Jwt | Self::Diff => vec![],
         }
     }
 }

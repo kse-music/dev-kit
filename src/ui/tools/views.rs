@@ -1,3 +1,4 @@
+use super::diff::DIFF_GUTTER_INSET;
 use super::*;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::resizable::resize_handle_appearance;
@@ -118,7 +119,7 @@ impl Workbench {
                     .cursor_pointer()
                     .child(Icon::new(tool_icon(tab.draft.tool)).size(px(13.)))
                     .child(div().text_size(ui_px(11.)).child(label))
-                    .when(tab.busy, |el| {
+                    .when(tab.busy && tab.draft.tool != Tool::Mermaid, |el| {
                         el.child(div().text_color(p.accent).child("…"))
                     })
                     .child(
@@ -164,77 +165,10 @@ impl Workbench {
     ) -> Option<AnyElement> {
         let tab = &self.tabs[index];
         let p = Palette::new(self.workspace.dark);
-        let tool = tab.draft.tool;
-        let has_actions = !tool.toolbar_actions().is_empty() || tab.busy;
-        if !has_actions && tab.controls.is_empty() {
+        let mermaid = tab.draft.tool == Tool::Mermaid;
+        let show_cancel = tab.busy && !mermaid && tab.draft.tool != Tool::Diff;
+        if !mermaid && !show_cancel && tab.controls.is_empty() {
             return None;
-        }
-        let export_format = |action: &str| matches!(action, "svg" | "png" | "jpeg" | "pdf");
-        let mut actions = div().flex().flex_none().items_center().gap_2();
-        let mut preview_actions = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .ml_auto()
-            .when(tool == Tool::Mermaid && self.preview_expanded, |group| {
-                group.child(Self::tool_transfer_buttons(true, true, cx))
-            });
-        for &(action, label) in tool.toolbar_actions() {
-            if tool == Tool::Mermaid && export_format(action) {
-                continue;
-            }
-            let button = Button::new(format!("tool-action-{action}"))
-                .label(tr(if action == "fullscreen" && self.preview_expanded {
-                    "退出全屏"
-                } else {
-                    label
-                }))
-                .small()
-                .disabled(tab.busy)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)),
-                );
-            if action == "fullscreen" {
-                preview_actions = preview_actions.child(button);
-            } else {
-                actions = actions.child(button);
-            }
-        }
-        if tool == Tool::Mermaid {
-            let view = cx.entity().downgrade();
-            preview_actions = preview_actions.child(
-                Button::new("mermaid-export")
-                    .small()
-                    .label(tr("导出"))
-                    .dropdown_caret(true)
-                    .disabled(tab.busy || !tab.preview_ready)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for &(action, label) in tool.toolbar_actions() {
-                            if export_format(action) {
-                                let view = view.clone();
-                                menu = menu.item(PopupMenuItem::new(label).on_click(
-                                    move |_, window, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.run_action(action, window, cx);
-                                        });
-                                    },
-                                ));
-                            }
-                        }
-                        menu
-                    }),
-            );
-        }
-        if tab.busy {
-            actions = actions.child(
-                Button::new("cancel-job")
-                    .label(tr("取消"))
-                    .small()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.run_action("cancel", window, cx)),
-                    ),
-            );
         }
         let bar = div()
             .id("tool-toolbar")
@@ -249,7 +183,7 @@ impl Workbench {
             .flex_none()
             .border_b_1()
             .border_color(p.border)
-            .when(has_actions, |bar| bar.child(actions))
+            .when(show_cancel, |bar| bar.child(Self::cancel_tool_job(cx)))
             .when(!self.preview_expanded, |bar| {
                 bar.children(tab.controls.iter().enumerate().map(|(index, control)| {
                     let label = control.field.label;
@@ -257,7 +191,8 @@ impl Workbench {
                         Select::new(&control.state)
                             .small()
                             .w_full()
-                            .accessibility_label(label),
+                            .accessibility_label(label)
+                            .when(mermaid, |select| select.placeholder(tr("请选择模板"))),
                     );
                     div()
                         .id(("option", index))
@@ -270,9 +205,70 @@ impl Workbench {
                         .child(field)
                 }))
             })
-            .when(tool == Tool::Mermaid, |bar| bar.child(preview_actions))
+            .when(mermaid, |bar| {
+                bar.child(self.mermaid_toolbar_actions(tab, cx))
+            })
             .into_any_element();
         Some(bar)
+    }
+
+    fn mermaid_toolbar_actions(&self, tab: &Tab, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity().downgrade();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .ml_auto()
+            .when(self.preview_expanded, |group| {
+                group.child(Self::tool_transfer_buttons(true, true, cx))
+            })
+            .child(
+                Button::new("tool-action-fullscreen")
+                    .label(tr(if self.preview_expanded {
+                        "退出全屏"
+                    } else {
+                        "全屏"
+                    }))
+                    .small()
+                    .disabled(tab.busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.run_action("fullscreen", window, cx)
+                        }),
+                    ),
+            )
+            .child(
+                Button::new("mermaid-export")
+                    .small()
+                    .label(tr("导出"))
+                    .dropdown_caret(true)
+                    .disabled(tab.busy || !tab.preview_ready)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (action, label) in [
+                            ("svg", "SVG"),
+                            ("png", "PNG"),
+                            ("jpeg", "JPG"),
+                            ("pdf", "PDF"),
+                        ] {
+                            let view = view.clone();
+                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                move |_, window, cx| {
+                                    let _ = view
+                                        .update(cx, |this, cx| this.run_action(action, window, cx));
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+    }
+
+    fn cancel_tool_job(cx: &mut Context<Self>) -> Button {
+        Button::new("cancel-job")
+            .label(tr("取消"))
+            .small()
+            .on_click(cx.listener(|this, _, window, cx| this.run_action("cancel", window, cx)))
     }
 
     fn tool_swap_button_builder(
@@ -404,7 +400,7 @@ impl Workbench {
         )
     }
 
-    fn editor_panel(header: impl IntoElement, editor: Editor, p: Palette) -> AnyElement {
+    fn editor_panel(header: impl IntoElement, editor: impl IntoElement, p: Palette) -> AnyElement {
         div()
             .size_full()
             .min_w_0()
@@ -412,12 +408,7 @@ impl Workbench {
             .flex_col()
             .bg(p.panel)
             .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(editor.appearance(false).bordered(false).h(relative(1.))),
-            )
+            .child(div().flex_1().min_h_0().child(editor))
             .into_any_element()
     }
 
@@ -488,89 +479,9 @@ impl Workbench {
             .on_click(cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)))
     }
 
-    fn unified_diff(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let tab = &self.tabs[index];
-        let text_preview = tab.diff_uses_text_preview();
-        let label = if tab.full_output.is_some() {
-            "差异文本（部分预览）"
-        } else if text_preview {
-            "差异文本"
-        } else {
-            "差异结果"
-        };
-        let header = Self::tool_result_header(label, p, cx).children(
-            self.tool_swap_button_builder(index, p, cx)
-                .map(|button| button()),
-        );
-        if text_preview {
-            return Self::editor_panel(header, Editor::new(&tab.output).readonly(true), p);
-        }
-        let mut elements = Vec::new();
-        if let Some(rows) = tab.details["rows"].as_array() {
-            for row in rows {
-                let sides: Vec<(&str, Hsla, &str)> = if row["type"] == "equal" {
-                    vec![("right", p.muted, " ")]
-                } else {
-                    let mut parts = vec![];
-                    if row.get("left").is_some_and(|v| !v.is_null()) {
-                        parts.push(("left", rgb(0xe3949e).into(), "−"));
-                    }
-                    if row.get("right").is_some_and(|v| !v.is_null()) {
-                        parts.push(("right", rgb(0x67bb9c).into(), "+"));
-                    }
-                    parts
-                };
-                for (side, color, prefix) in sides {
-                    elements.push(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .px_3()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(p.border)
-                            .child(
-                                div().w(px(28.)).text_color(p.muted).child(
-                                    row[side]["number"]
-                                        .as_u64()
-                                        .map(|n| n.to_string())
-                                        .unwrap_or_default(),
-                                ),
-                            )
-                            .child(div().w(px(12.)).text_color(color).child(prefix))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(color)
-                                    .child(row[side]["text"].as_str().unwrap_or("").to_string()),
-                            )
-                            .into_any_element(),
-                    );
-                }
-            }
-        }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(
-                div()
-                    .id("unified-diff")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .font_family("Cascadia Code")
-                    .text_size(ui_px(12.))
-                    .children(elements),
-            )
-            .into_any_element()
-    }
     fn remember_tool_sizes(
         &mut self,
         tool: Tool,
-        axis: Axis,
         state: &Entity<ResizableState>,
         window: &Window,
         cx: &mut Context<Self>,
@@ -580,10 +491,7 @@ impl Workbench {
         };
         let sizes = Some([first.as_f32(), second.as_f32()]);
         let memory = self.workspace.tool_memory_mut(tool);
-        let saved = match axis {
-            Axis::Horizontal => &mut memory.editor_sizes,
-            Axis::Vertical => &mut memory.diff_sizes,
-        };
+        let saved = &mut memory.editor_sizes;
         if *saved != sizes {
             *saved = sizes;
             self.schedule_save(window, cx);
@@ -594,9 +502,8 @@ impl Workbench {
         let tab = &self.tabs[index];
         let p = Palette::new(self.workspace.dark);
         let tool = tab.draft.tool;
-        if tool == Tool::Diff && tab.draft.option("view") == "unified" {
-            return self.unified_diff(index, cx);
-        }
+        let render_editor =
+            |editor: Editor| editor.appearance(false).bordered(false).h(relative(1.));
         let swap = self.tool_swap_button_builder(index, p, cx);
         let source_tool = matches!(tool, Tool::Markdown | Tool::Mermaid);
         let input_limited = tab.input.read(cx).presentation().is_readonly();
@@ -623,7 +530,7 @@ impl Workbench {
                 false,
                 cx,
             ));
-        let mut left = Self::editor_panel(
+        let left = Self::editor_panel(
             Self::tool_panel_header(
                 "tool-input-header",
                 if input_limited {
@@ -635,10 +542,15 @@ impl Workbench {
                 p,
             )
             .when(swap.is_some(), |header| header.pr(SWAP_HEADER_INSET)),
-            self.source_editor(index, false, cx),
+            div()
+                .id("tool-primary-editor")
+                .test_support()
+                .size_full()
+                .when(tool == Tool::Diff, |body| body.pr(DIFF_GUTTER_INSET))
+                .child(render_editor(self.source_editor(index, false, cx))),
             p,
         );
-        let mut right = match tool {
+        let right = match tool {
             Tool::Markdown => div()
                 .size_full()
                 .flex()
@@ -685,6 +597,8 @@ impl Workbench {
             Tool::Mermaid => {
                 let mut pane = div().size_full().flex().flex_col().child(
                     div()
+                        .id("diagram-preview-header")
+                        .test_support()
                         .h(px(34.))
                         .flex()
                         .items_center()
@@ -699,6 +613,7 @@ impl Workbench {
                                 .text_color(p.muted)
                                 .child(tr("图表预览")),
                         )
+                        .when(tab.busy, |header| header.child(Self::cancel_tool_job(cx)))
                         .child(Button::new("zoom-out").label("−").small().ghost().on_click(
                             cx.listener(|this, _, _, cx| {
                                 if let Some(i) = this.index() {
@@ -779,10 +694,8 @@ impl Workbench {
                         tr(tool.secondary_label())
                     },
                     Some(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap_1()
+                        Self::tool_transfer_buttons(false, false, cx)
+                            .when(tab.busy, |bar| bar.child(Self::cancel_tool_job(cx)))
                             .when(secondary_limited, |bar| {
                                 bar.child(Self::save_full_source_button(true, cx))
                             })
@@ -796,7 +709,12 @@ impl Workbench {
                     p,
                 )
                 .pl(SWAP_HEADER_INSET),
-                self.source_editor(index, true, cx),
+                div()
+                    .id("tool-secondary-editor")
+                    .test_support()
+                    .size_full()
+                    .pl(DIFF_GUTTER_INSET)
+                    .child(render_editor(self.source_editor(index, true, cx))),
                 p,
             ),
             _ => Self::editor_panel(
@@ -810,42 +728,10 @@ impl Workbench {
                     cx,
                 )
                 .when(swap.is_some(), |header| header.pl(SWAP_HEADER_INSET)),
-                Editor::new(&tab.output).readonly(true),
+                render_editor(Editor::new(&tab.output).readonly(true)),
                 p,
             ),
         };
-        if tool == Tool::Diff {
-            let source = tab.input.clone();
-            let target = tab.secondary.clone();
-            left = div()
-                .id("diff-left-scroll")
-                .size_full()
-                .child(left)
-                .on_scroll(cx.listener(move |_, _, window, cx| {
-                    let source = source.clone();
-                    let target = target.clone();
-                    cx.defer_in(window, move |_, _, cx| {
-                        let offset = source.read(cx).scroll_offset();
-                        target.update(cx, |state, cx| state.set_scroll_offset(offset, cx));
-                    });
-                }))
-                .into_any_element();
-            let source = tab.secondary.clone();
-            let target = tab.input.clone();
-            right = div()
-                .id("diff-right-scroll")
-                .size_full()
-                .child(right)
-                .on_scroll(cx.listener(move |_, _, window, cx| {
-                    let source = source.clone();
-                    let target = target.clone();
-                    cx.defer_in(window, move |_, _, cx| {
-                        let offset = source.read(cx).scroll_offset();
-                        target.update(cx, |state, cx| state.set_scroll_offset(offset, cx));
-                    });
-                }))
-                .into_any_element();
-        }
         if tool == Tool::Mermaid && self.preview_expanded {
             return right;
         }
@@ -876,7 +762,7 @@ impl Workbench {
                 }))
             })
             .on_resize(cx.listener(move |this, state, window, cx| {
-                this.remember_tool_sizes(tool, Axis::Horizontal, state, window, cx);
+                this.remember_tool_sizes(tool, state, window, cx);
             }))
             .child(
                 resizable_panel()
@@ -888,38 +774,15 @@ impl Workbench {
                     .when_some(editor_sizes, |panel, [_, right]| panel.size(px(right)))
                     .child(right),
             );
-        if tool == Tool::Diff {
-            let diff_sizes = memory.and_then(|memory| memory.diff_sizes).filter(usable);
-            v_resizable("diff-result-layout")
-                .on_resize(cx.listener(move |this, state, window, cx| {
-                    this.remember_tool_sizes(tool, Axis::Vertical, state, window, cx);
-                }))
-                .child(
-                    resizable_panel()
-                        .when_some(diff_sizes, |panel, [top, _]| panel.size(px(top)))
-                        .child(pair),
-                )
-                .child(
-                    resizable_panel()
-                        .size(px(diff_sizes.map_or(180., |[_, bottom]| bottom)))
-                        .child(Self::editor_panel(
-                            Self::tool_result_header(
-                                if output_limited {
-                                    "差异文本（部分预览）"
-                                } else {
-                                    "处理结果 / 差异文本"
-                                },
-                                p,
-                                cx,
-                            ),
-                            Editor::new(&tab.output).readonly(true),
-                            p,
-                        )),
-                )
-                .into_any_element()
-        } else {
-            pair.into_any_element()
-        }
+        div()
+            .relative()
+            .size_full()
+            .child(pair)
+            .when(
+                tool == Tool::Diff && !tab.diff_hunks.is_empty(),
+                |editors| editors.child(tab.diff_overlay(p, self.workspace.dark)),
+            )
+            .into_any_element()
     }
     pub(in crate::ui) fn tool_center(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
@@ -966,15 +829,24 @@ impl Workbench {
                     } else {
                         p.muted
                     })
-                    .child(if tab.message.is_empty() {
-                        if tab.draft.tool == Tool::Jwt {
-                            "本地解析，不验证签名真实性".to_string()
+                    .child(
+                        if tab.draft.tool == Tool::Diff && tab.message == "处理完成" {
+                            if tab.diff_hunks.is_empty() {
+                                tr("无差异").to_string()
+                            } else {
+                                tr("{count} 处差异")
+                                    .replace("{count}", &tab.diff_hunks.len().to_string())
+                            }
+                        } else if tab.message.is_empty() {
+                            if tab.draft.tool == Tool::Jwt {
+                                "本地解析，不验证签名真实性".to_string()
+                            } else {
+                                "数据在本地处理".to_string()
+                            }
                         } else {
-                            "数据在本地处理".to_string()
-                        }
-                    } else {
-                        tab.message.clone()
-                    }),
+                            tab.message.clone()
+                        },
+                    ),
             );
         center.into_any_element()
     }
