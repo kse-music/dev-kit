@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 mod formats;
 
+const POSTMAN_SCHEMA: &str = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CollectionFormat {
     #[default]
@@ -21,9 +23,9 @@ impl CollectionFormat {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Talend => "Talend API Tester",
-            Self::Postman => "Postman Collection",
-            Self::OpenApi => "OpenAPI / Swagger",
+            Self::Talend => "Talend API Tester v6",
+            Self::Postman => "Postman Collection v2.1",
+            Self::OpenApi => "OpenAPI 3.1",
             Self::Har => "HAR 1.2",
         }
     }
@@ -49,15 +51,40 @@ impl CollectionFormat {
     fn detect(value: &Value) -> Result<Self> {
         if value.get("entities").is_some() {
             Ok(Self::Talend)
-        } else if value.get("openapi").is_some() || value.get("swagger").is_some() {
+        } else if value.get("openapi").is_some() {
             Ok(Self::OpenApi)
         } else if value.pointer("/log/entries").is_some() {
             Ok(Self::Har)
         } else if value.get("item").is_some() {
             Ok(Self::Postman)
         } else {
-            bail!("不支持的文件格式：请选择 Talend、Postman、OpenAPI/Swagger 或 HAR");
+            bail!("不支持的文件格式：请选择 Talend、Postman、OpenAPI 或 HAR");
         }
+    }
+
+    fn check_version(self, document: &Value) -> Result<()> {
+        let valid = match self {
+            Self::Talend => document["version"] == 6,
+            Self::Postman => document
+                .pointer("/info/schema")
+                .and_then(Value::as_str)
+                .and_then(|schema| url::Url::parse(schema).ok())
+                .is_some_and(|schema| {
+                    matches!(schema.scheme(), "http" | "https")
+                        && schema
+                            .path_segments()
+                            .is_some_and(|mut parts| parts.any(|part| part == "v2.1.0"))
+                }),
+            Self::OpenApi => document["openapi"]
+                .as_str()
+                .and_then(|version| semver::Version::parse(version).ok())
+                .is_some_and(|version| {
+                    version.major == 3 && version.minor == 1 && version.pre.is_empty()
+                }),
+            Self::Har => document["log"]["version"] == "1.2",
+        };
+        ensure!(valid, "请选择 {} 格式的集合", self.label());
+        Ok(())
     }
 }
 
@@ -131,6 +158,7 @@ pub fn import_as(
         expected.label(),
         format.label(),
     );
+    format.check_version(&value)?;
     let mut report = ImportReport {
         format: format.label().into(),
         ..ImportReport::default()
@@ -240,7 +268,10 @@ fn organize_import(api: &mut SavedApi, format: &str) -> Result<bool> {
     Ok(api.containers != previous)
 }
 fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Result<()> {
-    let entity = node.get("entity").unwrap_or(node);
+    let entity = node
+        .get("entity")
+        .filter(|entity| entity.is_object())
+        .context("Talend 集合条目缺少 entity 对象")?;
     let kind = text(entity, "type");
     if kind == "Request" {
         let mut request = Request {
@@ -263,11 +294,9 @@ fn talend(node: &Value, parent: Option<String>, report: &mut ImportReport) -> Re
             path = format!("{scheme}://{path}");
         }
         request.set_url(&path);
-        for param in list(uri, "query")
-            .iter()
-            .chain(list(&uri["query"], "items"))
-        {
-            request.query.push(field(param));
+        if let Some(query) = uri.get("query").filter(|query| !query.is_null()) {
+            ensure!(query.is_object(), "Talend 查询参数格式无效");
+            request.query.extend(list(query, "items").iter().map(field));
         }
         request.headers = list(entity, "headers").iter().map(field).collect();
         let body = &entity["body"];
@@ -695,25 +724,16 @@ fn postman_items(
                     ..Assertion::default()
                 });
             }
-            for pattern in [
-                r"tests\[.*?\]\s*=\s*responseCode\.code\s*===\s*([0-9]+)",
-                r"tests\[.*?\]\s*=\s*([0-9]+)\s*===\s*responseCode\.code",
-            ] {
-                for caps in regex::Regex::new(pattern).unwrap().captures_iter(&script) {
-                    r.assertions.push(Assertion {
-                        expected: caps[1].into(),
-                        ..Assertion::default()
-                    });
-                }
-            }
-            for caps in regex::Regex::new(r#"tests\[.*?\]\s*=\s*responseBody\.has\(["'](.*)["']\)"#)
-                .unwrap()
-                .captures_iter(&script)
-            {
+            let contains = regex::Regex::new(
+                r#"pm\.expect\(\s*pm\.response\.text\(\)\s*\)\.to\.include\(\s*(?:"([^"\\\r\n]*)"|'([^'\\\r\n]*)')\s*\)"#,
+            )
+            .unwrap();
+            for caps in contains.captures_iter(&script) {
+                let (_, [expected]) = caps.extract();
                 r.assertions.push(Assertion {
                     target: Target::Body,
                     operator: Operator::Contains,
-                    expected: caps[1].into(),
+                    expected: expected.into(),
                     ..Assertion::default()
                 });
             }
@@ -880,46 +900,26 @@ fn path_parameter_value(root: &Value, parameter: &Value, schema: &Value) -> Resu
         .unwrap_or_default())
 }
 fn openapi_base_url(root: &Value, document_url: Option<&url::Url>) -> Result<Option<String>> {
-    let server = if root.get("swagger").is_some() {
-        let scheme = root
-            .pointer("/schemes/0")
-            .and_then(Value::as_str)
-            .or_else(|| document_url.map(url::Url::scheme))
-            .unwrap_or("https");
-        let Some(host) = root
-            .get("host")
-            .and_then(Value::as_str)
-            .filter(|host| !host.is_empty())
-            .or_else(|| {
-                document_url.map(|url| &url[url::Position::BeforeHost..url::Position::AfterPort])
-            })
-        else {
-            return Ok(None);
-        };
-        format!("{scheme}://{host}{}", text(root, "basePath"))
-    } else {
-        let server = &root["servers"][0];
-        let mut base = server["url"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .unwrap_or("/")
-            .to_owned();
-        if let Some(variables) = server["variables"].as_object() {
-            for (name, options) in variables {
-                if let Some(default) = options.get("default") {
-                    base = base.replace(&format!("{{{name}}}"), &string(default));
-                }
+    let server = &root["servers"][0];
+    let mut address = server["url"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("/")
+        .to_owned();
+    if let Some(variables) = server["variables"].as_object() {
+        for (name, options) in variables {
+            if let Some(default) = options.get("default") {
+                address = address.replace(&format!("{{{name}}}"), &string(default));
             }
         }
-        base
-    };
-    let base = match url::Url::parse(&server) {
+    }
+    let base = match url::Url::parse(&address) {
         Ok(base) => base,
         Err(url::ParseError::RelativeUrlWithoutBase) => {
             let Some(document_url) = document_url else {
                 return Ok(None);
             };
-            document_url.join(&server).context("相对服务器地址无效")?
+            document_url.join(&address).context("相对服务器地址无效")?
         }
         Err(error) => return Err(error).context("服务器地址无效"),
     };
@@ -1013,7 +1013,7 @@ fn openapi(root: &Value, document_url: Option<&url::Url>, report: &mut ImportRep
                 params.insert((text(p, "in"), text(p, "name")), p);
             }
             for ((location, name), p) in params {
-                let schema = p.get("schema").unwrap_or(p);
+                let schema = &p["schema"];
                 if location == "path" {
                     r.path_params
                         .push(Field::new(name, path_parameter_value(root, p, schema)?));
@@ -1035,27 +1035,6 @@ fn openapi(root: &Value, document_url: Option<&url::Url>, report: &mut ImportRep
                         r.headers.push(Field {
                             secret: true,
                             ..Field::new("Cookie", format!("{name}={value}"))
-                        });
-                    }
-                    "body" => {
-                        r.body = Body {
-                            kind: BodyKind::Json,
-                            text: serde_json::to_string_pretty(&example(root, schema, 0)?)?,
-                            ..Body::default()
-                        };
-                    }
-                    "formData" => {
-                        r.body.kind = if list(operation, "consumes")
-                            .iter()
-                            .any(|v| v == "multipart/form-data")
-                        {
-                            BodyKind::Multipart
-                        } else {
-                            BodyKind::Urlencoded
-                        };
-                        r.body.fields.push(Field {
-                            file: p["type"] == "file",
-                            ..Field::new(name, value)
                         });
                     }
                     _ => report
@@ -1143,15 +1122,16 @@ mod tests {
     #[test]
     fn imported_auth_configuration_warns_and_preserves_explicit_headers() {
         let report = import_as(
-            r#"{
-                "info": {"name": "Example"},
+            &json!({
+                "info": {"name": "Example", "schema": POSTMAN_SCHEMA},
                 "auth": {"type": "bearer", "bearer": [{"key":"token","value":"SYNTHETIC_AUTH"}]},
                 "item": [{"name":"Get","request":{
                     "method":"GET",
                     "url":"https://example.test",
                     "header":[{"key":"Accept","value":"application/json"}]
                 }}]
-            }"#,
+            })
+            .to_string(),
             None,
             CollectionFormat::Postman,
         )
@@ -1171,7 +1151,16 @@ mod tests {
 
     #[test]
     fn project_export_preserves_the_imported_service_hierarchy() {
-        let report = import_as(r#"{"info":{"name":"P"},"item":[{"name":"A","item":[{"name":"B","item":[{"name":"Get","request":{"method":"GET","url":"https://example.test"}}]}]},{"name":"Other","request":{"method":"GET","url":"https://example.test/other"}}]}"#, None, CollectionFormat::Postman).unwrap();
+        let source = json!({
+            "info": {"name": "P", "schema": POSTMAN_SCHEMA},
+            "item": [
+                {"name": "A", "item": [{"name": "B", "item": [{
+                    "name": "Get", "request": {"method": "GET", "url": "https://example.test"}
+                }]}]},
+                {"name": "Other", "request": {"method": "GET", "url": "https://example.test/other"}}
+            ]
+        });
+        let report = import_as(&source.to_string(), None, CollectionFormat::Postman).unwrap();
         report.api.validate().unwrap();
         assert!(
             report
@@ -1219,7 +1208,14 @@ mod tests {
         let postman = include_str!("../../../tests/fixtures/api/postman.json");
         let p = import_as(postman, None, CollectionFormat::Postman).unwrap();
         assert_eq!(p.api.requests[0].url, "${\"host\"}/items");
-        assert_eq!(p.api.requests[0].assertions[0].expected, "201");
+        let assertions = &p.api.requests[0].assertions;
+        assert_eq!(assertions.len(), 3);
+        assert_eq!(assertions[0].expected, "201");
+        for (assertion, expected) in assertions[1..].iter().zip(["created", "item"]) {
+            assert_eq!(assertion.target, Target::Body);
+            assert_eq!(assertion.operator, Operator::Contains);
+            assert_eq!(assertion.expected, expected);
+        }
         assert!(!p.warnings.is_empty());
         let har = include_str!("../../../tests/fixtures/api/har.json");
         let h = import_as(har, None, CollectionFormat::Har).unwrap();
@@ -1350,14 +1346,6 @@ mod tests {
                 json!({"openapi": "3.1.0", "servers": [{"url": "https://api.example.test/v1/"}, {"url": "/ignored"}]}),
                 "https://api.example.test/v1",
             ),
-            (
-                json!({"swagger": "2.0", "basePath": "/v3"}),
-                "http://example.test:8080/v3",
-            ),
-            (
-                json!({"swagger": "2.0", "host": "api.example.test", "schemes": ["https"]}),
-                "https://api.example.test",
-            ),
         ];
         for (mut source, base) in cases {
             source["paths"] = json!({"/items": {"get": {"summary": "Items"}}});
@@ -1378,9 +1366,61 @@ mod tests {
     }
 
     #[test]
+    fn collection_import_checks_the_selected_format_version() {
+        let cases = [
+            (
+                CollectionFormat::Talend,
+                json!({"version": 5, "entities": []}),
+            ),
+            (
+                CollectionFormat::Postman,
+                json!({"info": {"name": "Example", "schema":
+                    "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"}, "item": []}),
+            ),
+            (
+                CollectionFormat::Postman,
+                json!({"info": {"name": "Example"}, "item": []}),
+            ),
+            (
+                CollectionFormat::OpenApi,
+                json!({"openapi": "3.0.4", "paths": {}}),
+            ),
+            (
+                CollectionFormat::Har,
+                json!({"log": {"version": "1.1", "entries": []}}),
+            ),
+        ];
+        for (format, source) in cases {
+            let error = import_as(&source.to_string(), None, format).unwrap_err();
+            assert!(error.to_string().contains(format.label()));
+        }
+        let error = import_as(
+            r#"{"swagger":"2.0","paths":{"/items":{"get":{}}}}"#,
+            None,
+            CollectionFormat::OpenApi,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("不支持的文件格式"));
+    }
+
+    #[test]
+    fn talend_import_requires_the_collection_entity_and_query_objects() {
+        let source = r#"{"version":6,"entities":[{"type":"Project","name":"Example"}]}"#;
+        let error = import_as(source, None, CollectionFormat::Talend).unwrap_err();
+        assert!(error.to_string().contains("缺少 entity 对象"));
+        let source = json!({"version": 6, "entities": [{
+            "entity": {"type": "Request", "name": "Items", "uri": {
+                "path": "https://example.test/items", "query": [{"name": "id", "value": "42"}]
+            }}
+        }]});
+        let error = import_as(&source.to_string(), None, CollectionFormat::Talend).unwrap_err();
+        assert!(error.to_string().contains("查询参数格式无效"));
+    }
+
+    #[test]
     fn nested_postman_folders_are_imported_under_the_collection_project() {
         let source = json!({
-            "info": {"name": "Example"},
+            "info": {"name": "Example", "schema": POSTMAN_SCHEMA},
             "item": [{
                 "name": "Outer",
                 "item": [{

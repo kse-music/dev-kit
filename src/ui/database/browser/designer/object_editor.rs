@@ -144,7 +144,6 @@ fn columns(group: ItemGroup, driver: DriverKind) -> &'static [(ItemCell, &'stati
 
 pub(super) fn server_version(description: &str) -> Option<(&str, (u32, u32, u32))> {
     let (vendor, version) = description.split_once(' ')?;
-    let version = version.strip_prefix("5.5.5-").unwrap_or(version);
     let mut numbers = version.split('.').map(|s| {
         s.split(|c: char| !c.is_ascii_digit())
             .next()

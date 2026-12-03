@@ -19,7 +19,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/api/mod.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
 - `src/core/api/transport.rs`：独立后台线程中的 Tokio/reqwest 请求、取消、TLS 验证、重定向、Cookie 和带进度的项目/服务批量执行。
 - `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
-- `src/core/api/exchange.rs` / `preview.rs`：Talend v6、Postman、OpenAPI/Swagger、HAR 互操作，以及安全 HTML/图片、表单和链接处理。
+- `src/core/api/exchange.rs` 校验并导入 Talend v6、Postman v2.1、OpenAPI 3.1 和 HAR 1.2 集合。`src/core/api/exchange/formats.rs` 处理集合导出及 DevKit 扩展。`src/core/api/preview.rs` 处理 HTML 和图片预览、表单及链接。
 - `src/ui/api/mod.rs` / `src/ui/api/views.rs`：API 独立原生状态与界面，文件导入、导出、上传和下载的交互回归在 `src/ui/api/tests.rs`。
 - `src/ui/dialogs.rs` 提供工作台内的弹窗外壳和共用样式。业务确认、关闭查询、数据库编辑器、选择器、预览和导入导出向导通过该模块打开 GPUI 弹窗。连接表单、API 管理窗口和工具搜索复用相同的遮罩、标题栏、正文间距及操作区。
 - 业务确认使用紧凑宽度，表单、长文档编辑和向导根据内容分配宽度。取消使用低强调按钮，保存和提交使用主按钮，删除等危险操作使用危险样式。系统文件选择框负责打开、保存和覆盖确认，控制台与脚本执行器使用独立窗口。

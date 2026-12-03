@@ -533,24 +533,12 @@ async fn can_create_in_transaction(
     {
         return Ok(false);
     }
-    let hello = match client
+    let hello = client
         .database("admin")
         .run_command(doc! {"hello": 1})
         .await
-    {
-        Ok(hello) => hello,
-        Err(error) if matches!(error.kind.as_ref(), mongodb::error::ErrorKind::Command(command) if command.code == 59) =>
-        {
-            return Ok(false);
-        }
-        Err(error) => return Err(error).context("无法确认 MongoDB 部署类型"),
-    };
-    let distributed =
-        hello.get_str("setName").is_ok() || hello.get_str("msg").ok() == Some("isdbgrid");
-    Ok(distributed
-        && hello
-            .get_i32("maxWireVersion")
-            .is_ok_and(|version| version >= 9))
+        .context("无法确认 MongoDB 部署类型")?;
+    Ok(hello.get_str("setName").is_ok() || hello.get_str("msg").ok() == Some("isdbgrid"))
 }
 
 async fn create_in_transaction(client: &Client, database: &str, create: Document) -> Result<()> {

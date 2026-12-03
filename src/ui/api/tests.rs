@@ -1736,7 +1736,7 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
     let file = h.directory.path().join("postman.json");
     std::fs::write(
         &file,
-        r#"{"info":{"name":"Imported"},"event":[{"listen":"test"}],"item":[{"name":"Get","request":{"method":"GET","url":"http://127.0.0.1/example"}}]}"#,
+        r#"{"info":{"name":"Imported","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"event":[{"listen":"test"}],"item":[{"name":"Get","request":{"method":"GET","url":"http://127.0.0.1/example"}}]}"#,
     )
     .unwrap();
     select_import_format(&h, cx, CollectionFormat::Postman);
@@ -3698,7 +3698,7 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                         assert_format_menu_aligned(window, "api-import-type");
                         assert_eq!(
                             window.find("api-import-type").label(),
-                            Some("Talend API Tester")
+                            Some("Talend API Tester v6")
                         );
                         window.press("escape", cx);
                     })

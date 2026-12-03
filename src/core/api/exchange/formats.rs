@@ -205,7 +205,7 @@ fn postman(api: &SavedApi) -> Value {
         }).collect()
     };
     json!({
-        "info":{"name":name,"description":description,"schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "info":{"name":name,"description":description,"schema":POSTMAN_SCHEMA},
         "item":item,
     })
 }
