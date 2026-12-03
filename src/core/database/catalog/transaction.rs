@@ -117,6 +117,7 @@ impl TableTransaction {
             BrowseRequest::Data { table, .. }
             | BrowseRequest::PgFind { table, .. }
             | BrowseRequest::SqliteFind { table, .. }
+            | BrowseRequest::SqlSeek { table, .. }
             | BrowseRequest::Mysql(super::mysql_catalog::Request::Find { table, .. }) => table,
             _ => anyhow::bail!("表事务只允许读取当前表"),
         };

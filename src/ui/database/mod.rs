@@ -5,6 +5,7 @@ use devkit::database::{
     Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology, ResultSet,
     SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig, TableColumnWidths,
 };
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::select::SearchableVec;
@@ -719,6 +720,28 @@ impl DatabaseState {
                 .collect(),
         }
     }
+    pub(super) fn can_reload(&self, saved: &SavedDatabase, cx: &App) -> bool {
+        !self.working()
+            && self.connections.iter().all(|connection| {
+                !connection.browse.pending(cx)
+                    && connection.query_tabs.iter().all(|(&id, pane)| {
+                        !connection.query_is_dirty(id, cx)
+                            || saved
+                                .queries
+                                .get(&connection.profile.id)
+                                .is_some_and(|queries| {
+                                    let draft = &connection.drafts[&id];
+                                    queries.iter().any(|query| {
+                                        query.id == id
+                                            && query.command
+                                                == pane.editor.read(cx).value().as_ref()
+                                            && query.database == draft.database
+                                            && query.schema == draft.schema
+                                    })
+                                })
+                    })
+            })
+    }
     fn index(&self) -> Option<usize> {
         self.connection_index(self.active.as_deref()?)
     }
@@ -768,7 +791,6 @@ impl DatabaseState {
         }
         true
     }
-    #[cfg(test)]
     pub(super) fn working(&self) -> bool {
         self.connections.iter().any(DatabaseConnection::working)
             || self.form.as_ref().is_some_and(|form| form.testing)
@@ -2029,6 +2051,26 @@ impl Workbench {
                                             "database-form-port",
                                             &form.port,
                                         ))),
+                                )
+                                .child(
+                                    div()
+                                        .id("database-form-tls")
+                                        .self_start()
+                                        .test_support()
+                                        .child(
+                                            Checkbox::new("database-form-tls-toggle")
+                                                .label(tr("TLS（验证证书）"))
+                                                .checked(form.tls)
+                                                .disabled(form.testing)
+                                                .on_change(cx.listener(|this, checked, _, cx| {
+                                                    if let Some(form) = &mut this.database.form {
+                                                        form.tls = *checked;
+                                                        form.message.clear();
+                                                        form.error = false;
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        ),
                                 )
                                 .when(kind == DriverKind::Redis && redis_mode != "单机", |body| {
                                     body.child(field(

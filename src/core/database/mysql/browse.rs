@@ -1,6 +1,6 @@
 use super::{MysqlDriver, mysql_cell};
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ChatTable, SqlObjectKind, data_page,
+    BrowseReply, BrowseRequest, CatalogEntry, ChatTable, SqlObjectKind, data_page, sql_data_page,
 };
 use crate::database::{DriverKind, ResultSet};
 use ::mysql::prelude::Queryable;
@@ -72,7 +72,7 @@ impl MysqlDriver {
                 (&table.database, &table.name),
             )?)),
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
-            BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
+            BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } | BrowseRequest::MongoSeek { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
             BrowseRequest::RedisDatabases { .. } | BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
             BrowseRequest::PgObjects { .. } | BrowseRequest::PgRelation { .. } | BrowseRequest::PgFind { .. } | BrowseRequest::PgFunction { .. } | BrowseRequest::PgChange { .. } | BrowseRequest::PgViewDefinition { .. } | BrowseRequest::PgRoutineCall { .. } | BrowseRequest::PgDropFunction { .. } => anyhow::bail!("此操作仅支持 PostgreSQL"),
             BrowseRequest::DropView { .. } => anyhow::bail!("请使用 MySQL 视图菜单"),
@@ -120,6 +120,13 @@ impl MysqlDriver {
             BrowseRequest::Data { table, page } => {
                 let editing = self.edit_metadata(table)?;
                 data_page(self, DriverKind::Mysql, table, *page, editing)
+            }
+            BrowseRequest::SqlSeek { table, page, find, boundary, backwards } => {
+                if *find != super::catalog::Find::default() {
+                    return self.mysql_catalog(&super::catalog::Request::Find { table: table.clone(), page: *page, find: find.clone() });
+                }
+                let editing = self.edit_metadata(table)?;
+                sql_data_page(self, DriverKind::Mysql, table, *page, editing, Some((boundary, *backwards)))
             }
             BrowseRequest::Commit {
                 table,

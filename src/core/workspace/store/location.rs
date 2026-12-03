@@ -1,4 +1,4 @@
-use super::{DATABASE_FILE, State, Store, check_schema, connect, revision};
+use super::{DATABASE_FILE, SaveConflict, State, Store, check_schema, connect, revision};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
     OpenFlags, TransactionBehavior,
@@ -64,10 +64,9 @@ impl Location {
 
     pub(super) fn check_current(&self, path: &Path) -> Result<()> {
         let configured = self.configured_path()?;
-        ensure!(
-            configured.as_deref().unwrap_or(&self.default_path()) == path,
-            "数据目录已由其他实例更改，请重新启动 DevKit"
-        );
+        if configured.as_deref().unwrap_or(&self.default_path()) != path {
+            return Err(SaveConflict::Location.into());
+        }
         if configured.is_some() {
             ensure!(
                 path.try_exists().context("无法访问已设置的数据目录")?,

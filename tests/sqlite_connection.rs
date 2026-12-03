@@ -26,6 +26,115 @@ fn sql(session: &Session, sql: &str) -> devkit::database::Execution {
 }
 
 #[test]
+fn sqlite_seeks_both_directions_and_preserves_filter_and_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("seek.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE items (group_id INTEGER, id INTEGER, label TEXT NOT NULL,
+           PRIMARY KEY(group_id, id)) WITHOUT ROWID;
+         CREATE TABLE by_rowid (label TEXT NOT NULL);
+         CREATE TABLE nullable (id TEXT PRIMARY KEY);
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+         INSERT INTO items SELECT i % 3, i, printf('%02d', i % 10) FROM n;
+         INSERT INTO by_rowid SELECT label FROM items;
+         INSERT INTO nullable VALUES (NULL), (NULL), ('real key');",
+    )
+    .unwrap();
+    let browser = Browser::new(config(&path), String::new()).unwrap();
+    for (name, find) in [
+        ("items", Find::default()),
+        (
+            "items",
+            Find {
+                order: vec![("label".into(), true)],
+                filters: vec![
+                    ("label".into(), Operator::NotEqual, Cell::Text("01".into())),
+                    ("id".into(), Operator::Greater, Cell::Text("440".into())),
+                ],
+                match_any: true,
+            },
+        ),
+        ("by_rowid", Find::default()),
+    ] {
+        let table = TableRef {
+            database: "main".into(),
+            name: name.into(),
+            schema: None,
+        };
+        let at = |page| {
+            browse(
+                &browser,
+                Req::SqliteFind {
+                    table: table.clone(),
+                    page,
+                    find: find.clone(),
+                },
+            )
+        };
+        let Reply::Data {
+            result: first,
+            page_cursors: Some(first_cursor),
+            ..
+        } = at(1)
+        else {
+            panic!("expected a stable cursor for {name}");
+        };
+        let seek = |page, boundary, backwards| {
+            browse(
+                &browser,
+                Req::SqlSeek {
+                    table: table.clone(),
+                    page,
+                    find: find.clone(),
+                    boundary,
+                    backwards,
+                },
+            )
+        };
+        let Reply::Data {
+            result: second,
+            page_cursors: Some(second_cursor),
+            has_more: true,
+            ..
+        } = seek(2, first_cursor.last, false)
+        else {
+            panic!("next page missing")
+        };
+        let Reply::Data {
+            result: offset_second,
+            ..
+        } = at(2)
+        else {
+            panic!("offset page missing")
+        };
+        assert_eq!(second.rows, offset_second.rows);
+        let Reply::Data {
+            result: previous,
+            has_more: true,
+            ..
+        } = seek(1, second_cursor.first, true)
+        else {
+            panic!("previous page missing");
+        };
+        assert_eq!(previous.rows, first.rows);
+        assert_eq!(previous.rows.len(), TABLE_PAGE_SIZE);
+    }
+    let table = TableRef {
+        database: "main".into(),
+        name: "nullable".into(),
+        schema: None,
+    };
+    assert!(matches!(
+        browse(&browser, Req::Data { table, page: 0 }),
+        Reply::Data {
+            page_cursors: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn sqlite_opens_existing_files_for_writes_and_supports_cancellation() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("带 空格.sqlite3");

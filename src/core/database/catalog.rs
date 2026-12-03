@@ -34,6 +34,8 @@ pub enum ElasticsearchIndexRequest {
     Statistics,
     AddAlias(String),
     Find { page: u64, find: ElasticsearchFind },
+    BrowsePage { page: u64, restart: bool },
+    ReleasePaging,
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +101,30 @@ pub enum PgCatalogChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageCursor {
+    pub(crate) driver: DriverKind,
+    pub(crate) table: TableRef,
+    pub(crate) order: Vec<(String, bool)>,
+    pub(crate) values: Vec<PageKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PageKey {
+    Null,
+    Integer(i64),
+    Unsigned(u64),
+    Real(u64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+#[derive(Clone, Debug)]
+pub struct PageCursors {
+    pub first: PageCursor,
+    pub last: PageCursor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowseRequest {
     SqliteObjects(SqliteObjectKind),
     SqliteDump {
@@ -117,6 +143,13 @@ pub enum BrowseRequest {
         table: TableRef,
         page: u64,
         find: mysql_catalog::Find,
+    },
+    SqlSeek {
+        table: TableRef,
+        page: u64,
+        find: mysql_catalog::Find,
+        boundary: PageCursor,
+        backwards: bool,
     },
     SqliteTransfer {
         table: TableRef,
@@ -230,6 +263,13 @@ pub enum BrowseRequest {
         page: u64,
         find: mongo::Find,
     },
+    MongoSeek {
+        table: TableRef,
+        page: u64,
+        find: mongo::Find,
+        boundary: PageCursor,
+        backwards: bool,
+    },
     RedisScan {
         table: TableRef,
         page: u64,
@@ -253,9 +293,9 @@ impl BrowseRequest {
             | Self::SqliteDefinition { .. }
             | Self::SqliteDesignTables { .. }
             | Self::SqliteDump { .. } => None,
-            Self::SqliteFind { table, .. } | Self::SqliteTransfer { table, .. } => {
-                Some(&table.database)
-            }
+            Self::SqliteFind { table, .. }
+            | Self::SqlSeek { table, .. }
+            | Self::SqliteTransfer { table, .. } => Some(&table.database),
             Self::PgChange { database, .. } => database.as_deref(),
             Self::Schemas { database }
             | Self::Tables { database, .. }
@@ -272,6 +312,7 @@ impl BrowseRequest {
             | Self::Design { table }
             | Self::Commit { table, .. }
             | Self::MongoFind { table, .. }
+            | Self::MongoSeek { table, .. }
             | Self::RedisScan { table, .. }
             | Self::PgRelation { table, .. }
             | Self::PgFind { table, .. }
@@ -383,6 +424,7 @@ pub enum BrowseReply {
         page: u64,
         has_more: bool,
         editing: EditMetadata,
+        page_cursors: Option<PageCursors>,
     },
     Structure {
         columns: ResultSet,
@@ -539,6 +581,68 @@ pub(super) fn data_page(
     page: u64,
     editing: EditMetadata,
 ) -> Result<BrowseReply> {
+    sql_data_page(driver, kind, table, page, editing, None)
+}
+
+pub(super) fn sql_data_page(
+    driver: &mut dyn DatabaseDriver,
+    kind: DriverKind,
+    table: &TableRef,
+    page: u64,
+    editing: EditMetadata,
+    seek: Option<(&PageCursor, bool)>,
+) -> Result<BrowseReply> {
+    let integer_order = editing
+        .integer_key_column
+        .map(|index| vec![(editing.columns[index].name.clone(), false)]);
+    let boundary = seek.and_then(|(cursor, backwards)| {
+        if cursor.driver != kind
+            || &cursor.table != table
+            || integer_order.as_ref() != Some(&cursor.order)
+        {
+            return None;
+        }
+        let value = match cursor.values.as_slice() {
+            [PageKey::Integer(value)] => value.to_string(),
+            [PageKey::Unsigned(value)] if kind == DriverKind::Mysql => value.to_string(),
+            _ => return None,
+        };
+        Some((value, backwards))
+    });
+    if let Some((value, backwards)) = boundary {
+        let key_index = editing
+            .integer_key_column
+            .expect("seek has an integer primary key");
+        let key = quote_identifier(kind, &editing.columns[key_index].name);
+        let source = table.qualified_name(kind)?;
+        let (comparison, direction) = if backwards {
+            ("<", "DESC")
+        } else {
+            (">", "ASC")
+        };
+        let sql = format!(
+            "SELECT * FROM {source} WHERE {key} {comparison} {value} ORDER BY {key} {direction}"
+        );
+        let mut reply = select_page(driver, &sql, 0, editing.clone())?;
+        if let BrowseReply::Data {
+            result,
+            page: result_page,
+            has_more,
+            ..
+        } = &mut reply
+        {
+            if result.rows.is_empty() || backwards && result.rows.len() < TABLE_PAGE_SIZE {
+                return sql_data_page(driver, kind, table, page, editing, None);
+            }
+            if backwards {
+                result.rows.reverse();
+                *has_more = true;
+            }
+            *result_page = page;
+        }
+        set_integer_cursors(&mut reply, kind, table, integer_order);
+        return Ok(reply);
+    }
     let order = if editing.primary_key.is_empty() {
         String::new()
     } else {
@@ -553,7 +657,53 @@ pub(super) fn data_page(
         )
     };
     let sql = format!("SELECT * FROM {}{order}", table.qualified_name(kind)?);
-    select_page(driver, &sql, page, editing)
+    let mut reply = select_page(driver, &sql, page, editing)?;
+    set_integer_cursors(&mut reply, kind, table, integer_order);
+    Ok(reply)
+}
+
+fn set_integer_cursors(
+    reply: &mut BrowseReply,
+    driver: DriverKind,
+    table: &TableRef,
+    order: Option<Vec<(String, bool)>>,
+) {
+    let BrowseReply::Data {
+        result,
+        editing,
+        page_cursors,
+        ..
+    } = reply
+    else {
+        return;
+    };
+    let (Some(order), Some(index)) = (order, editing.integer_key_column) else {
+        return;
+    };
+    let cursor = |row: &[Cell]| {
+        let Cell::Text(text) = row.get(index)? else {
+            return None;
+        };
+        let value = text.parse::<i64>().map(PageKey::Integer).ok().or_else(|| {
+            (driver == DriverKind::Mysql)
+                .then(|| text.parse::<u64>().ok().map(PageKey::Unsigned))
+                .flatten()
+        })?;
+        Some(PageCursor {
+            driver,
+            table: table.clone(),
+            order: order.clone(),
+            values: vec![value],
+        })
+    };
+    if let Some((first, last)) = result
+        .rows
+        .first()
+        .and_then(|row| cursor(row))
+        .zip(result.rows.last().and_then(|row| cursor(row)))
+    {
+        *page_cursors = Some(PageCursors { first, last });
+    }
 }
 
 pub(super) fn select_page(
@@ -599,6 +749,7 @@ pub(super) fn finish_data_page(
         page,
         has_more,
         editing,
+        page_cursors: None,
     }
 }
 

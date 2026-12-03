@@ -3,7 +3,7 @@ use devkit::{
     documents,
     engine::{Engine, Output, Request},
     preferences::{ColorPalette, GeneralPreferences, Shortcut, Shortcuts},
-    workspace::{Draft, Module, Store, WindowSize, Workspace},
+    workspace::{Draft, Module, Recovery, SaveConflict, Store, WindowSize, Workspace},
 };
 use futures::channel::oneshot;
 use gpui_kit::base::{ElementExt, Placement};
@@ -116,6 +116,7 @@ pub struct Workbench {
     status: String,
     status_error: bool,
     autosave: Option<Task<()>>,
+    recovery_draft: Option<Box<Workspace>>,
     preview_directory: tempfile::TempDir,
     preview_expanded: bool,
 }
@@ -356,6 +357,7 @@ impl Workbench {
             status,
             status_error,
             autosave: None,
+            recovery_draft: None,
             preview_directory: tempfile::Builder::new()
                 .prefix("devkit-previews-")
                 .tempdir()?,
@@ -384,6 +386,33 @@ impl Workbench {
         {
             return false;
         }
+        if self.api.history_writes.active {
+            self.status = tr("执行历史正在保存，请稍后退出。").into();
+            self.status_error = false;
+            cx.notify();
+            return false;
+        }
+        if self.api.history_writes.pending() {
+            let answer = dialogs::confirm(
+                tr("执行历史尚未保存"),
+                tr("可以继续工作并重试，或放弃尚未写入的历史改动并退出。"),
+                Some("继续编辑"),
+                "放弃历史改动并退出",
+                window,
+                cx,
+            );
+            cx.spawn_in(window, async move |view, cx| {
+                if answer.await == Ok(true) {
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        if this.flush_before_close(window, cx) {
+                            window.remove_window();
+                        }
+                    });
+                }
+            })
+            .detach();
+            return false;
+        }
         self.flush_before_close(window, cx)
     }
     fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -407,6 +436,10 @@ impl Workbench {
         if let Err(error) = self.save_workspace(self.database.snapshot()) {
             self.status = format!("关闭前保存工作区失败：{error:#}");
             self.status_error = true;
+            if error.is::<SaveConflict>() {
+                self.offer_workspace_recovery(window, cx);
+                return false;
+            }
             let answer = dialogs::confirm(
                 "工作区保存失败",
                 self.status.clone(),
@@ -452,33 +485,131 @@ impl Workbench {
         database: devkit::database::SavedDatabase,
         api: devkit::api::SavedApi,
     ) -> anyhow::Result<()> {
-        self.save_workspace_data_with_history(database, api, None)
-    }
-
-    fn save_workspace_data_with_history(
-        &mut self,
-        database: devkit::database::SavedDatabase,
-        api: devkit::api::SavedApi,
-        history: Option<devkit::workspace::HistoryChange<'_>>,
-    ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.moving_storage, "正在更改数据目录，请稍后再保存");
         self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
         let previous_db = std::mem::replace(&mut self.workspace.database, database);
         let previous_api = std::mem::replace(&mut self.workspace.api, api);
-        let mut changes = Vec::new();
-        if !self.api.pending_history.is_empty() {
-            changes.push(devkit::workspace::HistoryChange::Append(
-                &self.api.pending_history,
-            ));
-        }
-        changes.extend(history);
-        if let Err(error) = self.store.save_with_history(&self.workspace, &changes) {
+        if let Err(error) = self.store.save(&self.workspace) {
+            if error.is::<SaveConflict>() {
+                let mut draft = self.workspace.clone();
+                if let Some(previous) = &self.recovery_draft {
+                    if draft.api == self.api.snapshot() {
+                        draft.api = previous.api.clone();
+                    }
+                    if draft.database == self.database.snapshot() {
+                        draft.database = previous.database.clone();
+                    }
+                }
+                self.recovery_draft = Some(Box::new(draft));
+            }
             self.workspace.database = previous_db;
             self.workspace.api = previous_api;
             return Err(error);
         }
-        self.api.pending_history.clear();
         Ok(())
+    }
+
+    fn remember_workspace_recovery(&mut self) {
+        if self.recovery_draft.is_none() {
+            let mut draft = self.workspace.clone();
+            draft.database = self.database.snapshot();
+            draft.api = self.api.snapshot();
+            self.recovery_draft = Some(Box::new(draft));
+        }
+    }
+
+    fn offer_workspace_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.recovery_draft.as_ref() else {
+            return;
+        };
+        if self.moving_storage
+            || self.api.working()
+            || !self.api.draft_captured_by(&draft.api)
+            || !self.database.can_reload(&draft.database, cx)
+        {
+            self.status = tr("请先完成当前任务、提交或保存其它编辑，再恢复工作区。").into();
+            self.status_error = true;
+            cx.notify();
+            return;
+        }
+        self.autosave.take();
+        let mut draft = (**draft).clone();
+        draft.tabs = self.tabs.iter().map(|tab| tab.draft.clone()).collect();
+        draft.active_tab = self.workspace.active_tab.clone();
+        let recovery = match self.store.prepare_recovery(draft) {
+            Ok(recovery) => recovery,
+            Err(error) => {
+                self.workspace_recovery_failed(error, cx);
+                return;
+            }
+        };
+        if recovery.has_conflicts() {
+            let answer = dialogs::version_choice(
+                "选择要保留的工作区版本",
+                "部分对象已在两个实例中修改。请选择这些对象使用的版本，其余改动将合并。",
+                "冲突使用本次版本",
+                "冲突使用磁盘版本",
+                window,
+                cx,
+            );
+            cx.spawn_in(window, async move |view, cx| {
+                let keep_local = match answer.await {
+                    Ok(dialogs::SaveChanges::Save) => true,
+                    Ok(dialogs::SaveChanges::Discard) => false,
+                    _ => return,
+                };
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.commit_workspace_recovery(recovery, keep_local, window, cx);
+                });
+            })
+            .detach();
+        } else {
+            let answer = dialogs::confirm(
+                tr("恢复工作区"),
+                tr("保留本次草稿，合并其它实例的更改并重新载入。"),
+                Some("取消"),
+                "保留草稿并重新载入",
+                window,
+                cx,
+            );
+            cx.spawn_in(window, async move |view, cx| {
+                if answer.await == Ok(true) {
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        this.commit_workspace_recovery(recovery, true, window, cx);
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn commit_workspace_recovery(
+        &mut self,
+        recovery: Recovery,
+        keep_local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = recovery
+            .commit(keep_local, &[])
+            .and_then(|(store, workspace)| Self::with_store(store, Ok(workspace), window, cx));
+        match result {
+            Ok(mut reloaded) => {
+                reloaded.workspace.module = self.workspace.module;
+                reloaded.status = tr("工作区已恢复并重新载入。").into();
+                reloaded.api.history_writes = std::mem::take(&mut self.api.history_writes);
+                *self = reloaded;
+                self.retry_history_write(window, cx);
+                cx.notify();
+            }
+            Err(error) => self.workspace_recovery_failed(error, cx),
+        }
+    }
+
+    fn workspace_recovery_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        self.status = format!("{}：{error:#}", tr("恢复工作区失败"));
+        self.status_error = true;
+        cx.notify();
     }
     fn open_command(&mut self, _: &OpenCommand, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.workspace.module, Module::Home | Module::Tools) {
@@ -1015,7 +1146,9 @@ impl Render for Workbench {
                     } else {
                         p.muted
                     })
-                    .child(if self.status.is_empty() {
+                    .child(if let Some(error) = &self.api.history_writes.error {
+                        error.clone()
+                    } else if self.status.is_empty() {
                         match self.workspace.module {
                             Module::Home | Module::Settings => format!("● {}", tr(self.workspace.module.name())),
                             module => bilingual(&format!("● {}工作区", module.name()), &format!("● {} workspace", tr(module.name()))).to_owned(),
@@ -1024,6 +1157,20 @@ impl Render for Workbench {
                         self.status.clone()
                     })
                     .child(div().flex_1())
+                    .when(self.api.history_writes.error.is_some() && self.recovery_draft.is_none(), |bar| {
+                        bar.child(Button::new("history-retry-write").small()
+                            .label(tr("重试保存历史"))
+                            .on_click(cx.listener(|this, _, window, cx| this.retry_history_write(window, cx))))
+                    })
+                    .when(self.recovery_draft.is_some(), |bar| {
+                        bar.child(
+                            Button::new("workspace-recover").small()
+                                .label(tr("恢复工作区"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.offer_workspace_recovery(window, cx)
+                                })),
+                        )
+                    })
                     .child(tr(match self.workspace.module {
                         Module::Home | Module::Tools | Module::Settings => "本地优先",
                         Module::Database => {

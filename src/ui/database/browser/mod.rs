@@ -754,6 +754,7 @@ struct TablePage {
     token: u64,
     mode: TableMode,
     data: Option<(ResultSet, u64, bool)>,
+    page_cursors: Option<devkit::database::catalog::PageCursors>,
     structure: Option<(ResultSet, ResultSet)>,
     sqlite_design_writable: bool,
     sqlite_design_object: Option<(ItemGroup, Option<String>)>,
@@ -1632,6 +1633,7 @@ impl Workbench {
             token,
             mode,
             data: None,
+            page_cursors: None,
             structure: None,
             sqlite_design_writable: false,
             sqlite_design_object: None,
@@ -1717,64 +1719,116 @@ impl Workbench {
         };
         let es_request = |find: &ElasticsearchFind| BrowseRequest::ElasticsearchIndex {
             table: object.clone(),
-            request: ElasticsearchIndexRequest::Find {
-                page,
-                find: find.clone(),
-            },
-        };
-        let request = match mode {
-            TableMode::Data => match &applied {
-                Some(TableFind::Mysql(find)) => filter_request(find),
-                Some(TableFind::Mongo(find)) => BrowseRequest::MongoFind {
-                    table: object.clone(),
+            request: if *find == ElasticsearchFind::default() {
+                ElasticsearchIndexRequest::BrowsePage {
+                    page,
+                    restart: applied.is_some()
+                        || table
+                            .data
+                            .as_ref()
+                            .is_none_or(|(_, current, _)| *current == page),
+                }
+            } else {
+                ElasticsearchIndexRequest::Find {
                     page,
                     find: find.clone(),
-                },
-                Some(TableFind::Redis(filter)) => filter.request(&object, page),
-                Some(TableFind::Elasticsearch(find)) => es_request(find),
-                None => {
-                    if table.mysql_find != MysqlFind::default() {
-                        filter_request(&table.mysql_find)
-                    } else if connection.profile.config.kind() == DriverKind::Postgres
-                        && table.sql_view
-                    {
-                        BrowseRequest::PgRelation {
-                            table: object.clone(),
-                            page,
-                        }
-                    } else if let Some(filter) = &table.redis_filter {
-                        filter.applied.request(&object, page)
-                    } else if let Some(controls) = &table.es_find {
-                        es_request(&controls.applied)
-                    } else if let Some(find) = &table.mongo_find {
-                        BrowseRequest::MongoFind {
-                            table: object.clone(),
-                            page,
-                            find: find.clone(),
-                        }
-                    } else {
-                        BrowseRequest::Data {
-                            table: object.clone(),
-                            page,
+                }
+            },
+        };
+        let seek = if mode == TableMode::Data
+            && applied.is_none()
+            && !table.sql_view
+            && !table.mongo_view
+            && page > 0
+            && let Some((_, current, _)) = &table.data
+            && let Some(cursors) = &table.page_cursors
+        {
+            if current.checked_add(1) == Some(page) {
+                Some((&cursors.last, false))
+            } else if page.checked_add(1) == Some(*current) {
+                Some((&cursors.first, true))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let request = if let Some((boundary, backwards)) = seek {
+            if connection.profile.config.kind() == DriverKind::Mongodb {
+                BrowseRequest::MongoSeek {
+                    table: object.clone(),
+                    page,
+                    find: table.mongo_find.clone().unwrap_or_default(),
+                    boundary: boundary.clone(),
+                    backwards,
+                }
+            } else {
+                BrowseRequest::SqlSeek {
+                    table: object.clone(),
+                    page,
+                    find: table.mysql_find.clone(),
+                    boundary: boundary.clone(),
+                    backwards,
+                }
+            }
+        } else {
+            match mode {
+                TableMode::Data => match &applied {
+                    Some(TableFind::Mysql(find)) => filter_request(find),
+                    Some(TableFind::Mongo(find)) => BrowseRequest::MongoFind {
+                        table: object.clone(),
+                        page,
+                        find: find.clone(),
+                    },
+                    Some(TableFind::Redis(filter)) => filter.request(&object, page),
+                    Some(TableFind::Elasticsearch(find)) => es_request(find),
+                    None => {
+                        if table.mysql_find != MysqlFind::default() {
+                            filter_request(&table.mysql_find)
+                        } else if connection.profile.config.kind() == DriverKind::Postgres
+                            && table.sql_view
+                        {
+                            BrowseRequest::PgRelation {
+                                table: object.clone(),
+                                page,
+                            }
+                        } else if let Some(filter) = &table.redis_filter {
+                            filter.applied.request(&object, page)
+                        } else if let Some(controls) = &table.es_find {
+                            es_request(&controls.applied)
+                        } else if let Some(find) = &table.mongo_find {
+                            BrowseRequest::MongoFind {
+                                table: object.clone(),
+                                page,
+                                find: find.clone(),
+                            }
+                        } else {
+                            BrowseRequest::Data {
+                                table: object.clone(),
+                                page,
+                            }
                         }
                     }
+                },
+                TableMode::Structure if connection.profile.config.kind().has_table_designer() => {
+                    BrowseRequest::Design {
+                        table: object.clone(),
+                    }
                 }
-            },
-            TableMode::Structure if connection.profile.config.kind().has_table_designer() => {
-                BrowseRequest::Design {
+                TableMode::Structure
+                    if connection.profile.config.kind() == DriverKind::Mongodb
+                        && !table.mongo_view =>
+                {
+                    BrowseRequest::Mongo(
+                        devkit::database::catalog::mongo::Operation::DesignCollection(
+                            object.clone(),
+                        ),
+                    )
+                }
+                TableMode::Structure => BrowseRequest::Structure {
                     table: object.clone(),
-                }
+                },
             }
-            TableMode::Structure
-                if connection.profile.config.kind() == DriverKind::Mongodb && !table.mongo_view =>
-            {
-                BrowseRequest::Mongo(
-                    devkit::database::catalog::mongo::Operation::DesignCollection(object.clone()),
-                )
-            }
-            TableMode::Structure => BrowseRequest::Structure {
-                table: object.clone(),
-            },
         };
         let response = match (&table.transaction, mode) {
             (Some(transaction), TableMode::Data) => transaction.load(request),
@@ -1819,6 +1873,7 @@ impl Workbench {
                         page,
                         has_more,
                         mut editing,
+                        page_cursors,
                     }) => {
                         if table
                             .data
@@ -1861,6 +1916,7 @@ impl Workbench {
                                 .with_kind(connection.profile.config.kind()),
                         );
                         table.data = Some((result, page, has_more));
+                        table.page_cursors = page_cursors;
                     }
                     Ok(BrowseReply::Design(catalog)) => {
                         let mut sheet =
@@ -2051,6 +2107,21 @@ impl Workbench {
             _ => unreachable!(),
         };
         if !dirty {
+            if let DatabasePage::Table(index) = page
+                && browse.tables[index].es_find.is_some()
+                && let Some(session) = &browse.session
+            {
+                let table = browse.tables[index].object.clone();
+                if let Ok(response) = session.load(BrowseRequest::ElasticsearchIndex {
+                    table,
+                    request: ElasticsearchIndexRequest::ReleasePaging,
+                }) {
+                    cx.spawn(async move |_, _| {
+                        let _ = response.await;
+                    })
+                    .detach();
+                }
+            }
             browse.remove_table_or_design_tab(page);
             cx.notify();
             return;

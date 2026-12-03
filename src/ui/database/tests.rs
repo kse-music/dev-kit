@@ -146,10 +146,9 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                         .iter()
                         .any(|field| field.value() == Some(kind.name()))
                 );
-                assert!(
-                    fields
-                        .iter()
-                        .all(|field| !matches!(field.value(), Some("关闭" | "TLS（验证证书）")))
+                assert_eq!(
+                    !window.find_all("database-form-tls").is_empty(),
+                    kind != DriverKind::Sqlite
                 );
                 assert!(panel.left() >= px(0.) && panel.right() <= px(1050.));
                 assert!(panel.top() >= px(0.) && panel.bottom() <= px(700.));
@@ -243,6 +242,59 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
         assert_eq!(form.sentinel_service.read(cx).value(), "cache");
         assert_eq!(form.values(cx).unwrap().0.config.database(), "0");
     });
+}
+
+#[gpui_kit::test]
+fn connection_form_saves_tls_and_cancel_keeps_the_saved_setting(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, "database-form-tls");
+    h.update(cx, |view, _, cx| {
+        assert!(
+            view.database
+                .form
+                .as_ref()
+                .unwrap()
+                .values(cx)
+                .unwrap()
+                .0
+                .config
+                .endpoint()
+                .3
+        );
+    });
+    h.click(cx, "database-form-save");
+    let store = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let id = store.load().unwrap().database.connections[0].id.clone();
+    h.update(cx, |view, window, cx| {
+        view.open_database_form(Some(&id), None, window, cx);
+        assert!(view.database.form.as_ref().unwrap().tls);
+    });
+    h.settle(cx);
+    h.click(cx, "database-form-tls");
+    h.update(cx, |view, _, cx| {
+        assert!(
+            !view
+                .database
+                .form
+                .as_ref()
+                .unwrap()
+                .values(cx)
+                .unwrap()
+                .0
+                .config
+                .endpoint()
+                .3
+        );
+    });
+    h.click(cx, "database-form-cancel");
+    assert!(
+        store.load().unwrap().database.connections[0]
+            .config
+            .endpoint()
+            .3
+    );
 }
 
 #[gpui_kit::test]

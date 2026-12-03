@@ -13,8 +13,10 @@ mod changes;
 mod history;
 mod location;
 mod read;
+mod recovery;
 
-pub use history::{HistoryChange, HistoryPage, HistoryReader};
+pub use history::{HistoryChange, HistoryCursor, HistoryPage, HistoryRange, HistoryReader};
+pub use recovery::{Recovery, SaveConflict};
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
 const SCHEMA_VERSION: i64 = 8;
@@ -175,10 +177,9 @@ impl Store {
         self.check_location()?;
         if let Some(expected) = expected {
             check_schema(&tx)?;
-            ensure!(
-                revision(&tx)? == expected,
-                "工作区已被其他实例修改，请重新载入后保存"
-            );
+            if revision(&tx)? != expected {
+                return Err(SaveConflict::Revision.into());
+            }
         } else {
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -195,9 +196,13 @@ impl Store {
         tx.commit().context("提交工作区更改失败")?;
         drop(db);
         if let Some(file) = temporary {
-            file.persist_noclobber(&self.path)
-                .map_err(|e| e.error)
-                .context("无法启用新工作区，请检查目标路径并重新载入")?;
+            file.persist_noclobber(&self.path).map_err(|error| {
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    SaveConflict::Revision.into()
+                } else {
+                    anyhow::Error::new(error.error).context("无法启用新工作区")
+                }
+            })?;
         }
         Ok(rev)
     }

@@ -515,6 +515,78 @@ fn redis_cluster_routes_keys_scans_each_primary_and_never_replays_a_lost_write()
 }
 
 #[test]
+fn elasticsearch_paging_reuses_the_latest_pit_and_walks_back_without_offset() {
+    use devkit::database::catalog::ElasticsearchIndexRequest;
+    let server = fixture::Server::new(fixture::elasticsearch);
+    let browser = Browser::new(
+        ConnectionConfig::Elasticsearch(ElasticsearchConfig {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: String::new(),
+            tls: false,
+        }),
+        String::new(),
+    )
+    .unwrap();
+    let table = TableRef {
+        database: "indices".into(),
+        schema: None,
+        name: "pit-items".into(),
+    };
+    let request = |request| {
+        browse(
+            &browser,
+            BrowseRequest::ElasticsearchIndex {
+                table: table.clone(),
+                request,
+            },
+        )
+    };
+    for (page, restart, first) in [
+        (98, true, "9800"),
+        (99, false, "9900"),
+        (100, false, "10000"),
+        (99, false, "9900"),
+    ] {
+        let BrowseReply::Data { result, .. } =
+            request(ElasticsearchIndexRequest::BrowsePage { page, restart })
+        else {
+            panic!()
+        };
+        assert_eq!(result.rows.len(), 100);
+        assert_eq!(result.rows[0][0].text(), first);
+    }
+    request(ElasticsearchIndexRequest::ReleasePaging);
+    assert!(matches!(
+        request(ElasticsearchIndexRequest::BrowsePage {
+            page: 100,
+            restart: true
+        }),
+        BrowseReply::Data { page: 0, .. }
+    ));
+    request(ElasticsearchIndexRequest::ReleasePaging);
+    let trace = server.trace.lock().unwrap();
+    let searches = trace
+        .iter()
+        .filter(|line| line.starts_with("POST /_search "))
+        .collect::<Vec<_>>();
+    assert!(searches[0].contains("\"id\":\"opened-fixture-pit\""));
+    assert!(searches[1].contains("\"id\":\"pit-for-9800\""));
+    assert!(searches[1].contains("\"search_after\":[9899]"));
+    assert!(!searches[1].contains("\"from\""));
+    assert!(searches[2].contains("\"search_after\":[9999]"));
+    assert!(searches[3].contains("\"id\":\"pit-for-10000\""));
+    assert!(searches[3].contains("\"search_after\":[9899]"));
+    assert!(!searches[3].contains("\"from\""));
+    assert!(
+        trace
+            .iter()
+            .any(|line| line.starts_with("DELETE /_pit ")
+                && line.contains("\"id\":\"pit-for-9900\""))
+    );
+}
+
+#[test]
 fn elasticsearch_http_auth_search_metadata_catalog_errors_and_cancellation() {
     let server = fixture::Server::new(fixture::elasticsearch);
     let config = ConnectionConfig::Elasticsearch(ElasticsearchConfig {

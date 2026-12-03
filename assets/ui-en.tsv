@@ -471,6 +471,41 @@ JWT 解析	JWT Inspector
 全部关闭	Close all tabs
 确认	Confirm
 保存修改？	Save changes?
+恢复工作区	Recover workspace
+恢复工作区失败	Workspace recovery failed
+工作区已恢复并重新载入。	Workspace recovered and reloaded.
+请先完成当前任务、提交或保存其它编辑，再恢复工作区。	Finish active tasks and save or submit other edits before recovering the workspace.
+选择要保留的工作区版本	Choose which workspace version to keep
+部分对象已在两个实例中修改。请选择这些对象使用的版本，其余改动将合并。	Some objects changed in both instances. Choose which version to keep for those objects. Other changes will be merged.
+冲突使用本次版本	Keep my version for conflicts
+冲突使用磁盘版本	Keep the disk version for conflicts
+保留本次草稿，合并其它实例的更改并重新载入。	Keep your drafts, merge changes from other instances, and reload.
+保留草稿并重新载入	Keep drafts and reload
+重试保存历史	Retry saving history
+保存执行历史失败	Could not save execution history
+执行历史正在保存，请稍后退出。	Execution history is being saved. Try closing again shortly.
+执行历史尚未保存	Execution history has pending changes
+可以继续工作并重试，或放弃尚未写入的历史改动并退出。	Keep working and retry, or discard pending history changes and exit.
+放弃历史改动并退出	Discard history changes and exit
+请先完成执行历史保存，再更改数据目录。	Finish saving execution history before moving the workspace.
+较大的变更按行显示。	Large changes are shown by line.
+响应过大，请下载完整正文。	The response is too large to preview. Download the full body.
+仅预览正文开头，可下载完整响应。	Showing the beginning of the body. Download the full response.
+遇到失败停止	Stop on failure
+等待结果	Waiting for result
+遇到失败，未运行	Skipped after failure
+已取消，未收到结果	Cancelled before a result was received
+执行中断，未收到结果	Interrupted before a result was received
+日期	Dates
+开始日期	Start date
+结束日期	End date
+应用日期	Apply dates
+请输入有效日期，格式为 YYYY-MM-DD。	Enter a valid date in YYYY-MM-DD format.
+该日期的本地时间不存在。	This date does not exist in the local time zone.
+结束日期超出可用范围。	The end date is out of range.
+删除所选日期历史	Delete history in date range
+删除日期范围内的历史	Delete history in date range
+删除从 {start} 到 {end} 的全部执行记录（含首尾两天）。	Delete all executions from {start} through {end}, inclusive.
 自动收起	Auto-hide
 固定	Pinned
 软件更新	Software updates
@@ -540,6 +575,7 @@ JWT 解析	JWT Inspector
 密码	Password
 主机	Host
 端口	Port
+TLS（验证证书）	TLS (verify certificate)
 失败	Failed
 通过	Passed
 项目	Project

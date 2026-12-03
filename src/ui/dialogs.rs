@@ -230,61 +230,66 @@ pub(super) fn save_changes(
     window: &mut Window,
     cx: &mut App,
 ) -> oneshot::Receiver<SaveChanges> {
+    version_choice("保存修改？", message, "保存", "不保存", window, cx)
+}
+
+pub(super) fn version_choice(
+    title: &'static str,
+    message: &'static str,
+    save: &'static str,
+    discard: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<SaveChanges> {
     let (sender, answer) = oneshot::channel();
     let sender = Rc::new(RefCell::new(Some(sender)));
-    open(
-        window,
-        cx,
-        COMPACT,
-        tr("保存修改？"),
-        move |dialog, _, cx| {
-            let dismiss = sender.clone();
-            dialog
-                .overlay_closable(false)
-                .on_ok(|_, _, _| false)
-                .child(
-                    body().child(
-                        description(cx)
-                            .id("confirm-detail")
-                            .aria_label(message)
-                            .test_support()
-                            .child(message),
-                    ),
-                )
-                .on_close(move |_, _, _| {
-                    if let Some(sender) = dismiss.borrow_mut().take() {
-                        let _ = sender.send(SaveChanges::Cancel);
-                    }
-                })
-                .footer(
-                    footer(cx).children(
-                        [
-                            ("save-changes-cancel", "取消", SaveChanges::Cancel),
-                            ("save-changes-discard", "不保存", SaveChanges::Discard),
-                            ("save-changes-save", "保存", SaveChanges::Save),
-                        ]
-                        .into_iter()
-                        .map(|(id, label, choice)| {
-                            let sender = sender.clone();
-                            button(id)
-                                .label(tr(label))
-                                .when(matches!(choice, SaveChanges::Cancel), |button| {
-                                    button.ghost()
-                                })
-                                .when(matches!(choice, SaveChanges::Save), |button| {
-                                    button.primary()
-                                })
-                                .on_click(move |_, window, cx| {
-                                    if let Some(sender) = sender.borrow_mut().take() {
-                                        let _ = sender.send(choice);
-                                    }
-                                    window.close_dialog(cx);
-                                })
-                        }),
-                    ),
-                )
-        },
-    );
+    open(window, cx, COMPACT, tr(title), move |dialog, _, cx| {
+        let dismiss = sender.clone();
+        dialog
+            .overlay_closable(false)
+            .on_ok(|_, _, _| false)
+            .child(
+                body().child(
+                    description(cx)
+                        .id("confirm-detail")
+                        .aria_label(message)
+                        .test_support()
+                        .child(message),
+                ),
+            )
+            .on_close(move |_, _, _| {
+                if let Some(sender) = dismiss.borrow_mut().take() {
+                    let _ = sender.send(SaveChanges::Cancel);
+                }
+            })
+            .footer(
+                footer(cx).children(
+                    [
+                        ("save-changes-cancel", "取消", SaveChanges::Cancel),
+                        ("save-changes-discard", discard, SaveChanges::Discard),
+                        ("save-changes-save", save, SaveChanges::Save),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, choice)| {
+                        let sender = sender.clone();
+                        button(id)
+                            .label(tr(label))
+                            .when(matches!(choice, SaveChanges::Cancel), |button| {
+                                button.ghost()
+                            })
+                            .when(matches!(choice, SaveChanges::Save), |button| {
+                                button.primary()
+                            })
+                            .on_click(move |_, window, cx| {
+                                if let Some(sender) = sender.borrow_mut().take() {
+                                    let _ = sender.send(choice);
+                                }
+                                window.close_dialog(cx);
+                            })
+                    }),
+                ),
+            )
+    });
     answer
 }
 

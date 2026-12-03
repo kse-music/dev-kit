@@ -15,8 +15,12 @@ use crate::database::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
 
 use reqwest::{Client, Method, Url};
 
@@ -51,6 +55,7 @@ pub(super) fn connect(
         base,
         user: config.user.clone(),
         password: password.into(),
+        paging: RefCell::new(HashMap::new()),
     };
     let info = driver
         .runtime
@@ -66,6 +71,15 @@ struct ElasticsearchDriver {
     base: Url,
     user: String,
     password: String,
+    paging: RefCell<HashMap<String, Paging>>,
+}
+
+const PIT_LIFETIME: &str = "1m";
+
+struct Paging {
+    id: String,
+    anchors: BTreeMap<u64, Value>,
+    touched: Instant,
 }
 #[derive(Debug)]
 struct HttpFailure {
@@ -126,6 +140,10 @@ impl ElasticsearchDriver {
         let value = self
             .request(Method::POST, &index_path(index, "_search"), Some(&body))
             .await?;
+        Self::index_results(&value, page)
+    }
+
+    fn index_results(value: &Value, page: u64) -> Result<BrowseReply> {
         let hits = value
             .pointer("/hits/hits")
             .and_then(Value::as_array)
@@ -155,6 +173,151 @@ impl ElasticsearchDriver {
         Ok(editable_data(result, page, metadata))
     }
 
+    async fn close_pit(&self, id: &str) {
+        let body = serde_json::json!({ "id": id }).to_string();
+        match tokio::time::timeout(
+            Duration::from_secs(2),
+            self.request(Method::DELETE, "/_pit", Some(&body)),
+        )
+        .await
+        {
+            Err(_) => log::warn!("Elasticsearch 分页快照关闭超时，将在服务端到期"),
+            Ok(Err(error))
+                if !error
+                    .downcast_ref::<HttpFailure>()
+                    .is_some_and(|failure| failure.status == 404) =>
+            {
+                log::warn!("Elasticsearch 分页快照关闭失败，将在服务端到期：{error:#}");
+            }
+            _ => {}
+        }
+    }
+
+    async fn release_paging(&self, index: &str) {
+        let paging = self.paging.borrow_mut().remove(index);
+        if let Some(paging) = paging {
+            self.close_pit(&paging.id).await;
+        }
+    }
+
+    async fn open_paging(&self, index: &str) -> Result<Option<Paging>> {
+        let endpoint = format!("{}?keep_alive={PIT_LIFETIME}", index_path(index, "_pit"));
+        let opened = match self.request(Method::POST, &endpoint, None).await {
+            Ok(opened) => opened,
+            Err(error)
+                if error
+                    .downcast_ref::<HttpFailure>()
+                    .is_some_and(|failure| matches!(failure.status, 400 | 403 | 404 | 405)) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(opened["id"].as_str().map(|id| Paging {
+            id: id.to_owned(),
+            anchors: BTreeMap::new(),
+            touched: Instant::now(),
+        }))
+    }
+
+    async fn read_paging(&self, paging: &mut Paging, page: u64) -> Result<BrowseReply> {
+        let mut body = serde_json::json!({
+            "pit": { "id": paging.id, "keep_alive": PIT_LIFETIME },
+            "sort": [{ "_shard_doc": "asc" }],
+            "size": TABLE_PAGE_SIZE + 1,
+            "track_total_hits": false,
+            "seq_no_primary_term": true,
+            "query": {"match_all": {}}
+        });
+        if let Some(anchor) = paging.anchors.get(&page) {
+            body["search_after"] = anchor.clone();
+        } else if page != 0 {
+            body["from"] = page
+                .checked_mul(TABLE_PAGE_SIZE as u64)
+                .context("分页位置超出范围")?
+                .into();
+        }
+        let value = self
+            .request(Method::POST, "/_search", Some(&body.to_string()))
+            .await?;
+        if let Some(id) = value["pit_id"].as_str() {
+            paging.id = id.to_owned();
+        }
+        ensure!(
+            value["timed_out"].as_bool() != Some(true)
+                && value["_shards"]["failed"].as_u64().unwrap_or(0) == 0,
+            "Elasticsearch 分页查询未取得完整分片结果"
+        );
+        let result = Self::index_results(&value, page)?;
+        if matches!(&result, BrowseReply::Data { has_more: true, .. }) {
+            let anchor = value["hits"]["hits"][TABLE_PAGE_SIZE - 1]["sort"]
+                .as_array()
+                .filter(|sort| !sort.is_empty())
+                .context("Elasticsearch 响应缺少分页排序键")?;
+            paging
+                .anchors
+                .insert(page + 1, Value::Array(anchor.clone()));
+        }
+        paging.touched = Instant::now();
+        Ok(result)
+    }
+
+    async fn browse_page(&self, index: &str, page: u64, restart: bool) -> Result<BrowseReply> {
+        if restart {
+            self.release_paging(index).await;
+        }
+        self.paging
+            .borrow_mut()
+            .retain(|_, paging| paging.touched.elapsed() < Duration::from_secs(60));
+        let cached = self.paging.borrow_mut().remove(index);
+        let mut paging = match cached {
+            Some(mut paging) => match self.read_paging(&mut paging, page).await {
+                Ok(result) => {
+                    self.paging.borrow_mut().insert(index.to_owned(), paging);
+                    return Ok(result);
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<HttpFailure>()
+                        .is_some_and(|failure| failure.status == 404) =>
+                {
+                    self.close_pit(&paging.id).await;
+                    self.open_paging(index).await?
+                }
+                Err(error) => {
+                    self.paging.borrow_mut().insert(index.to_owned(), paging);
+                    return Err(error);
+                }
+            },
+            None => self.open_paging(index).await?,
+        };
+        let Some(mut paging) = paging.take() else {
+            return self
+                .index_data(index, page, &ElasticsearchFind::default())
+                .await;
+        };
+        let result = match self.read_paging(&mut paging, page).await {
+            Err(error)
+                if page > 0
+                    && error.downcast_ref::<HttpFailure>().is_some_and(|failure| {
+                        failure.status == 400
+                            && failure.reason.contains("Result window is too large")
+                    }) =>
+            {
+                // An expired PIT has no usable anchors. Start at the first page
+                // if the old page is beyond the index's offset window.
+                self.read_paging(&mut paging, 0).await
+            }
+            result => result,
+        };
+        if result.is_ok() {
+            self.paging.borrow_mut().insert(index.to_owned(), paging);
+        } else {
+            self.close_pit(&paging.id).await;
+        }
+        result
+    }
+
     async fn index_aliases(&self, index: &str) -> Result<Vec<String>> {
         let value = self
             .request(Method::GET, &index_path(index, "_alias"), None)
@@ -170,11 +333,21 @@ impl ElasticsearchDriver {
         index: &str,
         request: &ElasticsearchIndexRequest,
     ) -> Result<BrowseReply> {
-        use ElasticsearchIndexRequest::{AddAlias, Find, Mapping, Overview, Settings, Statistics};
+        use ElasticsearchIndexRequest::{
+            AddAlias, BrowsePage, Find, Mapping, Overview, ReleasePaging, Settings, Statistics,
+        };
 
         validate_index_name(index)?;
         let endpoint = match request {
-            Find { page, find } => return self.index_data(index, *page, find).await,
+            Find { page, find } => {
+                self.release_paging(index).await;
+                return self.index_data(index, *page, find).await;
+            }
+            BrowsePage { page, restart } => return self.browse_page(index, *page, *restart).await,
+            ReleasePaging => {
+                self.release_paging(index).await;
+                return Ok(BrowseReply::TableChanged);
+            }
             Overview => {
                 let mut health_path =
                     Url::parse("http://localhost/_cluster/health/").expect("static URL");

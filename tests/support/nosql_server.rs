@@ -166,7 +166,44 @@ pub fn elasticsearch(socket: Socket, trace: Trace) {
         let _ = socket.read(&mut byte);
         return;
     }
-    let (status, body) = if first.contains("/_cat/indices") {
+    let mut pit_fixture = String::new();
+    let mut pit_status = 200;
+    if first.starts_with("POST /_search ") {
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        if body.get("pit").is_some() {
+            let start = body["search_after"][0]
+                .as_u64()
+                .map(|key| key + 1)
+                .or_else(|| body["from"].as_u64())
+                .unwrap_or(0);
+            let hits = (start..(start + 101).min(100_500))
+                .map(|id| {
+                    serde_json::json!({
+                        "_id": id.to_string(), "_source": {}, "_seq_no": id,
+                        "_primary_term": 1, "sort": [id],
+                    })
+                })
+                .collect::<Vec<_>>();
+            pit_fixture = serde_json::json!({
+                "pit_id": format!("pit-for-{start}"), "hits": {"hits": hits}
+            })
+            .to_string();
+            if body["from"]
+                .as_u64()
+                .is_some_and(|offset| offset + 101 > 10_000)
+            {
+                pit_status = 400;
+                pit_fixture = r#"{"error":"Result window is too large"}"#.into();
+            }
+        }
+    }
+    let (status, body) = if first.starts_with("POST /pit-items/_pit?") {
+        (200, r#"{"id":"opened-fixture-pit"}"#)
+    } else if first.starts_with("DELETE /_pit ") {
+        (200, r#"{"succeeded":true}"#)
+    } else if !pit_fixture.is_empty() {
+        (pit_status, pit_fixture.as_str())
+    } else if first.contains("/_cat/indices") {
         (200, r#"[{"index":"items"}]"#)
     } else if first.contains("/_search") {
         (

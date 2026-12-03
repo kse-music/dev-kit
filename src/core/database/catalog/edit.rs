@@ -30,6 +30,7 @@ pub struct EditColumn {
 pub struct EditMetadata {
     pub columns: Vec<EditColumn>,
     pub primary_key: Vec<usize>,
+    pub integer_key_column: Option<usize>,
     pub read_only_reason: Option<String>,
     pub hidden_columns: usize,
     pub immutable_columns: Vec<usize>,
@@ -126,6 +127,13 @@ pub(in crate::database) fn metadata(
     keys: Vec<String>,
     reason: Option<String>,
 ) -> EditMetadata {
+    let integer_key_column = if keys.len() == 1 {
+        columns.rows.iter().position(|row| {
+            row[0].text() == keys[0] && row.get(4).is_some_and(|value| value.text() == "YES")
+        })
+    } else {
+        None
+    };
     let columns: Vec<_> = columns
         .rows
         .into_iter()
@@ -147,6 +155,7 @@ pub(in crate::database) fn metadata(
     EditMetadata {
         columns,
         primary_key,
+        integer_key_column,
         read_only_reason: reason,
         ..Default::default()
     }

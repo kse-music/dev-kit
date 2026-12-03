@@ -826,11 +826,20 @@ pub struct Response {
     pub status: u16,
     pub status_text: String,
     pub headers: Vec<(String, String)>,
-    #[serde(with = "response_bytes")]
-    pub body: Vec<u8>,
+    #[serde(
+        serialize_with = "response_bytes::serialize",
+        deserialize_with = "deserialize_response_body"
+    )]
+    pub body: Arc<[u8]>,
     pub duration_ms: u64,
     pub url: String,
     pub sent_headers: Vec<Field>,
+}
+
+fn deserialize_response_body<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Arc<[u8]>, D::Error> {
+    response_bytes::deserialize(deserializer).map(Arc::from)
 }
 
 pub(crate) mod response_bytes {
@@ -868,6 +877,10 @@ impl Response {
             .join(", ")
     }
     pub fn text(&self) -> String {
+        self.text_prefix(self.body.len())
+    }
+
+    pub fn text_prefix(&self, max_bytes: usize) -> String {
         let content_type = self.header("content-type");
         let charset = content_type
             .split(';')
@@ -880,7 +893,10 @@ impl Response {
             .trim_matches(['\'', '"']);
         let encoding =
             encoding_rs::Encoding::for_label(charset.as_bytes()).unwrap_or(encoding_rs::UTF_8);
-        encoding.decode(&self.body).0.into_owned()
+        encoding
+            .decode(&self.body[..self.body.len().min(max_bytes)])
+            .0
+            .into_owned()
     }
 }
 

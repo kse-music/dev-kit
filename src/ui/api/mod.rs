@@ -7,14 +7,13 @@ use devkit::api::{
     preview::PreviewKind,
     transport::{Session, Step},
 };
-use devkit::workspace::HistoryChange;
 use futures::StreamExt;
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use gpui_kit::component::select::SelectItem;
 use std::{cell::Cell, io::Write, path::Path};
 
 mod history;
-use history::{HistoryDetail, HistoryList};
+use history::{HistoryDetail, HistoryList, HistoryMutation, HistoryWrites};
 #[cfg(test)]
 mod tests;
 mod views;
@@ -79,6 +78,7 @@ enum ResourceAction {
     Curl,
     DeleteHistory,
     ClearHistory,
+    ClearHistoryRange,
     DownloadResponse { history: bool },
     ResponseToBody,
     LeaveRequest,
@@ -166,6 +166,22 @@ enum ApiEvent {
     Step(Step),
     Done,
 }
+
+#[derive(Default)]
+struct BatchPlan {
+    requests: Vec<(api::Request, bool)>,
+    stop_on_failure: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+enum BatchEnd {
+    #[default]
+    Running,
+    Completed,
+    Stopped,
+    Cancelled,
+    Failed,
+}
 struct RequestEditor {
     id: String,
     name: Entity<InputState>,
@@ -205,7 +221,10 @@ struct ResponseDisplay {
     body: Entity<EditorState>,
     headers: Entity<EditorState>,
     image: Option<PathBuf>,
+    limited: bool,
 }
+const RESPONSE_PREVIEW_BYTES: usize = 256 * 1024;
+const HEX_PREVIEW_BYTES: usize = RESPONSE_PREVIEW_BYTES / 8;
 impl ResponseDisplay {
     fn new(view: &str, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
         Self {
@@ -219,6 +238,7 @@ impl ResponseDisplay {
                     .line_number(false)
             }),
             image: None,
+            limited: false,
         }
     }
     fn visible_view(&self, response: Option<&api::Response>, batch: bool) -> &'static str {
@@ -231,7 +251,7 @@ impl ResponseDisplay {
         }
     }
     fn pretty_text(&self, response: &api::Response, batch: bool, cx: &App) -> Option<String> {
-        (self.visible_view(Some(response), batch) == "pretty")
+        (!self.limited && self.visible_view(Some(response), batch) == "pretty")
             .then(|| self.body.read(cx).text().to_string())
     }
     fn refresh(
@@ -257,14 +277,23 @@ impl ResponseDisplay {
             self.headers
                 .update(cx, |s, cx| s.set_value(headers, window, cx));
         }
-        let text = response
-            .map(|r| match view {
-                "raw" => r.text(),
-                "hex" => api::preview::hex(&r.body),
-                "preview" | "results" => String::new(),
-                _ => api::preview::pretty(r),
-            })
-            .unwrap_or_default();
+        let limit = if view == "hex" {
+            HEX_PREVIEW_BYTES
+        } else {
+            RESPONSE_PREVIEW_BYTES
+        };
+        self.limited = view != "results" && response.is_some_and(|r| r.body.len() > limit);
+        let mut text = response.map_or_else(String::new, |r| match view {
+            "hex" => api::preview::hex(&r.body[..r.body.len().min(limit)]),
+            "preview" | "results" => String::new(),
+            _ if self.limited => r.text_prefix(HEX_PREVIEW_BYTES),
+            "raw" => r.text(),
+            _ => api::preview::pretty(r),
+        });
+        if text.len() > RESPONSE_PREVIEW_BYTES {
+            text.truncate(text.floor_char_boundary(RESPONSE_PREVIEW_BYTES));
+            self.limited = true;
+        }
         let language = if view == "hex" {
             "text"
         } else if preview == Some(PreviewKind::Html) {
@@ -280,6 +309,7 @@ impl ResponseDisplay {
         });
         self.image = None;
         if view == "preview"
+            && !self.limited
             && preview == Some(PreviewKind::Image)
             && let Some(r) = response
         {
@@ -406,7 +436,8 @@ pub(super) struct ApiState {
     resource: Option<ResourceEditor>,
     page: Page,
     history_open: bool,
-    pub(super) pending_history: Vec<api::History>,
+    pub(super) history_writes: HistoryWrites,
+    file_saves: usize,
     history_list: HistoryList,
     history_load: Option<Task<()>>,
     selected_history: Option<String>,
@@ -434,6 +465,9 @@ pub(super) struct ApiState {
     request_errors: BTreeMap<String, String>,
     steps: Vec<Step>,
     batch_run: bool,
+    batch_plan: Option<BatchPlan>,
+    batch_names: Vec<String>,
+    batch_end: BatchEnd,
     session: Arc<Session>,
     pub(super) busy: bool,
     cancel: Arc<AtomicBool>,
@@ -852,7 +886,8 @@ impl ApiState {
             resource: None,
             page: Page::Requests,
             history_open: false,
-            pending_history: Vec::new(),
+            history_writes: HistoryWrites::default(),
+            file_saves: 0,
             history_list: HistoryList::default(),
             history_load: None,
             selected_history: None,
@@ -885,6 +920,9 @@ impl ApiState {
             transfer_error: None,
             steps: vec![],
             batch_run: false,
+            batch_plan: None,
+            batch_names: Vec::new(),
+            batch_end: BatchEnd::default(),
             session: Arc::new(Session::default()),
             busy: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -996,15 +1034,23 @@ impl ApiState {
     fn transfer_result(&mut self, result: Result<()>) {
         self.transfer_error = result.err().map(|error| format!("{error:#}"));
     }
-    #[cfg(test)]
     pub(super) fn working(&self) -> bool {
         self.busy
+            || self.history_writes.active
+            || self.file_saves != 0
             || self.history_list.loading()
             || self.history_load.is_some()
             || self
                 .import
                 .as_ref()
                 .is_some_and(|form| form.worker.is_some())
+    }
+    pub(super) fn draft_captured_by(&self, saved: &SavedApi) -> bool {
+        !self.request_changed()
+            || self
+                .edited
+                .as_ref()
+                .is_some_and(|edited| saved.requests.iter().any(|request| request == edited))
     }
     fn history_entry(&self) -> Option<&api::History> {
         self.history_detail.as_ref().map(|detail| &detail.entry)
@@ -1028,6 +1074,9 @@ impl ApiState {
         }
     }
     fn cancel(&mut self) {
+        if self.busy && self.batch_run {
+            self.batch_end = BatchEnd::Cancelled;
+        }
         self.cancel.store(true, Ordering::Relaxed);
         self.generation += 1;
         self.busy = false;
@@ -1169,6 +1218,7 @@ impl Workbench {
     }
 
     pub(super) fn api_close_overlay(&mut self) {
+        self.api.batch_plan = None;
         if self.workspace.module == Module::Http {
             if self.api_modal_open() {
                 self.api.message.clear();
@@ -1842,23 +1892,13 @@ impl Workbench {
         let Some(r) = self.api.request().cloned() else {
             return;
         };
-        self.api_run(vec![r], false, window, cx);
-    }
-    fn api_run_container(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.api.saved.run_order(id) {
-            Ok(requests) => {
-                self.api_run(requests, true, window, cx);
-            }
-            Err(error) => {
-                self.api.result(Err(error));
-                cx.notify();
-            }
-        }
+        self.api_run(vec![r], false, false, window, cx);
     }
     fn api_run(
         &mut self,
         requests: Vec<api::Request>,
         batch: bool,
+        stop_on_failure: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1870,9 +1910,19 @@ impl Workbench {
             self.api.verdicts.remove(&request.id);
             self.api.request_errors.remove(&request.id);
         }
-        self.api.batch_run = batch;
-        self.api_refresh_output(window, cx);
         self.api.cancel();
+        self.api.batch_run = batch;
+        self.api.batch_names = if batch {
+            self.api.response_display.view = "results".into();
+            requests
+                .iter()
+                .map(|request| request.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.api.batch_end = BatchEnd::Running;
+        self.api_refresh_output(window, cx);
         self.api.cancel = Arc::new(AtomicBool::new(false));
         self.api.busy = true;
         self.api.message = format!("正在执行 {} 个请求…", requests.len());
@@ -1890,7 +1940,7 @@ impl Workbench {
                     &session,
                     &api,
                     requests,
-                    false,
+                    stop_on_failure,
                     &cancel,
                     |step| {
                         let _ = sender.unbounded_send(ApiEvent::Step(step.clone()));
@@ -1908,7 +1958,7 @@ impl Workbench {
         }
         cx.spawn_in(window, async move |view, cx| {
             let mut finished = false;
-            let mut history_save_error = None;
+            let mut passed = 0;
             while let Some(event) = receiver.next().await {
                 let done = matches!(event, ApiEvent::Done);
                 finished |= done;
@@ -1918,6 +1968,7 @@ impl Workbench {
                     }
                     match event {
                         ApiEvent::Step(step) => {
+                            passed += usize::from(step.passed());
                             let entry = api::History {
                                 id: api::id(),
                                 timestamp: chrono::Local::now().to_rfc3339(),
@@ -1949,33 +2000,24 @@ impl Workbench {
                                     .insert(step.request.id.clone(), error.clone());
                             }
                             this.api.steps.push(step);
-                            let passed = this.api.steps.iter().filter(|s| s.passed()).count();
                             this.api.message = format!(
                                 "正在执行：已完成 {}，其中 {passed} 个通过",
                                 this.api.steps.len()
                             );
                             this.api_refresh_output(window, cx);
-                            this.api.pending_history.push(entry);
-                            history_save_error = this
-                                .save_workspace(this.database.snapshot())
-                                .context("执行历史自动保存失败")
-                                .err();
-                            if let Some(error) = &history_save_error {
-                                this.api.error = true;
-                                this.api.message = format!("{error:#}");
-                            } else {
-                                this.refresh_api_history(window, cx);
-                            }
+                            this.api_write_history(HistoryMutation::Append(entry), window, cx);
                         }
                         ApiEvent::Done => {
                             this.api.busy = false;
-                            let passed = this.api.steps.iter().filter(|s| s.passed()).count();
+                            this.api.batch_end =
+                                if this.api.steps.len() < this.api.batch_names.len() {
+                                    BatchEnd::Stopped
+                                } else {
+                                    BatchEnd::Completed
+                                };
                             this.api.message =
                                 format!("执行完成：{passed}/{} 通过", this.api.steps.len());
                             this.api.error = passed != this.api.steps.len();
-                            if let Some(error) = history_save_error.take() {
-                                this.api.result(Err(error));
-                            }
                         }
                     }
                     cx.notify();
@@ -1985,6 +2027,7 @@ impl Workbench {
                 let _ = view.update_in(cx, |this, _, cx| {
                     if this.api.generation == generation {
                         this.api.busy = false;
+                        this.api.batch_end = BatchEnd::Failed;
                         this.api.message = "HTTP 后台任务异常终止".into();
                         this.api.error = true;
                         cx.notify();
@@ -2415,6 +2458,21 @@ impl Workbench {
     ) {
         self.api_open_page(Page::Requests, window, cx);
         self.api.action = Some((action, id.clone()));
+        if matches!(action, ResourceAction::Run) {
+            self.api.error = false;
+            match self.api.saved.run_order(&id) {
+                Ok(requests) => {
+                    self.api.batch_plan = Some(BatchPlan {
+                        requests: requests
+                            .into_iter()
+                            .map(|request| (request, true))
+                            .collect(),
+                        stop_on_failure: false,
+                    })
+                }
+                Err(error) => self.api.result(Err(error)),
+            }
+        }
         if matches!(action, ResourceAction::Curl) {
             let result = self.api_sync_request(false, window, cx).and_then(|()| {
                 let request = self.api.request_by_id(&id).context("请求不存在")?;
@@ -2450,9 +2508,17 @@ impl Workbench {
                 self.api.focus(window, cx);
             }
             ResourceAction::Run => {
+                let Some(plan) = self.api.batch_plan.take() else {
+                    return;
+                };
                 self.api_close_overlay();
                 self.api.focus(window, cx);
-                self.api_run_container(&id, window, cx);
+                let requests = plan
+                    .requests
+                    .into_iter()
+                    .filter_map(|(request, enabled)| enabled.then_some(request))
+                    .collect();
+                self.api_run(requests, true, plan.stop_on_failure, window, cx);
             }
             ResourceAction::Curl => {
                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -2464,24 +2530,20 @@ impl Workbench {
             ResourceAction::DeleteHistory | ResourceAction::ClearHistory => {
                 let clear = matches!(action, ResourceAction::ClearHistory);
                 let change = if clear {
-                    HistoryChange::Clear
+                    HistoryMutation::Clear
                 } else {
-                    HistoryChange::Delete(&id)
+                    HistoryMutation::Delete(id)
                 };
-                if let Err(error) = self.api_write_history(change).context("删除执行历史失败")
-                {
-                    self.api.result(Err(error));
-                    cx.notify();
-                    return;
-                }
-                if clear || self.api.selected_history.as_ref() == Some(&id) {
-                    self.api.selected_history = None;
-                    self.api.history_detail = None;
+                self.api_write_history(change, window, cx);
+                self.api_close_overlay();
+                self.api.focus(window, cx);
+            }
+            ResourceAction::ClearHistoryRange => {
+                if let Some(range) = self.api.history_list.range.clone() {
+                    self.api_write_history(HistoryMutation::ClearRange(range), window, cx);
                 }
                 self.api_close_overlay();
                 self.api.focus(window, cx);
-                let page = if clear { 0 } else { self.api.history_list.page };
-                self.api_history_page(page, window, cx);
             }
             ResourceAction::DownloadResponse { history } => {
                 let response = if history {
@@ -2504,7 +2566,7 @@ impl Workbench {
                     }
                     .filter(|text| !response_has_binary_body(response) && text != &response.text());
                     let (bytes, filename) = match pretty {
-                        Some(text) => (text.into_bytes(), "response.txt"),
+                        Some(text) => (Arc::from(text.into_bytes()), "response.txt"),
                         None => (response.body.clone(), "response.bin"),
                     };
                     self.api_save_bytes(bytes, filename, window, cx);
@@ -2723,24 +2785,37 @@ impl Workbench {
     }
     fn api_save_bytes(
         &mut self,
-        bytes: Vec<u8>,
+        bytes: impl AsRef<[u8]> + Send + 'static,
         name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let prompt = dialogs::save_file(name, cx);
         cx.spawn_in(window, async move |view, cx| {
-            let selected = prompt.await;
+            let selected = match prompt.await {
+                Ok(Some(path)) => {
+                    let _ = view.update_in(cx, |this, _, cx| {
+                        this.api.file_saves += 1;
+                        cx.notify();
+                    });
+                    let result = cx
+                        .background_spawn(async move { write_api_file(&path, bytes.as_ref()) })
+                        .await;
+                    let _ = view.update_in(cx, |this, _, _| this.api.file_saves -= 1);
+                    result.map(|()| true)
+                }
+                Ok(None) => Ok(false),
+                Err(error) => Err(error),
+            };
             let _ = view.update_in(cx, |this, _, cx| {
-                let result = (|| -> Result<()> {
-                    if let Some(path) = selected? {
-                        write_api_file(&path, &bytes)?;
+                match selected {
+                    Ok(true) => {
                         this.api.message = "文件已保存".into();
                         this.api.error = false;
                     }
-                    Ok(())
-                })();
-                this.api.result(result);
+                    Ok(false) => {}
+                    Err(error) => this.api.result(Err(error)),
+                }
                 cx.notify();
             });
         })

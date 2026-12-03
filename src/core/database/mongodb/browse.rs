@@ -4,7 +4,8 @@ use super::{
     check_write_reply, command, edit, raw_command, transfer,
 };
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, TABLE_PAGE_SIZE, TableChange, TableRef,
+    BrowseReply, BrowseRequest, CatalogEntry, PageCursor, PageCursors, PageKey, TABLE_PAGE_SIZE,
+    TableChange, TableRef,
 };
 use crate::database::nosql::{
     editable_data,
@@ -28,6 +29,18 @@ use std::{
 
 impl MongoDriver {
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
+        if matches!(request, BrowseRequest::MongoSeek { .. }) && self.sharded.is_none() {
+            let reply = self
+                .runtime
+                .block_on(interruptible(&AtomicBool::new(false), async {
+                    Ok(self
+                        .client
+                        .database("admin")
+                        .run_command(doc! { "hello": 1 })
+                        .await?)
+                }))?;
+            self.sharded = Some(reply.get_str("msg").ok() == Some("isdbgrid"));
+        }
         if let BrowseRequest::Mongo(operation @ Operation::CreateCollectionDesign { .. }) = request
         {
             return self.runtime.block_on(operate(&self.client, operation));
@@ -63,8 +76,12 @@ impl MongoDriver {
                     Ok(BrowseReply::Names(reply.get_array("databases")?.iter().filter_map(|value| value.as_document()?.get_str("name").ok().map(str::to_string)).collect()))
                 }
                 BrowseRequest::Tables { database, .. } => collection_entries(&self.client, database).await,
-                BrowseRequest::Data { table, page } => find_page(&self.client, table, *page, &Find::default()).await,
-                BrowseRequest::MongoFind { table, page, find } => find_page(&self.client, table, *page, find).await,
+                BrowseRequest::Data { table, page } => find_page(&self.client, table, *page, &Find::default(), None).await,
+                BrowseRequest::MongoFind { table, page, find } => find_page(&self.client, table, *page, find, None).await,
+                BrowseRequest::MongoSeek { table, page, find, boundary, backwards } => {
+                    let seek = (self.sharded != Some(true)).then_some((boundary, *backwards));
+                    find_page(&self.client, table, *page, find, seek).await
+                }
                 BrowseRequest::ChangeTable { table, change } => change_collection(&self.client, table, change).await,
                 BrowseRequest::Mongo(operation) => operate(&self.client, operation).await,
                 BrowseRequest::DropView { table, materialized: false } => {
@@ -242,13 +259,92 @@ async fn find_page(
     table: &TableRef,
     page: u64,
     find: &Find,
+    seek: Option<(&PageCursor, bool)>,
 ) -> Result<BrowseReply> {
     let (filter, sort) = find.documents()?;
-    let offset = page
-        .checked_mul(TABLE_PAGE_SIZE as u64)
-        .and_then(|value| i64::try_from(value).ok())
-        .context("分页位置超出范围")?;
-    let rows = raw_command(client, &table.database, doc! { "find": &table.name, "filter": filter, "sort": sort, "skip": offset, "limit": (TABLE_PAGE_SIZE + 1) as i64 }, TABLE_PAGE_SIZE + 1).await?;
+    let id_order = match sort.get("_id") {
+        Some(Bson::Int32(1) | Bson::Int64(1)) if sort.len() == 1 => Some(false),
+        Some(Bson::Int32(-1) | Bson::Int64(-1)) if sort.len() == 1 => Some(true),
+        _ => None,
+    };
+    let mut bounded = None;
+    let mut backwards = false;
+    if let (Some((cursor, previous)), Some(descending)) = (seek, id_order)
+        && cursor.driver == DriverKind::Mongodb
+        && &cursor.table == table
+        && cursor.order == [("_id".into(), descending)]
+        && let [PageKey::Text(source)] = cursor.values.as_slice()
+    {
+        let id = catalog::document(source)?
+            .remove("_id")
+            .context("分页游标缺少 _id")?;
+        let reverse = previous ^ descending;
+        let mut command = doc! {
+            "find": &table.name,
+            "sort": { "_id": if reverse { -1 } else { 1 } },
+            "hint": { "_id": 1 },
+            "limit": (TABLE_PAGE_SIZE + 1) as i64,
+        };
+        // An index bound compares in BSON sort order, across different _id types.
+        if reverse {
+            command.insert("max", doc! { "_id": id });
+            command.insert("filter", filter.clone());
+        } else {
+            command.insert("min", doc! { "_id": id.clone() });
+            command.insert(
+                "filter",
+                doc! { "$and": [filter.clone(), doc! { "_id": { "$ne": id } }] },
+            );
+        }
+        match raw_command(client, &table.database, command, TABLE_PAGE_SIZE + 1).await {
+            Ok(rows) if !rows.is_empty() && (!previous || rows.len() >= TABLE_PAGE_SIZE) => {
+                bounded = Some(rows);
+                backwards = previous;
+            }
+            Ok(_) => {}
+            // Views and collections without a usable _id index keep their offset paging.
+            Err(error) if matches!(command_error(&error), Some(2 | 27 | 166)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut rows = match bounded {
+        Some(rows) => rows,
+        None => {
+            let offset = page
+                .checked_mul(TABLE_PAGE_SIZE as u64)
+                .and_then(|value| i64::try_from(value).ok())
+                .context("分页位置超出范围")?;
+            raw_command(
+                client,
+                &table.database,
+                doc! { "find": &table.name, "filter": filter, "sort": sort,
+                "skip": offset, "limit": (TABLE_PAGE_SIZE + 1) as i64 },
+                TABLE_PAGE_SIZE + 1,
+            )
+            .await?
+        }
+    };
+    if backwards {
+        rows.truncate(TABLE_PAGE_SIZE);
+        rows.reverse();
+    }
+    let cursor = |row: &Bson| {
+        let descending = id_order?;
+        let id = row.as_document()?.get("_id")?.clone();
+        let source = Bson::Document(doc! { "_id": id })
+            .into_canonical_extjson()
+            .to_string();
+        Some(PageCursor {
+            driver: DriverKind::Mongodb,
+            table: table.clone(),
+            order: vec![("_id".into(), descending)],
+            values: vec![PageKey::Text(source)],
+        })
+    };
+    let cursors = rows
+        .first()
+        .and_then(cursor)
+        .zip(rows.iter().take(TABLE_PAGE_SIZE).last().and_then(cursor));
     let mut result = ResultSet {
         columns: vec!["document".into()],
         ..Default::default()
@@ -258,7 +354,17 @@ async fn find_page(
             &row.into_canonical_extjson(),
         )?)]);
     }
-    Ok(editable_data(result, page, edit::metadata()))
+    let mut reply = editable_data(result, page, edit::metadata());
+    if let BrowseReply::Data {
+        page_cursors,
+        has_more,
+        ..
+    } = &mut reply
+    {
+        *page_cursors = cursors.map(|(first, last)| PageCursors { first, last });
+        *has_more |= backwards;
+    }
+    Ok(reply)
 }
 
 async fn catalog_write(client: &Client, database: &str, command: Document) -> Result<Document> {

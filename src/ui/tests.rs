@@ -21,6 +21,32 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
+    cx: &mut TestAppContext,
+) {
+    let h = Harness::new(cx, Tool::Base64, "before");
+    let store = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let mut other = store.load().unwrap();
+    other.api_sidebar_width = 340;
+    store.save(&other).unwrap();
+    h.update(cx, |view, window, cx| {
+        view.tabs[0].draft.input = "keep this edit".into();
+        assert!(!view.request_close(window, cx));
+    });
+    assert_eq!(h.confirmation(cx).unwrap().0, "恢复工作区");
+    h.answer_confirmation(cx, "保留草稿并重新载入");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.tabs[0].draft.input, "keep this edit");
+        assert_eq!(view.workspace.api_sidebar_width, 340);
+        assert!(view.recovery_draft.is_none());
+    });
+    let saved = store.load().unwrap();
+    assert_eq!(saved.tabs[0].input, "keep this edit");
+    assert_eq!(saved.api_sidebar_width, 340);
+}
+
+#[gpui_kit::test]
 fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
     use super::SettingsCategory;
     use gpui_kit::{ScrollDelta, point};

@@ -79,6 +79,7 @@ pub(super) fn connect(
             runtime,
             client,
             database: config.database.clone(),
+            sharded: None,
         }),
         "MongoDB".into(),
         no_cancel_connection(),
@@ -88,6 +89,7 @@ struct MongoDriver {
     runtime: tokio::runtime::Runtime,
     client: Client,
     database: String,
+    sharded: Option<bool>,
 }
 
 fn parse_command(command: &str) -> Result<Document> {

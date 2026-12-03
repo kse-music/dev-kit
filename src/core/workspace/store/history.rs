@@ -7,7 +7,8 @@ use crate::api::History;
 use anyhow::{Context, Result, ensure};
 use api_requests::SnapshotKey;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -19,32 +20,99 @@ use std::{
 
 const PAGE_SIZE: usize = 50;
 const READ_BATCH: usize = PAGE_SIZE + 1;
+// Strip subsecond digits before SQLite parses the timestamp so values just
+// before midnight cannot round into the next date.
+const EXECUTION_SECOND: &str = "unixepoch(substr(timestamp, 1, 19) ||
+    CASE WHEN substr(timestamp, -1) = 'Z' THEN 'Z' ELSE substr(timestamp, -6) END)";
 
 pub enum HistoryChange<'a> {
     /// Entries are supplied in execution order (oldest first).
     Append(&'a [History]),
     Delete(&'a str),
     Clear,
+    ClearRange(&'a HistoryRange),
 }
 
-impl HistoryChange<'_> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRange {
+    /// Inclusive start and exclusive end, normalized to UTC.
+    start: i64,
+    end: i64,
+}
+
+impl HistoryRange {
+    pub fn new(start: DateTime<Utc>, end: DateTime<Utc>) -> Result<Self> {
+        ensure!(
+            start < end && start.timestamp_subsec_nanos() == 0 && end.timestamp_subsec_nanos() == 0,
+            "历史日期范围必须使用按秒对齐且有先后顺序的边界"
+        );
+        Ok(Self {
+            start: start.timestamp(),
+            end: end.timestamp(),
+        })
+    }
+}
+
+struct SealedHistory<'a> {
+    entry: &'a History,
+    index: String,
+    snapshot: Vec<u8>,
+}
+
+enum PreparedHistory<'a> {
+    Append(Vec<SealedHistory<'a>>),
+    Delete(&'a str),
+    Clear,
+    ClearRange(&'a HistoryRange),
+}
+
+impl<'a> HistoryChange<'a> {
     pub(super) fn apply(&self, db: &Connection, path: &Path) -> Result<()> {
+        self.prepare(path)?.apply(db)
+    }
+
+    fn prepare(&self, path: &Path) -> Result<PreparedHistory<'a>> {
+        Ok(match *self {
+            Self::Append(entries) => PreparedHistory::Append(
+                entries
+                    .iter()
+                    .map(|entry| {
+                        Ok(SealedHistory {
+                            entry,
+                            index: HistoryIndex::seal(path, entry)?,
+                            snapshot: api_requests::seal(
+                                path,
+                                SnapshotKey::History(&entry.id),
+                                &entry.request,
+                                Some(&entry.output),
+                            )?,
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            ),
+            Self::Delete(id) => PreparedHistory::Delete(id),
+            Self::Clear => PreparedHistory::Clear,
+            Self::ClearRange(range) => PreparedHistory::ClearRange(range),
+        })
+    }
+}
+
+impl PreparedHistory<'_> {
+    fn apply(&self, db: &Connection) -> Result<()> {
         match *self {
-            Self::Append(entries) => {
+            Self::Append(ref entries) => {
                 let mut position: i64 = db.query_row(
                     "SELECT COALESCE(MIN(position), 1) FROM api_history",
                     [],
                     |row| row.get(0),
                 )?;
-                for entry in entries {
+                for SealedHistory {
+                    entry,
+                    index,
+                    snapshot,
+                } in entries
+                {
                     position = position.checked_sub(1).context("历史排序位置超出范围")?;
-                    let index = HistoryIndex::seal(path, entry)?;
-                    let snapshot = api_requests::seal(
-                        path,
-                        SnapshotKey::History(&entry.id),
-                        &entry.request,
-                        Some(&entry.output),
-                    )?;
                     db.execute(
                         "INSERT INTO api_history (id, position, timestamp, request, status, duration_ms, outcome)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -66,6 +134,20 @@ impl HistoryChange<'_> {
             }
             Self::Clear => {
                 db.execute_batch("DELETE FROM api_history_snapshots; DELETE FROM api_history;")?
+            }
+            Self::ClearRange(range) => {
+                let predicate = format!("{EXECUTION_SECOND} >= ?1 AND {EXECUTION_SECOND} < ?2");
+                db.execute(
+                    &format!(
+                        "DELETE FROM api_history_snapshots WHERE history_id IN (
+                        SELECT id FROM api_history WHERE {predicate})"
+                    ),
+                    params![range.start, range.end],
+                )?;
+                db.execute(
+                    &format!("DELETE FROM api_history WHERE {predicate}"),
+                    params![range.start, range.end],
+                )?;
             }
         }
         Ok(())
@@ -159,7 +241,11 @@ pub struct HistorySummary {
 pub struct HistoryPage {
     pub entries: Vec<HistorySummary>,
     pub has_next: bool,
+    pub next: Option<HistoryCursor>,
 }
+
+#[derive(Clone, Debug)]
+pub struct HistoryCursor(i64, String);
 
 /// Owns the read location so history queries can run off the UI thread.
 pub struct HistoryReader {
@@ -173,6 +259,28 @@ impl Store {
         Ok(HistoryReader {
             path: self.path.clone(),
             location: self.location.clone(),
+        })
+    }
+
+    pub fn prepare_history_write(
+        &self,
+    ) -> Result<impl FnOnce(HistoryChange<'_>) -> Result<()> + Send + 'static + use<>> {
+        let reader = self.history_reader()?;
+        Ok(move |change: HistoryChange<'_>| {
+            if let Some(location) = &reader.location {
+                location.check_current(&reader.path)?;
+            }
+            let prepared = change
+                .prepare(&reader.path)
+                .context("准备执行历史写入失败")?;
+            let mut db = connect(&reader.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(location) = &reader.location {
+                location.check_current(&reader.path)?;
+            }
+            check_schema(&tx)?;
+            prepared.apply(&tx).context("写入执行历史失败")?;
+            tx.commit().context("提交执行历史失败")
         })
     }
 }
@@ -191,33 +299,54 @@ impl HistoryReader {
     }
 
     pub fn page(&self, query: &str, page: usize, cancel: &AtomicBool) -> Result<HistoryPage> {
+        self.page_after(query, None, page, None, cancel)
+    }
+
+    pub fn page_after(
+        &self,
+        query: &str,
+        range: Option<&HistoryRange>,
+        page: usize,
+        after: Option<&HistoryCursor>,
+        cancel: &AtomicBool,
+    ) -> Result<HistoryPage> {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
         let Some(db) = self.connect()? else {
             return Ok(HistoryPage::default());
         };
         let query = query.to_lowercase();
-        let offset = page
+        let offset = if after.is_some() { 0 } else { page }
             .checked_mul(PAGE_SIZE)
             .context("历史分页位置超出范围")?;
-        let sql_offset = if query.is_empty() {
+        let mut sql_offset = if query.is_empty() {
             i64::try_from(offset)?
         } else {
             0
         };
         let mut skip = if query.is_empty() { 0 } else { offset };
         let limit = READ_BATCH as i64;
-        let mut statement = db.prepare(
+        let mut statement = db.prepare(&format!(
             "SELECT id, position, timestamp, request, status, duration_ms, outcome
-             FROM api_history ORDER BY position, id LIMIT ?1 OFFSET ?2",
-        )?;
-        let mut batch = HistoryRow::batch(statement.query(params![limit, sql_offset])?)?;
-        let mut next_batch = db.prepare(
-            "SELECT id, position, timestamp, request, status, duration_ms, outcome
-             FROM api_history WHERE (position, id) > (?1, ?2) ORDER BY position, id LIMIT ?3",
-        )?;
+             FROM api_history WHERE (position, id) > (?1, ?2)
+             AND (?4 IS NULL OR {EXECUTION_SECOND} >= ?4)
+             AND (?5 IS NULL OR {EXECUTION_SECOND} < ?5)
+             ORDER BY position, id LIMIT ?3 OFFSET ?6",
+        ))?;
+        let mut cursor = after
+            .cloned()
+            .unwrap_or_else(|| HistoryCursor(i64::MIN, String::new()));
+        let start = range.map(|range| &range.start);
+        let end = range.map(|range| &range.end);
+        let mut selected_cursor = None;
         let mut entries = Vec::with_capacity(PAGE_SIZE);
-        while let Some(last) = batch.last() {
+        loop {
             ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
-            let cursor = (last.position, last.id.clone());
+            let batch = HistoryRow::batch(
+                statement.query(params![cursor.0, cursor.1, limit, start, end, sql_offset])?,
+            )?;
+            let Some(last) = batch.last() else { break };
+            cursor = HistoryCursor(last.position, last.id.clone());
+            sql_offset = 0;
             let scan_more = !query.is_empty() && batch.len() == READ_BATCH;
             for row in batch {
                 ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
@@ -236,9 +365,11 @@ impl HistoryReader {
                     return Ok(HistoryPage {
                         entries,
                         has_next: true,
+                        next: selected_cursor,
                     });
                 }
                 let address = label.address().to_owned();
+                selected_cursor = Some(HistoryCursor(row.position, row.id.clone()));
                 entries.push(HistorySummary {
                     id: row.id,
                     request_id: row.index.id,
@@ -253,12 +384,11 @@ impl HistoryReader {
             if !scan_more {
                 break;
             }
-            ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
-            batch = HistoryRow::batch(next_batch.query(params![cursor.0, cursor.1, limit])?)?;
         }
         Ok(HistoryPage {
             entries,
             has_next: false,
+            next: None,
         })
     }
 

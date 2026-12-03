@@ -240,7 +240,7 @@ mod tests {
         let source = "<main><p>示例</p><p>  两个空格</p></main>";
         let response = Response {
             headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
-            body: source.as_bytes().to_vec(),
+            body: source.as_bytes().into(),
             ..Response::default()
         };
         assert_eq!(pretty(&response), source);
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn safe_html_links_and_form_conversion() {
-        let response=Response {url:"https://example.test/base/page".into(),body:br#"<script>bad()</script><a href="../next">Next</a><a href="javascript:bad()">Bad</a><form action="/login" method="POST"><input name="user" value="demo"><input type="password" name="password" value="secret"><input name="off" disabled><input name="check" type="checkbox" checked></form>"#.to_vec(),..Response::default()};
+        let response=Response {url:"https://example.test/base/page".into(),body:br#"<script>bad()</script><a href="../next">Next</a><a href="javascript:bad()">Bad</a><form action="/login" method="POST"><input name="user" value="demo"><input type="password" name="password" value="secret"><input name="off" disabled><input name="check" type="checkbox" checked></form>"#.as_slice().into(),..Response::default()};
         let result = html(&response).unwrap();
         assert!(!result.html.contains("bad()"));
         assert!(result.html.contains("https://example.test/next"));

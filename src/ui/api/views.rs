@@ -1212,6 +1212,7 @@ impl Workbench {
                     ResourceAction::Curl => tr("复制为 cURL"),
                     ResourceAction::DeleteHistory => "删除历史记录",
                     ResourceAction::ClearHistory => "清空请求历史",
+                    ResourceAction::ClearHistoryRange => "删除日期范围内的历史",
                     ResourceAction::DownloadResponse { .. } => "下载响应",
                     ResourceAction::ResponseToBody => "转为请求体",
                     ResourceAction::LeaveRequest => "有未保存的更改",
@@ -1351,16 +1352,25 @@ impl Workbench {
             .unwrap_or("请求历史");
         let description = match action {
             ResourceAction::Delete => format!("确认删除“{name}”？项目或服务下的请求也会一并删除。"),
-            ResourceAction::Run => format!(
-                "按名称顺序执行“{name}”中的 {} 个请求？",
-                self.api.saved.run_order(id).map(|r| r.len()).unwrap_or(0)
-            ),
+            ResourceAction::Run => name.to_owned(),
             ResourceAction::LeaveRequest => format!("是否保存对“{name}”的更改？"),
             ResourceAction::Curl => tr("预览并复制当前会话的 cURL，内容可能包含认证信息。").into(),
             ResourceAction::DeleteHistory => {
                 format!("确认删除“{name}”的这条执行记录？已保存的请求会保留。")
             }
             ResourceAction::ClearHistory => "确认清空全部执行记录？已保存的请求会保留。".into(),
+            ResourceAction::ClearHistoryRange => self
+                .api
+                .history_list
+                .dates
+                .as_ref()
+                .and_then(|dates| dates.applied)
+                .map(|(start, end)| {
+                    tr("删除从 {start} 到 {end} 的全部执行记录（含首尾两天）。")
+                        .replace("{start}", &start.to_string())
+                        .replace("{end}", &end.to_string())
+                })
+                .unwrap_or_default(),
             ResourceAction::DownloadResponse { .. } => "点击后选择响应正文的保存位置。".into(),
             ResourceAction::ResponseToBody => {
                 "使用当前响应替换请求正文？GET / HEAD 方法会改为 POST。".into()
@@ -1371,6 +1381,99 @@ impl Workbench {
         let body = dialogs::body()
             .when(curl, |body| body.flex_1().min_h_0())
             .child(dialogs::description(cx).child(description))
+            .when_some(self.api.batch_plan.as_ref(), |body, plan| {
+                body.child(
+                    div()
+                        .id("api-batch-requests")
+                        .max_h(px(290.))
+                        .overflow_y_scroll()
+                        .children(plan.requests.iter().enumerate().map(
+                            |(index, (request, enabled))| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().min_w_0().overflow_hidden().flex().child(
+                                            div()
+                                                .id(("api-batch-choice", index))
+                                                .test_support()
+                                                .child(
+                                                    Checkbox::new(("api-batch-select", index))
+                                                        .label(request.name.clone())
+                                                        .checked(*enabled)
+                                                        .on_change(cx.listener(
+                                                            move |this, checked, _, cx| {
+                                                                if let Some(plan) =
+                                                                    &mut this.api.batch_plan
+                                                                {
+                                                                    plan.requests[index].1 =
+                                                                        *checked;
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        )),
+                                                ),
+                                        ),
+                                    )
+                                    .children(
+                                        [
+                                            (
+                                                "api-batch-up",
+                                                "上移",
+                                                assets::IconName::ChevronUp,
+                                                index.checked_sub(1),
+                                            ),
+                                            (
+                                                "api-batch-down",
+                                                "下移",
+                                                assets::IconName::ChevronDown,
+                                                (index + 1 < plan.requests.len())
+                                                    .then_some(index + 1),
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(id, label, icon, target)| {
+                                                api_button((id, index))
+                                                    .icon(Icon::new(icon))
+                                                    .small()
+                                                    .ghost()
+                                                    .accessibility_label(tr(label))
+                                                    .tooltip(tr(label))
+                                                    .disabled(target.is_none())
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let (Some(plan), Some(target)) =
+                                                            (&mut this.api.batch_plan, target)
+                                                        {
+                                                            plan.requests.swap(index, target);
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                            },
+                                        ),
+                                    )
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .id("api-batch-stop-choice")
+                        .self_start()
+                        .test_support()
+                        .child(
+                            Checkbox::new("api-batch-stop")
+                                .label(tr("遇到失败停止"))
+                                .checked(plan.stop_on_failure)
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    if let Some(plan) = &mut this.api.batch_plan {
+                                        plan.stop_on_failure = *checked;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+            })
             .when(curl, |body| {
                 body.child(
                     div()
@@ -1400,6 +1503,7 @@ impl Workbench {
                             .label(match action {
                                 ResourceAction::Delete | ResourceAction::DeleteHistory => "删除",
                                 ResourceAction::ClearHistory => "清空",
+                                ResourceAction::ClearHistoryRange => tr("删除"),
                                 ResourceAction::Run => "执行",
                                 ResourceAction::Curl => tr("复制"),
                                 ResourceAction::DownloadResponse { .. } => "选择保存位置",
@@ -1413,12 +1517,17 @@ impl Workbench {
                                     ResourceAction::Delete
                                         | ResourceAction::DeleteHistory
                                         | ResourceAction::ClearHistory
+                                        | ResourceAction::ClearHistoryRange
                                 ),
                                 |button| button.danger(),
                             )
                             .disabled(
                                 self.api.error && !leaving
-                                    || matches!(action, ResourceAction::Run) && self.api.busy,
+                                    || matches!(action, ResourceAction::Run)
+                                        && (self.api.busy
+                                            || self.api.batch_plan.as_ref().is_none_or(|plan| {
+                                                !plan.requests.iter().any(|(_, enabled)| *enabled)
+                                            })),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.api_confirm_resource_action(window, cx)
@@ -2362,7 +2471,7 @@ impl Workbench {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(r) = this.api.request() {
                                     let response = api::Response {
-                                        body: r.body.text.as_bytes().to_vec(),
+                                        body: Arc::from(r.body.text.as_bytes()),
                                         headers: vec![(
                                             "content-type".into(),
                                             r.body.kind.content_type().unwrap_or_default().into(),
@@ -2943,9 +3052,29 @@ impl Workbench {
                     )));
                 }
             }
+            for name in self.api.batch_names.iter().skip(self.api.steps.len()) {
+                let status = match self.api.batch_end {
+                    BatchEnd::Running => "等待结果",
+                    BatchEnd::Stopped => "遇到失败，未运行",
+                    BatchEnd::Cancelled => "已取消，未收到结果",
+                    BatchEnd::Failed => "执行中断，未收到结果",
+                    BatchEnd::Completed => continue,
+                };
+                list = list.child(
+                    div()
+                        .text_size(ui_px(11.))
+                        .child(format!("{} · {name}", tr(status))),
+                );
+            }
             return list.into_any_element();
         }
         if response_view == "preview" {
+            if self.api.displayed_response().limited {
+                return div()
+                    .p_3()
+                    .child(tr("响应过大，请下载完整正文。"))
+                    .into_any_element();
+            }
             if let Some(path) = &self.api.displayed_response().image {
                 return div()
                     .id("api-image-preview")
@@ -3030,14 +3159,17 @@ impl Workbench {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .when(self.api.displayed_response().limited, |content| {
+                content.child(hint("仅预览正文开头，可下载完整响应。", p).px_2().py_1())
+            })
             .child(
                 Editor::new(&self.api.displayed_response().body)
                     .readonly(true)
                     .size_full(),
             );
         if history.is_none() && response_view == "pretty" {
-            if let Some(r) = response {
-                let text = r.text();
+            if let Some(r) = response.filter(|_| !self.api.displayed_response().limited) {
+                let text = r.text_prefix(HEX_PREVIEW_BYTES);
                 let matcher = regex::Regex::new(r#"https?://[^\s\"<>]+"#).unwrap();
                 let mut links = div().flex().flex_wrap().gap_1();
                 for (i, m) in matcher.find_iter(&text).take(30).enumerate() {
@@ -3216,7 +3348,7 @@ impl Workbench {
                 if response_has_binary_body(&r) {
                     request.body = api::Body {
                         kind: BodyKind::Binary,
-                        binary: Some(r.body),
+                        binary: Some(r.body.to_vec()),
                         ..api::Body::default()
                     };
                 } else {
@@ -3530,6 +3662,15 @@ impl Workbench {
                             .child(tr("请求历史")),
                     )
                     .child(
+                        api_button("api-history-dates")
+                            .label(tr("日期"))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.api_open_history_dates(window, cx)
+                            })),
+                    )
+                    .child(
                         api_button("api-history-more")
                             .icon(Icon::new(assets::IconName::EllipsisVertical))
                             .accessibility_label(tr("历史操作"))
@@ -3552,7 +3693,73 @@ impl Workbench {
                                 ))
                             }),
                     ),
-            );
+            )
+            .when_some(history.dates.as_ref(), |body, dates| {
+                body.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(hint("开始日期", p))
+                        .child(
+                            div()
+                                .id("api-history-start-date")
+                                .test_support()
+                                .child(Input::new(&dates.start)),
+                        )
+                        .child(hint("结束日期", p))
+                        .child(
+                            div()
+                                .id("api-history-end-date")
+                                .test_support()
+                                .child(Input::new(&dates.end)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .child(
+                                    api_button("api-history-apply-dates")
+                                        .small()
+                                        .label(tr("应用日期"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.api_apply_history_dates(true, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    api_button("api-history-reset-dates")
+                                        .small()
+                                        .ghost()
+                                        .label(tr("清除筛选"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.api_apply_history_dates(false, window, cx)
+                                        })),
+                                ),
+                        )
+                        .when_some(dates.error.as_ref(), |panel, error| {
+                            panel.child(hint(error, p))
+                        })
+                        .when(dates.applied.is_some(), |panel| {
+                            panel.child(
+                                api_button("api-history-delete-range")
+                                    .small()
+                                    .ghost()
+                                    .label(tr("删除所选日期历史"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.api_resource_action(
+                                            ResourceAction::ClearHistoryRange,
+                                            String::new(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        }),
+                )
+            });
         let mut list = div()
             .id("api-history-list")
             .flex_1()

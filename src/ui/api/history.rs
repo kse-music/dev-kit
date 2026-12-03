@@ -1,5 +1,27 @@
 use super::*;
-use devkit::workspace::{HistoryChange, HistoryPage};
+use chrono::{Local, NaiveDate, TimeZone, Utc};
+use devkit::workspace::{HistoryChange, HistoryCursor, HistoryPage, HistoryRange};
+use std::collections::VecDeque;
+
+pub(super) enum HistoryMutation {
+    Append(api::History),
+    Delete(String),
+    Clear,
+    ClearRange(HistoryRange),
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct HistoryWrites {
+    queue: VecDeque<Arc<HistoryMutation>>,
+    pub(in crate::ui) active: bool,
+    pub(in crate::ui) error: Option<String>,
+}
+
+impl HistoryWrites {
+    pub(in crate::ui) fn pending(&self) -> bool {
+        !self.queue.is_empty()
+    }
+}
 
 #[derive(Default)]
 pub(super) struct HistoryList {
@@ -7,7 +29,17 @@ pub(super) struct HistoryList {
     pub(super) data: HistoryPage,
     pub(super) error: Option<String>,
     pub(super) scroll: ScrollHandle,
+    pub(super) dates: Option<HistoryDates>,
+    pub(super) range: Option<HistoryRange>,
+    cursors: BTreeMap<usize, HistoryCursor>,
     load: Option<HistoryPageLoad>,
+}
+
+pub(super) struct HistoryDates {
+    pub(super) start: Entity<InputState>,
+    pub(super) end: Entity<InputState>,
+    pub(super) applied: Option<(NaiveDate, NaiveDate)>,
+    pub(super) error: Option<String>,
 }
 
 impl HistoryList {
@@ -41,6 +73,74 @@ pub(super) struct HistoryDetail {
 }
 
 impl Workbench {
+    pub(super) fn api_open_history_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.api.history_list.dates.is_none() {
+            let field = |cx: &mut Context<Self>, window: &mut Window| {
+                cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"))
+            };
+            self.api.history_list.dates = Some(HistoryDates {
+                start: field(cx, window),
+                end: field(cx, window),
+                applied: None,
+                error: None,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn api_apply_history_dates(
+        &mut self,
+        enable: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = &mut self.api.history_list;
+        let Some(dates) = &mut list.dates else { return };
+        let parsed = (|| -> Result<_> {
+            if !enable {
+                return Ok(None);
+            }
+            let parse = |input: &Entity<InputState>| {
+                NaiveDate::parse_from_str(input.read(cx).value().trim(), "%Y-%m-%d")
+                    .context(tr("请输入有效日期，格式为 YYYY-MM-DD。"))
+            };
+            let start = parse(&dates.start)?;
+            let end = parse(&dates.end)?;
+            let midnight = |date: NaiveDate| {
+                Local
+                    .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+                    .earliest()
+                    .map(|instant| instant.with_timezone(&Utc))
+                    .context(tr("该日期的本地时间不存在。"))
+            };
+            let end_boundary = end.succ_opt().context(tr("结束日期超出可用范围。"))?;
+            Ok(Some((
+                start,
+                end,
+                HistoryRange::new(midnight(start)?, midnight(end_boundary)?)?,
+            )))
+        })();
+        match parsed {
+            Ok(Some((start, end, range))) => {
+                dates.applied = Some((start, end));
+                list.range = Some(range);
+            }
+            Ok(None) => {
+                list.dates = None;
+                list.range = None;
+            }
+            Err(error) => {
+                dates.error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        }
+        if let Some(dates) = &mut list.dates {
+            dates.error = None;
+        }
+        self.api_history_page(0, window, cx);
+    }
+
     pub(crate) fn cancel_api_history_loads(&mut self) {
         self.api.history_list.load = None;
         self.api.history_load = None;
@@ -83,6 +183,9 @@ impl Workbench {
         list.error = None;
         list.data = HistoryPage::default();
         list.scroll.set_offset(point(px(0.), px(0.)));
+        if page == 0 {
+            list.cursors.clear();
+        }
         let reader = match self.store.history_reader() {
             Ok(reader) => reader,
             Err(error) => {
@@ -92,11 +195,15 @@ impl Workbench {
             }
         };
         let query = self.api.search.read(cx).value().to_string();
+        let range = list.range.clone();
+        let cursor = list.cursors.get(&page).cloned();
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = cancel.clone();
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx
-                .background_spawn(async move { reader.page(&query, page, &task_cancel) })
+                .background_spawn(async move {
+                    reader.page_after(&query, range.as_ref(), page, cursor.as_ref(), &task_cancel)
+                })
                 .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.api.history_list.load = None;
@@ -104,7 +211,14 @@ impl Workbench {
                     Ok(data) if data.entries.is_empty() && page > 0 => {
                         this.api_history_page(page - 1, window, cx);
                     }
-                    Ok(data) => this.api.history_list.data = data,
+                    Ok(data) => {
+                        let list = &mut this.api.history_list;
+                        list.cursors.retain(|index, _| *index <= page);
+                        if let Some(next) = &data.next {
+                            list.cursors.insert(page + 1, next.clone());
+                        }
+                        list.data = data;
+                    }
                     Err(error) => {
                         this.api.history_list.error =
                             Some(format!("{}：{error:#}", tr("读取执行历史失败")))
@@ -120,12 +234,89 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn api_write_history(&mut self, history: HistoryChange<'_>) -> Result<()> {
-        self.save_workspace_data_with_history(
-            self.database.snapshot(),
-            self.api.snapshot(),
-            Some(history),
-        )
+    pub(super) fn api_write_history(
+        &mut self,
+        change: HistoryMutation,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.api.history_writes.queue.push_back(Arc::new(change));
+        self.start_history_write(window, cx);
+    }
+
+    pub(in crate::ui) fn retry_history_write(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.api.history_writes.error = None;
+        self.start_history_write(window, cx);
+    }
+
+    fn start_history_write(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let writes = &mut self.api.history_writes;
+        if self.moving_storage || writes.active || writes.error.is_some() {
+            return;
+        }
+        let Some(change) = writes.queue.front().cloned() else {
+            return;
+        };
+        let write = match self.store.prepare_history_write() {
+            Ok(write) => write,
+            Err(error) => {
+                self.history_write_failed(error, cx);
+                return;
+            }
+        };
+        writes.active = true;
+        let job = change.clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    write(match job.as_ref() {
+                        HistoryMutation::Append(entry) => {
+                            HistoryChange::Append(std::slice::from_ref(entry))
+                        }
+                        HistoryMutation::Delete(id) => HistoryChange::Delete(id),
+                        HistoryMutation::Clear => HistoryChange::Clear,
+                        HistoryMutation::ClearRange(range) => HistoryChange::ClearRange(range),
+                    })
+                })
+                .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.api.history_writes.active = false;
+                if let Err(error) = result {
+                    this.history_write_failed(error, cx);
+                    return;
+                }
+                this.api.history_writes.queue.pop_front();
+                match change.as_ref() {
+                    HistoryMutation::Clear | HistoryMutation::ClearRange(_) => {
+                        this.api.selected_history = None;
+                        this.api.history_detail = None;
+                        this.api.history_list.page = 0;
+                    }
+                    HistoryMutation::Delete(id)
+                        if this.api.selected_history.as_ref() == Some(id) =>
+                    {
+                        this.api.selected_history = None;
+                        this.api.history_detail = None;
+                    }
+                    _ => {}
+                }
+                if !this.api.history_writes.pending() {
+                    this.refresh_api_history(window, cx);
+                }
+                this.start_history_write(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn history_write_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        self.api.history_writes.error = Some(format!("{}：{error:#}", tr("保存执行历史失败")));
+        if error.is::<SaveConflict>() {
+            self.remember_workspace_recovery();
+        }
+        cx.notify();
     }
 
     pub(super) fn api_load_history_entry(

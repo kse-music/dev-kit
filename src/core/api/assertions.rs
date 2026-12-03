@@ -676,7 +676,7 @@ mod tests {
         assert!(compare(None, Operator::Equal, "null").is_err());
         let response = Response {
             status: 200,
-            body: br#"{"items":[{"id":1},{"id":2}]}"#.to_vec(),
+            body: br#"{"items":[{"id":1},{"id":2}]}"#.as_slice().into(),
             ..Response::default()
         };
         let mut a = Assertion {
@@ -709,7 +709,7 @@ mod tests {
         let response = Response {
             status: 200,
             headers: vec![("X-Values".into(), "a, b".into())],
-            body: br#"<r><x a="1">one</x><x a="2">two</x></r>"#.to_vec(),
+            body: br#"<r><x a="1">one</x><x a="2">two</x></r>"#.as_slice().into(),
             ..Response::default()
         };
         let mut a = Assertion {

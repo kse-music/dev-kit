@@ -16,7 +16,7 @@ pub(super) fn mysql_value(value: &Cell) -> mysql::Value {
 
 impl MysqlDriver {
     pub(super) fn edit_metadata(&mut self, table: &TableRef) -> Result<EditMetadata> {
-        let columns = self.metadata("SELECT COLUMN_NAME, CASE WHEN GENERATION_EXPRESSION IS NOT NULL AND GENERATION_EXPRESSION <> '' THEN 'YES' ELSE 'NO' END, CASE WHEN DATA_TYPE IN ('binary','varbinary','tinyblob','blob','mediumblob','longblob','bit','geometry') THEN 'YES' ELSE 'NO' END FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION", (&table.database,&table.name).into())?;
+        let columns = self.metadata("SELECT COLUMN_NAME, CASE WHEN GENERATION_EXPRESSION IS NOT NULL AND GENERATION_EXPRESSION <> '' THEN 'YES' ELSE 'NO' END, CASE WHEN DATA_TYPE IN ('binary','varbinary','tinyblob','blob','mediumblob','longblob','bit','geometry') THEN 'YES' ELSE 'NO' END, NULL, CASE WHEN DATA_TYPE IN ('tinyint','smallint','mediumint','int','bigint') THEN 'YES' ELSE 'NO' END FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION", (&table.database,&table.name).into())?;
         ensure!(!columns.rows.is_empty(), "表不存在或无权读取");
         let keys = self.0.exec("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX", (&table.database,&table.name))?;
         let transactional: Option<String> = self.0.exec_first("SELECT e.TRANSACTIONS FROM information_schema.TABLES t JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ? AND t.TABLE_TYPE = 'BASE TABLE'", (&table.database,&table.name))?;

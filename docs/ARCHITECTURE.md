@@ -11,7 +11,8 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
 - `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化完整的 SQLite 数据库。读取和保存使用同一表结构，变更在事务中提交，修订号用于检测多实例的保存冲突。`src/core/workspace/api_requests.rs` 按请求 ID 加密保存敏感请求字段与输出，按执行历史 ID 加密保存每次执行的完整请求与结果。
-- `src/core/workspace/store/history.rs` 在同一事务中保存 API 执行历史的加密摘要与快照。列表和搜索在后台分页读取摘要，打开详情时按历史 ID 读取快照。普通工作区保存与历史写入独立，追加记录时保持已有记录的顺序。
+- `src/core/workspace/store/history.rs` 为 API 执行历史准备加密摘要与快照，再在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。列表按日期和游标查询，文本筛选只解密摘要，打开详情时按历史 ID 读取快照。
+- `src/core/workspace/store/recovery.rs` 比较已加载版本、待保存快照和磁盘最新版本，按对象标识合并。两边都改动的对象由用户选择版本。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。

@@ -1,8 +1,8 @@
 use super::{
     CancelAction, Cell, DatabaseDriver, DriverKind, Execution, ResultSet, SqliteConfig,
     catalog::{
-        self, BrowseReply, BrowseRequest, CatalogEntry, ChatTable, TABLE_PAGE_SIZE, TableChange,
-        TableRef,
+        self, BrowseReply, BrowseRequest, CatalogEntry, ChatTable, PageCursor, PageCursors,
+        PageKey, TABLE_PAGE_SIZE, TableChange, TableRef,
         design::{
             DesignCatalog, DesignSnapshot, FieldDesign, ItemGroup, TableDefinition, TableObjects,
             cell,
@@ -109,6 +109,15 @@ fn quote(s: &str) -> String {
 }
 
 fn rows(statement: &mut Statement<'_>, values: impl Params, limit: bool) -> Result<ResultSet> {
+    Ok(rows_with_keys(statement, values, limit, &[])?.0)
+}
+
+fn rows_with_keys(
+    statement: &mut Statement<'_>,
+    values: impl Params,
+    limit: bool,
+    key_columns: &[usize],
+) -> Result<(ResultSet, Vec<Vec<PageKey>>)> {
     let columns: Vec<_> = statement
         .column_names()
         .iter()
@@ -119,6 +128,7 @@ fn rows(statement: &mut Statement<'_>, values: impl Params, limit: bool) -> Resu
         ..Default::default()
     };
     let mut cursor = statement.query(values)?;
+    let mut keys = Vec::new();
     while let Some(row) = cursor.next()? {
         if limit && result.rows.len() == super::ROW_LIMIT {
             result.row_count += 1;
@@ -139,9 +149,25 @@ fn rows(statement: &mut Statement<'_>, values: impl Params, limit: bool) -> Resu
             });
         }
         result.rows.push(cells);
+        if !key_columns.is_empty() && keys.len() < TABLE_PAGE_SIZE {
+            keys.push(
+                key_columns
+                    .iter()
+                    .map(|&column| {
+                        Ok(match row.get::<_, Value>(column)? {
+                            Value::Null => PageKey::Null,
+                            Value::Integer(number) => PageKey::Integer(number),
+                            Value::Real(number) => PageKey::Real(number.to_bits()),
+                            Value::Text(text) => PageKey::Text(text),
+                            Value::Blob(bytes) => PageKey::Blob(bytes),
+                        })
+                    })
+                    .collect::<rusqlite::Result<_>>()?,
+            );
+        }
         result.row_count += 1;
     }
-    Ok(result)
+    Ok((result, keys))
 }
 
 fn value(cell: &Cell) -> Value {
@@ -229,7 +255,13 @@ fn table_structure(db: &Connection, table: &TableRef) -> Result<(ResultSet, Resu
 }
 
 impl Sqlite {
-    fn data(&self, table: &TableRef, page: u64, find: &Find) -> Result<BrowseReply> {
+    fn data(
+        &self,
+        table: &TableRef,
+        page: u64,
+        find: &Find,
+        seek: Option<(&PageCursor, bool)>,
+    ) -> Result<BrowseReply> {
         let info = edit_metadata(&self.db, table)?;
         let field = |name: &str| -> Result<String> {
             ensure!(
@@ -289,37 +321,189 @@ impl Sqlite {
             edit_projection(&info),
             table.qualified_name(DriverKind::Sqlite)?
         );
-        if !conditions.is_empty() {
-            sql.push_str(&format!(
-                " WHERE {}",
-                conditions.join(if find.match_any { " OR " } else { " AND " })
-            ));
-        }
-        let mut order = Vec::new();
+        let mut order = Vec::<(String, bool)>::new();
         for (name, desc) in &find.order {
-            order.push(format!(
-                "{} {}",
-                field(name)?,
-                if *desc { "DESC" } else { "ASC" }
-            ));
+            field(name)?;
+            order.push((name.clone(), *desc));
         }
         for &i in &info.primary_key {
             let name = &info.columns[i].name;
             if !find.order.iter().any(|(chosen, _)| chosen == name) {
-                order.push(quote(name));
+                order.push((name.clone(), false));
             }
         }
-        if !order.is_empty() {
-            sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
+        let key_columns = self.page_key_columns(table, &info, &order)?;
+        let seek = seek.filter(|(boundary, _)| {
+            !key_columns.is_empty()
+                && boundary.driver == DriverKind::Sqlite
+                && &boundary.table == table
+                && boundary.order == order
+                && boundary.values.len() == key_columns.len()
+                && !boundary.values.contains(&PageKey::Null)
+        });
+        let backwards = seek.is_some_and(|(_, backwards)| backwards);
+        let mut predicates = Vec::new();
+        if !conditions.is_empty() {
+            predicates.push(format!(
+                "({})",
+                conditions.join(if find.match_any { " OR " } else { " AND " })
+            ));
         }
-        let offset = page
-            .checked_mul(TABLE_PAGE_SIZE as u64)
-            .and_then(|v| i64::try_from(v).ok())
-            .context("分页位置超出范围")?;
-        sql.push_str(&format!(" LIMIT {} OFFSET {offset}", TABLE_PAGE_SIZE + 1));
-        let result = rows(&mut self.db.prepare(&sql)?, params_from_iter(args), false)?;
-        Ok(catalog::finish_data_page(result, page, info))
+        if let Some((boundary, _)) = seek {
+            predicates.push(sqlite_seek_predicate(
+                &order,
+                &boundary.values,
+                backwards,
+                &mut args,
+            ));
+        }
+        if !predicates.is_empty() {
+            sql.push_str(&format!(" WHERE {}", predicates.join(" AND ")));
+        }
+        if !order.is_empty() {
+            let order_sql = order
+                .iter()
+                .map(|(name, desc)| {
+                    format!(
+                        "{} {}",
+                        quote(name),
+                        if *desc ^ backwards { "DESC" } else { "ASC" }
+                    )
+                })
+                .collect::<Vec<_>>();
+            sql.push_str(&format!(" ORDER BY {}", order_sql.join(", ")));
+        }
+        sql.push_str(&format!(" LIMIT {}", TABLE_PAGE_SIZE + 1));
+        if seek.is_none() && page > 0 {
+            let offset = page
+                .checked_mul(TABLE_PAGE_SIZE as u64)
+                .and_then(|v| i64::try_from(v).ok())
+                .context("分页位置超出范围")?;
+            sql.push_str(&format!(" OFFSET {offset}"));
+        }
+        let (mut result, mut keys) = rows_with_keys(
+            &mut self.db.prepare(&sql)?,
+            params_from_iter(args),
+            false,
+            &key_columns,
+        )?;
+        if seek.is_some()
+            && (result.rows.is_empty() || backwards && result.rows.len() < TABLE_PAGE_SIZE)
+        {
+            return self.data(table, page, find, None);
+        }
+        if backwards {
+            result.rows.truncate(TABLE_PAGE_SIZE);
+            result.rows.reverse();
+            keys.reverse();
+        }
+        let mut reply = catalog::finish_data_page(result, page, info);
+        if let BrowseReply::Data {
+            page_cursors,
+            has_more,
+            ..
+        } = &mut reply
+        {
+            if let Some((first, last)) = keys.first().zip(keys.last()) {
+                *page_cursors = Some(PageCursors {
+                    first: PageCursor {
+                        driver: DriverKind::Sqlite,
+                        table: table.clone(),
+                        order: order.clone(),
+                        values: first.clone(),
+                    },
+                    last: PageCursor {
+                        driver: DriverKind::Sqlite,
+                        table: table.clone(),
+                        order,
+                        values: last.clone(),
+                    },
+                });
+            }
+            *has_more |= backwards;
+        }
+        Ok(reply)
     }
+
+    fn page_key_columns(
+        &self,
+        table: &TableRef,
+        info: &EditMetadata,
+        order: &[(String, bool)],
+    ) -> Result<Vec<usize>> {
+        if info.read_only_reason.is_some() || info.primary_key.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut st = self.db.prepare(
+            "SELECT name FROM pragma_table_xinfo(?1,'main') WHERE \"notnull\" = 1
+             OR (pk = 1 AND lower(type) = 'integer' AND NOT EXISTS (
+                 SELECT 1 FROM pragma_index_list(?1,'main') WHERE origin = 'pk'))",
+        )?;
+        let required = st
+            .query_map([&table.name], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        Ok(order
+            .iter()
+            .map(|(name, _)| {
+                let position = info
+                    .columns
+                    .iter()
+                    .position(|column| column.name == *name)?;
+                (required.contains(name)
+                    || (info.hidden_columns == 1 && position + 1 == info.columns.len()))
+                .then_some(position)
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default())
+    }
+}
+
+fn sqlite_seek_predicate(
+    order: &[(String, bool)],
+    boundary: &[PageKey],
+    backwards: bool,
+    args: &mut Vec<Value>,
+) -> String {
+    let fields = order
+        .iter()
+        .map(|(name, _)| quote(name))
+        .collect::<Vec<_>>();
+    let start = args.len() + 1;
+    args.extend(boundary.iter().map(|key| match key {
+        PageKey::Null => Value::Null,
+        PageKey::Integer(number) => Value::Integer(*number),
+        PageKey::Unsigned(_) => unreachable!("SQLite cursors use signed integers"),
+        PageKey::Real(bits) => Value::Real(f64::from_bits(*bits)),
+        PageKey::Text(text) => Value::Text(text.clone()),
+        PageKey::Blob(bytes) => Value::Blob(bytes.clone()),
+    }));
+    let markers = (start..start + boundary.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>();
+    let compare = |index: usize| if order[index].1 ^ backwards { "<" } else { ">" };
+    if fields.len() == 1 {
+        return format!("{} {} {}", fields[0], compare(0), markers[0]);
+    }
+    if order.iter().all(|(_, desc)| *desc == order[0].1) {
+        return format!(
+            "({}) {} ({})",
+            fields.join(", "),
+            compare(0),
+            markers.join(", ")
+        );
+    }
+    let branches = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let mut terms = (0..index)
+                .map(|previous| format!("{} = {}", fields[previous], markers[previous]))
+                .collect::<Vec<_>>();
+            terms.push(format!("{field} {} {}", compare(index), markers[index]));
+            format!("({})", terms.join(" AND "))
+        })
+        .collect::<Vec<_>>();
+    format!("({})", branches.join(" OR "))
 }
 
 impl DatabaseDriver for Sqlite {
@@ -554,10 +738,19 @@ impl DatabaseDriver for Sqlite {
                 BrowseReply::TableChanged
             }
             BrowseRequest::Data { table, page } => {
-                return self.data(table, *page, &Find::default());
+                return self.data(table, *page, &Find::default(), None);
             }
             BrowseRequest::SqliteFind { table, page, find } => {
-                return self.data(table, *page, find);
+                return self.data(table, *page, find, None);
+            }
+            BrowseRequest::SqlSeek {
+                table,
+                page,
+                find,
+                boundary,
+                backwards,
+            } => {
+                return self.data(table, *page, find, Some((boundary, *backwards)));
             }
             BrowseRequest::SqliteTransfer { table, transfer } => {
                 self.transfer_data(table, transfer)?

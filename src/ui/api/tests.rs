@@ -25,6 +25,97 @@ fn history_entries(store: &devkit::workspace::Store) -> Vec<devkit::api::History
         .collect()
 }
 
+#[gpui_kit::test]
+fn batch_plan_sends_only_checked_requests_in_displayed_order_and_stops_on_failure(
+    cx: &mut TestAppContext,
+) {
+    use super::{BatchEnd, ResourceAction};
+    use devkit::{
+        api::{Container, Request},
+        workspace::Workspace,
+    };
+    let server = api_server::Server::new();
+    let project = Container::default();
+    let mut workspace = Workspace::default();
+    for (name, url) in [
+        ("A omitted", "/echo/omit"),
+        ("B failure", "/fail"),
+        ("C success", "/echo/first"),
+        ("D skipped", "/echo/skipped"),
+    ] {
+        workspace.api.requests.push(Request {
+            name: name.into(),
+            parent: Some(project.id.clone()),
+            url: server.url(url),
+            ..Request::default()
+        });
+    }
+    workspace.api.containers.push(project.clone());
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", 2usize));
+    h.update(cx, |view, window, cx| {
+        view.api_resource_action(ResourceAction::Run, project.id, window, cx);
+    });
+    h.settle(cx);
+    h.click(cx, ("api-batch-choice", 0usize));
+    h.click(cx, ("api-batch-up", 2usize));
+    h.click(cx, "api-batch-stop-choice");
+    h.click(cx, "api-action-confirm");
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with(b"GET /echo/first "));
+    assert!(requests[1].starts_with(b"GET /fail "));
+    h.update(cx, |view, _, _| {
+        assert!(matches!(view.api.batch_end, BatchEnd::Stopped));
+        assert_eq!(
+            view.api.batch_names,
+            ["C success", "B failure", "D skipped"]
+        );
+        assert_eq!(view.api.steps.len(), 2);
+        assert!(view.api.steps[0].passed());
+        assert!(!view.api.steps[1].passed());
+        assert_eq!(history_entries(&view.store).len(), 2);
+    });
+}
+
+#[gpui_kit::test]
+fn history_write_remains_queued_during_a_lock_and_retries_in_order(cx: &mut TestAppContext) {
+    use super::HistoryMutation;
+    use devkit::api::{History, Request};
+    let h = Harness::new(cx, Tool::Base64, "");
+    let db = rusqlite::Connection::open(h.directory.path().join("workspace.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let entry = |id: &str| History {
+        id: id.into(),
+        timestamp: "2026-12-03T00:00:00Z".into(),
+        request: Request::default(),
+        status: None,
+        duration_ms: 0,
+        outcome: "passed".into(),
+        output: Default::default(),
+    };
+    h.update(cx, |view, window, cx| {
+        view.api_write_history(HistoryMutation::Append(entry("first")), window, cx);
+        view.api_write_history(HistoryMutation::Clear, window, cx);
+        view.api_write_history(HistoryMutation::Append(entry("last")), window, cx);
+        assert!(view.api.history_writes.active);
+        assert!(!view.request_close(window, cx));
+    });
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(view.api.history_writes.error.is_some());
+        assert!(history_entries(&view.store).is_empty());
+    });
+    db.execute_batch("ROLLBACK").unwrap();
+    h.update(cx, |view, window, cx| view.retry_history_write(window, cx));
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(!view.api.history_writes.pending());
+        assert_eq!(history_entries(&view.store)[0].id, "last");
+        assert_eq!(history_entries(&view.store).len(), 1);
+    });
+}
+
 fn open_menu(h: &Harness, cx: &mut TestAppContext, trigger: impl Into<gpui_kit::ElementId>) {
     if h.update(cx, |view, _, _| view.api_modal_open()) {
         h.click(cx, "api-modal-close");
@@ -504,8 +595,10 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
             .into(),
         })
         .collect::<Vec<_>>();
-        view.api_write_history(devkit::workspace::HistoryChange::Append(&entries))
-            .unwrap();
+        view.store.prepare_history_write().unwrap()(devkit::workspace::HistoryChange::Append(
+            &entries,
+        ))
+        .unwrap();
         view.api.saved.active_request.clone().unwrap()
     });
     h.settle(cx);
@@ -614,8 +707,7 @@ fn history_pages_after_reopen_and_an_unreadable_detail_keeps_the_editor(cx: &mut
                 .into(),
             })
             .collect::<Vec<_>>();
-        view.api_write_history(HistoryChange::Append(&entries))
-            .unwrap();
+        view.store.prepare_history_write().unwrap()(HistoryChange::Append(&entries)).unwrap();
         rusqlite::Connection::open(view.store.path())
             .unwrap()
             .execute(
@@ -1097,7 +1189,7 @@ fn save_menu_saves_current_request_and_output_as_a_separate_request(cx: &mut Tes
     let edited_url = "https://example.test/current";
     let response = api::Response {
         status: 200,
-        body: b"current response".to_vec(),
+        body: b"current response".as_slice().into(),
         ..Default::default()
     };
     h.update(cx, |view, window, cx| {
@@ -1371,8 +1463,10 @@ fn history_restore_requires_a_project_and_never_creates_root_requests(cx: &mut T
             }
             .into(),
         };
-        view.api_write_history(devkit::workspace::HistoryChange::Append(&[entry]))
-            .unwrap();
+        view.store.prepare_history_write().unwrap()(devkit::workspace::HistoryChange::Append(&[
+            entry,
+        ]))
+        .unwrap();
     });
     page(&h, cx, 1);
     h.click(cx, ("api-history-open", 0usize));
@@ -2120,7 +2214,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
                 status: 200,
                 url: "http://example.test/image".into(),
                 headers: vec![("content-type".into(), "application/octet-stream".into())],
-                body: bytes.clone(),
+                body: bytes.clone().into(),
                 ..devkit::api::Response::default()
             },
         );
@@ -2380,7 +2474,7 @@ fn response_views_follow_media_type_and_hex_is_in_the_menu(cx: &mut TestAppConte
                         ("Cache-Control".into(), "private".into()),
                     ],
                     sent_headers: vec![devkit::api::Field::new("Accept", "text/plain")],
-                    body: data.to_vec(),
+                    body: data.into(),
                     ..devkit::api::Response::default()
                 },
             );
@@ -2611,7 +2705,7 @@ fn response_body_actions_use_the_selected_text_format(cx: &mut TestAppContext) {
                     "content-type".into(),
                     "application/json; charset=windows-1252".into(),
                 )],
-                body: raw_bytes.to_vec(),
+                body: raw_bytes.as_slice().into(),
                 ..devkit::api::Response::default()
             },
         );
@@ -2838,7 +2932,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
         |f| f.name.eq_ignore_ascii_case("authorization") && f.value == request.headers[0].value
     ));
     let binary = second.output.as_ref().response.as_ref().unwrap();
-    assert_eq!(binary.body, [0, 255, 13, 10, 128, 42]);
+    assert_eq!(binary.body.as_ref(), [0, 255, 13, 10, 128, 42]);
     assert_eq!(binary.media_type(), "application/octet-stream");
     assert_eq!(binary.url, server.url("/binary?page=2"));
 
@@ -2906,7 +3000,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
     h.click(cx, "api-action-confirm");
     let binary_path = h.directory.path().join("history-response.bin");
     h.save_to(cx, &binary_path);
-    assert_eq!(std::fs::read(binary_path).unwrap(), binary.body);
+    assert_eq!(std::fs::read(binary_path).unwrap(), binary.body.as_ref());
     h.click(cx, "api-modal-close");
 
     h.click(cx, ("api-history-open", 1usize));
@@ -3527,7 +3621,7 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
             id,
             devkit::api::Response {
                 status: 200,
-                body: br#"{"id":42}"#.to_vec(),
+                body: br#"{"id":42}"#.as_slice().into(),
                 ..devkit::api::Response::default()
             },
         );

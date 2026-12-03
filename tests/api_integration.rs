@@ -176,7 +176,8 @@ fn request_bytes_bodies_headers_global_redirects_and_cookies() {
                 ..Request::default()
             }
         )
-        .body,
+        .body
+        .as_ref(),
         vec![0, 255, 13, 10, 128, 42]
     );
     assert_eq!(

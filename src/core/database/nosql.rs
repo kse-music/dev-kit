@@ -142,6 +142,7 @@ pub(super) fn editable_data(
         page,
         has_more,
         editing,
+        page_cursors: None,
     }
 }
 

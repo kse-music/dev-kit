@@ -4,7 +4,7 @@ use crate::database::catalog::{
     BrowseReply, BrowseRequest, CatalogEntry, ChatTable, PgCatalogChange, PgObjectKind,
     SqlObjectKind, TableRef, data_page,
     mysql_catalog::{Find, Operator},
-    quote_identifier, select_page,
+    quote_identifier, select_page, sql_data_page,
 };
 use crate::database::{Cell, DriverKind, QUERY_TIMEOUT, ResultSet};
 use anyhow::{Context, Result, ensure};
@@ -202,7 +202,7 @@ impl PostgresDriver {
             }
             BrowseRequest::Databases => Ok(BrowseReply::Names(self.names("SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate AND has_database_privilege(oid, 'CONNECT') ORDER BY datname", &[])?)),
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
-            BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
+            BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } | BrowseRequest::MongoSeek { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
             BrowseRequest::RedisDatabases { .. } | BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
             BrowseRequest::Schemas { .. } => Ok(BrowseReply::Names(self.names("SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname", &[])?)),
             BrowseRequest::ChatSchema { .. } => {
@@ -353,6 +353,13 @@ impl PostgresDriver {
             BrowseRequest::Data { table, page } => {
                 let editing = self.edit_metadata(table)?;
                 data_page(self, DriverKind::Postgres, table, *page, editing)
+            }
+            BrowseRequest::SqlSeek { table, page, find, boundary, backwards } => {
+                if *find != Find::default() {
+                    return self.find_rows(table, *page, find, false);
+                }
+                let editing = self.edit_metadata(table)?;
+                sql_data_page(self, DriverKind::Postgres, table, *page, editing, Some((boundary, *backwards)))
             }
             BrowseRequest::Commit { table, columns, changes } => Ok(BrowseReply::Commit(self.commit_edits(table, columns, changes, false))),
             BrowseRequest::Structure { table } => {

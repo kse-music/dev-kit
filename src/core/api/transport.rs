@@ -302,20 +302,26 @@ impl Session {
                 })
                 .collect();
             let mut body = Vec::new();
+            if let Some(length) = response.content_length() {
+                ensure!(
+                    length <= MAX_RESPONSE_BYTES as u64,
+                    "响应正文超过 128 MiB 上限"
+                );
+            }
             while let Some(chunk) = response
                 .chunk()
                 .await
                 .map_err(|e| e.without_url())
                 .context("读取响应失败")?
             {
-                body.extend_from_slice(&chunk);
+                append_response_bytes(&mut body, &chunk)?;
             }
             let body = decode_content(body, &content_encoding, cancel)?;
             return Ok(Response {
                 status: status.as_u16(),
                 status_text: status.canonical_reason().unwrap_or("").into(),
                 headers: response_headers,
-                body,
+                body: body.into(),
                 duration_ms: started.elapsed().as_millis() as u64,
                 url: url.into(),
                 sent_headers,
@@ -324,6 +330,23 @@ impl Session {
         bail!("重定向未完成")
     }
 }
+const MAX_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+
+fn append_response_bytes(body: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= MAX_RESPONSE_BYTES - body.len(),
+        "响应正文超过 128 MiB 上限"
+    );
+    let needed = body.len() + bytes.len();
+    if needed > body.capacity() {
+        let capacity = (body.capacity() * 2).max(needed).min(MAX_RESPONSE_BYTES);
+        body.try_reserve_exact(capacity - body.len())
+            .context("无法分配响应缓冲区")?;
+    }
+    body.extend_from_slice(bytes);
+    Ok(())
+}
+
 fn decode_content(mut body: Vec<u8>, encoding: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
     use std::io::Read;
     fn read(mut reader: impl Read, cancel: &AtomicBool) -> Result<Vec<u8>> {
@@ -335,7 +358,7 @@ fn decode_content(mut body: Vec<u8>, encoding: &str, cancel: &AtomicBool) -> Res
             if count == 0 {
                 break;
             }
-            out.extend_from_slice(&buffer[..count]);
+            append_response_bytes(&mut out, &buffer[..count])?;
         }
         Ok(out)
     }
@@ -344,8 +367,15 @@ fn decode_content(mut body: Vec<u8>, encoding: &str, cancel: &AtomicBool) -> Res
             "" | "identity" => body,
             "gzip" | "x-gzip" => read(flate2::read::MultiGzDecoder::new(body.as_slice()), cancel)?,
             "br" => read(brotli::Decompressor::new(body.as_slice(), 65536), cancel)?,
-            "deflate" => read(flate2::read::ZlibDecoder::new(body.as_slice()), cancel)
-                .or_else(|_| read(flate2::read::DeflateDecoder::new(body.as_slice()), cancel))?,
+            "deflate" => {
+                read(flate2::read::ZlibDecoder::new(body.as_slice()), cancel).or_else(|error| {
+                    if error.is::<std::io::Error>() {
+                        read(flate2::read::DeflateDecoder::new(body.as_slice()), cancel)
+                    } else {
+                        Err(error)
+                    }
+                })?
+            }
             _ => bail!("不支持的响应 Content-Encoding：{codec}"),
         };
     }

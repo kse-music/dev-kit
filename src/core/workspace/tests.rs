@@ -2,6 +2,94 @@ use super::*;
 use std::fs;
 
 #[test]
+fn independent_history_writes_filter_by_date_page_and_delete_atomically() {
+    use crate::api::{History, Request};
+    use chrono::{DateTime, Utc};
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("workspace.sqlite3");
+    let writer = Store::at(path.clone());
+    writer.save(&Workspace::default()).unwrap();
+    let stale = Store::at(path.clone());
+    let mut workspace = stale.load().unwrap();
+    let entries = (0..10_000)
+        .map(|index| History {
+            id: format!("synthetic-{index}"),
+            timestamp: match index % 3 {
+                0 => "2026-12-03T00:00:00+08:00",
+                1 => "2026-12-04T00:00:00+08:00",
+                _ => "2026-12-02T23:59:59.999999999+08:00",
+            }
+            .into(),
+            request: Request {
+                name: if index % 10 == 0 {
+                    "history-match"
+                } else {
+                    "other"
+                }
+                .into(),
+                ..Request::default()
+            },
+            status: None,
+            duration_ms: 0,
+            outcome: "passed".into(),
+            output: Default::default(),
+        })
+        .collect::<Vec<_>>();
+    writer.prepare_history_write().unwrap()(HistoryChange::Append(&entries)).unwrap();
+    workspace.dark = !workspace.dark;
+    stale.save(&workspace).unwrap();
+    let range = HistoryRange::new(
+        "2026-12-02T16:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+        "2026-12-03T16:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+    )
+    .unwrap();
+    let reader = writer.history_reader().unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let first = reader
+        .page_after("match", Some(&range), 0, None, &cancel)
+        .unwrap();
+    let second = reader
+        .page_after("match", Some(&range), 1, first.next.as_ref(), &cancel)
+        .unwrap();
+    assert_eq!(first.entries.len(), 50);
+    assert_eq!(second.entries.len(), 50);
+    assert_eq!(first.entries[0].id, "synthetic-9990");
+    assert_eq!(second.entries[0].id, "synthetic-8490");
+    assert!(
+        first
+            .entries
+            .iter()
+            .chain(&second.entries)
+            .all(|entry| { entry.timestamp == "2026-12-03T00:00:00+08:00" })
+    );
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    assert!(
+        reader
+            .page_after("", Some(&range), 0, None, &cancelled)
+            .is_err()
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_history BEFORE DELETE ON api_history
+      BEGIN SELECT RAISE(ABORT, 'synthetic delete failure'); END;",
+    )
+    .unwrap();
+    assert!(writer.prepare_history_write().unwrap()(HistoryChange::ClearRange(&range)).is_err());
+    assert!(reader.entry("synthetic-0").is_ok());
+    db.execute_batch("DROP TRIGGER reject_history;").unwrap();
+    writer.prepare_history_write().unwrap()(HistoryChange::ClearRange(&range)).unwrap();
+    assert!(reader.entry("synthetic-0").is_err());
+    assert!(reader.entry("synthetic-1").is_ok());
+    assert!(reader.entry("synthetic-2").is_ok());
+    let total: (i64, i64) = db.query_row(
+        "SELECT (SELECT count(*) FROM api_history), (SELECT count(*) FROM api_history_snapshots)",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(total, (6666, 6666));
+    assert_eq!(writer.load().unwrap(), workspace);
+}
+
+#[test]
 fn shortcuts_round_trip_without_changing_tool_drafts() {
     use crate::preferences::{Shortcut, Shortcuts};
     let directory = tempfile::tempdir().unwrap();
@@ -61,7 +149,7 @@ fn execution_history_reads_encrypted_details_only_on_request() {
                 ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_1".into()),
                 ("Set-Cookie".into(), "SYNTHETIC_HISTORY_COOKIE_2".into()),
             ],
-            body: b"SYNTHETIC_HISTORY_BODY".to_vec(),
+            body: b"SYNTHETIC_HISTORY_BODY".as_slice().into(),
             url: "https://example.test/SYNTHETIC_HISTORY_RESPONSE_URL".into(),
             ..Default::default()
         }),
@@ -266,7 +354,7 @@ fn changing_data_directory_preserves_encrypted_data_and_redirects_saves() {
         request.id.clone(),
         RequestOutput {
             response: Some(Response {
-                body: vec![0, 255, 42],
+                body: [0, 255, 42].as_slice().into(),
                 ..Response::default()
             }),
             ..RequestOutput::default()
@@ -433,7 +521,7 @@ fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
         request.id.clone(),
         std::sync::Arc::new(RequestOutput {
             response: Some(Response {
-                body: bytes.clone(),
+                body: bytes.clone().into(),
                 headers: vec![("Set-Cookie".into(), "SYNTHETIC_RESPONSE_COOKIE".into())],
                 ..Response::default()
             }),
@@ -448,7 +536,8 @@ fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
             .response
             .as_ref()
             .unwrap()
-            .body,
+            .body
+            .as_ref(),
         bytes
     );
     let disk = String::from_utf8_lossy(&fs::read(store.path()).unwrap()).into_owned();
@@ -703,4 +792,93 @@ fn connections_queries_widths_and_api_history_round_trip() {
     w.database.table_widths.remove("second");
     store.save(&w).unwrap();
     assert_eq!(store.load().unwrap(), w);
+}
+#[test]
+fn recovery_merges_distinct_drafts_and_requires_a_choice_for_the_same_draft() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite3");
+    let store = Store::at(path.clone());
+    let mut base = Workspace::default();
+    for input in ["first", "second", "third"] {
+        let mut draft = Draft::new(Tool::Json);
+        draft.input = input.into();
+        base.tabs.push(draft);
+    }
+    store.save(&base).unwrap();
+    let concurrent = Store::at(path.clone());
+    let mut disk = concurrent.load().unwrap();
+    let mut local = base.clone();
+    local.tabs[0].input = "local first".into();
+    disk.tabs[1].input = "disk second".into();
+    concurrent.save(&disk).unwrap();
+    assert!(store.save(&local).unwrap_err().is::<super::SaveConflict>());
+    let recovery = store.prepare_recovery(local.clone()).unwrap();
+    assert!(!recovery.has_conflicts());
+    let (store, merged) = recovery.commit(true, &[]).unwrap();
+    assert_eq!(merged.tabs[0].input, "local first");
+    assert_eq!(merged.tabs[1].input, "disk second");
+
+    let concurrent = Store::at(path);
+    let mut disk = concurrent.load().unwrap();
+    local = merged;
+    local.tabs[0].input = "local collision".into();
+    local.tabs[2].input = "local third".into();
+    disk.tabs[0].input = "disk collision".into();
+    concurrent.save(&disk).unwrap();
+    let recovery = store.prepare_recovery(local.clone()).unwrap();
+    assert!(recovery.has_conflicts());
+
+    disk.tabs[1].input = "new revision after confirmation appeared".into();
+    concurrent.save(&disk).unwrap();
+    assert!(
+        recovery
+            .commit(true, &[])
+            .err()
+            .unwrap()
+            .is::<super::SaveConflict>()
+    );
+    let recovery = store.prepare_recovery(local).unwrap();
+    let (store, merged) = recovery.commit(false, &[]).unwrap();
+    assert_eq!(merged.tabs[0].input, "disk collision");
+    assert_eq!(
+        merged.tabs[1].input,
+        "new revision after confirmation appeared"
+    );
+    assert_eq!(merged.tabs[2].input, "local third");
+    assert_eq!(store.load().unwrap(), merged);
+}
+
+#[test]
+fn recovery_reloads_a_moved_workspace_without_touching_the_original() {
+    let temp = tempfile::tempdir().unwrap();
+    let location = temp.path().join("original");
+    let source = Store::in_config_dir(location.clone());
+    let mut base = Workspace::default();
+    base.tabs.push(Draft::new(Tool::Json));
+    base.active_tab = Some(base.tabs[0].id.clone());
+    source.save(&base).unwrap();
+    let other = Store::in_config_dir(location);
+    other.load().unwrap();
+    let destination = temp.path().join("new");
+    std::fs::create_dir(&destination).unwrap();
+    other.prepare_move(destination.clone()).unwrap()()
+        .unwrap()
+        .unwrap();
+    let mut local = base.clone();
+    local.tabs[0].input = "recover after move".into();
+    assert_eq!(
+        source
+            .save(&local)
+            .unwrap_err()
+            .downcast_ref::<super::SaveConflict>(),
+        Some(&super::SaveConflict::Location)
+    );
+    let (recovered, workspace) = source
+        .prepare_recovery(local.clone())
+        .unwrap()
+        .commit(true, &[])
+        .unwrap();
+    assert_eq!(workspace, local);
+    assert_eq!(recovered.data_directory(), destination);
+    assert_eq!(Store::at(source.path().to_owned()).load().unwrap(), base);
 }

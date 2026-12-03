@@ -885,6 +885,12 @@ impl Workbench {
         if self.moving_storage {
             return;
         }
+        if self.api.history_writes.pending() {
+            self.storage_feedback =
+                Some((tr("请先完成执行历史保存，再更改数据目录。").into(), true));
+            cx.notify();
+            return;
+        }
         let operation = self
             .save_workspace(self.database.snapshot())
             .and_then(|()| self.store.prepare_move(directory));
@@ -901,7 +907,7 @@ impl Workbench {
         self.storage_feedback = None;
         cx.spawn_in(window, async move |view, cx| {
             let result = cx.background_spawn(async move { operation() }).await;
-            let _ = view.update_in(cx, |this, _, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.moving_storage = false;
                 this.storage_feedback = Some(match result {
                     Ok(Some(store)) => {
@@ -912,6 +918,7 @@ impl Workbench {
                     Err(error) => (format!("{}：{error:#}", tr("更改数据目录失败")), true),
                 });
                 this.persist(cx);
+                this.retry_history_write(window, cx);
                 cx.notify();
             });
         })

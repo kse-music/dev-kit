@@ -15,7 +15,7 @@ pub fn execute(r: &Request, cancel: Arc<AtomicBool>) -> Result<Output> {
     let out = match r.tool {
         Tool::Json => json::execute(r),
         Tool::Config => config::execute(r),
-        Tool::Diff => diff::execute(r),
+        Tool::Diff => diff::execute(r, &cancel),
         _ => bail!("不支持的本地工具：{}", r.tool.id()),
     };
     ensure!(!cancel.load(Ordering::Relaxed), "任务已取消");
