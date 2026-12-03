@@ -17,7 +17,7 @@ mod read;
 pub use history::{HistoryChange, HistoryPage, HistoryReader};
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 enum State {
     Unloaded,

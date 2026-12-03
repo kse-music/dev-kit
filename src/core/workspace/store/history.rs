@@ -73,10 +73,10 @@ impl HistoryChange<'_> {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HistoryIndex {
     id: String,
-    #[serde(default)]
-    summary: Option<String>,
+    summary: String,
 }
 
 impl HistoryIndex {
@@ -86,7 +86,7 @@ impl HistoryIndex {
         let summary = protect(path, serde_json::to_vec(&label)?, binding.as_bytes(), true)?;
         Ok(serde_json::to_string(&Self {
             id: history.request.id.clone(),
-            summary: Some(STANDARD.encode(summary)),
+            summary: STANDARD.encode(summary),
         })?)
     }
 
@@ -94,20 +94,15 @@ impl HistoryIndex {
         format!("DevKit/api-history-summary/{id}")
     }
 
-    fn label(&self, path: &Path, id: &str) -> Result<Option<HistoryLabel>> {
-        let Some(summary) = &self.summary else {
-            return Ok(None);
-        };
+    fn label(&self, path: &Path, id: &str) -> Result<HistoryLabel> {
         let binding = Self::binding(id);
         let json = zeroize::Zeroizing::new(protect(
             path,
-            STANDARD.decode(summary)?,
+            STANDARD.decode(&self.summary)?,
             binding.as_bytes(),
             false,
         )?);
-        Ok(Some(
-            serde_json::from_slice(&json).map_err(|_| anyhow::anyhow!("执行历史摘要格式无效"))?,
-        ))
+        serde_json::from_slice(&json).map_err(|_| anyhow::anyhow!("执行历史摘要格式无效"))
     }
 }
 
@@ -226,17 +221,10 @@ impl HistoryReader {
             let scan_more = !query.is_empty() && batch.len() == READ_BATCH;
             for row in batch {
                 ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
-                let label = match row
+                let label = row
                     .index
                     .label(&self.path, &row.id)
-                    .context("读取执行历史摘要失败")?
-                {
-                    Some(label) => label,
-                    // Same-schema rows written before summaries were stored independently.
-                    None => {
-                        HistoryLabel::from(&row.open_snapshot(&self.path, row.ciphertext(&db)?)?)
-                    }
-                };
+                    .context("读取执行历史摘要失败")?;
                 if !query.is_empty() && !label.matches(&query) {
                     continue;
                 }

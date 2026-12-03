@@ -553,15 +553,13 @@ fn diff_paints_change_blocks_and_scrolls_by_matching_lines(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn legacy_diff_draft_opens_in_two_panes_and_copies_only_the_current_diff(cx: &mut TestAppContext) {
+fn diff_draft_opens_in_two_panes_and_copies_only_the_current_diff(cx: &mut TestAppContext) {
     use super::{Module, Workspace};
     use gpui_kit::ClipboardItem;
 
     let mut draft = Draft::new(Tool::Diff);
     draft.input = "REVISED".into();
     draft.secondary = "revised".into();
-    draft.options.insert("view".into(), "unified".into());
-    draft.options.insert("ignoreCase".into(), "true".into());
     let h = Harness::with_workspace(
         cx,
         Workspace {
@@ -941,12 +939,9 @@ fn large_diff_retains_the_full_export_and_marks_the_last_change(cx: &mut TestApp
 #[gpui_kit::test]
 fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut TestAppContext) {
     use super::{Module, Workspace};
-    use gpui_kit::test::TestQueryExt;
 
     let mut draft = Draft::new(Tool::Json);
     draft.input = r#"{"中文":1}"#.into();
-    draft.secondary = r#"{"type":"object"}"#.into();
-    draft.options.insert("indent".into(), "4".into());
     let h = Harness::with_workspace(
         cx,
         Workspace {
@@ -957,7 +952,6 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     );
     h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, window, cx| {
-        assert!(window.try_find_by_label("工作模式").is_none());
         assert!(window.try_find("tool-toolbar").is_none());
         assert_eq!(view.tabs[0].output.read(cx).value(), "{\n  \"中文\": 1\n}");
     });
@@ -1045,7 +1039,7 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
             Some(formatted)
         );
         let saved = view.store.load().unwrap();
-        assert_eq!(saved.tabs[0].secondary, r#"{"type":"object"}"#);
+        assert_eq!(saved.tabs[0].input, "{\n  \"a\":\n}");
     });
 }
 

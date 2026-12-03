@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result, ensure};
 use devkit::api::{
     self, BodyKind, ContainerKind, Field as ApiField, SavedApi,
     assertions::{Assertion, Operator, Target, Verdict},
-    exchange::{CollectionFormat, ImportFormat, ImportReport},
+    exchange::{CollectionFormat, ImportReport},
     preview::PreviewKind,
     transport::{Session, Step},
 };
@@ -45,7 +45,7 @@ enum ImportSource {
 
 #[derive(Default)]
 struct ImportForm {
-    format: Option<ImportFormat>,
+    format: Option<CollectionFormat>,
     source: Option<ImportSource>,
     file: Option<PathBuf>,
     replace: bool,

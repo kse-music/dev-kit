@@ -188,11 +188,6 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Tab {
         let is_diff = draft.tool == Tool::Diff;
-        if is_diff {
-            for key in ["view", "ignoreWhitespace", "ignoreCase", "ignoreBlankLines"] {
-                draft.options.remove(key);
-            }
-        }
         if draft.tool == Tool::Mermaid && draft.input.is_empty() {
             draft.options.remove("template");
         }

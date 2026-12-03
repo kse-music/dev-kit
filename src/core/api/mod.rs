@@ -201,7 +201,6 @@ pub struct Request {
     pub parent: Option<String>,
     pub method: String,
     pub url: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path_params: Vec<Field>,
     pub query: Vec<Field>,
     pub headers: Vec<Field>,

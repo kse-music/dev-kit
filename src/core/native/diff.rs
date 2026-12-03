@@ -5,15 +5,14 @@ use similar::{Algorithm, DiffTag, capture_diff_slices};
 struct Line {
     number: usize,
     text: String,
-    comparable: String,
     from: usize,
 }
 impl Line {
     fn value(&self) -> Value {
-        json!({"number":self.number,"text":self.text,"comparable":self.comparable,"from":self.from})
+        json!({"number":self.number,"text":self.text,"from":self.from})
     }
 }
-fn lines(text: &str, r: &Request) -> Vec<Line> {
+fn lines(text: &str) -> Vec<Line> {
     if text.is_empty() {
         return vec![];
     }
@@ -21,26 +20,14 @@ fn lines(text: &str, r: &Request) -> Vec<Line> {
     let mut from = 0;
     text.split('\n')
         .enumerate()
-        .filter_map(|(i, s)| {
+        .map(|(i, s)| {
             let offset = from;
             from += s.encode_utf16().count() + 1;
-            if r.option("ignoreBlankLines") == "true" && s.trim().is_empty() {
-                return None;
-            }
-            let mut normalized = if r.option("ignoreWhitespace") == "true" {
-                s.split_whitespace().collect::<Vec<_>>().join(" ")
-            } else {
-                s.into()
-            };
-            if r.option("ignoreCase") == "true" {
-                normalized = normalized.to_lowercase();
-            }
-            Some(Line {
+            Line {
                 number: i + 1,
                 text: s.into(),
-                comparable: normalized,
                 from: offset,
-            })
+            }
         })
         .collect()
 }
@@ -86,10 +73,10 @@ fn parts(a: &str, b: &str) -> (Vec<Value>, Vec<Value>) {
     (coalesce(left), coalesce(right))
 }
 pub fn execute(r: &Request) -> Result<Output> {
-    let left = lines(&r.input, r);
-    let right = lines(&r.secondary, r);
-    let a: Vec<_> = left.iter().map(|l| l.comparable.as_str()).collect();
-    let b: Vec<_> = right.iter().map(|l| l.comparable.as_str()).collect();
+    let left = lines(&r.input);
+    let right = lines(&r.secondary);
+    let a: Vec<_> = left.iter().map(|l| l.text.as_str()).collect();
+    let b: Vec<_> = right.iter().map(|l| l.text.as_str()).collect();
     let mut rows = Vec::new();
     let mut removed = Vec::<usize>::new();
     let mut added = Vec::<usize>::new();

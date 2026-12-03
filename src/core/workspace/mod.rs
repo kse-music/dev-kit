@@ -41,7 +41,6 @@ pub struct Draft {
     pub input: String,
     pub secondary: String,
     pub options: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub comparison_cleared: bool,
 }
 impl Draft {

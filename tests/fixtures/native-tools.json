@@ -14,31 +14,13 @@
     "comparison": "exact"
   },
   {
-    "name": "json-format-ignores-legacy-four-space-indent",
+    "name": "json-format-nested-array",
     "request": {
       "tool": "json",
       "action": "format",
       "input": "{\"nested\":[1]}",
       "secondary": "",
-      "options": {
-        "indent": "4"
-      }
-    },
-    "expected": {
-      "text": "{\n  \"nested\": [\n    1\n  ]\n}"
-    },
-    "comparison": "exact"
-  },
-  {
-    "name": "json-format-ignores-legacy-tab-indent",
-    "request": {
-      "tool": "json",
-      "action": "format",
-      "input": "{\"nested\":[1]}",
-      "secondary": "",
-      "options": {
-        "indent": "tab"
-      }
+      "options": {}
     },
     "expected": {
       "text": "{\n  \"nested\": [\n    1\n  ]\n}"
@@ -74,7 +56,7 @@
     "comparison": "error"
   },
   {
-    "name": "json-to-json-ignores-legacy-indent",
+    "name": "json-to-json-two-space-indent",
     "request": {
       "tool": "config-converter",
       "action": "convert",
@@ -82,8 +64,7 @@
       "secondary": "",
       "options": {
         "from": "json",
-        "to": "json",
-        "indent": "4"
+        "to": "json"
       }
     },
     "expected": {
@@ -126,7 +107,7 @@
     "comparison": "config"
   },
   {
-    "name": "json-to-xml-ignores-legacy-indent",
+    "name": "json-to-xml-two-space-indent",
     "request": {
       "tool": "config-converter",
       "action": "convert",
@@ -134,8 +115,7 @@
       "secondary": "",
       "options": {
         "from": "json",
-        "to": "xml",
-        "indent": "4"
+        "to": "xml"
       }
     },
     "expected": {
@@ -297,13 +277,11 @@
             "left": {
               "number": 1,
               "text": "hello old",
-              "comparable": "hello old",
               "from": 0
             },
             "right": {
               "number": 1,
               "text": "hello new",
-              "comparable": "hello new",
               "from": 0
             },
             "leftParts": [
@@ -333,60 +311,18 @@
     "comparison": "diff"
   },
   {
-    "name": "diff-Hello  world\n\nkeep",
+    "name": "diff-compares-case-spacing-and-blank-lines",
     "request": {
       "tool": "text-diff",
       "action": "compare",
       "input": "Hello  world\n\nkeep",
       "secondary": "hello world\nkeep",
-      "options": {
-        "ignoreWhitespace": "true",
-        "ignoreCase": "true",
-        "ignoreBlankLines": "true"
-      }
+      "options": {}
     },
     "expected": {
-      "text": "  hello world\n  keep",
-      "details": {
-        "rows": [
-          {
-            "type": "equal",
-            "left": {
-              "number": 1,
-              "text": "Hello  world",
-              "comparable": "hello world",
-              "from": 0
-            },
-            "right": {
-              "number": 1,
-              "text": "hello world",
-              "comparable": "hello world",
-              "from": 0
-            },
-            "leftParts": [],
-            "rightParts": []
-          },
-          {
-            "type": "equal",
-            "left": {
-              "number": 3,
-              "text": "keep",
-              "comparable": "keep",
-              "from": 14
-            },
-            "right": {
-              "number": 2,
-              "text": "keep",
-              "comparable": "keep",
-              "from": 12
-            },
-            "leftParts": [],
-            "rightParts": []
-          }
-        ]
-      }
+      "text": "- Hello  world\n+ hello world\n- \n  keep"
     },
-    "comparison": "diff"
+    "comparison": "exact"
   },
   {
     "name": "diff-a\nb\nc",
@@ -406,13 +342,11 @@
             "left": {
               "number": 1,
               "text": "a",
-              "comparable": "a",
               "from": 0
             },
             "right": {
               "number": 1,
               "text": "a",
-              "comparable": "a",
               "from": 0
             },
             "leftParts": [],
@@ -423,13 +357,11 @@
             "left": {
               "number": 2,
               "text": "b",
-              "comparable": "b",
               "from": 2
             },
             "right": {
               "number": 2,
               "text": "x",
-              "comparable": "x",
               "from": 2
             },
             "leftParts": [
@@ -450,13 +382,11 @@
             "left": {
               "number": 3,
               "text": "c",
-              "comparable": "c",
               "from": 4
             },
             "right": {
               "number": 3,
               "text": "c",
-              "comparable": "c",
               "from": 4
             },
             "leftParts": [],
@@ -485,7 +415,6 @@
             "right": {
               "number": 1,
               "text": "new",
-              "comparable": "new",
               "from": 0
             },
             "leftParts": [],
@@ -604,7 +533,7 @@
     "comparison": "error"
   },
   {
-    "name": "json-to-yaml-ignores-legacy-indent",
+    "name": "json-to-yaml-two-space-indent",
     "request": {
       "tool": "config-converter",
       "action": "convert",
@@ -612,8 +541,7 @@
       "secondary": "",
       "options": {
         "from": "json",
-        "to": "yaml",
-        "indent": "4"
+        "to": "yaml"
       }
     },
     "expected": {

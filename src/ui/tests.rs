@@ -410,12 +410,11 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
 #[gpui_kit::test]
 fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut TestAppContext) {
     for previous in [Module::Tools, Module::Database, Module::Http, Module::Home] {
-        let mut first = Draft::new(Tool::Json);
-        first.input = "{\"draft\":1}".into();
+        let mut first = Draft::new(Tool::Diff);
+        first.input = "原始文本".into();
         first.secondary = "第一份草稿".into();
         let mut second = Draft::new(Tool::Json);
         second.input = "{\"draft\":2}".into();
-        second.options.insert("indent".into(), "4".into());
         let active = second.id.clone();
         let workspace = Workspace {
             module: previous,
@@ -444,7 +443,6 @@ fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut Te
             assert_eq!(view.workspace.active_tab.as_deref(), Some(active.as_str()));
             assert_eq!(view.tabs.len(), 2);
             assert_eq!(view.tabs[0].draft.secondary, "第一份草稿");
-            assert_eq!(view.tabs[1].draft.option("indent"), "4");
             assert!(
                 view.tabs[1]
                     .output

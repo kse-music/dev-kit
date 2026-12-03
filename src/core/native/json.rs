@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
 
-/// Preserve JSON.parse/JSON.stringify number and property-order semantics in Rust.
+/// Normalize numbers to IEEE-754 and order integer property names first.
 pub fn parse(source: &str) -> Result<Value> {
     let mut value: Value = serde_json::from_str(source)
         .map_err(|e| anyhow::anyhow!("第 {} 行，第 {} 列：{e}", e.line(), e.column()))?;

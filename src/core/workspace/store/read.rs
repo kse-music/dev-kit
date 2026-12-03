@@ -92,31 +92,20 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
         }
         Ok(())
     })?;
-    // Keep retired tool drafts in the database without opening them.
-    each(
-        db,
-        "SELECT * FROM tool_tabs WHERE tool <> 'html' ORDER BY position, id",
-        |r| {
-            let draft = Draft {
-                id: r.get("id")?,
-                tool: tag(r.get("tool")?)?,
-                input: r.get("input")?,
-                secondary: r.get("secondary")?,
-                options: json(r, "options")?,
-                comparison_cleared: r.get("comparison_cleared")?,
-            };
-            ensure!(!draft.tool.sensitive(), "工作区中包含无效的工具草稿");
-            w.tabs.push(draft);
-            Ok(())
-        },
-    )?;
-    if w.active_tab
-        .as_ref()
-        .is_some_and(|id| !w.tabs.iter().any(|draft| draft.id == *id))
-    {
-        w.active_tab = w.tabs.first().map(|draft| draft.id.clone());
-    }
-    each(db, "SELECT * FROM tool_memory WHERE tool <> 'html'", |r| {
+    each(db, "SELECT * FROM tool_tabs ORDER BY position, id", |r| {
+        let draft = Draft {
+            id: r.get("id")?,
+            tool: tag(r.get("tool")?)?,
+            input: r.get("input")?,
+            secondary: r.get("secondary")?,
+            options: json(r, "options")?,
+            comparison_cleared: r.get("comparison_cleared")?,
+        };
+        ensure!(!draft.tool.sensitive(), "工作区中包含无效的工具草稿");
+        w.tabs.push(draft);
+        Ok(())
+    })?;
+    each(db, "SELECT * FROM tool_memory", |r| {
         let tool = tag(r.get("tool")?)?;
         let memory = ToolMemory {
             last_closed: optional_json(r, "last_closed")?,

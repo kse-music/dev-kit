@@ -16,8 +16,6 @@ pub enum CollectionFormat {
     Har,
 }
 
-pub use CollectionFormat as ImportFormat;
-
 impl CollectionFormat {
     pub const ALL: [Self; 4] = [Self::Talend, Self::Postman, Self::OpenApi, Self::Har];
 
@@ -118,39 +116,21 @@ fn field(value: &Value) -> Field {
         ..Field::default()
     }
 }
-pub fn import(source: &str) -> Result<ImportReport> {
-    import_with_url(source, None)
-}
-
-pub fn import_with_url(source: &str, document_url: Option<&url::Url>) -> Result<ImportReport> {
-    import_document(source, document_url, None)
-}
-
 pub fn import_as(
     source: &str,
     document_url: Option<&url::Url>,
-    format: ImportFormat,
-) -> Result<ImportReport> {
-    import_document(source, document_url, Some(format))
-}
-
-fn import_document(
-    source: &str,
-    document_url: Option<&url::Url>,
-    expected: Option<ImportFormat>,
+    expected: CollectionFormat,
 ) -> Result<ImportReport> {
     let value: Value = serde_json::from_str(source)
         .or_else(|_| serde_yaml_ng::from_str(source))
         .context("无法解析 JSON 或 YAML 导入内容")?;
-    let format = ImportFormat::detect(&value)?;
-    if let Some(expected) = expected {
-        ensure!(
-            expected == format,
-            "所选导入类型为 {}，实际内容为 {}",
-            expected.label(),
-            format.label(),
-        );
-    }
+    let format = CollectionFormat::detect(&value)?;
+    ensure!(
+        expected == format,
+        "所选导入类型为 {}，实际内容为 {}",
+        expected.label(),
+        format.label(),
+    );
     let mut report = ImportReport {
         format: format.label().into(),
         ..ImportReport::default()
@@ -160,7 +140,7 @@ fn import_document(
         return Ok(report);
     }
     match format {
-        ImportFormat::Talend => {
+        CollectionFormat::Talend => {
             for entity in list(&value, "entities") {
                 talend(entity, None, &mut report)?;
             }
@@ -180,9 +160,9 @@ fn import_document(
                 });
             }
         }
-        ImportFormat::OpenApi => openapi(&value, document_url, &mut report)?,
-        ImportFormat::Har => har(&value, &mut report)?,
-        ImportFormat::Postman => postman(&value, &mut report)?,
+        CollectionFormat::OpenApi => openapi(&value, document_url, &mut report)?,
+        CollectionFormat::Har => har(&value, &mut report)?,
+        CollectionFormat::Postman => postman(&value, &mut report)?,
     }
     ensure!(
         !report.api.requests.is_empty()
@@ -444,18 +424,6 @@ fn talend_node(api: &SavedApi, id: &str) -> Value {
         json!({"entity":{"type":match container.kind {ContainerKind::Project=>"Project",ContainerKind::Service=>"Service"},"id":container.id,"name":container.name,"description":container.description},"children":children.iter().map(|id|talend_node(api,id)).collect::<Vec<_>>()})
     }
 }
-pub fn export(api: &SavedApi, selected: Option<&str>) -> Result<String> {
-    if let Some(id) = selected {
-        return export_selected(api, &[id.to_string()]);
-    }
-    api.validate()?;
-    serialize_export(talend_document(&api.disk_snapshot()))
-}
-
-fn serialize_export(value: Value) -> Result<String> {
-    serde_json::to_string_pretty(&value).context("序列化导出失败")
-}
-
 fn talend_document(api: &SavedApi) -> Value {
     let entities: Vec<_> = api
         .containers
@@ -463,8 +431,7 @@ fn talend_document(api: &SavedApi) -> Value {
         .filter(|c| c.parent.is_none())
         .map(|c| talend_node(api, &c.id))
         .collect();
-    let environments:Vec<_>=api.environments.iter().map(|env| {let variables=env.variables.iter().map(|f|(id(),json!({"name":f.name,"value":f.value,"enabled":f.enabled,"private":f.secret}))).collect::<serde_json::Map<_,_>>();json!({"id":env.id,"name":env.name,"variables":variables})}).collect();
-    json!({"version":6,"entities":entities,"environments":environments})
+    json!({"version":6,"entities":entities,"environments":[]})
 }
 pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Result<()> {
     let mut next = target.clone();
@@ -530,13 +497,6 @@ pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Res
     *target = next;
     Ok(())
 }
-pub fn export_selected(api: &SavedApi, selected: &[String]) -> Result<String> {
-    if selected.is_empty() {
-        return export(api, None);
-    }
-    serialize_export(talend_document(&export_subset(api, selected)?))
-}
-
 pub fn export_projects(
     api: &SavedApi,
     selected: &[String],
@@ -550,71 +510,39 @@ pub fn export_projects(
             .any(|c| { c.kind == ContainerKind::Project && &c.id == id })),
         "导出项目不存在"
     );
-    let clean = export_subset(api, selected)?;
-    serialize_export(match format {
-        CollectionFormat::Talend => talend_document(&clean),
-        _ => formats::export_collection(&clean, format),
-    })
-}
-
-fn export_subset(api: &SavedApi, selected: &[String]) -> Result<SavedApi> {
     api.validate()?;
-    for id in selected {
-        ensure!(
-            api.requests.iter().any(|r| &r.id == id)
-                || api.containers.iter().any(|c| &c.id == id)
-                || api.environments.iter().any(|e| &e.id == id),
-            "导出资源不存在"
-        );
-    }
-    let mut included = selected.to_vec();
-    for _ in 0..api.containers.len() {
-        for container in &api.containers {
-            if container
-                .parent
-                .as_ref()
-                .is_some_and(|p| included.contains(p))
-                && !included.contains(&container.id)
-            {
-                included.push(container.id.clone());
-            }
-        }
-    }
-    let requests: Vec<_> = api
-        .requests
+    let containers: Vec<_> = api
+        .containers
         .iter()
-        .filter(|r| {
-            included.contains(&r.id) || r.parent.as_ref().is_some_and(|p| included.contains(p))
+        .filter(|container| {
+            let project = container.parent.as_ref().unwrap_or(&container.id);
+            selected.contains(project)
         })
         .cloned()
         .collect();
-    let mut parents = included;
-    parents.extend(requests.iter().filter_map(|r| r.parent.clone()));
-    for _ in 0..api.containers.len() {
-        for container in &api.containers {
-            if parents.contains(&container.id) {
-                if let Some(parent) = &container.parent {
-                    if !parents.contains(parent) {
-                        parents.push(parent.clone());
-                    }
-                }
-            }
-        }
-    }
+    let included: std::collections::BTreeSet<_> = containers.iter().map(|c| &c.id).collect();
     let subset = SavedApi {
-        requests,
-        containers: api
-            .containers
+        requests: api
+            .requests
             .iter()
-            .filter(|c| parents.contains(&c.id))
+            .filter(|request| {
+                request
+                    .parent
+                    .as_ref()
+                    .is_some_and(|p| included.contains(p))
+            })
             .cloned()
             .collect(),
+        containers,
         environments: api.environments.clone(),
         ..SavedApi::default()
     };
-    let mut clean = subset.disk_snapshot();
-    clean.environments.retain(|e| selected.contains(&e.id));
-    Ok(clean)
+    let clean = subset.disk_snapshot();
+    let document = match format {
+        CollectionFormat::Talend => talend_document(&clean),
+        _ => formats::export_collection(&clean, format),
+    };
+    serde_json::to_string_pretty(&document).context("序列化导出失败")
 }
 fn postman_text(value: &str) -> String {
     regex::Regex::new(r"\{\{([^{}]+)\}\}")
@@ -1207,9 +1135,14 @@ fn openapi(root: &Value, document_url: Option<&url::Url>, report: &mut ImportRep
 mod tests {
     use super::*;
 
+    fn export_talend(api: &SavedApi) -> String {
+        let project = &api.containers[0].id;
+        export_projects(api, std::slice::from_ref(project), CollectionFormat::Talend).unwrap()
+    }
+
     #[test]
     fn imported_auth_configuration_warns_and_preserves_explicit_headers() {
-        let report = import(
+        let report = import_as(
             r#"{
                 "info": {"name": "Example"},
                 "auth": {"type": "bearer", "bearer": [{"key":"token","value":"SYNTHETIC_AUTH"}]},
@@ -1219,6 +1152,8 @@ mod tests {
                     "header":[{"key":"Accept","value":"application/json"}]
                 }}]
             }"#,
+            None,
+            CollectionFormat::Postman,
         )
         .unwrap();
         assert!(
@@ -1231,16 +1166,12 @@ mod tests {
             report.api.requests[0].headers,
             [Field::new("Accept", "application/json")]
         );
-        assert!(
-            !export(&report.api, None)
-                .unwrap()
-                .contains("SYNTHETIC_AUTH")
-        );
+        assert!(!export_talend(&report.api).contains("SYNTHETIC_AUTH"));
     }
 
     #[test]
-    fn nested_imports_and_partial_exports_always_keep_project_ancestry() {
-        let report = import(r#"{"info":{"name":"P"},"item":[{"name":"A","item":[{"name":"B","item":[{"name":"Get","request":{"method":"GET","url":"https://example.test"}}]}]},{"name":"Other","request":{"method":"GET","url":"https://example.test/other"}}]}"#).unwrap();
+    fn project_export_preserves_the_imported_service_hierarchy() {
+        let report = import_as(r#"{"info":{"name":"P"},"item":[{"name":"A","item":[{"name":"B","item":[{"name":"Get","request":{"method":"GET","url":"https://example.test"}}]}]},{"name":"Other","request":{"method":"GET","url":"https://example.test/other"}}]}"#, None, CollectionFormat::Postman).unwrap();
         report.api.validate().unwrap();
         assert!(
             report
@@ -1250,45 +1181,51 @@ mod tests {
                 .any(|c| c.name == "A / B" && c.kind == ContainerKind::Service)
         );
         assert!(!report.warnings.is_empty());
-        let request = report
+        let exported = export_talend(&report.api);
+        let restored = import_as(&exported, None, CollectionFormat::Talend).unwrap();
+        restored.api.validate().unwrap();
+        assert_eq!(restored.api.requests.len(), 2);
+        let request = restored
             .api
             .requests
             .iter()
             .find(|r| r.name == "Get")
             .unwrap();
-        let selected = export_selected(&report.api, &[request.id.clone()]).unwrap();
-        let restored = import(&selected).unwrap();
-        restored.api.validate().unwrap();
-        assert_eq!(restored.api.requests.len(), 1);
-        assert_eq!(
-            restored.api.path(&restored.api.requests[0]),
-            ["P", "A / B", "Get"]
-        );
-        assert_eq!(restored.api.containers.len(), 2);
+        assert_eq!(restored.api.path(request), ["P", "A / B", "Get"]);
+        let mut containers: Vec<_> = restored
+            .api
+            .containers
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        containers.sort_unstable();
+        assert_eq!(containers, ["A", "A / B", "P"]);
     }
     #[test]
     fn talend_postman_har_openapi_and_roundtrip() {
         let vendor = include_str!("../../../tests/fixtures/api/talend.json");
-        let mut report = import(vendor).unwrap();
+        let mut report = import_as(vendor, None, CollectionFormat::Talend).unwrap();
         assert_eq!(report.api.requests[0].body.kind, BodyKind::Multipart);
         assert!(report.api.requests[0].body.fields[0].file);
         report.api.requests[0].assertions.push(Assertion::default());
-        let reloaded = import(&export(&report.api, None).unwrap()).unwrap();
-        assert_eq!(reloaded.api.requests[0].assertions.len(), 1);
         assert_eq!(
-            reloaded.api.environments[0].variables[0].value,
+            report.api.environments[0].variables[0].value,
             "example.test"
         );
+        let reloaded =
+            import_as(&export_talend(&report.api), None, CollectionFormat::Talend).unwrap();
+        assert_eq!(reloaded.api.requests[0].assertions.len(), 1);
+        assert!(reloaded.api.environments.is_empty());
         let postman = include_str!("../../../tests/fixtures/api/postman.json");
-        let p = import(postman).unwrap();
+        let p = import_as(postman, None, CollectionFormat::Postman).unwrap();
         assert_eq!(p.api.requests[0].url, "${\"host\"}/items");
         assert_eq!(p.api.requests[0].assertions[0].expected, "201");
         assert!(!p.warnings.is_empty());
         let har = include_str!("../../../tests/fixtures/api/har.json");
-        let h = import(har).unwrap();
+        let h = import_as(har, None, CollectionFormat::Har).unwrap();
         assert_eq!(h.api.requests[0].query.len(), 2);
         assert_eq!(h.api.containers[0].kind, ContainerKind::Project);
-        let o=import("openapi: 3.1.0\ninfo:\n  title: Example\nservers:\n  - url: https://example.test\npaths:\n  /items/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          schema:\n            type: integer\n            default: 42\n      responses: {}\n").unwrap();
+        let o=import_as("openapi: 3.1.0\ninfo:\n  title: Example\nservers:\n  - url: https://example.test\npaths:\n  /items/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          schema:\n            type: integer\n            default: 42\n      responses: {}\n", None, CollectionFormat::OpenApi).unwrap();
         assert_eq!(o.api.requests[0].url, "${\"baseUrl\"}/items/{id}");
         assert_eq!(o.api.requests[0].path_params, [Field::new("id", "42")]);
         assert_eq!(
@@ -1322,7 +1259,7 @@ mod tests {
                 "/empty": {}
             }
         });
-        let report = import(&source.to_string()).unwrap();
+        let report = import_as(&source.to_string(), None, CollectionFormat::OpenApi).unwrap();
         let api = report.api;
         assert_eq!(
             api.requests.iter().map(|r| api.path(r)).collect::<Vec<_>>(),
@@ -1361,7 +1298,7 @@ mod tests {
                 }
             }
         });
-        let report = import(&source.to_string()).unwrap();
+        let report = import_as(&source.to_string(), None, CollectionFormat::OpenApi).unwrap();
         let [get, put] = report.api.requests.as_slice() else {
             panic!("expected two operations")
         };
@@ -1384,9 +1321,9 @@ mod tests {
         let mut api = report.api;
         api.requests[1].url = "https://example.test/items/{item_id}".into();
         api.requests[1].path_params[0].secret = true;
-        let exported = export(&api, None).unwrap();
+        let exported = export_talend(&api);
         assert!(!exported.contains("a/b c"));
-        let reloaded = import(&exported).unwrap();
+        let reloaded = import_as(&exported, None, CollectionFormat::Talend).unwrap();
         assert_eq!(
             reloaded.api.requests[1].url,
             "https://example.test/items/{item_id}"
@@ -1424,7 +1361,12 @@ mod tests {
         ];
         for (mut source, base) in cases {
             source["paths"] = json!({"/items": {"get": {"summary": "Items"}}});
-            let report = import_with_url(&source.to_string(), Some(&document)).unwrap();
+            let report = import_as(
+                &source.to_string(),
+                Some(&document),
+                CollectionFormat::OpenApi,
+            )
+            .unwrap();
             let request = &report.api.requests[0];
             let environment = &report.api.environments[0];
             assert_eq!(environment.variables, [Field::new("baseUrl", base)]);
@@ -1447,7 +1389,7 @@ mod tests {
                 }]
             }]
         });
-        let report = import(&source.to_string()).unwrap();
+        let report = import_as(&source.to_string(), None, CollectionFormat::Postman).unwrap();
         report.api.validate().unwrap();
         assert_eq!(
             report.api.path(&report.api.requests[0]),
@@ -1476,14 +1418,14 @@ mod tests {
             .push(Field::new("Accept", "application/json"));
         api.requests.push(request);
         api.containers.push(project);
-        let mut wire: Value = serde_json::from_str(&export(&api, None).unwrap()).unwrap();
+        let mut wire: Value = serde_json::from_str(&export_talend(&api)).unwrap();
         let entity = wire["entities"][0]["children"][0]["entity"]
             .as_object_mut()
             .unwrap();
         entity.remove("devkit");
         assert_eq!(entity["uri"]["query"]["items"][0]["value"], "a/b");
         assert_eq!(entity["assertions"][0]["subject"], "ResponseStatus");
-        let restored = import(&wire.to_string()).unwrap();
+        let restored = import_as(&wire.to_string(), None, CollectionFormat::Talend).unwrap();
         assert_eq!(query_string(&restored.api.requests[0].query), "key=a%2Fb");
         assert_eq!(restored.api.requests[0].assertions.len(), 1);
         wire["entities"][0]["children"][0]["entity"]["uri"]["query"]["items"][0]["encoded"] =
@@ -1491,7 +1433,13 @@ mod tests {
         wire["entities"][0]["children"][0]["entity"]["uri"]["query"]["items"][0]["value"] =
             "a%2Fb".into();
         assert_eq!(
-            query_string(&import(&wire.to_string()).unwrap().api.requests[0].query),
+            query_string(
+                &import_as(&wire.to_string(), None, CollectionFormat::Talend)
+                    .unwrap()
+                    .api
+                    .requests[0]
+                    .query
+            ),
             "key=a%2Fb"
         );
     }

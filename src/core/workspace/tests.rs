@@ -176,16 +176,6 @@ fn history_pages_search_across_pages_and_preserve_existing_order() {
         .save_with_history(&workspace, &[HistoryChange::Append(&entries)])
         .unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    // Rows already written by this schema may have only a request ID in the index.
-    db.execute(
-        "UPDATE api_history SET request = ?1 WHERE id = 'history-0'",
-        [serde_json::to_string(&Request {
-            id: "request-0".into(),
-            ..Default::default()
-        })
-        .unwrap()],
-    )
-    .unwrap();
     let reader = store.history_reader().unwrap();
     let cancel = Default::default();
     let first = reader.page("", 0, &cancel).unwrap();
@@ -384,58 +374,6 @@ fn new_workspace_starts_on_home_without_tool_drafts() {
 }
 
 #[test]
-fn retired_tool_drafts_are_preserved_and_skipped_when_loading() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = Store::at(tmp.path().join("workspace.sqlite3"));
-    let mut workspace = Workspace::default();
-    for (id, tool) in [
-        ("tab-z", Tool::Json),
-        ("tab-b", Tool::Diff),
-        ("tab-a", Tool::Config),
-    ] {
-        workspace.tabs.push(Draft {
-            id: id.into(),
-            ..Draft::new(tool)
-        });
-    }
-    store.save(&workspace).unwrap();
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch(
-        "UPDATE tool_tabs SET position = position + 1;
-         INSERT INTO tool_tabs (id, position, tool, input, secondary, options, comparison_cleared)
-         VALUES ('tab-html', 0, 'html', '<p>old draft</p>', '', '{}', 0);
-         INSERT INTO tool_memory (tool, editor_sizes) VALUES ('html', '[320,480]');
-         UPDATE workspace_state SET active_tab = 'tab-html' WHERE id = 1;",
-    )
-    .unwrap();
-
-    let mut loaded = store.load().unwrap();
-    assert_eq!(loaded.tabs, workspace.tabs);
-    assert_eq!(loaded.active_tab.as_deref(), Some("tab-z"));
-    assert!(loaded.tool_memory.is_empty());
-
-    loaded.tabs.remove(1);
-    store.save(&loaded).unwrap();
-    assert_eq!(store.load().unwrap(), loaded);
-    let input: String = db
-        .query_row(
-            "SELECT input FROM tool_tabs WHERE tool = 'html'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(input, "<p>old draft</p>");
-    let sizes: String = db
-        .query_row(
-            "SELECT editor_sizes FROM tool_memory WHERE tool = 'html'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(sizes, "[320,480]");
-}
-
-#[test]
 fn sensitive_drafts_never_reach_disk() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
@@ -463,6 +401,7 @@ fn sensitive_drafts_never_reach_disk() {
 
 #[test]
 fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
+    use crate::api::exchange::{CollectionFormat, export_projects};
     use crate::api::{Body, BodyKind, Container, Field, Request, RequestOutput, Response};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -513,7 +452,12 @@ fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
         bytes
     );
     let disk = String::from_utf8_lossy(&fs::read(store.path()).unwrap()).into_owned();
-    let export = crate::api::exchange::export(&loaded.api, None).unwrap();
+    let export = export_projects(
+        &loaded.api,
+        std::slice::from_ref(&loaded.api.containers[0].id),
+        CollectionFormat::Talend,
+    )
+    .unwrap();
     for private in [
         "SYNTHETIC_AUTHORIZATION",
         "SYNTHETIC_QUERY_TOKEN",

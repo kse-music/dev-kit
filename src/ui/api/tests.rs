@@ -1,6 +1,6 @@
 use crate::ui::Tool;
 use crate::ui::test_support::Harness;
-use devkit::api::exchange::ImportFormat;
+use devkit::api::exchange::CollectionFormat;
 use gpui_kit::{
     AppContext, TestAppContext, base::test_support::texts, point, px, size, test::TestWindowExt,
 };
@@ -64,7 +64,7 @@ fn click_menu_item(h: &Harness, cx: &mut TestAppContext, label: &str) {
     h.settle(cx);
 }
 
-fn select_import_format(h: &Harness, cx: &mut TestAppContext, format: ImportFormat) {
+fn select_import_format(h: &Harness, cx: &mut TestAppContext, format: CollectionFormat) {
     h.click(cx, "api-import-type");
     click_menu_item(h, cx, format.label());
 }
@@ -1739,7 +1739,7 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
         r#"{"info":{"name":"Imported"},"event":[{"listen":"test"}],"item":[{"name":"Get","request":{"method":"GET","url":"http://127.0.0.1/example"}}]}"#,
     )
     .unwrap();
-    select_import_format(&h, cx, ImportFormat::Postman);
+    select_import_format(&h, cx, CollectionFormat::Postman);
     h.click(cx, "api-import-local");
     h.click(cx, "api-import-file");
     h.choose_path(cx, &file);
@@ -1767,7 +1767,7 @@ fn openapi_online_import_reports_http_failure_and_uses_the_document_address(
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
     page(&h, cx, 3);
-    select_import_format(&h, cx, ImportFormat::OpenApi);
+    select_import_format(&h, cx, CollectionFormat::OpenApi);
     h.click(cx, "api-import-online");
     h.update(cx, |view, window, cx| {
         view.api.import_url.update(cx, |s, cx| {
@@ -1862,7 +1862,7 @@ fn cancelling_online_import_stops_the_download_and_discards_the_form(cx: &mut Te
     let h = Harness::new(cx, Tool::Json, "");
     h.click(cx, ("module", 2usize));
     page(&h, cx, 3);
-    select_import_format(&h, cx, ImportFormat::OpenApi);
+    select_import_format(&h, cx, CollectionFormat::OpenApi);
     h.click(cx, "api-import-online");
     h.update(cx, |view, window, cx| {
         view.api.import_url.update(cx, |s, cx| {
@@ -1908,7 +1908,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     )
     .unwrap();
     page(&h, cx, 3);
-    select_import_format(&h, cx, ImportFormat::Postman);
+    select_import_format(&h, cx, CollectionFormat::Postman);
     h.click(cx, "api-import-local");
     h.click(cx, "api-import-file");
     cx.simulate_path_prompt_response(|_| None);
@@ -1930,7 +1930,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
         assert!(message.contains("Postman Collection") && message.contains("Talend API Tester"));
         assert_eq!(view.store.load().unwrap().api.requests.len(), 1);
     });
-    select_import_format(&h, cx, ImportFormat::Talend);
+    select_import_format(&h, cx, CollectionFormat::Talend);
     let blocked = h.directory.path().join("blocked");
     std::fs::write(&blocked, b"file blocks directory").unwrap();
     let store = h.update(cx, |view, _, _| {
@@ -3687,12 +3687,12 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                     cx.update_window(h.window.into(), |_, window, _| {
                         assert_format_menu_aligned(window, "api-import-type");
                         let menu = window.within("popup-menu");
-                        for format in ImportFormat::ALL {
+                        for format in CollectionFormat::ALL {
                             assert!(menu.find_by_label(format.label()).visible());
                         }
                     })
                     .unwrap();
-                    click_menu_item(&h, cx, ImportFormat::Talend.label());
+                    click_menu_item(&h, cx, CollectionFormat::Talend.label());
                     h.click(cx, "api-import-type");
                     cx.update_window(h.window.into(), |_, window, cx| {
                         assert_format_menu_aligned(window, "api-import-type");

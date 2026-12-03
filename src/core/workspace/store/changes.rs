@@ -283,18 +283,6 @@ impl WorkspaceChanges {
     }
 
     pub(super) fn apply(&self, db: &Connection) -> Result<()> {
-        if self.0.iter().any(|op| op.table.name == "tool_tabs") {
-            // The in-memory order omits retired tabs. Match those positions before applying changes.
-            db.execute(
-                "UPDATE tool_tabs SET position = ordered.position
-                 FROM (SELECT id, row_number() OVER (ORDER BY position, id) - 1 AS position
-                       FROM tool_tabs WHERE tool <> 'html') AS ordered
-                 WHERE tool_tabs.id = ordered.id AND tool_tabs.position <> ordered.position
-                   AND EXISTS (SELECT 1 FROM tool_tabs WHERE tool = 'html')",
-                [],
-            )
-            .context("整理工具标签位置失败")?;
-        }
         for op in &self.0 {
             op.execute(db)
                 .with_context(|| format!("写入工作区表 {} 失败", op.table.name))?;

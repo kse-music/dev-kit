@@ -102,20 +102,16 @@ fn native_tool_input_and_output() {
     );
 }
 #[test]
-fn json_workbench_rejects_removed_actions() {
+fn json_workbench_rejects_unknown_actions() {
     let mut draft = Draft::new(Tool::Json);
     draft.input = "{}".into();
-    draft.secondary = r#"{"type":"object"}"#.into();
-    let mut engine = Engine::new();
-    for action in ["schema", "validate", "minify"] {
-        let error = engine
-            .execute(
-                &Request::from_draft(&draft, action),
-                Arc::new(AtomicBool::new(false)),
-            )
-            .unwrap_err();
-        assert_eq!(error.to_string(), format!("不支持的 JSON 操作：{action}"));
-    }
+    let error = Engine::new()
+        .execute(
+            &Request::from_draft(&draft, "unknown"),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "不支持的 JSON 操作：unknown");
 }
 
 #[test]
