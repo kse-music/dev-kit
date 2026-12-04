@@ -133,6 +133,9 @@ impl Recovery {
             }
             out.api.requests.push(request);
         }
+        out.api
+            .unreadable_requests
+            .retain(|id| out.api.requests.iter().any(|request| &request.id == id));
         let connections = |w: &Workspace| {
             w.database
                 .connections

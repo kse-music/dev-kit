@@ -809,6 +809,7 @@ impl ApiState {
             .requests
             .iter()
             .find(|r| Some(&r.id) == saved.active_request.as_ref())
+            .filter(|r| !saved.request_is_unreadable(&r.id))
             .map(|r| RequestEditor::new(r, &saved.settings.methods, window, cx));
         let setting_response_view = cx.new(|cx| {
             SelectState::new(
@@ -966,7 +967,8 @@ impl ApiState {
             .or_else(|| self.saved.requests.iter().find(|r| r.id == id))
     }
     fn request_mut(&mut self, id: &str) -> Option<&mut api::Request> {
-        if self.saved.active_request.as_deref() != Some(id) {
+        if self.saved.active_request.as_deref() != Some(id) || self.saved.request_is_unreadable(id)
+        {
             return None;
         }
         let saved = self.saved.requests.iter().find(|r| r.id == id)?;
@@ -1106,7 +1108,12 @@ impl Workbench {
         self.api.search.update(cx, |state, cx| {
             state.set_placeholder(tr("搜索请求名称或 URL"), window, cx)
         });
-        if let Some(request) = self.api.request().cloned() {
+        if let Some(request) = self
+            .api
+            .request()
+            .filter(|r| !self.api.saved.request_is_unreadable(&r.id))
+            .cloned()
+        {
             self.api.editor = Some(RequestEditor::new(
                 &request,
                 &self.api.saved.settings.methods,
@@ -1465,12 +1472,8 @@ impl Workbench {
         }
         if let Some(r) = self.api.request_by_id(id).cloned() {
             self.api.selected_container = r.parent.clone();
-            self.api.editor = Some(RequestEditor::new(
-                &r,
-                &self.api.saved.settings.methods,
-                window,
-                cx,
-            ));
+            self.api.editor = (!self.api.saved.request_is_unreadable(id))
+                .then(|| RequestEditor::new(&r, &self.api.saved.settings.methods, window, cx));
             self.api.saved.active_request = Some(id.into());
             if !self.api.saved.open_tabs.iter().any(|s| s == id) {
                 self.api.saved.open_tabs.push(id.into());
@@ -1570,7 +1573,8 @@ impl Workbench {
                         .request_outputs
                         .insert(id.clone(), history.output.clone());
                 }
-                if let Err(error) = self.api_write_requests(saved).context("新建请求失败") {
+                if let Err(error) = self.api_write_requests(saved, None).context("新建请求失败")
+                {
                     self.api.result(Err(error));
                     cx.notify();
                     return;
@@ -1693,6 +1697,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<api::Request> {
+        ensure!(
+            !self.api.saved.request_is_unreadable(id),
+            "{}",
+            api::UNREADABLE_REQUEST
+        );
         if self.api.saved.active_request.as_deref() == Some(id) {
             self.api_sync_request(false, window, cx)?;
         }
@@ -1779,7 +1788,8 @@ impl Workbench {
         } else {
             saved.request_outputs.remove(target);
         }
-        self.api_write_requests(saved).context("保存请求失败")?;
+        self.api_write_requests(saved, Some(target))
+            .context("保存请求失败")?;
         if self
             .api
             .edited
@@ -1792,9 +1802,9 @@ impl Workbench {
         self.api.error = false;
         Ok(())
     }
-    fn api_write_requests(&mut self, saved: SavedApi) -> Result<()> {
+    fn api_write_requests(&mut self, saved: SavedApi, saved_request: Option<&str>) -> Result<()> {
         saved.validate()?;
-        self.save_workspace_data(self.database.snapshot(), saved)?;
+        self.save_workspace_data(self.database.snapshot(), saved, saved_request)?;
         self.api.saved = self.workspace.api.clone();
         Ok(())
     }
@@ -1875,7 +1885,8 @@ impl Workbench {
         self.api.result(result);
     }
     pub(super) fn run_api(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.page != Page::Requests
+        if self.api.editor.is_none()
+            || self.api.page != Page::Requests
             || self.api.history_detail.is_some()
             || self.api.resource.is_some()
             || self.api.action.is_some()
@@ -2160,7 +2171,7 @@ impl Workbench {
                 saved.environments.push(env);
             }
             saved.active_environment = saved.current_environment().map(|env| env.id.clone());
-            self.save_workspace_data(self.database.snapshot(), saved)
+            self.save_workspace_data(self.database.snapshot(), saved, None)
                 .context("保存环境失败")?;
             self.api.saved = self.workspace.api.clone();
             self.api.cancel();
@@ -2335,7 +2346,8 @@ impl Workbench {
                     next.request_outputs
                         .insert(request.id.clone(), entry.output.clone());
                     next.requests.push(request);
-                    self.api_write_requests(next).context("另存为请求失败")?;
+                    self.api_write_requests(next, None)
+                        .context("另存为请求失败")?;
                     self.api_close_overlay();
                     self.api.message = tr("已另存到请求库").into();
                     self.api.focus(window, cx);
@@ -2389,7 +2401,8 @@ impl Workbench {
             Ok(resource_id)
         });
         let result = result.and_then(|resource_id| {
-            self.api_write_requests(next).context("保存资源失败")?;
+            self.api_write_requests(next, None)
+                .context("保存资源失败")?;
             Ok(resource_id)
         });
         let resource_id = match result {
@@ -2475,6 +2488,11 @@ impl Workbench {
         }
         if matches!(action, ResourceAction::Curl) {
             let result = self.api_sync_request(false, window, cx).and_then(|()| {
+                ensure!(
+                    !self.api.saved.request_is_unreadable(&id),
+                    "{}",
+                    api::UNREADABLE_REQUEST
+                );
                 let request = self.api.request_by_id(&id).context("请求不存在")?;
                 api::transport::curl(request, self.api.saved.environment_variables())
             });
@@ -2497,14 +2515,22 @@ impl Workbench {
         };
         match action {
             ResourceAction::Delete => {
-                self.api.cancel();
                 let active = self.api.saved.active_request.clone();
                 let tabs = self.api.saved.open_tabs.clone();
-                self.api.saved.remove_resource(&id);
+                let mut saved = self.api.snapshot();
+                let result = saved
+                    .remove_resource(&id)
+                    .and_then(|()| self.api_write_requests(saved, None));
+                if let Err(error) = result {
+                    self.api_close_overlay();
+                    self.api.result(Err(error));
+                    cx.notify();
+                    return;
+                }
+                self.api.cancel();
                 self.api_close_overlay();
                 self.api.selected_container = None;
                 self.api_reconcile_requests(active, tabs, window, cx);
-                self.persist(cx);
                 self.api.focus(window, cx);
             }
             ResourceAction::Run => {
@@ -2725,7 +2751,7 @@ impl Workbench {
             "{}",
             tr("同名项目中有未保存的请求，请先保存请求或取消覆盖")
         );
-        self.api_write_requests(saved)
+        self.api_write_requests(saved, None)
             .context(tr("保存导入结果失败"))?;
         self.api.cancel();
         self.api_close_overlay();

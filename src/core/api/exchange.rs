@@ -475,9 +475,14 @@ pub fn merge(target: &mut SavedApi, report: &ImportReport, replace: bool) -> Res
                 .map(|c| c.id.clone())
                 .collect();
             for id in matches {
-                next.remove_resource(&id);
+                next.remove_resource(&id)?;
             }
         }
+        ensure!(
+            next.unreadable_requests == target.unreadable_requests,
+            "{}",
+            super::UNREADABLE_REQUEST
+        );
     }
     for c in &incoming.containers {
         ids.insert(c.id.clone(), id());

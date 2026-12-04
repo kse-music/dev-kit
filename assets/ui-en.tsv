@@ -503,6 +503,9 @@ JWT 解析	JWT Inspector
 恢复工作区	Recover workspace
 恢复工作区失败	Workspace recovery failed
 工作区已恢复并重新载入。	Workspace recovered and reloaded.
+当前设备无法解密此请求，已保留原数据。	This device cannot decrypt this request. The original data has been kept.
+无法解密	Cannot decrypt
+无法解密的历史记录	History entry cannot be decrypted
 请先完成当前任务、提交或保存其它编辑，再恢复工作区。	Finish active tasks and save or submit other edits before recovering the workspace.
 选择要保留的工作区版本	Choose which workspace version to keep
 部分对象已在两个实例中修改。请选择这些对象使用的版本，其余改动将合并。	Some objects changed in both instances. Choose which version to keep for those objects. Other changes will be merged.

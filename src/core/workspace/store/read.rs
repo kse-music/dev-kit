@@ -265,31 +265,36 @@ fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result
         "SELECT r.*, s.ciphertext FROM api_requests r LEFT JOIN api_request_snapshots s ON s.request_id=r.id ORDER BY r.position",
         |r| {
             let id: String = r.get("id")?;
-            let request = if let Some(ciphertext) = r.get("ciphertext")? {
-                let (request, output) =
-                    api_requests::open(path, SnapshotKey::Request(&id), &id, ciphertext)
-                        .context("恢复已保存的 API 请求快照失败")?;
-                if let Some(output) = output {
-                    saved.request_outputs.insert(id, Arc::new(output));
+            if let Some(ciphertext) = r.get("ciphertext")? {
+                match api_requests::open(path, SnapshotKey::Request(&id), &id, ciphertext) {
+                    Ok((request, output)) => {
+                        if let Some(output) = output {
+                            saved.request_outputs.insert(id, Arc::new(output));
+                        }
+                        saved.requests.push(request);
+                        return Ok(());
+                    }
+                    Err(error) if error.is::<api_requests::SnapshotDecryptionFailed>() => {
+                        log::debug!("暂时无法读取已保存的 API 请求快照：{error:#}");
+                        saved.unreadable_requests.insert(id.clone());
+                    }
+                    Err(error) => return Err(error).context("恢复已保存的 API 请求快照失败"),
                 }
-                request
-            } else {
-                Request {
-                    id,
-                    name: r.get("name")?,
-                    parent: r.get("parent")?,
-                    method: r.get("method")?,
-                    url: r.get("url")?,
-                    path_params: vec![],
-                    query: json(r, "query")?,
-                    headers: json(r, "headers")?,
-                    raw_headers: None,
-                    body: json(r, "body")?,
-                    assertions: json(r, "assertions")?,
-                    cookies: r.get("cookies")?,
-                }
-            };
-            saved.requests.push(request);
+            }
+            saved.requests.push(Request {
+                id,
+                name: r.get("name")?,
+                parent: r.get("parent")?,
+                method: r.get("method")?,
+                url: r.get("url")?,
+                path_params: vec![],
+                query: json(r, "query")?,
+                headers: json(r, "headers")?,
+                raw_headers: None,
+                body: json(r, "body")?,
+                assertions: json(r, "assertions")?,
+                cookies: r.get("cookies")?,
+            });
             Ok(())
         },
     )?;

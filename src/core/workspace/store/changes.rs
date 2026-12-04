@@ -1,8 +1,7 @@
-use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, ToolMemory, Workspace, api_requests, protected::protect};
 use super::JWT_DRAFT_BINDING;
 use crate::{
-    api::SavedApi,
+    api::{SavedApi, UNREADABLE_REQUEST},
     catalog::Tool,
     database::{DriverKind, SavedDatabase},
     models::ModelCatalog,
@@ -129,6 +128,7 @@ impl WorkspaceChanges {
         previous: Option<&Workspace>,
         next: &Workspace,
         path: &Path,
+        saved_request: Option<&str>,
     ) -> Result<Self> {
         let mut changes = Self(Vec::new());
         let mut before = Rows::default();
@@ -156,7 +156,23 @@ impl WorkspaceChanges {
             }
             models(&mut after, &next.models)?;
         }
-        if previous.is_none_or(|w| w.api != next.api) {
+        if saved_request.is_some() || previous.is_none_or(|w| w.api != next.api) {
+            let previous_api = previous.map(|w| &w.api);
+            ensure!(
+                previous_api.map_or(next.api.unreadable_requests.is_empty(), |old| {
+                    next.api
+                        .unreadable_requests
+                        .is_subset(&old.unreadable_requests)
+                        && old.unreadable_requests.iter().all(|id| {
+                            let before = old.requests.iter().find(|request| &request.id == id);
+                            let after = next.api.requests.iter().find(|request| &request.id == id);
+                            next.api.request_is_unreadable(id) == after.is_some()
+                                && (after.is_none() || before == after)
+                                && !next.api.request_outputs.contains_key(id)
+                        })
+                }),
+                "{UNREADABLE_REQUEST}"
+            );
             next.api.validate()?;
             ensure!(
                 next.api.request_outputs.keys().all(|id| next
@@ -177,7 +193,7 @@ impl WorkspaceChanges {
                 old_clean.as_ref(),
                 &next.api,
                 &clean,
-                path,
+                saved_request,
             )?;
         }
         for (table, rows) in after.0 {
@@ -235,13 +251,16 @@ impl WorkspaceChanges {
         old_clean: Option<&SavedApi>,
         next: &SavedApi,
         clean: &SavedApi,
-        path: &Path,
+        saved_request: Option<&str>,
     ) -> Result<()> {
         let table = table!(api_request_snapshots, "request_id", "ciphertext");
-        // Keep request-scoped path values in the encrypted snapshot.
+        // Keep request-scoped path values in the full snapshot.
         let mut previous = BTreeMap::new();
         if let Some((saved, redacted)) = old.zip(old_clean) {
             for (r, public) in saved.requests.iter().zip(&redacted.requests) {
+                if saved.request_is_unreadable(&r.id) {
+                    continue;
+                }
                 let output = saved.request_outputs.get(&r.id);
                 if r != public || output.is_some() || !r.path_params.is_empty() {
                     previous.insert(r.id.as_str(), (r, output));
@@ -249,26 +268,31 @@ impl WorkspaceChanges {
             }
         }
         for (r, public) in next.requests.iter().zip(&clean.requests) {
+            if next.request_is_unreadable(&r.id) {
+                continue;
+            }
             let output = next.request_outputs.get(&r.id);
             if r == public && output.is_none() && r.path_params.is_empty() {
                 continue;
             }
-            if previous.remove(r.id.as_str()) == Some((r, output)) {
+            if previous.remove(r.id.as_str()) == Some((r, output))
+                && saved_request != Some(r.id.as_str())
+            {
                 continue;
             }
-            let bytes = api_requests::seal(
-                path,
-                SnapshotKey::Request(&r.id),
-                r,
-                output.map(|o| o.as_ref()),
-            )?;
+            let bytes = api_requests::encode_snapshot(r, output.map(|o| o.as_ref()))?;
             self.0.push(Operation {
                 table,
                 key: vec![r.id.clone()],
                 fields: Some(vec![Value::Blob(bytes)]),
             });
         }
-        for id in previous.into_keys() {
+        let removed_unreadable = old.into_iter().flat_map(|old| {
+            old.unreadable_requests
+                .difference(&next.unreadable_requests)
+                .map(String::as_str)
+        });
+        for id in previous.into_keys().chain(removed_unreadable) {
             self.0.push(Operation {
                 table,
                 key: vec![id.to_owned()],

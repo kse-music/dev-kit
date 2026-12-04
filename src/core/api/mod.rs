@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, LazyLock},
 };
@@ -507,6 +507,7 @@ pub struct History {
 pub struct SavedApi {
     pub requests: Vec<Request>,
     pub request_outputs: BTreeMap<String, Arc<RequestOutput>>,
+    pub unreadable_requests: BTreeSet<String>,
     pub containers: Vec<Container>,
     pub environments: Vec<Environment>,
     pub active_environment: Option<String>,
@@ -516,18 +517,26 @@ pub struct SavedApi {
     pub request_pane_height: Option<f32>,
     pub response_headers_width: Option<f32>,
 }
+pub const UNREADABLE_REQUEST: &str = "当前设备无法解密此请求，已保留原数据。";
+
 impl SavedApi {
+    pub fn request_is_unreadable(&self, id: &str) -> bool {
+        self.unreadable_requests.contains(id)
+    }
+
     pub fn disk_snapshot(&self) -> Self {
         let mut out = self.clone();
         out.request_outputs.clear();
-        out.requests = self.requests.iter().map(Request::disk_snapshot).collect();
         let names: std::collections::BTreeSet<_> = self
             .environments
             .iter()
             .flat_map(|e| e.variables.iter().map(|f| f.name.clone()))
             .collect();
         for (original, saved) in self.requests.iter().zip(&mut out.requests) {
-            preserve_references(original, saved, &names);
+            if !self.request_is_unreadable(&original.id) {
+                *saved = original.disk_snapshot();
+                preserve_references(original, saved, &names);
+            }
         }
         for env in &mut out.environments {
             for field in &mut env.variables {
@@ -621,7 +630,9 @@ impl SavedApi {
         let mut children: Vec<_> = self
             .requests
             .iter()
-            .filter(|r| r.parent.as_deref() == Some(container_id))
+            .filter(|r| {
+                r.parent.as_deref() == Some(container_id) && !self.request_is_unreadable(&r.id)
+            })
             .map(|r| (r.name.clone(), r.id.clone(), true))
             .chain(
                 self.containers
@@ -642,6 +653,10 @@ impl SavedApi {
         Ok(out)
     }
     pub fn move_resource(&mut self, resource: &str, parent: Option<String>) -> Result<()> {
+        ensure!(
+            !self.request_is_unreadable(resource),
+            "{UNREADABLE_REQUEST}"
+        );
         let mut next = self.clone();
         if let Some(r) = next.requests.iter_mut().find(|r| r.id == resource) {
             r.parent = parent.clone();
@@ -683,6 +698,12 @@ impl SavedApi {
             .cloned()
             .collect();
         ensure!(
+            !requests
+                .iter()
+                .any(|request| self.request_is_unreadable(&request.id)),
+            "{UNREADABLE_REQUEST}"
+        );
+        ensure!(
             !requests.is_empty() || !containers.is_empty(),
             "复制资源不存在"
         );
@@ -711,7 +732,12 @@ impl SavedApi {
         }
         Ok(new_root)
     }
-    pub fn remove_resource(&mut self, resource: &str) {
+    pub fn remove_resource(&mut self, resource: &str) -> Result<()> {
+        ensure!(
+            self.containers.iter().any(|item| item.id == resource)
+                || self.requests.iter().any(|item| item.id == resource),
+            "资源不存在"
+        );
         let mut ids = vec![resource.to_string()];
         for _ in 0..self.containers.len() {
             let more: Vec<_> = self
@@ -727,11 +753,13 @@ impl SavedApi {
             }
             ids.extend(more);
         }
-        self.requests.retain(|r| {
-            !ids.contains(&r.id) && !r.parent.as_ref().is_some_and(|p| ids.contains(p))
-        });
+        let selected =
+            |r: &Request| ids.contains(&r.id) || r.parent.as_ref().is_some_and(|p| ids.contains(p));
+        self.requests.retain(|r| !selected(r));
         self.request_outputs
             .retain(|id, _| self.requests.iter().any(|r| &r.id == id));
+        self.unreadable_requests
+            .retain(|id| self.requests.iter().any(|r| &r.id == id));
         self.containers.retain(|c| !ids.contains(&c.id));
         self.open_tabs
             .retain(|id| self.requests.iter().any(|r| &r.id == id));
@@ -742,6 +770,7 @@ impl SavedApi {
         {
             self.active_request = self.open_tabs.last().cloned();
         }
+        Ok(())
     }
 }
 fn preserve_references(
@@ -982,7 +1011,7 @@ mod tests {
         assert!(snapshot.contains("12"));
         assert!(api.move_resource(&root_id, Some(root_id.clone())).is_err());
         assert_eq!(api.run_order(&root_id).unwrap()[0].id, request_id);
-        api.remove_resource(&root_id);
+        api.remove_resource(&root_id).unwrap();
         assert!(api.requests.is_empty());
     }
     #[test]

@@ -1,7 +1,7 @@
-use super::Workspace;
+use super::{Workspace, api_requests::PLAIN_JSON_PREFIX};
 use anyhow::{Context, Result, ensure};
 use changes::WorkspaceChanges;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     cell::RefCell,
     fs,
@@ -86,7 +86,6 @@ impl Store {
     pub fn unavailable(&self) -> bool {
         matches!(*self.state.borrow(), State::Unavailable)
     }
-
     pub fn load(&self) -> Result<Workspace> {
         *self.state.borrow_mut() = State::Unavailable;
         self.check_location()?;
@@ -134,6 +133,32 @@ impl Store {
         workspace: &Workspace,
         history: &[HistoryChange<'_>],
     ) -> Result<()> {
+        self.save_changes(workspace, history, None)
+    }
+
+    pub fn save_api_request(&self, workspace: &Workspace, id: &str) -> Result<()> {
+        ensure!(
+            workspace
+                .api
+                .requests
+                .iter()
+                .any(|request| request.id == id),
+            "请求不存在"
+        );
+        ensure!(
+            !workspace.api.request_is_unreadable(id),
+            "{}",
+            crate::api::UNREADABLE_REQUEST
+        );
+        self.save_changes(workspace, &[], Some(id))
+    }
+
+    fn save_changes(
+        &self,
+        workspace: &Workspace,
+        history: &[HistoryChange<'_>],
+        saved_request: Option<&str>,
+    ) -> Result<()> {
         if matches!(*self.state.borrow(), State::Unloaded) {
             self.load()?;
         }
@@ -149,8 +174,23 @@ impl Store {
         if revision.is_none() {
             fs::create_dir_all(parent).context("创建配置目录失败")?;
         }
-        let changes =
-            WorkspaceChanges::between(revision.map(|_| previous.as_ref()), workspace, &self.path)?;
+        let legacy_request = if let Some(id) = saved_request.filter(|_| revision.is_some()) {
+            let db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let legacy: Option<bool> = db.query_row(
+                "SELECT substr(ciphertext, 1, ?1) != ?2 FROM api_request_snapshots WHERE request_id=?3",
+                params![PLAIN_JSON_PREFIX.len() as i64, PLAIN_JSON_PREFIX, id],
+                |row| row.get(0),
+            ).optional()?;
+            legacy.unwrap_or(false).then_some(id)
+        } else {
+            None
+        };
+        let changes = WorkspaceChanges::between(
+            revision.map(|_| previous.as_ref()),
+            workspace,
+            &self.path,
+            legacy_request,
+        )?;
         let workspace_changed = !changes.is_empty();
         if workspace_changed || !history.is_empty() {
             *revision = Some(self.apply(&changes, history, *revision)?);
@@ -199,7 +239,7 @@ impl Store {
         }
         changes.apply(&tx)?;
         for change in history {
-            change.apply(&tx, &self.path).context("写入执行历史失败")?;
+            change.apply(&tx).context("写入执行历史失败")?;
         }
         let rev: i64 = tx.query_row(
             "UPDATE workspace_state SET revision=revision+1 WHERE id=1 RETURNING revision",

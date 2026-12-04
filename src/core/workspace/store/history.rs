@@ -1,8 +1,4 @@
-use super::{
-    super::{api_requests, protected::protect},
-    Store, check_schema, connect,
-    location::Location,
-};
+use super::{super::api_requests, Store, check_schema, connect, location::Location};
 use crate::api::History;
 use anyhow::{Context, Result, ensure};
 use api_requests::SnapshotKey;
@@ -53,36 +49,34 @@ impl HistoryRange {
     }
 }
 
-struct SealedHistory<'a> {
+struct PreparedHistoryEntry<'a> {
     entry: &'a History,
     index: String,
     snapshot: Vec<u8>,
 }
 
 enum PreparedHistory<'a> {
-    Append(Vec<SealedHistory<'a>>),
+    Append(Vec<PreparedHistoryEntry<'a>>),
     Delete(&'a str),
     Clear,
     ClearRange(&'a HistoryRange),
 }
 
 impl<'a> HistoryChange<'a> {
-    pub(super) fn apply(&self, db: &Connection, path: &Path) -> Result<()> {
-        self.prepare(path)?.apply(db)
+    pub(super) fn apply(&self, db: &Connection) -> Result<()> {
+        self.prepare()?.apply(db)
     }
 
-    fn prepare(&self, path: &Path) -> Result<PreparedHistory<'a>> {
+    fn prepare(&self) -> Result<PreparedHistory<'a>> {
         Ok(match *self {
             Self::Append(entries) => PreparedHistory::Append(
                 entries
                     .iter()
                     .map(|entry| {
-                        Ok(SealedHistory {
+                        Ok(PreparedHistoryEntry {
                             entry,
-                            index: HistoryIndex::seal(path, entry)?,
-                            snapshot: api_requests::seal(
-                                path,
-                                SnapshotKey::History(&entry.id),
+                            index: HistoryIndex::encode(entry)?,
+                            snapshot: api_requests::encode_snapshot(
                                 &entry.request,
                                 Some(&entry.output),
                             )?,
@@ -106,7 +100,7 @@ impl PreparedHistory<'_> {
                     [],
                     |row| row.get(0),
                 )?;
-                for SealedHistory {
+                for PreparedHistoryEntry {
                     entry,
                     index,
                     snapshot,
@@ -162,13 +156,11 @@ struct HistoryIndex {
 }
 
 impl HistoryIndex {
-    fn seal(path: &Path, history: &History) -> Result<String> {
+    fn encode(history: &History) -> Result<String> {
         let label = HistoryLabel::from(history);
-        let binding = Self::binding(&history.id);
-        let summary = protect(path, serde_json::to_vec(&label)?, binding.as_bytes(), true)?;
         Ok(serde_json::to_string(&Self {
             id: history.request.id.clone(),
-            summary: STANDARD.encode(summary),
+            summary: STANDARD.encode(api_requests::encode_json(&label)?),
         })?)
     }
 
@@ -176,19 +168,20 @@ impl HistoryIndex {
         format!("DevKit/api-history-summary/{id}")
     }
 
-    fn label(&self, path: &Path, id: &str) -> Result<HistoryLabel> {
-        let binding = Self::binding(id);
-        let json = zeroize::Zeroizing::new(protect(
-            path,
-            STANDARD.decode(&self.summary)?,
-            binding.as_bytes(),
-            false,
-        )?);
-        serde_json::from_slice(&json).map_err(|_| anyhow::anyhow!("执行历史摘要格式无效"))
+    fn label(&self, path: &Path, id: &str) -> Result<Option<HistoryLabel>> {
+        let data = STANDARD.decode(&self.summary)?;
+        match api_requests::decode_json(path, &Self::binding(id), data) {
+            Ok(label) => Ok(Some(label)),
+            Err(error) if error.is::<api_requests::SnapshotDecryptionFailed>() => {
+                log::debug!("暂时无法解密执行历史摘要：{error:#}");
+                Ok(None)
+            }
+            Err(error) => Err(error).context("执行历史摘要格式无效"),
+        }
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct HistoryLabel {
     name: String,
     method: String,
@@ -235,6 +228,7 @@ pub struct HistorySummary {
     pub timestamp: String,
     pub status: Option<u16>,
     pub duration_ms: u64,
+    pub unreadable: bool,
 }
 
 #[derive(Default)]
@@ -270,9 +264,7 @@ impl Store {
             if let Some(location) = &reader.location {
                 location.check_current(&reader.path)?;
             }
-            let prepared = change
-                .prepare(&reader.path)
-                .context("准备执行历史写入失败")?;
+            let prepared = change.prepare().context("准备执行历史写入失败")?;
             let mut db = connect(&reader.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some(location) = &reader.location {
@@ -354,7 +346,7 @@ impl HistoryReader {
                     .index
                     .label(&self.path, &row.id)
                     .context("读取执行历史摘要失败")?;
-                if !query.is_empty() && !label.matches(&query) {
+                if !query.is_empty() && !label.as_ref().is_some_and(|label| label.matches(&query)) {
                     continue;
                 }
                 if skip > 0 {
@@ -368,6 +360,8 @@ impl HistoryReader {
                         next: selected_cursor,
                     });
                 }
+                let unreadable = label.is_none();
+                let label = label.unwrap_or_default();
                 let address = label.address().to_owned();
                 selected_cursor = Some(HistoryCursor(row.position, row.id.clone()));
                 entries.push(HistorySummary {
@@ -379,6 +373,7 @@ impl HistoryReader {
                     timestamp: row.timestamp,
                     status: row.status,
                     duration_ms: row.duration_ms,
+                    unreadable,
                 });
             }
             if !scan_more {

@@ -443,7 +443,11 @@ pub fn run_with_progress(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let result = session.execute(&request, &api.settings, variables, cancel);
+        let result = if api.request_is_unreadable(&request.id) {
+            Err(anyhow::anyhow!(super::UNREADABLE_REQUEST))
+        } else {
+            session.execute(&request, &api.settings, variables, cancel)
+        };
         let step = match result {
             Ok(response) => {
                 let verdicts = assertions::evaluate_all(&request.assertions, &response, variables);

@@ -10,9 +10,9 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
-- `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化完整的 SQLite 数据库。读取和保存使用同一表结构，变更在事务中提交，修订号用于检测多实例的保存冲突。`src/core/workspace/api_requests.rs` 按请求 ID 加密保存敏感请求字段与输出，按执行历史 ID 加密保存每次执行的完整请求与结果。
+- `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化完整的 SQLite 数据库。读取和保存使用同一表结构，变更在事务中提交，修订号用于检测多实例的保存冲突。`src/core/workspace/api_requests.rs` 写入有格式前缀的明文 JSON 快照，并兼容读取绑定到请求或历史 ID 的旧加密快照。
 - JWT 草稿通过工作区的本地加密机制写入 `protected_tool_drafts`。打开工具后从草稿重新计算解析结果。读取工作区时跳过无法解密的 JWT 草稿，其余数据校验通过且修订号未变化时，在事务中清理该记录。
-- `src/core/workspace/store/history.rs` 为 API 执行历史准备加密摘要与快照，再在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。列表按日期和游标查询，文本筛选只解密摘要，打开详情时按历史 ID 读取快照。
+- `src/core/workspace/store/history.rs` 将 API 执行历史摘要与快照在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。列表按日期和游标查询，文本筛选读取摘要，打开详情时按历史 ID 读取完整快照。
 - `src/core/workspace/store/recovery.rs` 比较已加载版本、待保存快照和磁盘最新版本，按对象标识合并。两边都改动的对象由用户选择版本。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。

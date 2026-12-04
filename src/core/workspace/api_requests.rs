@@ -1,8 +1,45 @@
 use super::protected::protect;
 use crate::api::{Request, RequestOutput, response_bytes};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+pub(super) const PLAIN_JSON_PREFIX: &[u8] = b"DevKit/API/JSON/1\0";
+
+pub(super) fn encode_json(value: &impl Serialize) -> Result<Vec<u8>> {
+    let mut bytes = PLAIN_JSON_PREFIX.to_vec();
+    serde_json::to_writer(&mut bytes, value)?;
+    Ok(bytes)
+}
+
+pub(super) fn decode_json<T: DeserializeOwned>(
+    path: &Path,
+    binding: &str,
+    data: Vec<u8>,
+) -> Result<T> {
+    let (bytes, offset) = if data.starts_with(PLAIN_JSON_PREFIX) {
+        (data, PLAIN_JSON_PREFIX.len())
+    } else {
+        (
+            protect(path, data, binding.as_bytes(), false).context(SnapshotDecryptionFailed)?,
+            0,
+        )
+    };
+    let bytes = zeroize::Zeroizing::new(bytes);
+    serde_json::from_slice(&bytes[offset..]).map_err(|_| anyhow::anyhow!("API 快照格式无效"))
+}
+
+#[derive(Debug)]
+pub(super) struct SnapshotDecryptionFailed;
+
+impl fmt::Display for SnapshotDecryptionFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("无法解密请求快照")
+    }
+}
 
 pub(super) enum SnapshotKey<'a> {
     Request(&'a str),
@@ -30,9 +67,7 @@ struct RequestSnapshot {
     output: Option<RequestOutput>,
 }
 
-pub(super) fn seal(
-    path: &Path,
-    key: SnapshotKey<'_>,
+pub(super) fn encode_snapshot(
     request: &Request,
     output: Option<&RequestOutput>,
 ) -> Result<Vec<u8>> {
@@ -50,24 +85,16 @@ pub(super) fn seal(
             .collect(),
         output: output.cloned(),
     };
-    protect(
-        path,
-        serde_json::to_vec(&snapshot)?,
-        key.binding().as_bytes(),
-        true,
-    )
+    encode_json(&snapshot)
 }
 
 pub(super) fn open(
     path: &Path,
     key: SnapshotKey<'_>,
     id: &str,
-    ciphertext: Vec<u8>,
+    data: Vec<u8>,
 ) -> Result<(Request, Option<RequestOutput>)> {
-    let bytes =
-        zeroize::Zeroizing::new(protect(path, ciphertext, key.binding().as_bytes(), false)?);
-    let snapshot: RequestSnapshot =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("请求快照格式无效"))?;
+    let snapshot: RequestSnapshot = decode_json(path, &key.binding(), data)?;
     let mut request = snapshot.request;
     ensure!(request.id == id, "请求快照标识无效");
     request.raw_headers = snapshot.raw_headers;

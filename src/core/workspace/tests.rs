@@ -117,8 +117,9 @@ fn shortcuts_round_trip_without_changing_tool_drafts() {
 }
 
 #[test]
-fn execution_history_reads_encrypted_details_only_on_request() {
+fn execution_history_is_portable_and_reads_full_details_only_on_request() {
     use crate::api::{Field, History, Request, RequestOutput, Response};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let store = Store::at(path.clone());
@@ -170,15 +171,78 @@ fn execution_history_reads_encrypted_details_only_on_request() {
     for marker in [
         "SYNTHETIC_HISTORY_AUTH",
         "SYNTHETIC_HISTORY_COOKIE",
-        "SYNTHETIC_HISTORY_BODY",
         "SYNTHETIC_HISTORY_INPUT",
         "SYNTHETIC_HISTORY_NAME",
         "SYNTHETIC_HISTORY_REQUEST_URL",
         "SYNTHETIC_HISTORY_RESPONSE_URL",
     ] {
-        assert!(!public.contains(marker));
+        assert!(public.contains(marker));
     }
+    let copied_dir = tempfile::tempdir().unwrap();
+    let copied_path = copied_dir.path().join("workspace.sqlite3");
+    fs::copy(&path, &copied_path).unwrap();
+    let copied = Store::at(copied_path);
+    assert_eq!(
+        copied.history_reader().unwrap().entry(&entry.id).unwrap(),
+        entry
+    );
+    assert_eq!(
+        copied
+            .history_reader()
+            .unwrap()
+            .page("history_name", 0, &Default::default())
+            .unwrap()
+            .entries[0]
+            .id,
+        entry.id
+    );
+
     let db = rusqlite::Connection::open(&path).unwrap();
+    let plain_summary: String = db
+        .query_row(
+            "SELECT json_extract(request, '$.summary') FROM api_history WHERE id=?1",
+            [&entry.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let plain_snapshot: Vec<u8> = db
+        .query_row(
+            "SELECT ciphertext FROM api_history_snapshots WHERE history_id=?1",
+            [&entry.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let encrypt_legacy = |plain: &[u8], binding: &str| {
+        super::protected::protect(
+            &path,
+            plain
+                .strip_prefix(super::api_requests::PLAIN_JSON_PREFIX)
+                .unwrap()
+                .to_vec(),
+            binding.as_bytes(),
+            true,
+        )
+        .unwrap()
+    };
+    let legacy_summary = STANDARD.encode(encrypt_legacy(
+        &STANDARD.decode(plain_summary).unwrap(),
+        "DevKit/api-history-summary/execution",
+    ));
+    let legacy_snapshot = encrypt_legacy(&plain_snapshot, "DevKit/api-history/execution");
+    db.execute(
+        "UPDATE api_history SET request=json_set(request, '$.summary', ?1) WHERE id=?2",
+        rusqlite::params![legacy_summary, &entry.id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE api_history_snapshots SET ciphertext=?1 WHERE history_id=?2",
+        rusqlite::params![legacy_snapshot, &entry.id],
+    )
+    .unwrap();
+    assert_eq!(
+        store.history_reader().unwrap().entry(&entry.id).unwrap(),
+        entry
+    );
     let count = || {
         db.query_row("SELECT count(*) FROM api_history_snapshots", [], |r| {
             r.get::<_, i64>(0)
@@ -333,7 +397,7 @@ fn history_pages_search_across_pages_and_preserve_existing_order() {
 }
 
 #[test]
-fn changing_data_directory_preserves_encrypted_data_and_redirects_saves() {
+fn changing_data_directory_preserves_api_data_and_redirects_saves() {
     use crate::api::{Container, Field, History, Request, RequestOutput, Response};
 
     let root = tempfile::tempdir().unwrap();
@@ -602,7 +666,7 @@ fn unreadable_jwt_draft_is_discarded_without_losing_connections() {
 }
 
 #[test]
-fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
+fn api_request_snapshot_is_plaintext_and_preserves_legacy_requests_until_saved() {
     use crate::api::exchange::{CollectionFormat, export_projects};
     use crate::api::{Body, BodyKind, Container, Field, Request, RequestOutput, Response};
 
@@ -669,41 +733,243 @@ fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
         "synthetic-form-upload.bin",
         "SYNTHETIC_RESPONSE_COOKIE",
     ] {
-        assert!(!disk.contains(private));
+        assert!(disk.contains(private));
         assert!(!export.contains(private));
     }
     let db = rusqlite::Connection::open(store.path()).unwrap();
-    let cipher = || {
+    let snapshot = || {
         db.query_row("SELECT ciphertext FROM api_request_snapshots", [], |r| {
             r.get::<_, Vec<u8>>(0)
         })
         .unwrap()
     };
-    db.execute_batch("BEGIN IMMEDIATE; UPDATE api_request_snapshots SET ciphertext=x'01'")
+    let original = snapshot();
+    let plain = original
+        .strip_prefix(super::api_requests::PLAIN_JSON_PREFIX)
         .unwrap();
-    let journal = fs::read(tmp.path().join("workspace.sqlite3-journal")).unwrap();
-    assert!(!journal.is_empty());
-    for marker in [
-        "SYNTHETIC_AUTHORIZATION",
-        "SYNTHETIC_RESPONSE_COOKIE",
-        "synthetic-upload.bin",
-    ] {
-        assert!(
-            !journal
-                .windows(marker.len())
-                .any(|bytes| bytes == marker.as_bytes())
-        );
-    }
-    db.execute_batch("ROLLBACK").unwrap();
-    let original = cipher();
+    let copy = tempfile::tempdir().unwrap();
+    let copied_path = copy.path().join("workspace.sqlite3");
+    fs::copy(store.path(), &copied_path).unwrap();
+    assert_eq!(Store::at(copied_path).load().unwrap().api, loaded.api);
+
+    let legacy = super::protected::protect(
+        store.path(),
+        plain.to_vec(),
+        format!("DevKit/api-request/{}", request.id).as_bytes(),
+        true,
+    )
+    .unwrap();
+    db.execute("UPDATE api_request_snapshots SET ciphertext=?1", [&legacy])
+        .unwrap();
+    assert_eq!(store.load().unwrap().api, loaded.api);
     workspace.dark = !workspace.dark;
     store.save(&workspace).unwrap();
-    assert_eq!(cipher(), original);
+    assert_eq!(snapshot(), legacy);
+    store.save_api_request(&workspace, &request.id).unwrap();
+    assert_eq!(snapshot(), original);
     db.execute("UPDATE api_request_snapshots SET ciphertext=x'00'", [])
         .unwrap();
-    assert!(store.load().is_err());
+    let loaded = store.load().unwrap();
+    assert!(
+        loaded
+            .api
+            .request_is_unreadable(&workspace.api.requests[0].id)
+    );
+    assert!(loaded.api.request_outputs.is_empty());
     assert!(store.save(&workspace).is_err());
-    assert_eq!(cipher(), [0]);
+    assert_eq!(snapshot(), [0]);
+}
+
+#[test]
+fn unreadable_api_snapshot_preserves_other_requests_connections_and_encrypted_data() {
+    use crate::api::{Container, Field, Request};
+    use crate::database::{ConnectionConfig, ConnectionProfile, SqliteConfig};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let store = Store::in_config_dir(tmp.path().to_owned());
+    let project = Container::default();
+    let unreadable_request = Request {
+        parent: Some(project.id.clone()),
+        headers: vec![Field::new("Authorization", "SYNTHETIC_AUTHORIZATION")],
+        ..Request::default()
+    };
+    let unreadable_id = unreadable_request.id.clone();
+    let readable_request = Request {
+        parent: Some(project.id.clone()),
+        headers: vec![Field::new("Authorization", "SYNTHETIC_READABLE")],
+        ..Request::default()
+    };
+    let project_id = project.id.clone();
+    let mut workspace = Workspace::default();
+    workspace.api.containers.push(project);
+    workspace.api.requests = vec![unreadable_request, readable_request.clone()];
+    workspace.database.connections.push(ConnectionProfile {
+        id: "example".into(),
+        name: "Example database".into(),
+        group: None,
+        config: ConnectionConfig::Sqlite(SqliteConfig {
+            path: "example.db".into(),
+        }),
+        command: String::new(),
+    });
+    store.save(&workspace).unwrap();
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let ciphertext = |db: &rusqlite::Connection| -> Vec<u8> {
+        db.query_row(
+            "SELECT ciphertext FROM api_request_snapshots WHERE request_id=?1",
+            [&unreadable_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let original = ciphertext(&db);
+    let unreadable = super::protected::protect(
+        &path,
+        b"synthetic snapshot".to_vec(),
+        b"DevKit/test/other-snapshot-binding",
+        true,
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE api_request_snapshots SET ciphertext=?1 WHERE request_id=?2",
+        rusqlite::params![&unreadable, &unreadable_id],
+    )
+    .unwrap();
+
+    let mut loaded = store.load().unwrap();
+    assert!(!store.unavailable());
+    assert_eq!(loaded.database, workspace.database);
+    assert!(loaded.api.request_is_unreadable(&unreadable_id));
+    assert_eq!(
+        loaded.api.requests[0],
+        workspace.api.requests[0].disk_snapshot()
+    );
+    assert_eq!(
+        loaded.api.run_order(&project_id).unwrap(),
+        [readable_request]
+    );
+    assert!(loaded.api.duplicate_resource(&project_id).is_err());
+    let mut edited = loaded.clone();
+    edited.api.requests[0].name = "Attempt to replace unavailable request".into();
+    assert!(store.save(&edited).is_err());
+    edited.api.unreadable_requests.clear();
+    assert!(store.save(&edited).is_err());
+
+    let other = Store::at(path.clone());
+    let mut disk = other.load().unwrap();
+    disk.dark = !disk.dark;
+    other.save(&disk).unwrap();
+    loaded.database.connections[0].name = "Renamed database".into();
+    let new_request = Request {
+        parent: Some(project_id),
+        name: "New request".into(),
+        ..Request::default()
+    };
+    loaded.api.requests.push(new_request.clone());
+    workspace.api.requests.push(new_request);
+    let (store, merged) = store
+        .prepare_recovery(loaded)
+        .unwrap()
+        .commit(true, &[])
+        .unwrap();
+    assert!(merged.api.request_is_unreadable(&unreadable_id));
+    assert_eq!(merged.dark, disk.dark);
+    assert_eq!(merged.database.connections[0].name, "Renamed database");
+    assert_eq!(ciphertext(&db), unreadable);
+
+    let destination = tempfile::tempdir().unwrap();
+    let moved = store.prepare_move(destination.path().to_owned()).unwrap()()
+        .unwrap()
+        .unwrap();
+    let moved_db = rusqlite::Connection::open(moved.path()).unwrap();
+    assert_eq!(ciphertext(&moved_db), unreadable);
+    moved_db
+        .execute(
+            "UPDATE api_request_snapshots SET ciphertext=?1 WHERE request_id=?2",
+            rusqlite::params![original, &unreadable_id],
+        )
+        .unwrap();
+    let restored = moved.load().unwrap();
+    assert!(restored.api.unreadable_requests.is_empty());
+    assert_eq!(restored.database, merged.database);
+    assert_eq!(restored.api, workspace.api);
+    assert_eq!(ciphertext(&db), unreadable);
+
+    moved_db
+        .execute(
+            "UPDATE api_request_snapshots SET ciphertext=?1 WHERE request_id=?2",
+            rusqlite::params![&unreadable, &unreadable_id],
+        )
+        .unwrap();
+    let mut remaining = moved.load().unwrap();
+    remaining.api.remove_resource(&unreadable_id).unwrap();
+    moved.save(&remaining).unwrap();
+    assert_eq!(remaining.api.requests.len(), 2);
+    assert_eq!(moved.load().unwrap(), remaining);
+    assert!(
+        !moved_db
+            .prepare("SELECT 1 FROM api_request_snapshots WHERE request_id=?1")
+            .unwrap()
+            .exists([&unreadable_id])
+            .unwrap()
+    );
+    assert_eq!(ciphertext(&db), unreadable);
+}
+
+#[test]
+fn unreadable_history_summary_does_not_hide_new_history_or_break_search() {
+    use crate::api::{History, Request};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().join("workspace.sqlite3"));
+    let workspace = Workspace::default();
+    let history = |id: &str, name: &str| History {
+        id: id.into(),
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        request: Request {
+            name: name.into(),
+            ..Request::default()
+        },
+        status: Some(200),
+        duration_ms: 10,
+        outcome: "passed".into(),
+        output: Arc::default(),
+    };
+    store
+        .save_with_history(
+            &workspace,
+            &[HistoryChange::Append(&[history("old", "Old history")])],
+        )
+        .unwrap();
+    let db = rusqlite::Connection::open(store.path()).unwrap();
+    db.execute(
+        "UPDATE api_history SET request=json_set(request, '$.summary', 'AA==') WHERE id='old'",
+        [],
+    )
+    .unwrap();
+    store.prepare_history_write().unwrap()(HistoryChange::Append(&[history("new", "New history")]))
+        .unwrap();
+
+    let history = store.history_reader().unwrap();
+    let cancel = AtomicBool::new(false);
+    let page = history.page("", 0, &cancel).unwrap();
+    assert_eq!(page.entries.len(), 2);
+    assert!(
+        page.entries
+            .iter()
+            .any(|entry| entry.id == "old" && entry.unreadable)
+    );
+    assert!(
+        page.entries
+            .iter()
+            .any(|entry| entry.id == "new" && !entry.unreadable)
+    );
+    let filtered = history.page("new history", 0, &cancel).unwrap();
+    assert_eq!(filtered.entries.len(), 1);
+    assert_eq!(filtered.entries[0].id, "new");
 }
 
 #[test]
