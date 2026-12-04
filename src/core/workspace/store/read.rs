@@ -15,9 +15,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 fn each(db: &Connection, sql: &str, mut visit: impl FnMut(&Row<'_>) -> Result<()>) -> Result<()> {
     let mut statement = db.prepare(sql)?;
@@ -56,7 +56,7 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool)> {
+pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.module = tag(r.get("module")?)?;
@@ -96,7 +96,7 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool
     each(db, "SELECT * FROM tool_memory", |r| {
         let tool = tag(r.get("tool")?)?;
         let mut memory = ToolMemory {
-            last_draft: optional_json(r, "last_closed")?,
+            last_draft: optional_json(r, "last_draft")?,
             editor_sizes: optional_json(r, "editor_sizes")?,
             diff_sizes: optional_json(r, "diff_sizes")?,
         };
@@ -113,47 +113,21 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool
         w.tool_memory.insert(tool, memory);
         Ok(())
     })?;
-    if db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='protected_tool_drafts'")?
-        .exists([])?
-    {
-        each(
-            db,
+    if let Some(ciphertext) = db
+        .query_row(
             "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
-            |r| {
-                let bytes = zeroize::Zeroizing::new(
-                    protect(path, r.get(0)?, JWT_DRAFT_BINDING, false)
-                        .context("无法读取 JWT 草稿")?,
-                );
-                let draft: Draft = serde_json::from_slice(&bytes)
-                    .map_err(|_| anyhow::anyhow!("JWT 草稿格式无效"))?;
-                ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
-                w.remember_tool_draft(draft);
-                Ok(())
-            },
-        )?;
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        let bytes = zeroize::Zeroizing::new(
+            protect(path, ciphertext, JWT_DRAFT_BINDING, false).context("无法读取 JWT 草稿")?,
+        );
+        let draft: Draft = serde_json::from_slice(&bytes).context("JWT 草稿格式无效")?;
+        ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
+        w.remember_tool_draft(draft);
     }
-    let mut imported = BTreeSet::new();
-    each(
-        db,
-        "SELECT * FROM tool_tabs
-         ORDER BY (id = (SELECT active_tab FROM workspace_state WHERE id=1)) DESC, position, id",
-        |r| {
-            let draft = Draft {
-                id: String::new(),
-                tool: tag(r.get("tool")?)?,
-                input: r.get("input")?,
-                secondary: r.get("secondary")?,
-                options: json(r, "options")?,
-                comparison_cleared: r.get("comparison_cleared")?,
-            };
-            ensure!(!draft.tool.sensitive(), "工作区中包含无效的工具草稿");
-            if imported.insert(draft.tool) {
-                w.remember_tool_draft(draft);
-            }
-            Ok(())
-        },
-    )?;
     one(db, "local_model_auth", |r| {
         w.models.local.codex = r.get("codex")?;
         w.models.local.claude = r.get("claude")?;
@@ -171,7 +145,7 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool
     })?;
     database(db, &mut w.database)?;
     api(db, path, &mut w.api)?;
-    Ok((w, !imported.is_empty()))
+    Ok(w)
 }
 
 fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Result<()> {

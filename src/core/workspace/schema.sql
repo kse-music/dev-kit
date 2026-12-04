@@ -1,14 +1,12 @@
--- Retained in schema version 8 for importing tool drafts from older versions.
-CREATE TABLE tool_tabs (
-    id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, tool TEXT NOT NULL,
-    input TEXT NOT NULL, secondary TEXT NOT NULL, options TEXT NOT NULL, comparison_cleared INTEGER NOT NULL
-);
 CREATE TABLE tool_memory (
-    tool TEXT PRIMARY KEY NOT NULL, last_closed TEXT, editor_sizes TEXT, diff_sizes TEXT
+    tool TEXT PRIMARY KEY NOT NULL, last_draft TEXT, editor_sizes TEXT, diff_sizes TEXT
+);
+CREATE TABLE protected_tool_drafts (
+    tool TEXT PRIMARY KEY NOT NULL, ciphertext BLOB NOT NULL
 );
 CREATE TABLE workspace_state (
     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL DEFAULT 0,
-    module TEXT NOT NULL, active_tab TEXT REFERENCES tool_tabs(id) DEFERRABLE INITIALLY DEFERRED,
+    module TEXT NOT NULL,
     dark INTEGER NOT NULL, follow_system_theme INTEGER NOT NULL, palette TEXT, language TEXT NOT NULL,
     sidebar_width INTEGER NOT NULL, font_scale INTEGER NOT NULL, window_width REAL, window_height REAL,
     shortcuts TEXT NOT NULL, database_sidebar_width INTEGER NOT NULL DEFAULT 248,

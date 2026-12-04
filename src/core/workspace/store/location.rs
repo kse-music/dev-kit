@@ -107,14 +107,12 @@ impl Store {
         let State::Ready {
             revision: Some(expected),
             workspace,
-            legacy_tool_tabs,
         } = &*state
         else {
             anyhow::bail!("请先保存工作区，再更改数据目录");
         };
         let expected = *expected;
         let workspace = workspace.clone();
-        let legacy_tool_tabs = *legacy_tool_tabs;
         Ok(move || {
             let Some(path) = move_workspace(&location, &source, expected, &directory)? else {
                 return Ok(None);
@@ -126,7 +124,6 @@ impl Store {
             *next.state.borrow_mut() = State::Ready {
                 revision: Some(expected),
                 workspace,
-                legacy_tool_tabs,
             };
             Ok(Some(next))
         })

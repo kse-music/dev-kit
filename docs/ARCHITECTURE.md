@@ -8,10 +8,10 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/mod.rs`：GPUI Kit 工作台入口，负责模块切换、窗口生命周期和工作空间保存。`src/ui/tools/` 管理工具标签、编辑器、工具执行和文件操作。
 - `src/ui/image_http.rs` 为文档预览提供 GPUI 图片下载客户端。
 - `src/core/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
-- `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。旧版页签中的草稿在读取时导入，随下一次成功保存一并迁移。
+- `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
 - `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化完整的 SQLite 数据库。读取和保存使用同一表结构，变更在事务中提交，修订号用于检测多实例的保存冲突。`src/core/workspace/api_requests.rs` 按请求 ID 加密保存敏感请求字段与输出，按执行历史 ID 加密保存每次执行的完整请求与结果。
-- JWT 草稿使用工作区的本地加密机制。首次保存 JWT 输入时，在同一事务中创建加密草稿表并写入密文。打开工具后从草稿重新计算解析结果。
+- JWT 草稿通过工作区的本地加密机制写入 `protected_tool_drafts`。打开工具后从草稿重新计算解析结果。
 - `src/core/workspace/store/history.rs` 为 API 执行历史准备加密摘要与快照，再在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。列表按日期和游标查询，文本筛选只解密摘要，打开详情时按历史 ID 读取快照。
 - `src/core/workspace/store/recovery.rs` 比较已加载版本、待保存快照和磁盘最新版本，按对象标识合并。两边都改动的对象由用户选择版本。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。

@@ -810,7 +810,6 @@ struct ConnectionForm {
     sqlite_path: Entity<InputState>,
     password_unreadable: bool,
     database: Entity<InputState>,
-    original_database: Option<(DriverKind, String)>,
     auth_database: Entity<InputState>,
     mongo_auth: Entity<ChoiceState>,
     redis_auth: Entity<ChoiceState>,
@@ -818,7 +817,6 @@ struct ConnectionForm {
     redis_nodes: Entity<InputState>,
     sentinel_service: Entity<InputState>,
     sentinel_auth: Entity<ChoiceState>,
-    saved_redis_database: u32,
     previous_default_port: u16,
     body_scroll: ScrollHandle,
     tls: bool,
@@ -898,14 +896,10 @@ impl ConnectionForm {
             } else {
                 String::new()
             },
-            database: if matches!(kind, DriverKind::Mysql | DriverKind::Mongodb) {
-                self.original_database
-                    .as_ref()
-                    .filter(|(k, _)| *k == kind)
-                    .map(|(_, db)| db.clone())
-                    .unwrap_or_else(|| kind.default_database().into())
-            } else {
+            database: if kind == DriverKind::Postgres {
                 self.database.read(cx).value().trim().into()
+            } else {
+                kind.default_database().into()
             },
             tls: self.tls,
         };
@@ -954,11 +948,7 @@ impl ConnectionForm {
                     host: server.host,
                     port: server.port,
                     user: server.user,
-                    database: if matches!(topology, RedisTopology::Standalone) {
-                        self.saved_redis_database
-                    } else {
-                        0
-                    },
+                    database: 0,
                     topology,
                     tls: server.tls,
                 })
@@ -1087,7 +1077,6 @@ impl Workbench {
             }) => (2, service.as_str(), *authenticate_sentinel),
             _ => (0, "", false),
         };
-        let saved_redis_database = redis.map_or(0, |r| r.database);
         let nodes = redis
             .into_iter()
             .flat_map(|r| r.topology.nodes())
@@ -1116,8 +1105,6 @@ impl Workbench {
             window,
             cx,
         );
-        let original_database =
-            connection.map(|c| (c.profile.config.kind(), c.profile.config.database()));
         let mongo_auth = cx.new(|cx| {
             SelectState::new(
                 vec!["无认证".into(), "密码".into()],
@@ -1231,7 +1218,6 @@ impl Workbench {
             sqlite_path,
             password_unreadable: password_error.is_some(),
             database,
-            original_database,
             mongo_auth,
             redis_auth,
             auth_database,
@@ -1239,7 +1225,6 @@ impl Workbench {
             redis_nodes,
             sentinel_service,
             sentinel_auth,
-            saved_redis_database,
             previous_default_port: if mode_index == 2 { 26379 } else { kind.port() },
             body_scroll: ScrollHandle::new(),
             tls: server.tls,

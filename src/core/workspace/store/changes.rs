@@ -36,8 +36,6 @@ macro_rules! table {
     };
 }
 
-const PROTECTED_TOOL_DRAFTS: Table = table!(protected_tool_drafts, "tool", "ciphertext");
-
 #[derive(Default)]
 struct Rows(BTreeMap<Table, BTreeMap<Key, Fields>>);
 
@@ -119,7 +117,6 @@ impl WorkspaceChanges {
         previous: Option<&Workspace>,
         next: &Workspace,
         path: &Path,
-        legacy_tool_tabs: bool,
     ) -> Result<Self> {
         let mut changes = Self(Vec::new());
         let mut before = Rows::default();
@@ -128,14 +125,9 @@ impl WorkspaceChanges {
             state(&mut before, old)?;
         }
         state(&mut after, next)?;
-        if legacy_tool_tabs || previous.is_none_or(|w| w.tool_memory != next.tool_memory) {
+        if previous.is_none_or(|w| w.tool_memory != next.tool_memory) {
             if let Some(old) = previous {
-                // Imported drafts are in the loaded snapshot but may not be in tool_memory on disk.
-                let old_memory = old
-                    .tool_memory
-                    .iter()
-                    .filter(|(tool, _)| !legacy_tool_tabs || !next.tool_memory.contains_key(tool));
-                tool_memory(&mut before, old_memory)?;
+                tool_memory(&mut before, &old.tool_memory)?;
             }
             tool_memory(&mut after, &next.tool_memory)?;
             changes.jwt_draft(previous, next, path)?;
@@ -222,7 +214,7 @@ impl WorkspaceChanges {
             None
         };
         self.0.push(Operation {
-            table: PROTECTED_TOOL_DRAFTS,
+            table: table!(protected_tool_drafts, "tool", "ciphertext"),
             key: vec![tag(&Tool::Jwt)?],
             fields,
         });
@@ -283,18 +275,6 @@ impl WorkspaceChanges {
     }
 
     pub(super) fn apply(&self, db: &Connection) -> Result<()> {
-        if self
-            .0
-            .iter()
-            .any(|op| op.table == PROTECTED_TOOL_DRAFTS && op.fields.is_some())
-        {
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS protected_tool_drafts (
-                    tool TEXT PRIMARY KEY NOT NULL, ciphertext BLOB NOT NULL
-                );",
-            )
-            .context("无法创建加密工具草稿表")?;
-        }
         for op in &self.0 {
             op.execute(db)
                 .with_context(|| format!("写入工作区表 {} 失败", op.table.name))?;
@@ -340,17 +320,14 @@ fn state(rows: &mut Rows, w: &Workspace) -> Result<()> {
     )
 }
 
-fn tool_memory<'a>(
-    rows: &mut Rows,
-    memory: impl IntoIterator<Item = (&'a Tool, &'a ToolMemory)>,
-) -> Result<()> {
+fn tool_memory(rows: &mut Rows, memory: &BTreeMap<Tool, ToolMemory>) -> Result<()> {
     for (tool, memory) in memory {
         let draft = memory
             .last_draft
             .as_ref()
             .filter(|d| d.tool == *tool && !tool.sensitive());
         rows.add(
-            table!(tool_memory, "tool", "last_closed editor_sizes diff_sizes"),
+            table!(tool_memory, "tool", "last_draft editor_sizes diff_sizes"),
             vec![tag(tool)?],
             params![
                 draft.map(json).transpose()?,

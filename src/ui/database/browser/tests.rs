@@ -2968,7 +2968,10 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
             v.database.connections.push(c);
             v.open_database_form(Some("scope"), None, w, cx);
             let form = v.database.form.as_ref().unwrap();
-            assert_eq!(form.values(cx).unwrap().0.config.database(), original);
+            assert_eq!(
+                form.values(cx).unwrap().0.config.database(),
+                if postgres { original.as_str() } else { "" }
+            );
             v.database.form = None;
         });
         h.click(cx, ("module", 1usize));

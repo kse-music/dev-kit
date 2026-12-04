@@ -353,20 +353,17 @@ fn connection_form_saves_tls_and_cancel_keeps_the_saved_setting(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn standalone_redis_preserves_its_database_and_switches_topologies(cx: &mut TestAppContext) {
-    use super::{ConnectionConfig, ConnectionProfile, DatabaseConnection, RedisTopology};
+fn redis_connection_switches_topologies_and_uses_database_zero(cx: &mut TestAppContext) {
+    use super::RedisTopology;
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));
-    h.update(cx, |view, window, cx| {
-        let profile = ConnectionProfile {
-            id: "standalone".into(), name: "standalone".into(), command: "".into(), group: None,
-            config: serde_json::from_str(r#"{"driver":"redis","settings":{"host":"127.0.0.1","port":6379,"user":"","database":7,"topology":{"mode":"standalone"},"tls":true}}"#).unwrap(),
-        };
-        view.database.connections.push(DatabaseConnection::new(profile, window, cx));
-        view.open_database_form(Some("standalone"), None, window, cx);
-        let form = view.database.form.as_ref().unwrap();
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, ("database-form-driver", ConnectionType::Redis as usize));
+    h.update(cx, |view, _, cx| {
+        let form = view.database.form.as_mut().unwrap();
         assert_eq!(form.redis_mode(cx), "单机");
-        assert_eq!(form.values(cx).unwrap().0.config.database(), "7");
+        assert_eq!(form.values(cx).unwrap().0.config.database(), "0");
+        form.tls = true;
     });
     for (index, port) in [(2, "26379"), (1, "6379")] {
         h.update(cx, |view, window, cx| {
@@ -388,9 +385,9 @@ fn standalone_redis_preserves_its_database_and_switches_topologies(cx: &mut Test
             );
         });
     }
-    h.update(cx, |view, window, cx| {
-        view.save_database_form(window, cx);
-        view.open_database_form(Some("standalone"), None, window, cx);
+    h.click(cx, "database-form-save");
+    choose_connection_menu(&h, cx, 0, "编辑连接");
+    h.update(cx, |view, _, cx| {
         let form = view.database.form.as_ref().unwrap();
         let ConnectionConfig::Redis(config) = form.values(cx).unwrap().0.config else {
             panic!()
@@ -472,6 +469,10 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
                 assert!(!saved.contains("\"database\""));
             }
             if index == 2 || index == 3 {
+                assert_eq!(
+                    profile.config.database(),
+                    if index == 2 { "test" } else { "0" }
+                );
                 let auth = if index == 2 {
                     &form.mongo_auth
                 } else {
@@ -501,28 +502,22 @@ fn mysql_and_mariadb_keep_distinct_types_through_save_edit_and_copy(cx: &mut Tes
     let h = Harness::new(cx, Tool::Base64, "");
     let workspace = h.directory.path().join("workspace.sqlite3");
     h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, ("database-form-driver", ConnectionType::Mysql as usize));
     h.update(cx, |view, window, cx| {
-        let config: ConnectionConfig = serde_json::from_str(
-            r#"{"driver":"mysql","settings":{"host":"legacy.example.test","port":13306,"user":"local_user","database":"seed_db","tls":true}}"#,
-        )
-        .unwrap();
-        let legacy = super::ConnectionProfile {
-            id: "legacy-mysql".into(),
-            name: "旧连接".into(),
-            config,
-            command: String::new(),
-            group: None,
-        };
-        view.database.connections.push(super::DatabaseConnection::new(legacy, window, cx));
+        let form = view.database.form.as_mut().unwrap();
+        form.port
+            .update(cx, |state, cx| state.set_value("13306", window, cx));
+        form.tls = true;
         cx.notify();
     });
-    h.settle(cx);
+    h.click(cx, "database-form-save");
     choose_connection_menu(&h, cx, 0, "编辑连接");
     h.update(cx, |view, _, cx| {
         let form = view.database.form.as_ref().unwrap();
         assert_eq!(form.connection_type, ConnectionType::Mysql);
         assert_eq!(form.port.read(cx).value(), "13306");
-        assert_eq!(form.values(cx).unwrap().0.config.database(), "seed_db");
+        assert!(form.values(cx).unwrap().0.config.database().is_empty());
         assert!(form.tls);
     });
     h.click(cx, "database-form-cancel");
@@ -566,7 +561,7 @@ fn mysql_and_mariadb_keep_distinct_types_through_save_edit_and_copy(cx: &mut Tes
         stored.connections[0].config.connection_type(),
         ConnectionType::Mysql
     );
-    assert_eq!(stored.connections[0].config.database(), "seed_db");
+    assert_eq!(stored.connections[0].config.endpoint().1, 13306);
     for profile in &stored.connections[1..] {
         assert!(matches!(profile.config, ConnectionConfig::Mariadb(_)));
         assert_eq!(profile.config.kind(), super::DriverKind::Mysql);

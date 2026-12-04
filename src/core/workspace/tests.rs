@@ -460,65 +460,6 @@ fn new_workspace_starts_on_home_without_tool_drafts() {
 }
 
 #[test]
-fn legacy_tabs_are_moved_to_per_tool_drafts_on_the_next_save() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::at(temp.path().join("workspace.sqlite3"));
-    let mut original = Workspace::default();
-    original.remember_tool_draft(Draft {
-        input: "previously closed".into(),
-        ..Draft::new(Tool::Json)
-    });
-    original.tool_memory_mut(Tool::Json).editor_sizes = Some([460., 340.]);
-    original.remember_tool_draft(Draft::new(Tool::Base64));
-    store.save(&original).unwrap();
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch(
-        r#"INSERT INTO tool_tabs VALUES
-            ('first', 0, 'json', 'first open draft', '', '{}', 0),
-            ('selected', 1, 'json', 'selected open draft', '', '{"indent":"4"}', 0),
-            ('diff', 2, 'diff', 'left', 'right', '{}', 1);
-           UPDATE workspace_state SET active_tab='selected' WHERE id=1;
-           CREATE TRIGGER block_cleanup BEFORE DELETE ON tool_tabs
-               BEGIN SELECT RAISE(ABORT, 'test rollback'); END;"#,
-    )
-    .unwrap();
-
-    let loaded = store.load().unwrap();
-    let json = loaded.tool_draft(Tool::Json).unwrap();
-    assert_eq!(json.input, "selected open draft");
-    assert_eq!(json.option("indent"), "4");
-    assert_eq!(
-        loaded.tool_memory[&Tool::Json].editor_sizes,
-        Some([460., 340.])
-    );
-    let diff = loaded.tool_draft(Tool::Diff).unwrap();
-    assert_eq!(
-        (diff.input.as_str(), diff.secondary.as_str()),
-        ("left", "right")
-    );
-    assert!(diff.comparison_cleared);
-    assert_eq!(
-        loaded.tool_draft(Tool::Base64),
-        original.tool_draft(Tool::Base64)
-    );
-
-    assert!(store.save(&loaded).is_err());
-    let old_rows = || {
-        db.query_row("SELECT count(*) FROM tool_tabs", [], |r| r.get::<_, u32>(0))
-            .unwrap()
-    };
-    assert_eq!(old_rows(), 3);
-    db.execute_batch("DROP TRIGGER block_cleanup").unwrap();
-    store.save(&loaded).unwrap();
-    assert_eq!(old_rows(), 0);
-    let active: Option<String> = db
-        .query_row("SELECT active_tab FROM workspace_state", [], |r| r.get(0))
-        .unwrap();
-    assert!(active.is_none());
-    assert_eq!(Store::at(store.path().to_owned()).load().unwrap(), loaded);
-}
-
-#[test]
 fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
@@ -526,6 +467,18 @@ fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
     w.remember_tool_draft(Draft::new(Tool::Json));
     w.tool_memory_mut(Tool::Jwt).editor_sizes = Some([420., 380.]);
     store.save(&w).unwrap();
+    let db = rusqlite::Connection::open(store.path()).unwrap();
+    let ciphertext = || {
+        db.query_row(
+            "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
+            [],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+    };
+    assert!(matches!(
+        ciphertext(),
+        Err(rusqlite::Error::QueryReturnedNoRows)
+    ));
     let store = Store::at(store.path().to_owned());
     let mut w = store.load().unwrap();
     assert!(w.tool_draft(Tool::Jwt).is_none());
@@ -545,22 +498,14 @@ fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
     );
     assert_eq!(Store::at(store.path().to_owned()).load().unwrap(), w);
 
-    let db = rusqlite::Connection::open(store.path()).unwrap();
     let public: Option<String> = db
         .query_row(
-            "SELECT last_closed FROM tool_memory WHERE tool='jwt'",
+            "SELECT last_draft FROM tool_memory WHERE tool='jwt'",
             [],
             |r| r.get(0),
         )
         .unwrap();
     assert!(public.is_none());
-    let ciphertext = || {
-        db.query_row(
-            "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
-            [],
-            |r| r.get::<_, Vec<u8>>(0),
-        )
-    };
     let saved = ciphertext().unwrap();
     w.dark = !w.dark;
     store.save(&w).unwrap();
@@ -698,7 +643,7 @@ fn object_updates_are_atomic_and_leave_other_tool_drafts_untouched() {
     }
     store.save(&original).unwrap();
     let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch("CREATE TRIGGER keep_second BEFORE UPDATE ON tool_memory WHEN json_extract(OLD.last_closed, '$.input')='second' BEGIN SELECT RAISE(ABORT,'unexpected write'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER keep_second BEFORE UPDATE ON tool_memory WHEN json_extract(OLD.last_draft, '$.input')='second' BEGIN SELECT RAISE(ABORT,'unexpected write'); END;").unwrap();
     let mut edited = original.clone();
     edited.dark = !original.dark;
     edited.remember_tool_draft(Draft {
