@@ -92,16 +92,14 @@ impl Store {
         self.check_location()?;
         let (revision, workspace) = if self.path.try_exists().context("检查工作区路径失败")?
         {
-            let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let tx = db.transaction()?;
-            check_schema(&tx)?;
-            ensure!(
-                !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
-                "工作区对象关联无效"
-            );
-            let revision = revision(&tx)?;
-            let workspace = read::workspace(&tx, &self.path)?;
-            tx.commit()?;
+            let (mut revision, workspace, discard_jwt_draft) = self.read_snapshot()?;
+            if discard_jwt_draft {
+                let changes = WorkspaceChanges::discard_jwt_draft();
+                match self.apply(&changes, &[], Some(revision)) {
+                    Ok(saved_revision) => revision = saved_revision,
+                    Err(error) => log::warn!("未能清理无法解密的 JWT 草稿：{error:#}"),
+                }
+            }
             (Some(revision), workspace)
         } else {
             (None, Workspace::default())
@@ -111,6 +109,20 @@ impl Store {
             workspace: Box::new(workspace.clone()),
         };
         Ok(workspace)
+    }
+
+    fn read_snapshot(&self) -> Result<(i64, Workspace, bool)> {
+        let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        check_schema(&tx)?;
+        ensure!(
+            !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+            "工作区对象关联无效"
+        );
+        let revision = revision(&tx)?;
+        let (workspace, discard_jwt_draft) = read::workspace(&tx, &self.path)?;
+        tx.commit()?;
+        Ok((revision, workspace, discard_jwt_draft))
     }
 
     pub fn save(&self, workspace: &Workspace) -> Result<()> {

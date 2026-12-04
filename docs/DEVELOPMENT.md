@@ -22,7 +22,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 脚本在 `PATH` 和 NSIS 默认安装目录查找编译器。使用自定义安装位置时，通过 `-MakeNsis` 指定编译器路径。复用已编译的 Windows x64 程序时，通过 `-Binary` 指定 `devkit.exe`。 [NSIS 3 下载](https://nsis.sourceforge.io/Download)
 
-安装器按当前用户安装。向导可以选择安装目录，首次默认使用 `%LOCALAPPDATA%\Programs\DevKit`，覆盖升级会预填上次的目录。安装后会创建开始菜单快捷方式和「已安装的应用」卸载条目。覆盖升级请先关闭 DevKit。卸载移除安装器写入的程序文件和快捷方式，工作区数据由 DevKit 管理。Windows Release 从资源管理器或快捷方式启动时只打开应用窗口，Debug 构建可在控制台查看日志。
+安装器按当前用户安装。向导可以选择安装目录，首次默认使用 `%LOCALAPPDATA%\Programs\DevKit`，覆盖升级会预填上次的目录。安装后会创建开始菜单快捷方式和「已安装的应用」卸载条目。完成页可勾选「创建桌面快捷方式」，默认不勾选。覆盖升级请先关闭 DevKit，跳过该选项会保留已有的桌面快捷方式。卸载移除安装器写入的程序文件和快捷方式，工作区数据由 DevKit 管理。Windows Release 从资源管理器或快捷方式启动时只打开应用窗口，Debug 构建可在控制台查看日志。
 
 ## 正式版本
 

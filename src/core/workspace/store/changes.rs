@@ -71,6 +71,14 @@ struct Operation {
 }
 
 impl Operation {
+    fn jwt_draft(fields: Option<Fields>) -> Self {
+        Self {
+            table: table!(protected_tool_drafts, "tool", "ciphertext"),
+            key: vec!["jwt".into()],
+            fields,
+        }
+    }
+
     fn execute(&self, db: &Connection) -> Result<()> {
         let Table {
             name,
@@ -113,6 +121,10 @@ impl Operation {
 pub(super) struct WorkspaceChanges(Vec<Operation>);
 
 impl WorkspaceChanges {
+    pub(super) fn discard_jwt_draft() -> Self {
+        Self(vec![Operation::jwt_draft(None)])
+    }
+
     pub(super) fn between(
         previous: Option<&Workspace>,
         next: &Workspace,
@@ -213,11 +225,7 @@ impl WorkspaceChanges {
         } else {
             None
         };
-        self.0.push(Operation {
-            table: table!(protected_tool_drafts, "tool", "ciphertext"),
-            key: vec![tag(&Tool::Jwt)?],
-            fields,
-        });
+        self.0.push(Operation::jwt_draft(fields));
         Ok(())
     }
 

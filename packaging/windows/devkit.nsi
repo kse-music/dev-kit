@@ -15,6 +15,11 @@ InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(CreateDesktopShortcutOption)"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
+!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
@@ -30,6 +35,32 @@ LangString ReplaceFailed ${LANG_ENGLISH} "Could not replace DevKit. Close any ru
 LangString ReplaceFailed ${LANG_SIMPCHINESE} "无法替换 DevKit。请关闭正在运行的 DevKit 窗口后重试。"
 LangString RemoveFailed ${LANG_ENGLISH} "Could not remove DevKit. Close any running DevKit window and try again."
 LangString RemoveFailed ${LANG_SIMPCHINESE} "无法移除 DevKit。请关闭正在运行的 DevKit 窗口后重试。"
+LangString CreateDesktopShortcutOption ${LANG_ENGLISH} "Create a desktop shortcut"
+LangString CreateDesktopShortcutOption ${LANG_SIMPCHINESE} "创建桌面快捷方式"
+LangString DesktopShortcutExists ${LANG_ENGLISH} "A shortcut named DevKit already exists on the desktop. Setup left it in place."
+LangString DesktopShortcutExists ${LANG_SIMPCHINESE} "桌面上已有名为 DevKit 的快捷方式。安装程序已保留该快捷方式。"
+LangString DesktopShortcutFailed ${LANG_ENGLISH} "Could not create the desktop shortcut. You can open DevKit from the Start menu."
+LangString DesktopShortcutFailed ${LANG_SIMPCHINESE} "无法创建桌面快捷方式。你可以从开始菜单打开 DevKit。"
+
+Function CreateDesktopShortcut
+  IfFileExists "$DESKTOP\DevKit.lnk" 0 create_shortcut
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DesktopShortcutInstallLocation"
+  StrCmp $0 $INSTDIR done
+  MessageBox MB_OK|MB_ICONINFORMATION "$(DesktopShortcutExists)"
+  Return
+
+create_shortcut:
+  ClearErrors
+  CreateShortCut "$DESKTOP\DevKit.lnk" "$INSTDIR\devkit.exe"
+  IfErrors shortcut_failed
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DesktopShortcutInstallLocation" "$INSTDIR"
+  IfErrors 0 done
+  Delete "$DESKTOP\DevKit.lnk"
+
+shortcut_failed:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$(DesktopShortcutFailed)"
+done:
+FunctionEnd
 
 Section "DevKit"
   SetShellVarContext current
@@ -71,6 +102,9 @@ Section "Uninstall"
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
   StrCmp $0 $INSTDIR 0 remove_files
   Delete "$SMPROGRAMS\DevKit.lnk"
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DesktopShortcutInstallLocation"
+  StrCmp $0 $INSTDIR 0 +2
+  Delete "$DESKTOP\DevKit.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 remove_files:
   Delete "$INSTDIR\uninstall.exe"

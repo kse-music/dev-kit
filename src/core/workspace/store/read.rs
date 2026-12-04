@@ -56,7 +56,7 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
+pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool)> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.module = tag(r.get("module")?)?;
@@ -113,6 +113,7 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
         w.tool_memory.insert(tool, memory);
         Ok(())
     })?;
+    let mut discard_jwt_draft = false;
     if let Some(ciphertext) = db
         .query_row(
             "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
@@ -121,12 +122,18 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
         )
         .optional()?
     {
-        let bytes = zeroize::Zeroizing::new(
-            protect(path, ciphertext, JWT_DRAFT_BINDING, false).context("无法读取 JWT 草稿")?,
-        );
-        let draft: Draft = serde_json::from_slice(&bytes).context("JWT 草稿格式无效")?;
-        ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
-        w.remember_tool_draft(draft);
+        match protect(path, ciphertext, JWT_DRAFT_BINDING, false) {
+            Ok(bytes) => {
+                let bytes = zeroize::Zeroizing::new(bytes);
+                let draft: Draft = serde_json::from_slice(&bytes).context("JWT 草稿格式无效")?;
+                ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
+                w.remember_tool_draft(draft);
+            }
+            Err(error) => {
+                log::debug!("跳过无法解密的 JWT 草稿：{error:#}");
+                discard_jwt_draft = true;
+            }
+        }
     }
     one(db, "local_model_auth", |r| {
         w.models.local.codex = r.get("codex")?;
@@ -145,7 +152,7 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
     })?;
     database(db, &mut w.database)?;
     api(db, path, &mut w.api)?;
-    Ok(w)
+    Ok((w, discard_jwt_draft))
 }
 
 fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Result<()> {

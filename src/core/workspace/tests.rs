@@ -526,6 +526,82 @@ fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
 }
 
 #[test]
+fn unreadable_jwt_draft_is_discarded_without_losing_connections() {
+    use crate::database::{ConnectionConfig, ConnectionGroup, ConnectionProfile, SqliteConfig};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let mut workspace = Workspace::default();
+    workspace.database.groups.push(ConnectionGroup {
+        id: "local".into(),
+        name: "Local databases".into(),
+        collapsed: false,
+    });
+    workspace.database.connections.push(ConnectionProfile {
+        id: "example".into(),
+        name: "Example database".into(),
+        group: Some("local".into()),
+        config: ConnectionConfig::Sqlite(SqliteConfig {
+            path: "example.db".into(),
+        }),
+        command: String::new(),
+    });
+    workspace.tool_memory_mut(Tool::Jwt).editor_sizes = Some([420., 380.]);
+    let stale = Store::at(path.clone());
+    stale.save(&workspace).unwrap();
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let unreadable = super::protected::protect(
+        &path,
+        b"synthetic JWT draft".to_vec(),
+        b"DevKit/test/other-draft-binding",
+        true,
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO protected_tool_drafts (tool, ciphertext) VALUES ('jwt', ?1)",
+        [unreadable],
+    )
+    .unwrap();
+    let has_ciphertext = || {
+        db.prepare("SELECT 1 FROM protected_tool_drafts WHERE tool='jwt'")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    };
+
+    // A blocked cleanup leaves the workspace readable and retries on a later load.
+    let store = Store::at(path.clone());
+    let mut lock_db = rusqlite::Connection::open(&path).unwrap();
+    let lock = lock_db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(store.load().unwrap(), workspace);
+    assert!(!store.unavailable());
+    assert!(has_ciphertext());
+    drop(lock);
+
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded, workspace);
+    assert!(!has_ciphertext());
+
+    let mut replacement = loaded;
+    replacement.dark = !replacement.dark;
+    assert!(matches!(
+        stale
+            .save(&replacement)
+            .unwrap_err()
+            .downcast::<SaveConflict>(),
+        Ok(SaveConflict::Revision)
+    ));
+    let mut draft = Draft::new(Tool::Jwt);
+    draft.input = "synthetic-replacement-input".into();
+    replacement.remember_tool_draft(draft);
+    store.save(&replacement).unwrap();
+    assert_eq!(Store::at(path).load().unwrap(), replacement);
+}
+
+#[test]
 fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
     use crate::api::exchange::{CollectionFormat, export_projects};
     use crate::api::{Body, BodyKind, Container, Field, Request, RequestOutput, Response};

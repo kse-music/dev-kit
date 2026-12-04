@@ -6,13 +6,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
+$Binary = (Resolve-Path -LiteralPath $Binary).Path
 $expectedHash = (Get-FileHash -LiteralPath $Binary).Hash
 $defaultInstallDir = Join-Path $env:LOCALAPPDATA 'Programs\DevKit'
 $installDir = Join-Path ([IO.Path]::GetTempPath()) ('DevKit Install Test ' + [Guid]::NewGuid().ToString('N'))
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevKit'
 $startMenu = [Environment]::GetFolderPath('Programs')
 $shortcut = Join-Path $startMenu 'DevKit.lnk'
-foreach ($path in @($defaultInstallDir, $installDir, $uninstallKey, $shortcut)) {
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DevKit.lnk'
+foreach ($path in @($defaultInstallDir, $installDir, $uninstallKey, $shortcut, $desktopShortcut)) {
     if (Test-Path -LiteralPath $path) {
         throw "Run the installer test on a clean Windows account. Already present: $path"
     }
@@ -39,11 +41,19 @@ if ((Get-FileHash -LiteralPath $installed).Hash -ne $expectedHash -or
     $registration.UninstallString -ne ('"' + $uninstaller + '"')) {
     throw 'The installed executable, shortcut or uninstall registration is invalid.'
 }
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$shell = New-Object -ComObject WScript.Shell
+$link = $shell.CreateShortcut($shortcut)
 if ($link.TargetPath -ne $installed) {
     throw 'The Start Menu shortcut does not target the selected installation directory.'
 }
+if (Test-Path -LiteralPath $desktopShortcut) {
+    throw 'Silent install unexpectedly created a desktop shortcut.'
+}
 
+$link = $shell.CreateShortcut($desktopShortcut)
+$link.TargetPath = $Binary
+$link.Save()
+$desktopShortcutHash = (Get-FileHash -LiteralPath $desktopShortcut).Hash
 Set-Content -LiteralPath $marker -Value 'Unmanaged file'
 Set-Content -LiteralPath $installed -Value 'Previous build'
 $oldHash = (Get-FileHash -LiteralPath $installed).Hash
@@ -70,9 +80,14 @@ foreach ($path in @($installed, $uninstaller, $uninstallKey, $shortcut)) {
 if ((Get-Content -LiteralPath $marker) -ne 'Unmanaged file') {
     throw 'Uninstaller changed an unmanaged file.'
 }
+if (-not (Test-Path -LiteralPath $desktopShortcut -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $desktopShortcut).Hash -ne $desktopShortcutHash) {
+    throw 'Upgrade or uninstall changed a user-created desktop shortcut.'
+}
+Remove-Item -LiteralPath $desktopShortcut
 Remove-Item -LiteralPath $marker
 if (@(Get-ChildItem -LiteralPath $installDir -Force).Count -ne 0) {
     throw "Uninstaller left unexpected files in $installDir"
 }
 Remove-Item -LiteralPath $installDir
-Write-Output 'Verified custom directory, shortcut, locked upgrade, replacement and uninstall.'
+Write-Output 'Verified custom directory, shortcuts, locked upgrade, replacement and uninstall.'
