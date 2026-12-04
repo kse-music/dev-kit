@@ -6,6 +6,10 @@ enum FileAction {
     Export(String),
 }
 
+fn is_json_result_action(tool: Tool, action: &str) -> bool {
+    tool == Tool::Json && matches!(action, "copy" | "save" | "swap")
+}
+
 impl Workbench {
     fn set_option(
         &mut self,
@@ -48,8 +52,7 @@ impl Workbench {
         tab.set_source(secondary, String::new(), window, cx);
         tab.clear_result(window, cx);
         tab.draft.comparison_cleared = tab.draft.tool == Tool::Diff && tab.has_input();
-        tab.message.clear();
-        tab.error = false;
+        tab.error = None;
         if !secondary && tab.draft.tool == Tool::Mermaid {
             self.set_option(index, "template", String::new(), window, cx);
         }
@@ -67,6 +70,13 @@ impl Workbench {
         let Some(index) = self.index() else { return };
         self.tabs[index].sync_draft(cx);
         let tool = self.tabs[index].draft.tool;
+        let tab = &self.tabs[index];
+        if tab.json_result_stale && is_json_result_action(tool, action) {
+            if tab.busy || tab.live.is_some() {
+                self.dispatch_action(index, action, None, window, cx);
+            }
+            return;
+        }
         if action == "fullscreen" {
             self.preview_expanded = !self.preview_expanded;
             if self.preview_expanded != window.is_fullscreen() {
@@ -85,7 +95,6 @@ impl Workbench {
             self.tabs[index].cancel.store(true, Ordering::Relaxed);
             self.tabs[index].generation += 1;
             self.tabs[index].busy = false;
-            self.tabs[index].message = "任务已取消".into();
             cx.notify();
             return;
         }
@@ -100,13 +109,6 @@ impl Workbench {
                 return;
             }
             cx.write_to_clipboard(ClipboardItem::new_string(value));
-            self.tabs[index].message = if source {
-                "已复制源码"
-            } else {
-                "已复制结果"
-            }
-            .into();
-            cx.notify();
             return;
         }
         if matches!(action, "save-source" | "save-secondary" | "save") {
@@ -184,7 +186,9 @@ impl Workbench {
             if tool == Tool::Diff {
                 self.tabs[index].set_source(true, draft.input, window, cx);
             }
-            self.tabs[index].clear_result(window, cx);
+            if tool != Tool::Json {
+                self.tabs[index].clear_result(window, cx);
+            }
             self.tool_input_changed(index, cx);
             self.schedule_save(window, cx);
             self.dispatch_action(index, tool.primary_action(), None, window, cx);
@@ -231,8 +235,7 @@ impl Workbench {
                     Ok(Some(file)) => file,
                     Ok(None) => return None,
                     Err(error) => {
-                        this.tabs[index].message = format!("文件对话框失败：{error:#}");
-                        this.tabs[index].error = true;
+                        this.tabs[index].error = Some(format!("文件对话框失败：{error:#}"));
                         cx.notify();
                         return None;
                     }
@@ -246,13 +249,8 @@ impl Workbench {
                 }
             });
             if let Ok(Some((file, value))) = save {
-                let (message, error) = cx
-                    .background_spawn(async move {
-                        match write_result(&file, value.as_bytes()) {
-                            Ok(()) => (format!("已保存 {}", file.display()), false),
-                            Err(error) => (format!("保存失败：{error}"), true),
-                        }
-                    })
+                let result = cx
+                    .background_spawn(async move { write_result(&file, value.as_bytes()) })
                     .await;
                 let _ = view.update(cx, |this, cx| {
                     if let Some(tab) = this
@@ -260,8 +258,7 @@ impl Workbench {
                         .iter_mut()
                         .find(|tab| tab.draft.id == id && tab.generation == generation)
                     {
-                        tab.message = message;
-                        tab.error = error;
+                        tab.error = result.err().map(|error| format!("保存失败：{error:#}"));
                         cx.notify();
                     }
                 });
@@ -291,9 +288,14 @@ impl Workbench {
         let generation = tab.generation;
         let id = tab.draft.id.clone();
         tab.busy = true;
-        tab.error = false;
-        tab.message = "处理中…".into();
-        let request = Request::from_draft(&tab.draft, action);
+        tab.error = None;
+        // A result action during a live edit formats this exact draft before acting on it.
+        let request_action = if is_json_result_action(tool, action) {
+            tool.primary_action()
+        } else {
+            action
+        };
+        let request = Request::from_draft(&tab.draft, request_action);
         let (sender, receiver) = oneshot::channel();
         if tool == Tool::Mermaid || action == "pdf" {
             let directory = self.preview_directory.path().to_owned();
@@ -313,8 +315,7 @@ impl Workbench {
                 .is_err()
             {
                 self.tabs[index].busy = false;
-                self.tabs[index].message = "文档处理线程不可用".into();
-                self.tabs[index].error = true;
+                self.tabs[index].error = Some("文档处理线程不可用".into());
             }
         } else if self
             .worker
@@ -326,8 +327,7 @@ impl Workbench {
             .is_err()
         {
             self.tabs[index].busy = false;
-            self.tabs[index].message = "工具处理线程不可用".into();
-            self.tabs[index].error = true;
+            self.tabs[index].error = Some("工具处理线程不可用".into());
         }
         let action = action.to_string();
         cx.spawn_in(window, async move |view, cx| {
@@ -372,29 +372,30 @@ impl Workbench {
             && matches!(action, "svg" | "png" | "jpeg" | "pdf");
         match result {
             Err(error) => {
-                self.tabs[index].message = format!("{error:#}");
-                self.tabs[index].error = true;
+                let tab = &mut self.tabs[index];
+                let mut message = format!("{error:#}");
                 if action == "preview" {
-                    self.tabs[index].image = None;
-                    self.tabs[index].preview_ready = false;
+                    tab.image = None;
+                    tab.preview_ready = false;
                 }
-                if !document_export {
-                    self.tabs[index].set_output(String::new(), window, cx);
+                if tab.draft.tool == Tool::Json {
+                    tab.json_result_stale = true;
+                    if tab.has_output(cx) {
+                        message.push(' ');
+                        message.push_str(tr("右侧显示上次有效结果。"));
+                    }
+                } else if !document_export {
+                    tab.set_output(String::new(), Value::Null, window, cx);
                 }
+                tab.error = Some(message);
             }
             Ok(output) => {
-                self.tabs[index].error = false;
-                self.tabs[index].message = if output.message.is_empty() {
-                    "处理完成".into()
-                } else {
-                    output.message
-                };
+                self.tabs[index].error = None;
                 if document_export {
                     cx.notify();
                     return;
                 }
-                self.tabs[index].set_output(output.text, window, cx);
-                self.tabs[index].details = output.details;
+                self.tabs[index].set_output(output.text, output.details, window, cx);
                 if action == "preview" {
                     self.tabs[index].image = output.image;
                     self.tabs[index].preview_ready =
@@ -402,6 +403,12 @@ impl Workbench {
                 }
                 self.apply_highlights(index, cx);
                 self.schedule_save(window, cx);
+                if is_json_result_action(self.tabs[index].draft.tool, action)
+                    && self.workspace.module == Module::Tools
+                    && self.index() == Some(index)
+                {
+                    self.run_action(action, window, cx);
+                }
             }
         }
         cx.notify();

@@ -1,6 +1,5 @@
 use super::super::test_support::object_list_row;
-use super::{ConnectionConfig, DriverKind, Node, Object, Section, TableRef, Tool};
-use crate::ui::{IndexPath, SelectEvent};
+use super::{ConnectionConfig, Node, Object, Section, TableRef, Tool};
 use crate::ui::{
     database::test_support::{
         check_disabled_item, choose_connection_menu, choose_tree_menu, save_named_query,
@@ -1664,29 +1663,17 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn sqlite_new_connection_opens_existing_file_for_writes(cx: &mut TestAppContext) {
     use super::super::test_support::enter_name;
+    use crate::ui::database::ConnectionType;
 
     let h = Harness::new(cx, Tool::Base64, "");
     let path = h.directory.path().join("本地 样本.sqlite3");
     let db = rusqlite::Connection::open(&path).unwrap();
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
-    h.update(cx, |v, w, cx| {
-        let kind = &v.database.form.as_ref().unwrap().kind;
-        kind.update(cx, |s, cx| {
-            s.set_selected_index(
-                Some(IndexPath::new(
-                    DriverKind::ALL
-                        .iter()
-                        .position(|k| *k == DriverKind::Sqlite)
-                        .unwrap(),
-                )),
-                w,
-                cx,
-            );
-            cx.emit(SelectEvent::Confirm(s.selected_value().cloned()));
-        });
-    });
-    h.settle(cx);
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::Sqlite as usize),
+    );
     h.click(cx, "database-form-sqlite-browse");
     h.choose_path(cx, &path);
     h.click(cx, "database-test");

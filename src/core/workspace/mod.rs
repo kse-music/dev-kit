@@ -68,7 +68,7 @@ impl Draft {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolMemory {
-    pub last_closed: Option<Draft>,
+    pub last_draft: Option<Draft>,
     pub editor_sizes: Option<[f32; 2]>,
     pub diff_sizes: Option<[f32; 2]>,
 }
@@ -81,8 +81,6 @@ pub struct WindowSize {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
-    pub tabs: Vec<Draft>,
-    pub active_tab: Option<String>,
     pub tool_memory: BTreeMap<Tool, ToolMemory>,
     pub module: Module,
     pub dark: bool,
@@ -102,9 +100,7 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            active_tab: None,
             tool_memory: BTreeMap::new(),
-            tabs: vec![],
             module: Module::Home,
             dark: true,
             follow_system_theme: true,
@@ -129,5 +125,15 @@ impl Workspace {
 
     pub fn tool_memory_mut(&mut self, tool: Tool) -> &mut ToolMemory {
         self.tool_memory.entry(tool).or_default()
+    }
+
+    pub fn tool_draft(&self, tool: Tool) -> Option<&Draft> {
+        self.tool_memory(tool)?.last_draft.as_ref()
+    }
+
+    pub fn remember_tool_draft(&mut self, mut draft: Draft) {
+        draft.id.clear();
+        let memory = self.tool_memory_mut(draft.tool);
+        memory.last_draft = Some(draft);
     }
 }

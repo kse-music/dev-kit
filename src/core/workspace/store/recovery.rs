@@ -80,7 +80,6 @@ impl Recovery {
             )+};
         }
         fields!(
-            active_tab,
             dark,
             follow_system_theme,
             general,
@@ -108,7 +107,6 @@ impl Recovery {
             )+};
         }
         lists!(
-            tabs => |item| item.id.clone(),
             database.groups => |item| item.id.clone(),
             api.containers => |item| item.id.clone(),
             api.environments => |item| item.id.clone(),
@@ -206,9 +204,6 @@ impl Recovery {
             .database
             .active_connection
             .filter(|id| out.database.connections.iter().any(|c| c.id == *id));
-        out.active_tab = out
-            .active_tab
-            .filter(|id| out.tabs.iter().any(|tab| tab.id == *id));
         out.api
             .open_tabs
             .retain(|id| out.api.requests.iter().any(|r| r.id == *id));

@@ -151,9 +151,20 @@ fn jwt(r: &Request) -> Result<Output> {
     } else {
         decode_base64(parts[2])?.len()
     };
-    Output::json(
+    let mut output = Output::json(
         json!({"token":token,"header":header,"payload":payload,"signature":parts[2],"signatureBytes":signature_bytes,"claims":claims,"notice":"仅解析令牌结构，未验证签名真实性"}),
-    )
+    )?;
+    output.details = json!({
+        "header": serde_json::to_string_pretty(&header)?,
+        "payload": serde_json::to_string_pretty(&payload)?,
+        "summary": {
+            "algorithm": header["alg"].as_str(),
+            "type": header["typ"].as_str(),
+            "signatureBytes": signature_bytes,
+            "claims": claims,
+        },
+    });
+    Ok(output)
 }
 #[cfg(test)]
 mod tests {
@@ -168,9 +179,21 @@ mod tests {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
         let payload = URL_SAFE_NO_PAD.encode(br#"{"exp":0}"#);
         let mut r = req(Tool::Jwt, &format!("Bearer\t{header}.{payload}."));
-        let value: Value = serde_json::from_str(&jwt(&r).unwrap().text).unwrap();
+        let result = jwt(&r).unwrap();
+        let value: Value = serde_json::from_str(&result.text).unwrap();
         assert_eq!(value["signatureBytes"], 0);
         assert_eq!(value["claims"][0]["status"], "已过期");
+        let summary = &result.details["summary"];
+        assert_eq!(summary["algorithm"], value["header"]["alg"]);
+        assert_eq!(summary["type"], value["header"]["typ"]);
+        assert_eq!(summary["signatureBytes"], value["signatureBytes"]);
+        assert_eq!(summary["claims"], value["claims"]);
+        for key in ["header", "payload"] {
+            assert_eq!(
+                serde_json::from_str::<Value>(result.details[key].as_str().unwrap()).unwrap(),
+                value[key]
+            );
+        }
         r.input = format!("{header}.{payload}.!");
         assert!(jwt(&r).is_err());
         r.input = "中文不是JWT".into();

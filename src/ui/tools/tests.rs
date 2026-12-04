@@ -18,7 +18,7 @@ impl Harness {
     fn preview(&self, cx: &mut TestAppContext) -> (String, Option<PathBuf>, Value) {
         self.update(cx, |view, _, cx| {
             let tab = &view.tabs[0];
-            assert!(!tab.error, "{}", tab.message);
+            assert!(tab.error.is_none(), "{:?}", tab.error);
             assert!(tab.preview_ready);
             (
                 tab.output.read(cx).value().to_string(),
@@ -264,6 +264,13 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
             h.update(cx, |_, window, _| {
                 let tabs = window.find("workspace-tabs").bounds();
                 let input_header = window.find("tool-input-header").bounds();
+                let editor = window.find("tool-primary-editor").bounds();
+                let runtime = window.find("application-runtime").bounds();
+                assert!(
+                    (px(0.)..=px(8.)).contains(&(runtime.top() - editor.bottom())),
+                    "{} at {width}px: the editor should reach the workbench status bar",
+                    tool.name()
+                );
                 if matches!(tool, Tool::Json | Tool::Jwt | Tool::Markdown | Tool::Diff) {
                     assert!(window.try_find("tool-toolbar").is_none());
                     assert_eq!(input_header.top(), tabs.bottom());
@@ -340,6 +347,7 @@ fn toolbars_keep_actions_and_inline_options_visible_at_supported_widths(cx: &mut
                 }
 
                 let swap_header = match tool {
+                    Tool::Json => Some(("tool-result-header", "用格式化结果替换输入")),
                     Tool::Config => Some(("tool-result-header", "用结果反向转换")),
                     Tool::Base64 => Some(("tool-result-header", "用结果切换编码／解码")),
                     Tool::Diff => Some(("tool-secondary-header", "交换左右文本")),
@@ -468,7 +476,7 @@ fn split_diff_swap_follows_the_divider_and_reverses_the_comparison(cx: &mut Test
 
 #[gpui_kit::test]
 fn diff_paints_change_blocks_and_scrolls_by_matching_lines(cx: &mut TestAppContext) {
-    use super::{Module, Palette, Workspace};
+    use super::Palette;
     use gpui_kit::{ScrollDelta, point, px};
 
     let common = (0..100)
@@ -477,15 +485,7 @@ fn diff_paints_change_blocks_and_scrolls_by_matching_lines(cx: &mut TestAppConte
     let mut draft = Draft::new(Tool::Diff);
     draft.input = format!("start\nremove this\nkeep 1\nvalue old here\nkeep 2\n{common}");
     draft.secondary = format!("start\nkeep 1\nvalue new here\nkeep 2\nadd one\nadd two\n{common}");
-    let h = Harness::with_workspace(
-        cx,
-        Workspace {
-            active_tab: Some(draft.id.clone()),
-            tabs: vec![draft],
-            ..Workspace::default()
-        },
-    );
-    h.click(cx, ("module", Module::Tools as usize));
+    let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
         let tab = &view.tabs[0];
         let hunks: Vec<_> = tab
@@ -554,21 +554,12 @@ fn diff_paints_change_blocks_and_scrolls_by_matching_lines(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn diff_draft_opens_in_two_panes_and_copies_only_the_current_diff(cx: &mut TestAppContext) {
-    use super::{Module, Workspace};
     use gpui_kit::ClipboardItem;
 
     let mut draft = Draft::new(Tool::Diff);
     draft.input = "REVISED".into();
     draft.secondary = "revised".into();
-    let h = Harness::with_workspace(
-        cx,
-        Workspace {
-            active_tab: Some(draft.id.clone()),
-            tabs: vec![draft],
-            ..Workspace::default()
-        },
-    );
-    h.click(cx, ("module", Module::Tools as usize));
+    let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
         assert!(window.try_find("tool-toolbar").is_none());
         assert!(window.try_find("tool-result-header").is_none());
@@ -641,9 +632,9 @@ fn clear_input_removes_all_tool_results_and_previews(cx: &mut TestAppContext) {
             let tab = &view.tabs[view.index().unwrap()];
             assert!(
                 !tab.output.read(cx).value().is_empty(),
-                "{}: {}",
+                "{}: {:?}",
                 tool.name(),
-                tab.message
+                tab.error
             );
             assert_eq!(
                 tab.preview_ready,
@@ -660,8 +651,7 @@ fn clear_input_removes_all_tool_results_and_previews(cx: &mut TestAppContext) {
             assert!(tab.output.read(cx).value().is_empty(), "{}", tool.name());
             assert!(tab.details.is_null());
             assert!(tab.image.is_none());
-            assert!(!tab.preview_ready && !tab.busy && !tab.error);
-            assert!(tab.message.is_empty());
+            assert!(!tab.preview_ready && !tab.busy && tab.error.is_none());
         });
     }
 }
@@ -708,7 +698,10 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
     });
     h.click(cx, "tool-clear-secondary");
     let h = h.reopen(cx);
-    h.click(cx, ("module", Module::Tools as usize));
+    h.update(cx, |view, window, cx| {
+        view.open_tool(Tool::Diff, window, cx)
+    });
+    h.settle(cx);
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
         assert_eq!(tab.input.read(cx).value(), "original");
@@ -774,7 +767,11 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
                 &tab.input
             };
             assert_eq!(editor.read(cx).value(), original);
-            assert!(tab.error && tab.message.contains("超出编辑器上限"));
+            assert!(
+                tab.error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("超出编辑器上限"))
+            );
             assert_eq!(tab.output_text(cx), output);
             assert!(!tab.busy && tab.live.is_none());
         });
@@ -786,7 +783,7 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
         let tab = &view.tabs[view.index().unwrap()];
         assert_eq!(tab.draft.secondary, "之后\nupdated");
         assert_eq!(tab.output_text(cx), "+ 之后\n+ updated");
-        assert!(!tab.error);
+        assert!(tab.error.is_none());
     });
 }
 
@@ -819,6 +816,448 @@ fn paste_tool_text(
 }
 
 #[gpui_kit::test]
+fn json_input_and_result_stop_scrolling_at_the_last_line(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, point, px};
+
+    let source = serde_json::to_string_pretty(&(0..96).collect::<Vec<_>>()).unwrap();
+    let h = Harness::new(cx, Tool::Json, &source);
+    let editors = h.update(cx, |view, _, _| {
+        let tab = &view.tabs[0];
+        [("input", tab.input.clone()), ("result", tab.output.clone())]
+    });
+    for (pane, editor) in editors {
+        h.update(cx, |_, window, cx| {
+            let state = editor.read(cx);
+            assert_eq!(state.scroll_offset().y, px(0.));
+            window.dispatch_event(
+                ScrollEvent {
+                    position: state.input_bounds().center(),
+                    delta: ScrollDelta::Lines(point(0., -300.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+        h.settle(cx);
+        h.update(cx, |_, _, cx| {
+            let state = editor.read(cx);
+            let viewport_height = state.input_bounds().size.height;
+            let content_height =
+                state.line_height().unwrap() * state.value().lines().count() as f32;
+            assert!(content_height > viewport_height);
+            let last_line_bottom = content_height + state.scroll_offset().y;
+            assert!(
+                (last_line_bottom - viewport_height).abs() <= px(1.),
+                "{pane}: last line ends at {last_line_bottom:?} in a {viewport_height:?} viewport"
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn json_live_edit_keeps_header_controls_stable_and_copies_current_input(cx: &mut TestAppContext) {
+    use super::{Engine, Output, Value, mpsc};
+    use gpui_kit::{ClipboardItem, ElementId};
+
+    let h = Harness::new(cx, Tool::Json, r#"{"name":"synthetic"}"#);
+    let (sender, jobs) = mpsc::channel();
+    h.update(cx, |view, _, cx| {
+        view.worker = sender;
+        cx.write_to_clipboard(ClipboardItem::new_string("previous clipboard".into()));
+    });
+    let controls = [
+        ElementId::from(("tab", 0usize)),
+        ("close-tab", 0usize).into(),
+        "tool-input-header".into(),
+        "tool-result-header".into(),
+        "tool-action-swap".into(),
+        "tool-copy".into(),
+        "tool-save".into(),
+    ];
+    let snapshot = |cx: &mut TestAppContext| {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("tool-toolbar").is_none());
+            controls.each_ref().map(|id| {
+                let control = window.find(id.clone());
+                (control.bounds(), control.disabled())
+            })
+        })
+        .unwrap()
+    };
+    let initial = snapshot(cx);
+
+    h.update(cx, |view, window, cx| {
+        let editor = &view.tabs[0].input;
+        editor.read(cx).focus_handle(cx).focus(window, cx);
+        editor.update(cx, |state, cx| {
+            let end = state.value().rfind('"').unwrap();
+            state.set_selected_range(end..end, cx);
+        });
+    });
+    cx.update_window(h.window.into(), |_, window, cx| window.input("1", cx))
+        .unwrap();
+    assert_eq!(snapshot(cx), initial);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    let preview = jobs.try_recv().unwrap();
+    assert_eq!(snapshot(cx), initial);
+
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.click("tool-copy", cx)
+    })
+    .unwrap();
+    let copy = jobs.try_recv().unwrap();
+    assert!(preview.cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(copy.request.action, "format");
+    preview
+        .response
+        .send(Ok(Output::text(r#"{"name":"older"}"#)))
+        .unwrap();
+    cx.run_until_parked();
+    h.update(cx, |_, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("previous clipboard")
+        );
+    });
+    copy.response
+        .send(Engine::new().execute(&copy.request, copy.cancel))
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, _, cx| {
+        let text = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["name"],
+            "synthetic1"
+        );
+    });
+    assert_eq!(snapshot(cx), initial);
+}
+
+#[gpui_kit::test]
+fn json_live_preview_keeps_text_selection_and_viewport_while_editing(cx: &mut TestAppContext) {
+    use gpui_kit::{point, px};
+    use serde_json::json;
+
+    let original = json!({"title": "旧🙂", "rows": (0..96).collect::<Vec<_>>()});
+    let before = serde_json::to_string_pretty(&original).unwrap();
+    let h = Harness::new(cx, Tool::Json, &original.to_string());
+    h.update(cx, |view, _, cx| {
+        view.tabs[0].output.update(cx, |editor, cx| {
+            let start = before.find("48,").unwrap();
+            editor.set_selected_range_with_direction(start..start + 2, true, cx);
+            editor.set_scroll_offset(point(px(0.), px(-620.)), cx);
+        });
+    });
+    h.settle(cx);
+    let (offset, row_height) = h.update(cx, |view, _, cx| {
+        let editor = view.tabs[0].output.read(cx);
+        assert!(editor.scroll_offset().y < px(0.));
+        (editor.scroll_offset(), editor.line_height().unwrap())
+    });
+    let edit = |cx: &mut TestAppContext, source: &str| {
+        h.update(cx, |view, window, cx| {
+            view.tabs[0]
+                .input
+                .update(cx, |editor, cx| editor.replace_all(source, window, cx));
+        });
+        h.settle(cx);
+    };
+    let assert_preview = |cx: &mut TestAppContext, expected: &str, top| {
+        h.update(cx, |view, _, cx| {
+            let editor = view.tabs[0].output.read(cx);
+            assert_eq!(editor.value(), expected);
+            assert_eq!(editor.selected_value(), "48");
+            assert!(editor.is_selection_reversed());
+            assert_eq!(editor.scroll_offset().y, top);
+        });
+    };
+
+    let mut modified = original.clone();
+    modified["title"] = json!("新😀😀");
+    edit(cx, &modified.to_string());
+    assert_preview(cx, &before, offset.y);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    h.settle(cx);
+    let after = serde_json::to_string_pretty(&modified).unwrap();
+    assert_preview(cx, &after, offset.y);
+
+    edit(cx, &format!("{}\n", modified));
+    h.settle_live(cx);
+    assert_preview(cx, &after, offset.y);
+
+    edit(cx, "{\"title\":");
+    h.settle_live(cx);
+    assert_preview(cx, &after, offset.y);
+    h.update(cx, |view, window, _| {
+        let tab = &view.tabs[0];
+        assert!(
+            tab.error
+                .as_deref()
+                .is_some_and(|error| error.contains("上次有效结果"))
+        );
+        for id in ["tool-copy", "tool-save", "tool-action-swap"] {
+            assert_ne!(window.find(id).disabled(), Some(true));
+        }
+    });
+    h.update(cx, |_, _, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            "before invalid copy".into(),
+        ));
+    });
+    h.click(cx, "tool-copy");
+    h.update(cx, |_, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("before invalid copy")
+        );
+    });
+
+    let modified = json!({"added": true, "title": "新😀😀", "rows": original["rows"]});
+    edit(cx, &modified.to_string());
+    h.settle_live(cx);
+    let after_insertion = serde_json::to_string_pretty(&modified).unwrap();
+    assert_preview(cx, &after_insertion, offset.y - row_height);
+    h.update(cx, |view, window, _| {
+        assert!(view.tabs[0].error.is_none());
+        for id in ["tool-copy", "tool-save", "tool-action-swap"] {
+            assert_ne!(window.find(id).disabled(), Some(true));
+        }
+    });
+    h.click(cx, "tool-copy");
+    h.update(cx, |_, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            after_insertion
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn jwt_draft_is_restored_after_restart_only_when_opened(cx: &mut TestAppContext) {
+    use super::{Module, TOOLS};
+
+    let token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJyZXN0YXJ0LXRlc3QifQ.";
+    let jwt = TOOLS.iter().position(|&tool| tool == Tool::Jwt).unwrap();
+    let h = Harness::new(cx, Tool::Jwt, "");
+    paste_tool_text(&h, cx, false, false, token.into());
+    let h = h.reopen(cx);
+    h.click(cx, ("module", Module::Tools as usize));
+    h.update(cx, |view, _, _| assert!(view.tabs.is_empty()));
+    h.click(cx, ("tool-nav", jwt));
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.input.read(cx).value(), token);
+        let payload = tab.jwt_editors.as_ref().unwrap()[1].read(cx).value();
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap()["sub"],
+            "restart-test"
+        );
+    });
+
+    h.click(cx, "tool-clear-input");
+    let h = h.reopen(cx);
+    h.click(cx, ("module", Module::Tools as usize));
+    h.click(cx, ("tool-nav", jwt));
+    h.update(cx, |view, _, cx| {
+        assert!(view.tabs[0].input.read(cx).value().is_empty())
+    });
+}
+
+#[gpui_kit::test]
+fn jwt_result_cards_show_and_copy_each_json_object(cx: &mut TestAppContext) {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, point, px, size};
+    use serde_json::json;
+
+    let header = json!({"alg": "none", "typ": "JWT"});
+    let payload = json!({"sub": "synthetic-user", "iat": 0, "exp": 3600});
+    let token = format!(
+        "{}.{}.",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(payload.to_string()),
+    );
+    let h = Harness::new(cx, Tool::Jwt, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    paste_tool_text(&h, cx, false, false, token);
+    h.settle_live(cx);
+    h.update(cx, |view, window, cx| {
+        let first = window.find(("jwt-card", 0usize)).bounds();
+        let second = window.find(("jwt-card", 1usize)).bounds();
+        assert!(first.bottom() < second.top());
+        assert_eq!(first.left(), second.left());
+        assert_eq!(first.right(), second.right());
+        let viewport = window.find("jwt-result").bounds();
+        assert!(second.bottom() < viewport.bottom());
+        for (editor, expected) in view.tabs[0]
+            .jwt_editors
+            .as_ref()
+            .unwrap()
+            .iter()
+            .zip([&header, &payload])
+        {
+            let editor = editor.read(cx);
+            assert_eq!(
+                editor.value(),
+                serde_json::to_string_pretty(expected).unwrap()
+            );
+            assert!(editor.presentation().is_readonly());
+            let content_height =
+                editor.line_height().unwrap() * editor.display_map().wrap_row_count() as f32;
+            assert!(content_height <= editor.input_bounds().size.height);
+        }
+    });
+    for (index, expected) in [&header, &payload].into_iter().enumerate() {
+        h.click(cx, ("jwt-copy-json", index));
+        h.update(cx, |_, _, cx| {
+            let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+            assert_eq!(copied, serde_json::to_string_pretty(expected).unwrap());
+        });
+    }
+    h.click(cx, "tool-copy");
+    let report = h.update(cx, |_, _, cx| {
+        cx.read_from_clipboard().unwrap().text().unwrap()
+    });
+    let parsed: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(parsed["header"], header);
+    assert_eq!(parsed["payload"], payload);
+    assert_eq!(parsed["signatureBytes"], 0);
+    assert_eq!(parsed["claims"].as_array().unwrap().len(), 2);
+    h.click(cx, "tool-save");
+    let path = h.directory.path().join("jwt-report.json");
+    h.save_to(cx, &path);
+    assert_eq!(fs::read_to_string(path).unwrap(), report);
+
+    paste_tool_text(&h, cx, false, true, "invalid".into());
+    h.settle_live(cx);
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.error.is_some());
+        assert!(tab.output_text(cx).is_empty());
+        assert!(window.try_find("jwt-summary").is_none());
+        for index in 0..2 {
+            assert!(window.try_find(("jwt-card", index)).is_none());
+            assert!(
+                tab.jwt_editors.as_ref().unwrap()[index]
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            );
+        }
+    });
+
+    let long_payload = Value::Object(
+        (0..30)
+            .map(|index| (format!("field_{index}"), json!(index)))
+            .collect(),
+    );
+    let token = format!(
+        "{}.{}.",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(long_payload.to_string()),
+    );
+    paste_tool_text(&h, cx, false, true, token);
+    h.settle_live(cx);
+    h.update(cx, |view, window, cx| {
+        let payload = view.tabs[0].jwt_editors.as_ref().unwrap()[1].read(cx);
+        window.dispatch_event(
+            ScrollEvent {
+                position: payload.input_bounds().center(),
+                delta: ScrollDelta::Lines(point(0., -300.)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    h.settle(cx);
+    h.update(cx, |view, _, cx| {
+        let payload = view.tabs[0].jwt_editors.as_ref().unwrap()[1].read(cx);
+        let content_height =
+            payload.line_height().unwrap() * payload.display_map().wrap_row_count() as f32;
+        let scroll = payload.scroll_offset().y;
+        assert!(scroll < px(0.));
+        assert!((content_height + scroll - payload.input_bounds().size.height).abs() <= px(1.));
+    });
+}
+
+#[gpui_kit::test]
+fn jwt_summary_shows_signature_length_and_local_time_claims(cx: &mut TestAppContext) {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use chrono::{DateTime, Local};
+    use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, point, px, size};
+
+    let token = format!(
+        "{}.{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(br#"{"iat":0,"nbf":4102444800,"exp":3600}"#),
+        URL_SAFE_NO_PAD.encode([0; 32]),
+    );
+    let h = Harness::new(cx, Tool::Jwt, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    paste_tool_text(&h, cx, false, false, token);
+    h.settle_live(cx);
+    h.update(cx, |_, window, cx| {
+        let viewport = window.find("jwt-result").bounds();
+        let payload = window.find(("jwt-card", 1usize)).bounds();
+        let summary = window.find("jwt-summary").bounds();
+        assert!(summary.top() > payload.bottom());
+        assert!(summary.bottom() > viewport.bottom());
+        window.dispatch_event(
+            ScrollEvent {
+                position: point(viewport.right() - px(6.), viewport.center().y),
+                delta: ScrollDelta::Lines(point(0., -300.)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let viewport = window.find("jwt-result").bounds();
+        assert!(window.find("jwt-summary").bounds().bottom() <= viewport.bottom());
+        for (id, expected) in [
+            ("jwt-summary-structure", "3 段结构有效"),
+            ("jwt-summary-algorithm", "HS256"),
+            ("jwt-summary-type", "JWT"),
+            ("jwt-summary-signature", "32 字节"),
+        ] {
+            assert_eq!(window.find(id).label(), Some(expected));
+        }
+        for (index, (seconds, status)) in [
+            (0, "时间声明"),
+            (4_102_444_800, "尚未生效"),
+            (3600, "已过期"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let local = DateTime::from_timestamp_secs(seconds)
+                .unwrap()
+                .with_timezone(&Local)
+                .format("%Y/%m/%d %H:%M:%S")
+                .to_string();
+            let unix = format!("Unix {seconds}");
+            assert_eq!(
+                window.find(("jwt-summary-status", index)).label(),
+                Some(status)
+            );
+            assert_eq!(
+                window.find(("jwt-summary-time", index)).label(),
+                Some(local.as_str())
+            );
+            assert_eq!(
+                window.find(("jwt-summary-unix", index)).label(),
+                Some(unix.as_str())
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn oversized_json_draft_and_result_keep_the_complete_text(cx: &mut TestAppContext) {
     use super::{EDITOR_MAX_LINE_BYTES, editor_preview};
 
@@ -837,7 +1276,8 @@ fn oversized_json_draft_and_result_keep_the_complete_text(cx: &mut TestAppContex
     h.click(cx, "tool-copy");
     h.update(cx, |view, _, cx| {
         assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), formatted);
-        assert_eq!(view.store.load().unwrap().tabs[0].input, source);
+        let saved = view.store.load().unwrap();
+        assert_eq!(saved.tool_draft(Tool::Json).unwrap().input, source);
     });
     h.click(cx, "tool-save-source");
     let source_path = h.directory.path().join("original.json");
@@ -847,6 +1287,15 @@ fn oversized_json_draft_and_result_keep_the_complete_text(cx: &mut TestAppContex
     let result_path = h.directory.path().join("formatted.json");
     h.save_to(cx, &result_path);
     assert_eq!(fs::read_to_string(result_path).unwrap(), formatted);
+
+    h.click(cx, "tool-action-swap");
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.draft.input, formatted);
+        assert_eq!(tab.output_text(cx), formatted);
+        assert_eq!(tab.input.read(cx).value(), editor_preview(&formatted));
+        assert!(tab.input.read(cx).presentation().is_readonly());
+    });
 
     h.click(cx, "tool-clear-input");
     h.update(cx, |view, _, cx| {
@@ -902,22 +1351,12 @@ fn oversized_markdown_output_keeps_pdf_export_available(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn large_diff_retains_the_full_export_and_marks_the_last_change(cx: &mut TestAppContext) {
-    use super::{Module, Workspace};
-
     let common_lines = 800;
     let common = "same\n".repeat(common_lines);
     let mut draft = Draft::new(Tool::Diff);
     draft.input = format!("{common}before");
     draft.secondary = format!("{common}after");
-    let h = Harness::with_workspace(
-        cx,
-        Workspace {
-            active_tab: Some(draft.id.clone()),
-            tabs: vec![draft],
-            ..Workspace::default()
-        },
-    );
-    h.click(cx, ("module", Module::Tools as usize));
+    let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
         let tab = &view.tabs[0];
         assert!(tab.full_output.is_none());
@@ -938,22 +1377,18 @@ fn large_diff_retains_the_full_export_and_marks_the_last_change(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut TestAppContext) {
-    use super::{Module, Workspace};
-
     let mut draft = Draft::new(Tool::Json);
     draft.input = r#"{"中文":1}"#.into();
-    let h = Harness::with_workspace(
-        cx,
-        Workspace {
-            active_tab: Some(draft.id.clone()),
-            tabs: vec![draft],
-            ..Workspace::default()
-        },
-    );
-    h.click(cx, ("module", Module::Tools as usize));
+    let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
         assert!(window.try_find("tool-toolbar").is_none());
         assert_eq!(view.tabs[0].output.read(cx).value(), "{\n  \"中文\": 1\n}");
+    });
+    h.click(cx, "tool-action-swap");
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.input.read(cx).value(), "{\n  \"中文\": 1\n}");
+        assert_eq!(tab.output.read(cx).value(), tab.input.read(cx).value());
     });
 
     let set_source = |cx: &mut TestAppContext, source: &'static str| {
@@ -1007,18 +1442,28 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     h.save_to(cx, h.directory.path());
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
-        assert!(tab.error && tab.message.starts_with("保存失败："));
+        assert!(
+            tab.error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("保存失败："))
+        );
         assert_eq!(tab.output.read(cx).value(), formatted);
     });
+    h.click(cx, "tool-error");
+    let (title, detail) = h.confirmation(cx).unwrap();
+    assert_eq!(title, "工具错误");
+    assert!(detail.starts_with("保存失败："));
+    h.answer_confirmation(cx, "确定");
 
     h.click(cx, "tool-clear-input");
     cx.executor().advance_clock(Duration::from_millis(280));
     h.settle(cx);
-    h.update(cx, |view, _, cx| {
+    h.update(cx, |view, window, cx| {
         let tab = &view.tabs[0];
         assert!(tab.input.read(cx).value().is_empty());
         assert!(tab.output.read(cx).value().is_empty());
-        assert!(!tab.error && !tab.busy);
+        assert!(tab.error.is_none() && !tab.busy);
+        assert!(window.try_find("tool-error").is_none());
     });
 
     set_source(cx, "{\n  \"a\":\n}");
@@ -1026,12 +1471,15 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
         assert!(
-            tab.error && tab.message.contains("第 3 行，第 1 列"),
-            "{}",
-            tab.message
+            tab.error
+                .as_deref()
+                .is_some_and(|error| error.contains("第 3 行，第 1 列"))
         );
         assert!(tab.output.read(cx).value().is_empty());
     });
+    h.click(cx, "tool-error");
+    assert!(h.confirmation(cx).unwrap().1.contains("第 3 行，第 1 列"));
+    h.answer_confirmation(cx, "确定");
     h.click(cx, "tool-copy");
     h.update(cx, |view, _, cx| {
         assert_eq!(
@@ -1039,7 +1487,10 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
             Some(formatted)
         );
         let saved = view.store.load().unwrap();
-        assert_eq!(saved.tabs[0].input, "{\n  \"a\":\n}");
+        assert_eq!(
+            saved.tool_draft(Tool::Json).unwrap().input,
+            "{\n  \"a\":\n}"
+        );
     });
 }
 
@@ -1058,16 +1509,14 @@ fn duplicate_tool_drafts_remain_individually_accessible(cx: &mut TestAppContext)
         let index = view.index().unwrap();
         assert_eq!(index, 1);
         assert_eq!(view.tabs[index].input.read(cx).value(), "第二份草稿");
-        view.workspace.active_tab.clone()
+        view.active_tool_tab.clone()
     });
     let navigation_index = super::TOOLS
         .iter()
         .position(|tool| *tool == Tool::Base64)
         .unwrap();
     h.click(cx, ("tool-nav", navigation_index));
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.workspace.active_tab, second)
-    });
+    h.update(cx, |view, _, _| assert_eq!(view.active_tool_tab, second));
     h.click(cx, ("tab", 0usize));
     h.update(cx, |view, _, cx| {
         assert_eq!(view.index(), Some(0));
@@ -1077,15 +1526,13 @@ fn duplicate_tool_drafts_remain_individually_accessible(cx: &mut TestAppContext)
     h.click(cx, ("close-tab", 0usize));
     h.update(cx, |view, _, cx| {
         assert_eq!(view.tabs.len(), 1);
-        assert_eq!(view.workspace.active_tab, second);
+        assert_eq!(view.active_tool_tab, second);
         assert_eq!(view.tabs[0].input.read(cx).value(), "第二份草稿");
     });
 }
 
 #[gpui_kit::test]
-fn middle_click_closes_only_the_target_tab_and_persists_the_remaining_tabs(
-    cx: &mut TestAppContext,
-) {
+fn middle_click_closes_only_the_target_tab_and_preserves_tool_drafts(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "保留当前草稿");
     h.update(cx, |view, window, cx| {
         for tool in [Tool::Config, Tool::Json] {
@@ -1111,7 +1558,7 @@ fn middle_click_closes_only_the_target_tab_and_persists_the_remaining_tabs(
         assert_eq!(view.tabs.len(), 2);
         assert_eq!(view.tabs[0].draft.id, ids[0]);
         assert_eq!(view.tabs[1].draft.id, ids[2]);
-        assert_eq!(view.workspace.active_tab.as_ref(), Some(&ids[0]));
+        assert_eq!(view.active_tool_tab.as_ref(), Some(&ids[0]));
         assert_eq!(view.tabs[0].input.read(cx).value(), "保留当前草稿");
         assert_eq!(view.tabs[0].output.read(cx).value(), output);
     });
@@ -1121,29 +1568,32 @@ fn middle_click_closes_only_the_target_tab_and_persists_the_remaining_tabs(
         .load()
         .unwrap();
     assert_eq!(
-        saved.tabs.iter().map(|tab| &tab.id).collect::<Vec<_>>(),
-        vec![&ids[0], &ids[2]]
+        saved.tool_draft(Tool::Base64).unwrap().input,
+        "保留当前草稿"
     );
-    assert_eq!(saved.active_tab.as_ref(), Some(&ids[0]));
+    assert!(saved.tool_draft(Tool::Config).is_some());
+    assert!(saved.tool_draft(Tool::Json).is_some());
 
     h.click_with_button(cx, ("tab", 0usize), MouseButton::Middle);
     h.update(cx, |view, _, _| {
         assert_eq!(view.tabs.len(), 1);
-        assert_eq!(view.workspace.active_tab.as_ref(), Some(&ids[2]));
+        assert_eq!(view.active_tool_tab.as_ref(), Some(&ids[2]));
     });
     assert!(cancels[0].load(std::sync::atomic::Ordering::Relaxed));
 
     h.click_with_button(cx, ("close-tab", 0usize), MouseButton::Middle);
     h.update(cx, |view, _, _| {
         assert!(view.tabs.is_empty());
-        assert!(view.workspace.active_tab.is_none());
+        assert!(view.active_tool_tab.is_none());
     });
     assert!(cancels[2].load(std::sync::atomic::Ordering::Relaxed));
     let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
-    assert!(saved.tabs.is_empty());
-    assert!(saved.active_tab.is_none());
+    assert_eq!(
+        saved.tool_draft(Tool::Base64).unwrap().input,
+        "保留当前草稿"
+    );
 }
 
 #[gpui_kit::test]
@@ -1177,15 +1627,16 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
                 .map(|tab| &tab.draft.id)
                 .collect::<Vec<_>>();
             assert_eq!(open, expected);
-            assert_eq!(view.workspace.active_tab.as_ref(), active);
+            assert_eq!(view.active_tool_tab.as_ref(), active);
             if remaining.contains(&0) {
                 assert_eq!(view.tabs[0].input.read(cx).value(), "保留当前草稿");
             }
         });
         let saved = store.load().unwrap();
-        let saved_ids = saved.tabs.iter().map(|tab| &tab.id).collect::<Vec<_>>();
-        assert_eq!(saved_ids, expected);
-        assert_eq!(saved.active_tab.as_ref(), active);
+        assert_eq!(
+            saved.tool_draft(Tool::Base64).unwrap().input,
+            "保留当前草稿"
+        );
         for (index, cancel) in cancels.iter().enumerate() {
             assert_eq!(cancel.load(Ordering::Relaxed), !remaining.contains(&index));
         }
@@ -1309,21 +1760,18 @@ fn markdown_previews_saves_source_and_exports_pdf(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn mermaid_template_preview_keeps_workspace_layout_stable(cx: &mut TestAppContext) {
-    use super::{Module, Workspace, mermaid_template};
+    use super::mermaid_template;
     use gpui_kit::test::TestQueryExt;
 
     let mut draft = Draft::new(Tool::Mermaid);
     draft.input = mermaid_template("flowchart");
     draft.options.insert("template".into(), "flowchart".into());
-    let h = Harness::with_workspace(
-        cx,
-        Workspace {
-            active_tab: Some(draft.id.clone()),
-            tabs: vec![draft, Draft::new(Tool::Json)],
-            ..Workspace::default()
-        },
-    );
-    h.click(cx, ("module", Module::Tools as usize));
+    let h = Harness::with_tool_draft(cx, draft);
+    h.update(cx, |view, window, cx| {
+        view.open_tool(Tool::Json, window, cx);
+        view.open_tool(Tool::Mermaid, window, cx);
+    });
+    h.settle(cx);
     h.update(cx, |_, window, _| {
         assert_eq!(window.find_by_label("图表模板").value(), Some("流程图"));
     });
@@ -1415,7 +1863,7 @@ fn mermaid_export_menu_preserves_preview_and_offers_all_formats(cx: &mut TestApp
     export(cx, "PDF");
     h.save_to(cx, h.directory.path());
     h.update(cx, |view, _, _| {
-        assert!(view.tabs[0].error);
+        assert!(view.tabs[0].error.is_some());
         assert!(view.tabs[0].preview_ready);
         assert_eq!(view.tabs[0].image, preview.1);
         assert_eq!(view.tabs[0].details, preview.2);
@@ -1438,7 +1886,7 @@ fn mermaid_export_menu_preserves_preview_and_offers_all_formats(cx: &mut TestApp
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
-        assert!(!tab.error, "{}", tab.message);
+        assert!(tab.error.is_none(), "{:?}", tab.error);
         assert!(!tab.preview_ready && tab.image.is_none());
         assert!(tab.output.read(cx).value().is_empty());
     });
@@ -1463,7 +1911,7 @@ fn stale_save_dialog_does_not_write_a_previous_draft(cx: &mut TestAppContext) {
     h.update(cx, |view, _, cx| {
         assert!(view.tabs[0].draft.input.is_empty());
         assert!(view.tabs[0].output.read(cx).value().is_empty());
-        assert!(!view.tabs[0].preview_ready && !view.tabs[0].error);
+        assert!(!view.tabs[0].preview_ready && view.tabs[0].error.is_none());
     });
 }
 
@@ -1479,9 +1927,14 @@ fn closing_before_autosave_commits_the_latest_editor_value(cx: &mut TestAppConte
     }
     h.update(cx, |view, _, _| {
         assert_eq!(view.tabs[0].draft.input, "latest edit");
-        assert_eq!(view.store.load().unwrap().tabs[0].input, "initial");
+        let saved = view.store.load().unwrap();
+        assert_eq!(saved.tool_draft(Tool::Base64).unwrap().input, "initial");
     });
     let reopened = h.reopen(cx);
+    reopened.update(cx, |view, window, cx| {
+        view.open_tool(Tool::Base64, window, cx)
+    });
+    reopened.settle(cx);
     reopened.update(cx, |view, _, _| {
         assert_eq!(view.tabs[0].draft.input, "latest edit")
     });

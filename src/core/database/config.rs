@@ -96,6 +96,63 @@ impl DriverKind {
     }
 }
 
+/// The type saved on a connection profile. MySQL and MariaDB share a driver.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionType {
+    #[default]
+    Mysql,
+    Mariadb,
+    Postgres,
+    Sqlite,
+    Mongodb,
+    Redis,
+    Elasticsearch,
+}
+
+impl ConnectionType {
+    pub const ALL: [Self; 7] = [
+        Self::Mysql,
+        Self::Mariadb,
+        Self::Postgres,
+        Self::Sqlite,
+        Self::Mongodb,
+        Self::Redis,
+        Self::Elasticsearch,
+    ];
+
+    pub fn driver(self) -> DriverKind {
+        match self {
+            Self::Mysql | Self::Mariadb => DriverKind::Mysql,
+            Self::Postgres => DriverKind::Postgres,
+            Self::Mongodb => DriverKind::Mongodb,
+            Self::Redis => DriverKind::Redis,
+            Self::Elasticsearch => DriverKind::Elasticsearch,
+            Self::Sqlite => DriverKind::Sqlite,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
+            _ => self.driver().name(),
+        }
+    }
+}
+
+impl From<DriverKind> for ConnectionType {
+    fn from(driver: DriverKind) -> Self {
+        match driver {
+            DriverKind::Mysql => Self::Mysql,
+            DriverKind::Postgres => Self::Postgres,
+            DriverKind::Mongodb => Self::Mongodb,
+            DriverKind::Redis => Self::Redis,
+            DriverKind::Elasticsearch => Self::Elasticsearch,
+            DriverKind::Sqlite => Self::Sqlite,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
@@ -218,6 +275,7 @@ pub struct SqliteConfig {
 #[serde(tag = "driver", content = "settings", rename_all = "kebab-case")]
 pub enum ConnectionConfig {
     Mysql(ServerConfig),
+    Mariadb(ServerConfig),
     Postgres(ServerConfig),
     Mongodb(MongoConfig),
     Redis(RedisConfig),
@@ -226,18 +284,24 @@ pub enum ConnectionConfig {
 }
 impl ConnectionConfig {
     pub fn kind(&self) -> DriverKind {
+        self.connection_type().driver()
+    }
+    pub fn connection_type(&self) -> ConnectionType {
         match self {
-            Self::Mysql(_) => DriverKind::Mysql,
-            Self::Postgres(_) => DriverKind::Postgres,
-            Self::Mongodb(_) => DriverKind::Mongodb,
-            Self::Redis(_) => DriverKind::Redis,
-            Self::Elasticsearch(_) => DriverKind::Elasticsearch,
-            Self::Sqlite(_) => DriverKind::Sqlite,
+            Self::Mysql(_) => ConnectionType::Mysql,
+            Self::Mariadb(_) => ConnectionType::Mariadb,
+            Self::Postgres(_) => ConnectionType::Postgres,
+            Self::Mongodb(_) => ConnectionType::Mongodb,
+            Self::Redis(_) => ConnectionType::Redis,
+            Self::Elasticsearch(_) => ConnectionType::Elasticsearch,
+            Self::Sqlite(_) => ConnectionType::Sqlite,
         }
     }
     pub fn endpoint(&self) -> (&str, u16, &str, bool) {
         match self {
-            Self::Mysql(s) | Self::Postgres(s) => (&s.host, s.port, &s.user, s.tls),
+            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) => {
+                (&s.host, s.port, &s.user, s.tls)
+            }
             Self::Mongodb(s) => (&s.host, s.port, &s.user, s.tls),
             Self::Redis(s) => (&s.host, s.port, &s.user, s.tls),
             Self::Elasticsearch(s) => (&s.host, s.port, &s.user, s.tls),
@@ -246,7 +310,7 @@ impl ConnectionConfig {
     }
     pub fn database(&self) -> String {
         match self {
-            Self::Mysql(s) | Self::Postgres(s) => s.database.clone(),
+            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) => s.database.clone(),
             Self::Mongodb(s) => s.database.clone(),
             Self::Redis(s) => s.database.to_string(),
             Self::Elasticsearch(_) => String::new(),
@@ -266,7 +330,7 @@ impl ConnectionConfig {
             "主机只能填写主机名或 IP 地址"
         );
         match self {
-            Self::Mysql(s) | Self::Postgres(s) => {
+            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) => {
                 ensure!(!s.user.trim().is_empty(), "用户名不能为空");
                 if self.kind() == DriverKind::Postgres {
                     ensure!(!s.database.trim().is_empty(), "PostgreSQL 数据库名不能为空");

@@ -1,6 +1,6 @@
 use super::super::test_support::{choose_connection_menu, choose_tree_menu, save_named_query};
 use super::super::{
-    ConnectionConfig, ConnectionProfile, DatabaseConnection, ServerConfig, SqlDraft,
+    ConnectionConfig, ConnectionProfile, ConnectionType, DatabaseConnection, ServerConfig, SqlDraft,
 };
 use super::test_support::*;
 use crate::ui::database::test_support::{nosql_crud_server, nosql_server};
@@ -59,7 +59,6 @@ fn empty_database_has_only_the_blank_tree_menu_in_both_themes(cx: &mut TestAppCo
 fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
     cx: &mut TestAppContext,
 ) {
-    use super::super::IndexPath;
     let server = nosql_crud_server::EsFixture::new();
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     h.click(cx, ("module", 1usize));
@@ -97,20 +96,13 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
             cx.notify();
         });
         choose_tree_menu(&h, cx, trigger, "新建连接…");
-        h.update(cx, |view, window, cx| {
-            view.database
-                .form
-                .as_ref()
-                .unwrap()
-                .kind
-                .update(cx, |state, cx| {
-                    state.set_selected_index(Some(IndexPath::new(4)), window, cx);
-                    cx.emit(super::super::SelectEvent::Confirm(
-                        state.selected_value().cloned(),
-                    ));
-                });
-        });
-        h.settle(cx);
+        h.click(
+            cx,
+            (
+                "database-form-driver",
+                ConnectionType::Elasticsearch as usize,
+            ),
+        );
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
             form.name
@@ -427,20 +419,10 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
     h.click(cx, ("module", 1usize));
     for (index, kind) in DriverKind::ALL.into_iter().enumerate() {
         choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
-        h.update(cx, |view, window, cx| {
-            view.database
-                .form
-                .as_ref()
-                .unwrap()
-                .kind
-                .update(cx, |state, cx| {
-                    state.set_selected_index(Some(super::super::IndexPath::new(index)), window, cx);
-                    cx.emit(super::super::SelectEvent::Confirm(
-                        state.selected_value().cloned(),
-                    ));
-                });
-        });
-        h.settle(cx);
+        h.click(
+            cx,
+            ("database-form-driver", ConnectionType::from(kind) as usize),
+        );
         h.update(cx, |view, window, cx| {
             let form = view.database.form.take().unwrap();
             if kind == DriverKind::Sqlite {
@@ -1246,15 +1228,14 @@ fn connection_and_unopened_database_show_the_same_object_preview(cx: &mut TestAp
     .enumerate()
     {
         choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+        let kind = DriverKind::ALL[index];
+        h.click(
+            cx,
+            ("database-form-driver", ConnectionType::from(kind) as usize),
+        );
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
-            form.kind.update(cx, |state, cx| {
-                state.set_selected_index(Some(super::super::IndexPath::new(index)), window, cx);
-                cx.emit(super::super::SelectEvent::Confirm(
-                    state.selected_value().cloned(),
-                ));
-            });
-            if index == DriverKind::Sqlite as usize {
+            if kind == DriverKind::Sqlite {
                 let path = h.directory.path().join("catalog-preview.sqlite");
                 rusqlite::Connection::open(&path).unwrap();
                 form.sqlite_path.update(cx, |state, cx| {
@@ -2238,7 +2219,7 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
     choose_connection_menu(&h, cx, 0, "新建连接…");
     h.update(cx, |v, _, cx| {
         let form = v.database.form.as_ref().unwrap();
-        assert_eq!(form.driver(cx), super::super::DriverKind::Elasticsearch);
+        assert_eq!(form.connection_type, ConnectionType::Elasticsearch);
         assert!(form.editing.is_none() && form.name.read(cx).value().is_empty());
     });
     h.click(cx, "database-form-cancel");
@@ -2261,23 +2242,20 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
 #[cfg(windows)]
 #[gpui_kit::test]
 fn password_survives_reload_rotation_and_clear(cx: &mut TestAppContext) {
-    use super::super::{DatabaseState, IndexPath, Store, Tool};
+    use super::super::{DatabaseState, Store, Tool};
     use base64::{Engine, engine::general_purpose::STANDARD};
     let h = Harness::new(cx, Tool::Base64, "");
     let server = nosql_server::Server::new(nosql_server::elasticsearch);
     let path = h.directory.path().join("workspace.sqlite3");
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
-    h.update(cx, |view, window, cx| {
-        let form = view.database.form.as_ref().unwrap();
-        form.kind.update(cx, |state, cx| {
-            state.set_selected_index(Some(IndexPath::new(4)), window, cx);
-            cx.emit(super::super::SelectEvent::Confirm(
-                state.selected_value().cloned(),
-            ));
-        });
-    });
-    h.settle(cx);
+    h.click(
+        cx,
+        (
+            "database-form-driver",
+            ConnectionType::Elasticsearch as usize,
+        ),
+    );
     for (step, password) in ["示例-first", "示例-updated", ""].into_iter().enumerate() {
         if step > 0 {
             choose_connection_menu(&h, cx, 0, "编辑连接");

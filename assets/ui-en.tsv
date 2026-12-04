@@ -66,6 +66,7 @@ Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are 
 请先测试当前连接配置。	Test the current connection settings first.
 测试中…	Testing…
 测试连接	Test connection
+测试连接中…	Testing connection…
 取消	Cancel
 保存模型	Save model
 连接测试通过	Connection test passed
@@ -438,6 +439,10 @@ JSON 格式错误	Invalid JSON
 工具	Tools
 工作区	Workspace
 本地优先	Local first
+已运行 {duration}	Uptime {duration}
+本次运行	Current session
+运行时长	Elapsed time
+启动时间	Started at
 API 调试	API testing
 JSON 格式化	JSON Formatter
 配置格式转换	Config Converter
@@ -447,17 +452,41 @@ Mermaid 编辑器	Mermaid Editor
 请选择模板	Choose a template
 Base64 编解码	Base64 Codec
 JWT 解析	JWT Inspector
+复制 JSON	Copy JSON
+复制 Header JSON	Copy Header JSON
+复制 Payload JSON	Copy Payload JSON
+仅显示部分内容，可复制完整 JSON	Partial preview. Copy JSON to get the full content.
+输入 JWT 后查看 Header 和 Payload	Enter a JWT to see its Header and Payload.
+令牌摘要	Token summary
+时间按当前设备时区显示，签名只统计内容长度。	Times use the device’s time zone. The signature field shows its length only.
+3 段结构有效	Valid 3-part structure
+签名算法	Signing algorithm
+令牌类型	Token type
+签名内容	Signature length
+未声明	Not specified
+字节	B
+签发时间	Issued at
+最早生效时间	Not valid before
+过期时间	Expires at
+已过期	Expired
+尚未生效	Not yet valid
+尚未过期	Unexpired
+已经生效	Active
+时间声明	Time claim
+超出日期范围	Date out of range
 开发	Developer tools
 转化器	Converters
 文本	Text
 原始文本	Original text
 修改后文本	Modified text
-无差异	No differences
-{count} 处差异	Changes ({count})
+查看错误详情	View error details
+工具错误	Tool error
 源码	Source
 输入	Input
 输出	Output
 用结果反向转换	Reverse conversion using the result
+用格式化结果替换输入	Replace input with formatted JSON
+右侧显示上次有效结果。	The result pane shows the last valid JSON.
 用结果切换编码／解码	Switch encoding or decoding using the result
 交换左右文本	Swap left and right text
 差异结果	Differences
@@ -554,6 +583,12 @@ JWT 解析	JWT Inspector
 复制	Copy
 新建连接…	New connection…
 新建连接	New connection
+新建数据库连接	New database connection
+编辑数据库连接	Edit database connection
+连接名称	Connection name
+数据库文件	Database file
+连接名称留空时使用文件名。	Leave the connection name blank to use the file name.
+保存并重新连接	Save and reconnect
 编辑连接	Edit connection
 打开连接	Connect
 关闭连接	Disconnect
@@ -576,6 +611,7 @@ JWT 解析	JWT Inspector
 主机	Host
 端口	Port
 TLS（验证证书）	TLS (verify certificate)
+启用 TLS（验证证书）	Enable TLS (verify certificate)
 失败	Failed
 通过	Passed
 项目	Project
@@ -646,7 +682,6 @@ MySQL · PostgreSQL · SQLite 等	MySQL · PostgreSQL · SQLite and more
 请使用 F1–F24 或带 Ctrl、Alt、Command／Win 的组合，并避开常用文本编辑键。	Use F1–F24 or a combination with Ctrl, Alt, Command or Win. Common text editing shortcuts are reserved.
 保存快捷键失败	Could not save the shortcut
 搜索请求名称或 URL	Search requests by name or URL
-HTTP / HTTPS · 本地 API 工作区	HTTP / HTTPS · Local API workspace
 无正文	No body
 表单	Form
 二进制文件	Binary file

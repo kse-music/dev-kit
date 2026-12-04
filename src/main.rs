@@ -14,6 +14,7 @@ fn main() {
         .with_assets(assets::AllAssets)
         .with_http_client(ui::image_http::client())
         .run(|cx| {
+            ui::runtime_status::start_application_clock(cx);
             init(cx);
             cx.set_app_identity("local.devkit.Desktop", "DevKit");
             cx.on_window_closed(|cx, _| {

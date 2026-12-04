@@ -93,7 +93,7 @@ impl Workbench {
                 tr(tab.draft.tool.name()).to_string()
             };
             let active = self.workspace.module == Module::Tools
-                && self.workspace.active_tab.as_ref() == Some(&tab.draft.id);
+                && self.active_tool_tab.as_ref() == Some(&tab.draft.id);
             let id = tab.draft.id.clone();
             let close_id = id.clone();
             let middle_close_id = id.clone();
@@ -119,9 +119,10 @@ impl Workbench {
                     .cursor_pointer()
                     .child(Icon::new(tool_icon(tab.draft.tool)).size(px(13.)))
                     .child(div().text_size(ui_px(11.)).child(label))
-                    .when(tab.busy && tab.draft.tool != Tool::Mermaid, |el| {
-                        el.child(div().text_color(p.accent).child("…"))
-                    })
+                    .when(
+                        tab.busy && !matches!(tab.draft.tool, Tool::Json | Tool::Mermaid),
+                        |el| el.child(div().text_color(p.accent).child("…")),
+                    )
                     .child(
                         Button::new(("close-tab", index))
                             .label("×")
@@ -140,7 +141,7 @@ impl Workbench {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.workspace.module = Module::Tools;
-                        this.workspace.active_tab = Some(id.clone());
+                        this.active_tool_tab = Some(id.clone());
                         this.focus_current(window, cx);
                         this.restore_output(window, cx);
                         this.persist(cx);
@@ -166,7 +167,8 @@ impl Workbench {
         let tab = &self.tabs[index];
         let p = Palette::new(self.workspace.dark);
         let mermaid = tab.draft.tool == Tool::Mermaid;
-        let show_cancel = tab.busy && !mermaid && tab.draft.tool != Tool::Diff;
+        let show_cancel =
+            tab.busy && !matches!(tab.draft.tool, Tool::Json | Tool::Mermaid | Tool::Diff);
         if !mermaid && !show_cancel && tab.controls.is_empty() {
             return None;
         }
@@ -221,7 +223,7 @@ impl Workbench {
             .gap_2()
             .ml_auto()
             .when(self.preview_expanded, |group| {
-                group.child(Self::tool_transfer_buttons(true, true, cx))
+                group.child(Self::tool_transfer_buttons(true, true, false, cx))
             })
             .child(
                 Button::new("tool-action-fullscreen")
@@ -280,13 +282,14 @@ impl Workbench {
         let tab = &self.tabs[index];
         let tool = tab.draft.tool;
         let label = tr(match tool {
+            Tool::Json => "用格式化结果替换输入",
             Tool::Config => "用结果反向转换",
             Tool::Base64 => "用结果切换编码／解码",
             Tool::Diff => "交换左右文本",
             _ => return None,
         });
-        let no_result = tab.full_output.is_none() && tab.output.read(cx).value().is_empty();
-        let disabled = tab.busy || (tool != Tool::Diff && no_result);
+        let disabled =
+            (tool != Tool::Json && tab.busy) || (tool != Tool::Diff && !tab.has_output(cx));
         let view = cx.entity().downgrade();
         Some(move || {
             let view = view.clone();
@@ -325,7 +328,12 @@ impl Workbench {
             )
     }
 
-    fn tool_transfer_buttons(source: bool, show_labels: bool, cx: &mut Context<Self>) -> Div {
+    fn tool_transfer_buttons(
+        source: bool,
+        show_labels: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (copy_label, save_label, save_action) = if source {
             ("复制源码", "保存源码", "save-source")
         } else {
@@ -351,6 +359,7 @@ impl Workbench {
                     .when(!show_labels, |button| button.tooltip(label))
                     .small()
                     .ghost()
+                    .disabled(disabled)
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)),
                     )
@@ -389,13 +398,19 @@ impl Workbench {
 
     fn tool_result_header(
         label: &'static str,
+        tab: &Tab,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + Styled + ParentElement + FluentBuilder + use<> {
         Self::tool_panel_header(
             "tool-result-header",
             label,
-            Some(Self::tool_transfer_buttons(false, false, cx)),
+            Some(Self::tool_transfer_buttons(
+                false,
+                false,
+                tab.draft.tool == Tool::Json && !tab.has_output(cx),
+                cx,
+            )),
             p,
         )
     }
@@ -445,13 +460,12 @@ impl Workbench {
             if too_large {
                 let _ = view.update(cx, |this, cx| {
                     if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.draft.id == id) {
-                        tab.message = format!(
+                        tab.error = Some(format!(
                             "粘贴后会超出编辑器上限（{} KiB、{} 行、单行 {} KiB），请缩小粘贴范围",
                             EDITOR_MAX_BYTES / 1024,
                             EDITOR_MAX_LINES,
                             EDITOR_MAX_LINE_BYTES / 1024,
-                        );
-                        tab.error = true;
+                        ));
                         cx.notify();
                     }
                 });
@@ -518,8 +532,29 @@ impl Workbench {
             .flex()
             .flex_none()
             .gap_1()
+            .when_some(tab.error.clone(), |bar, error| {
+                let label = tr("查看错误详情");
+                bar.child(
+                    Button::new("tool-error")
+                        .small()
+                        .ghost()
+                        .icon(display::action_icon(assets::IconName::CircleAlert, true))
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .on_click(move |_, window, cx| {
+                            let _ = dialogs::confirm(
+                                tr("工具错误"),
+                                error.clone(),
+                                None,
+                                "确定",
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+            })
             .when(source_tool, |bar| {
-                bar.child(Self::tool_transfer_buttons(true, false, cx))
+                bar.child(Self::tool_transfer_buttons(true, false, false, cx))
             })
             .when(input_limited && !source_tool, |bar| {
                 bar.child(Self::save_full_source_button(false, cx))
@@ -694,7 +729,7 @@ impl Workbench {
                         tr(tool.secondary_label())
                     },
                     Some(
-                        Self::tool_transfer_buttons(false, false, cx)
+                        Self::tool_transfer_buttons(false, false, false, cx)
                             .when(tab.busy, |bar| bar.child(Self::cancel_tool_job(cx)))
                             .when(secondary_limited, |bar| {
                                 bar.child(Self::save_full_source_button(true, cx))
@@ -717,6 +752,11 @@ impl Workbench {
                     .child(render_editor(self.source_editor(index, true, cx))),
                 p,
             ),
+            Tool::Jwt => Self::editor_panel(
+                Self::tool_result_header("处理结果", tab, p, cx),
+                jwt::result_cards(tab, p, cx),
+                p,
+            ),
             _ => Self::editor_panel(
                 Self::tool_result_header(
                     if output_limited {
@@ -724,6 +764,7 @@ impl Workbench {
                     } else {
                         "处理结果"
                     },
+                    tab,
                     p,
                     cx,
                 )
@@ -808,46 +849,9 @@ impl Workbench {
                 )
                 .into_any_element();
         };
-        let tab = &self.tabs[index];
-        center = center.children(self.toolbar(index, cx));
-        center = center
+        center
+            .children(self.toolbar(index, cx))
             .child(div().flex_1().min_h_0().child(self.editors(index, cx)))
-            .child(
-                div()
-                    .min_h(px(28.))
-                    .max_h(px(70.))
-                    .id("task-status")
-                    .overflow_y_scroll()
-                    .flex_none()
-                    .px_3()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .text_size(ui_px(11.))
-                    .text_color(if tab.error {
-                        rgb(0xe58b98).into()
-                    } else {
-                        p.muted
-                    })
-                    .child(
-                        if tab.draft.tool == Tool::Diff && tab.message == "处理完成" {
-                            if tab.diff_hunks.is_empty() {
-                                tr("无差异").to_string()
-                            } else {
-                                tr("{count} 处差异")
-                                    .replace("{count}", &tab.diff_hunks.len().to_string())
-                            }
-                        } else if tab.message.is_empty() {
-                            if tab.draft.tool == Tool::Jwt {
-                                "本地解析，不验证签名真实性".to_string()
-                            } else {
-                                "数据在本地处理".to_string()
-                            }
-                        } else {
-                            tab.message.clone()
-                        },
-                    ),
-            );
-        center.into_any_element()
+            .into_any_element()
     }
 }

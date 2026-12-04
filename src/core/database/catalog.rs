@@ -504,7 +504,8 @@ impl Browser {
                         {
                             let mut selected = config.clone();
                             if let ConnectionConfig::Postgres(server)
-                            | ConnectionConfig::Mysql(server) = &mut selected
+                            | ConnectionConfig::Mysql(server)
+                            | ConnectionConfig::Mariadb(server) = &mut selected
                             {
                                 server.database = target.clone();
                             }

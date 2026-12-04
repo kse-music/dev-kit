@@ -1824,7 +1824,7 @@ fn api_editing_import_and_environment_are_isolated(cx: &mut TestAppContext) {
             "SESSION_SECRET_123"
         );
         assert_eq!(view.store.load().unwrap().api.environments.len(), 1);
-        assert_eq!(view.workspace.tabs[0].input, "{\"kept\":true}");
+        assert_eq!(view.tabs[0].draft.input, "{\"kept\":true}");
     });
     page(&h, cx, 3);
     let file = h.directory.path().join("postman.json");

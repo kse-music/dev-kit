@@ -3,6 +3,8 @@ use super::*;
 
 mod actions;
 mod diff;
+mod json_result;
+mod jwt;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -52,6 +54,8 @@ pub(super) struct Tab {
     secondary: Entity<EditorState>,
     pub(super) output: Entity<EditorState>,
     full_output: Option<String>,
+    json_result_stale: bool,
+    jwt_editors: Option<[Entity<EditorState>; 2]>,
     controls: Vec<Control>,
     _subscriptions: Vec<Subscription>,
     left_marks: RangeDecorationCollection,
@@ -62,8 +66,7 @@ pub(super) struct Tab {
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) busy: bool,
     live: Option<Task<()>>,
-    message: String,
-    error: bool,
+    error: Option<String>,
     details: Value,
     pub(super) image: Option<PathBuf>,
     pub(super) preview_ready: bool,
@@ -76,31 +79,49 @@ impl Tab {
     }
 
     pub(super) fn clear_result(&mut self, window: &mut Window, cx: &mut App) {
-        self.output.update(cx, |s, cx| s.set_value("", window, cx));
-        self.full_output = None;
-        self.details = Value::Null;
+        self.set_output(String::new(), Value::Null, window, cx);
         self.diff_hunks = Rc::default();
         self.diff_scroll.syncing = None;
         self.image = None;
     }
 
-    fn set_output(&mut self, text: String, window: &mut Window, cx: &mut App) {
+    fn set_output(&mut self, text: String, details: Value, window: &mut Window, cx: &mut App) {
         let preview = editor_preview(&text);
-        if preview.len() == text.len() {
+        let visible = if preview.len() == text.len() {
             self.full_output = None;
-            self.output
-                .update(cx, |s, cx| s.set_value(text, window, cx));
+            text
         } else {
-            self.output
-                .update(cx, |s, cx| s.set_value(preview.to_owned(), window, cx));
+            let visible = preview.to_owned();
             self.full_output = Some(text);
+            visible
+        };
+        self.output.update(cx, |state, cx| {
+            if self.draft.tool == Tool::Json {
+                json_result::update_preview(state, visible, window, cx);
+            } else {
+                state.set_value(visible, window, cx);
+            }
+        });
+        self.json_result_stale = false;
+        if let Some(editors) = &self.jwt_editors {
+            for (editor, key) in editors.iter().zip(jwt::PARTS) {
+                let text = details[key].as_str().unwrap_or_default();
+                editor.update(cx, |state, cx| {
+                    state.set_value(editor_preview(text).to_owned(), window, cx);
+                });
+            }
         }
+        self.details = details;
     }
 
     fn output_text(&self, cx: &App) -> String {
         self.full_output
             .clone()
             .unwrap_or_else(|| self.output.read(cx).value().to_string())
+    }
+
+    fn has_output(&self, cx: &App) -> bool {
+        self.full_output.is_some() || self.output.read(cx).text().len() != 0
     }
 
     fn set_source(&mut self, secondary: bool, text: String, window: &mut Window, cx: &mut App) {
@@ -202,12 +223,10 @@ impl Workbench {
             cx.new(|cx| {
                 let mut state = EditorState::new(window, cx)
                     .language(draft.tool.language())
+                    .scroll_beyond_last_line(Some(0))
                     .default_value(preview.to_owned());
                 if is_diff {
-                    state = state
-                        .soft_wrap(false)
-                        .scroll_bounce(false)
-                        .scroll_beyond_last_line(Some(0));
+                    state = state.soft_wrap(false).scroll_bounce(false);
                     state.set_folding(false, window, cx);
                 }
                 state.set_readonly(preview.len() < text.len(), cx);
@@ -216,7 +235,16 @@ impl Workbench {
         };
         let input = source_editor(&draft.input);
         let secondary = source_editor(&draft.secondary);
-        let output = cx.new(|cx| EditorState::new(window, cx).language("json"));
+        let mut result_editor = || {
+            cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("json")
+                    .scroll_beyond_last_line(Some(0))
+            })
+        };
+        let output = result_editor();
+        let jwt_editors =
+            (draft.tool == Tool::Jwt).then(|| std::array::from_fn(|_| result_editor()));
         let left_marks = input.update(cx, |state, cx| {
             state.create_range_decorations_collection(vec![], cx)
         });
@@ -224,6 +252,11 @@ impl Workbench {
             state.create_range_decorations_collection(vec![], cx)
         });
         let mut subscriptions = vec![];
+        if let Some(editors) = &jwt_editors {
+            for editor in editors {
+                subscriptions.push(cx.observe(editor, |_, _, cx| cx.notify()));
+            }
+        }
         for (side, editor) in [&input, &secondary].into_iter().enumerate() {
             let id = draft.id.clone();
             if is_diff {
@@ -260,6 +293,8 @@ impl Workbench {
             secondary,
             output,
             full_output: None,
+            json_result_stale: false,
+            jwt_editors,
             controls,
             _subscriptions: subscriptions,
             left_marks,
@@ -270,8 +305,7 @@ impl Workbench {
             cancel: Arc::new(AtomicBool::new(false)),
             busy: false,
             live: None,
-            message: String::new(),
-            error: false,
+            error: None,
             details: Value::Null,
             image: None,
             preview_ready: false,
@@ -279,10 +313,32 @@ impl Workbench {
         }
     }
     pub(super) fn index(&self) -> Option<usize> {
-        self.workspace
-            .active_tab
+        self.active_tool_tab
             .as_ref()
             .and_then(|id| self.tabs.iter().position(|tab| &tab.draft.id == id))
+    }
+
+    pub(super) fn remember_tool_drafts(&mut self) {
+        let active = self.index().map(|index| &self.tabs[index]);
+        let other_tabs = self
+            .tabs
+            .iter()
+            .rev()
+            .filter(|tab| active.is_none_or(|active| active.draft.tool != tab.draft.tool));
+        for tab in other_tabs.chain(active) {
+            self.workspace.remember_tool_draft(tab.draft.clone());
+        }
+    }
+
+    pub(super) fn new_tool_draft(&self, tool: Tool) -> Draft {
+        let mut draft = Draft::new(tool);
+        if let Some(last) = self.workspace.tool_draft(tool) {
+            draft = Draft {
+                id: draft.id,
+                ..last.clone()
+            };
+        }
+        draft
     }
     fn changed(
         &mut self,
@@ -310,24 +366,25 @@ impl Workbench {
         }
         let tool = tab.draft.tool;
         tab.draft.comparison_cleared = false;
-        tab.error = false;
-        tab.message.clear();
+        tab.error = None;
         let has_input = tab.has_input();
-        if tool != Tool::Markdown || !has_input {
+        if !has_input || !matches!(tool, Tool::Json | Tool::Markdown) {
             tab.clear_result(window, cx);
+        } else if tool == Tool::Json {
+            tab.json_result_stale = true;
         }
         self.tool_input_changed(index, cx);
         self.schedule_save(window, cx);
         if has_input {
             let id = id.to_string();
             let action = tool.primary_action();
-            let timer =
-                cx.background_executor()
-                    .timer(Duration::from_millis(if tool == Tool::Mermaid {
-                        280
-                    } else {
-                        180
-                    }));
+            let timer = cx
+                .background_executor()
+                .timer(Duration::from_millis(match tool {
+                    Tool::Json => 40,
+                    Tool::Mermaid => 280,
+                    _ => 180,
+                }));
             self.tabs[index].live = Some(cx.spawn_in(window, async move |view, cx| {
                 timer.await;
                 let _ = view.update_in(cx, |this, window, cx| {
@@ -348,16 +405,10 @@ impl Workbench {
             .map(|index| &self.tabs[index])
             .or_else(|| self.tabs.iter().find(|t| t.draft.tool == tool))
         {
-            self.workspace.active_tab = Some(tab.draft.id.clone());
+            self.active_tool_tab = Some(tab.draft.id.clone());
         } else {
-            let mut draft = Draft::new(tool);
-            if let Some(last) = self.workspace.tool_memory_mut(tool).last_closed.take() {
-                draft = Draft {
-                    id: draft.id,
-                    ..last
-                };
-            }
-            self.workspace.active_tab = Some(draft.id.clone());
+            let draft = self.new_tool_draft(tool);
+            self.active_tool_tab = Some(draft.id.clone());
             let tab = self.make_tab(draft, window, cx);
             self.tabs.push(tab);
         }
@@ -382,8 +433,7 @@ impl Workbench {
             || tab.draft.comparison_cleared
             || tab.busy
             || tab.live.is_some()
-            || tab.full_output.is_some()
-            || !tab.output.read(cx).value().is_empty()
+            || tab.has_output(cx)
         {
             return;
         }
@@ -411,19 +461,17 @@ impl Workbench {
         {
             tab.cancel.store(true, Ordering::Relaxed);
             tab.sync_draft(cx);
-            if Some(&tab.draft.id) == self.workspace.active_tab.as_ref() {
+            if Some(&tab.draft.id) == self.active_tool_tab.as_ref() {
                 active_draft = Some(tab.draft);
             } else {
-                let tool = tab.draft.tool;
-                self.workspace.tool_memory_mut(tool).last_closed = Some(tab.draft);
+                self.workspace.remember_tool_draft(tab.draft);
             }
         }
         if let Some(draft) = active_draft {
-            let tool = draft.tool;
-            self.workspace.tool_memory_mut(tool).last_closed = Some(draft);
+            self.workspace.remember_tool_draft(draft);
         }
         if self.index().is_none() {
-            self.workspace.active_tab = self.tabs.last().map(|t| t.draft.id.clone());
+            self.active_tool_tab = self.tabs.last().map(|t| t.draft.id.clone());
             self.restore_output(window, cx);
         }
         self.focus_current(window, cx);

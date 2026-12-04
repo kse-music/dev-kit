@@ -41,6 +41,7 @@ mod display;
 mod home;
 pub(crate) mod image_http;
 mod model_settings;
+pub(crate) mod runtime_status;
 mod settings;
 mod shortcuts;
 mod tab_menu;
@@ -93,6 +94,7 @@ pub struct Workbench {
     store: Store,
     initial_window_size: Size<Pixels>,
     tabs: Vec<Tab>,
+    active_tool_tab: Option<String>,
     database: database::DatabaseState,
     api: api::ApiState,
     settings_category: SettingsCategory,
@@ -115,6 +117,7 @@ pub struct Workbench {
     command_open: bool,
     status: String,
     status_error: bool,
+    runtime_status: Entity<runtime_status::RuntimeStatus>,
     autosave: Option<Task<()>>,
     recovery_draft: Option<Box<Workspace>>,
     preview_directory: tempfile::TempDir,
@@ -320,17 +323,17 @@ impl Workbench {
                 },
             ),
         ];
-        let drafts = workspace.tabs.clone();
         let database = database::DatabaseState::new(workspace.database.clone(), window, cx);
         let api = api::ApiState::new(workspace.api.clone(), window, cx);
         let (appearance_controls, appearance_subscriptions) =
             settings::AppearanceControls::new(&workspace, window, cx);
         let model_settings = model_settings::ModelSettings::new(window, cx);
-        let mut this = Self {
+        let this = Self {
             workspace,
             store,
             initial_window_size: window.window_bounds().get_bounds().size,
             tabs: vec![],
+            active_tool_tab: None,
             database,
             api,
             settings_category: SettingsCategory::Preferences,
@@ -356,6 +359,7 @@ impl Workbench {
             command_open: false,
             status,
             status_error,
+            runtime_status: cx.new(runtime_status::RuntimeStatus::new),
             autosave: None,
             recovery_draft: None,
             preview_directory: tempfile::Builder::new()
@@ -363,10 +367,6 @@ impl Workbench {
                 .tempdir()?,
             preview_expanded: false,
         };
-        for draft in drafts {
-            let tab = this.make_tab(draft, window, cx);
-            this.tabs.push(tab);
-        }
         let close_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             close_view
@@ -375,7 +375,6 @@ impl Workbench {
         });
         cx.defer_in(window, |this, window, cx| {
             this.focus_current(window, cx);
-            this.restore_output(window, cx);
         });
         Ok(this)
     }
@@ -486,7 +485,7 @@ impl Workbench {
         api: devkit::api::SavedApi,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.moving_storage, "正在更改数据目录，请稍后再保存");
-        self.workspace.tabs = self.tabs.iter().map(|t| t.draft.clone()).collect();
+        self.remember_tool_drafts();
         let previous_db = std::mem::replace(&mut self.workspace.database, database);
         let previous_api = std::mem::replace(&mut self.workspace.api, api);
         if let Err(error) = self.store.save(&self.workspace) {
@@ -534,8 +533,8 @@ impl Workbench {
         }
         self.autosave.take();
         let mut draft = (**draft).clone();
-        draft.tabs = self.tabs.iter().map(|tab| tab.draft.clone()).collect();
-        draft.active_tab = self.workspace.active_tab.clone();
+        self.remember_tool_drafts();
+        draft.tool_memory.clone_from(&self.workspace.tool_memory);
         let recovery = match self.store.prepare_recovery(draft) {
             Ok(recovery) => recovery,
             Err(error) => {
@@ -596,9 +595,18 @@ impl Workbench {
         match result {
             Ok(mut reloaded) => {
                 reloaded.workspace.module = self.workspace.module;
+                for tab in &self.tabs {
+                    let draft = reloaded.new_tool_draft(tab.draft.tool);
+                    let tab = reloaded.make_tab(draft, window, cx);
+                    reloaded.tabs.push(tab);
+                }
+                reloaded.active_tool_tab = self
+                    .index()
+                    .map(|index| reloaded.tabs[index].draft.id.clone());
                 reloaded.status = tr("工作区已恢复并重新载入。").into();
                 reloaded.api.history_writes = std::mem::take(&mut self.api.history_writes);
                 *self = reloaded;
+                self.restore_output(window, cx);
                 self.retry_history_write(window, cx);
                 cx.notify();
             }
@@ -1150,34 +1158,47 @@ impl Render for Workbench {
                         error.clone()
                     } else if self.status.is_empty() {
                         match self.workspace.module {
-                            Module::Home | Module::Settings => format!("● {}", tr(self.workspace.module.name())),
-                            module => bilingual(&format!("● {}工作区", module.name()), &format!("● {} workspace", tr(module.name()))).to_owned(),
+                            Module::Home | Module::Settings => {
+                                format!("● {}", tr(self.workspace.module.name()))
+                            }
+                            module => bilingual(
+                                &format!("● {}工作区", module.name()),
+                                &format!("● {} workspace", tr(module.name())),
+                            )
+                            .to_owned(),
                         }
                     } else {
                         self.status.clone()
                     })
                     .child(div().flex_1())
-                    .when(self.api.history_writes.error.is_some() && self.recovery_draft.is_none(), |bar| {
-                        bar.child(Button::new("history-retry-write").small()
-                            .label(tr("重试保存历史"))
-                            .on_click(cx.listener(|this, _, window, cx| this.retry_history_write(window, cx))))
-                    })
+                    .when(
+                        self.api.history_writes.error.is_some() && self.recovery_draft.is_none(),
+                        |bar| {
+                            bar.child(
+                                Button::new("history-retry-write")
+                                    .small()
+                                    .label(tr("重试保存历史"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.retry_history_write(window, cx)
+                                    })),
+                            )
+                        },
+                    )
                     .when(self.recovery_draft.is_some(), |bar| {
                         bar.child(
-                            Button::new("workspace-recover").small()
+                            Button::new("workspace-recover")
+                                .small()
                                 .label(tr("恢复工作区"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.offer_workspace_recovery(window, cx)
                                 })),
                         )
                     })
-                    .child(tr(match self.workspace.module {
-                        Module::Home | Module::Tools | Module::Settings => "本地优先",
-                        Module::Database => {
-                            "MySQL / MariaDB · PostgreSQL · SQLite · MongoDB · Redis · Elasticsearch"
-                        }
-                        Module::Http => "HTTP / HTTPS · 本地 API 工作区",
-                    })),
+                    .when_else(
+                        self.workspace.module == Module::Settings,
+                        |bar| bar.child(tr("本地优先")),
+                        |bar| bar.child(self.runtime_status.clone()),
+                    ),
             )
             .when_some(sidebar_bounds, |workbench, sidebar_bounds| {
                 // Normal views sit below this listener and deferred context menus sit above it.
@@ -1185,11 +1206,15 @@ impl Render for Workbench {
                     div()
                         .absolute()
                         .inset_0()
-                        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                            if event.pressed_button.is_none() && !sidebar_bounds.get().contains(&event.position) {
-                                this.hide_temporary_database_sidebar(window, cx);
-                            }
-                        }))
+                        .on_mouse_move(cx.listener(
+                            move |this, event: &MouseMoveEvent, window, cx| {
+                                if event.pressed_button.is_none()
+                                    && !sidebar_bounds.get().contains(&event.position)
+                                {
+                                    this.hide_temporary_database_sidebar(window, cx);
+                                }
+                            },
+                        ))
                         .on_mouse_exit(cx.listener(|this, _, window, cx| {
                             this.hide_temporary_database_sidebar(window, cx);
                         })),

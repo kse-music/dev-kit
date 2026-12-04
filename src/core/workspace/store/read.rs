@@ -1,7 +1,9 @@
 use super::super::api_requests::SnapshotKey;
-use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests};
+use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests, protected::protect};
+use super::JWT_DRAFT_BINDING;
 use crate::{
     api::{Container, Environment, Request},
+    catalog::Tool,
     database::{
         ConnectionGroup, ConnectionProfile, DriverKind, ProtectedPassword, SqlDraft,
         TableColumnWidths, catalog::TableRef,
@@ -15,7 +17,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, Row};
 use serde::de::DeserializeOwned;
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 fn each(db: &Connection, sql: &str, mut visit: impl FnMut(&Row<'_>) -> Result<()>) -> Result<()> {
     let mut statement = db.prepare(sql)?;
@@ -54,10 +56,9 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
+pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool)> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
-        w.active_tab = r.get("active_tab")?;
         w.module = tag(r.get("module")?)?;
         w.dark = r.get("dark")?;
         w.follow_system_theme = r.get("follow_system_theme")?;
@@ -92,36 +93,67 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
         }
         Ok(())
     })?;
-    each(db, "SELECT * FROM tool_tabs ORDER BY position, id", |r| {
-        let draft = Draft {
-            id: r.get("id")?,
-            tool: tag(r.get("tool")?)?,
-            input: r.get("input")?,
-            secondary: r.get("secondary")?,
-            options: json(r, "options")?,
-            comparison_cleared: r.get("comparison_cleared")?,
-        };
-        ensure!(!draft.tool.sensitive(), "工作区中包含无效的工具草稿");
-        w.tabs.push(draft);
-        Ok(())
-    })?;
     each(db, "SELECT * FROM tool_memory", |r| {
         let tool = tag(r.get("tool")?)?;
-        let memory = ToolMemory {
-            last_closed: optional_json(r, "last_closed")?,
+        let mut memory = ToolMemory {
+            last_draft: optional_json(r, "last_closed")?,
             editor_sizes: optional_json(r, "editor_sizes")?,
             diff_sizes: optional_json(r, "diff_sizes")?,
         };
         ensure!(
             memory
-                .last_closed
+                .last_draft
                 .as_ref()
                 .is_none_or(|d| d.tool == tool && !d.tool.sensitive()),
             "工作区工具记忆无效"
         );
+        if let Some(draft) = &mut memory.last_draft {
+            draft.id.clear();
+        }
         w.tool_memory.insert(tool, memory);
         Ok(())
     })?;
+    if db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='protected_tool_drafts'")?
+        .exists([])?
+    {
+        each(
+            db,
+            "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
+            |r| {
+                let bytes = zeroize::Zeroizing::new(
+                    protect(path, r.get(0)?, JWT_DRAFT_BINDING, false)
+                        .context("无法读取 JWT 草稿")?,
+                );
+                let draft: Draft = serde_json::from_slice(&bytes)
+                    .map_err(|_| anyhow::anyhow!("JWT 草稿格式无效"))?;
+                ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
+                w.remember_tool_draft(draft);
+                Ok(())
+            },
+        )?;
+    }
+    let mut imported = BTreeSet::new();
+    each(
+        db,
+        "SELECT * FROM tool_tabs
+         ORDER BY (id = (SELECT active_tab FROM workspace_state WHERE id=1)) DESC, position, id",
+        |r| {
+            let draft = Draft {
+                id: String::new(),
+                tool: tag(r.get("tool")?)?,
+                input: r.get("input")?,
+                secondary: r.get("secondary")?,
+                options: json(r, "options")?,
+                comparison_cleared: r.get("comparison_cleared")?,
+            };
+            ensure!(!draft.tool.sensitive(), "工作区中包含无效的工具草稿");
+            if imported.insert(draft.tool) {
+                w.remember_tool_draft(draft);
+            }
+            Ok(())
+        },
+    )?;
     one(db, "local_model_auth", |r| {
         w.models.local.codex = r.get("codex")?;
         w.models.local.claude = r.get("claude")?;
@@ -139,7 +171,7 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
     })?;
     database(db, &mut w.database)?;
     api(db, path, &mut w.api)?;
-    Ok(w)
+    Ok((w, !imported.is_empty()))
 }
 
 fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Result<()> {

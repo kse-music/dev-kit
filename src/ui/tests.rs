@@ -21,6 +21,59 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn main_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let h = Harness::with_workspace(cx, Workspace::default());
+    let mut start_time = None;
+    for (module, label, elapsed) in [
+        (Module::Home, "已运行 0 秒", "0 秒"),
+        (Module::Tools, "已运行 1 分", "1 分 2 秒"),
+        (Module::Database, "已运行 2 分", "2 分 4 秒"),
+        (Module::Http, "已运行 3 分", "3 分 6 秒"),
+    ] {
+        h.click(cx, ("module", module as usize));
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let badge = window.find("application-runtime");
+            assert_eq!(badge.label(), Some(label));
+            assert!(badge.bounds().right() > window.viewport_size().width - px(20.));
+            assert!(badge.bounds().bottom() > window.viewport_size().height - px(10.));
+            assert!(window.try_find("application-runtime-start").is_none());
+            window.hover("application-runtime", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, window, cx| {
+            let start = window.find("application-runtime-start");
+            let current_start = start.label().unwrap();
+            assert!(current_start.contains('年'));
+            assert_eq!(
+                start_time.get_or_insert_with(|| current_start.to_owned()),
+                current_start
+            );
+            assert!(start.bounds().bottom() < window.find("application-runtime").bounds().top());
+            assert_eq!(
+                window.find("application-runtime-elapsed").label(),
+                Some(elapsed)
+            );
+            window.hover("activity-rail", cx);
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.executor().advance_clock(Duration::from_secs(62));
+    }
+    cx.run_until_parked();
+    cx.update_window(h.window.into(), |_, window, _| {
+        assert_eq!(
+            window.find("application-runtime").label(),
+            Some("已运行 4 分")
+        );
+        assert!(window.try_find("application-runtime-start").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
     cx: &mut TestAppContext,
 ) {
@@ -42,7 +95,10 @@ fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
         assert!(view.recovery_draft.is_none());
     });
     let saved = store.load().unwrap();
-    assert_eq!(saved.tabs[0].input, "keep this edit");
+    assert_eq!(
+        saved.tool_draft(Tool::Base64).unwrap().input,
+        "keep this edit"
+    );
     assert_eq!(saved.api_sidebar_width, 340);
 }
 
@@ -110,7 +166,11 @@ fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
     });
     let reopened = Store::in_config_dir(h.directory.path().to_owned());
     assert_eq!(reopened.data_directory(), target.path());
-    assert_eq!(reopened.load().unwrap().tabs[0].input, "persisted draft");
+    let saved = reopened.load().unwrap();
+    assert_eq!(
+        saved.tool_draft(Tool::Base64).unwrap().input,
+        "persisted draft"
+    );
 }
 
 #[gpui_kit::test]
@@ -395,7 +455,10 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
     let saved = h.update(cx, |view, _, _| view.store.load().unwrap());
     assert!(!saved.dark);
     assert_eq!(saved.module, Module::Home);
-    assert_eq!(saved.tabs[0].input, "existing draft");
+    assert_eq!(
+        saved.tool_draft(Tool::Base64).unwrap().input,
+        "existing draft"
+    );
 
     h.click(
         cx,
@@ -434,66 +497,80 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn startup_always_shows_home_and_preserves_saved_drafts_until_opened(cx: &mut TestAppContext) {
+fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mut TestAppContext) {
     for previous in [Module::Tools, Module::Database, Module::Http, Module::Home] {
         let mut first = Draft::new(Tool::Diff);
         first.input = "原始文本".into();
         first.secondary = "第一份草稿".into();
         let mut second = Draft::new(Tool::Json);
         second.input = "{\"draft\":2}".into();
-        let active = second.id.clone();
-        let workspace = Workspace {
+        let mut workspace = Workspace {
             module: previous,
-            active_tab: Some(active.clone()),
-            tabs: vec![first, second],
             ..Workspace::default()
         };
+        workspace.remember_tool_draft(first);
+        workspace.remember_tool_draft(second);
         let expected = workspace.clone();
         let h = Harness::with_workspace(cx, workspace);
         assert_home_visible(&h, cx);
-        h.update(cx, |view, _, cx| {
+        h.update(cx, |view, _, _| {
             assert_eq!(view.workspace.module, Module::Home);
-            assert_eq!(view.workspace.active_tab.as_deref(), Some(active.as_str()));
-            assert_eq!(view.tabs.len(), 2);
-            for tab in &view.tabs {
-                assert!(!tab.busy);
-                assert_eq!(tab.generation, 0, "startup must not compute a hidden draft");
-                assert!(tab.output.read(cx).value().is_empty());
-            }
+            assert!(view.active_tool_tab.is_none());
+            assert!(view.tabs.is_empty());
         });
         let store = Store::at(h.directory.path().join("workspace.sqlite3"));
         assert_eq!(store.load().unwrap(), expected);
         h.click(cx, ("home-tool", Tool::Json as usize));
         h.update(cx, |view, window, cx| {
             assert_eq!(view.workspace.module, Module::Tools);
-            assert_eq!(view.workspace.active_tab.as_deref(), Some(active.as_str()));
-            assert_eq!(view.tabs.len(), 2);
-            assert_eq!(view.tabs[0].draft.secondary, "第一份草稿");
+            assert_eq!(view.tabs.len(), 1);
             assert!(
-                view.tabs[1]
+                view.tabs[0]
                     .output
                     .read(cx)
                     .value()
                     .contains("\"draft\": 2")
             );
-            view.tabs[1].input.update(cx, |input, cx| {
+            view.tabs[0].input.update(cx, |input, cx| {
                 input.replace_all("{\"edited\":true}", window, cx)
             });
         });
         h.settle(cx);
         h.click(cx, ("module", Module::Home as usize));
         assert_home_visible(&h, cx);
-        let saved = store.load().unwrap();
-        assert_eq!(saved.tabs.len(), 2);
-        assert_eq!(saved.active_tab.as_deref(), Some(active.as_str()));
-        assert_eq!(saved.tabs[1].input, "{\"edited\":true}");
-        let reopened = Harness::with_workspace(cx, saved);
+        let reopened = h.reopen(cx);
         assert_home_visible(&reopened, cx);
         reopened.click(cx, ("home-module", Module::Tools as usize));
+        reopened.update(cx, |view, window, _| {
+            assert!(view.active_tool_tab.is_none());
+            assert!(view.tabs.is_empty());
+            assert!(window.try_find(("tab", 0usize)).is_none());
+        });
+        let json = super::TOOLS
+            .iter()
+            .position(|&tool| tool == Tool::Json)
+            .unwrap();
+        let diff = super::TOOLS
+            .iter()
+            .position(|&tool| tool == Tool::Diff)
+            .unwrap();
+        reopened.click(cx, ("tool-nav", json));
         reopened.update(cx, |view, _, cx| {
-            assert_eq!(view.workspace.active_tab.as_deref(), Some(active.as_str()));
+            assert_eq!(view.tabs.len(), 1);
+            assert_eq!(view.tabs[0].input.read(cx).value(), "{\"edited\":true}");
+            assert!(
+                view.tabs[0]
+                    .output
+                    .read(cx)
+                    .value()
+                    .contains("\"edited\": true")
+            );
+        });
+        reopened.click(cx, ("tool-nav", diff));
+        reopened.update(cx, |view, _, cx| {
             assert_eq!(view.tabs.len(), 2);
-            assert_eq!(view.tabs[1].input.read(cx).value(), "{\"edited\":true}");
+            assert_eq!(view.tabs[1].input.read(cx).value(), "原始文本");
+            assert_eq!(view.tabs[1].draft.secondary, "第一份草稿");
         });
     }
 }
@@ -740,7 +817,7 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
     .unwrap();
     let original = h.update(cx, |view, _, cx| {
         (
-            view.workspace.active_tab.clone(),
+            view.active_tool_tab.clone(),
             view.tabs[0].input.read(cx).value().to_string(),
             view.tabs[0].output.read(cx).value().to_string(),
         )
@@ -787,7 +864,7 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
             view.open_command(&super::OpenCommand, window, cx);
             assert!(!view.command_open);
             assert_eq!(view.workspace.module, module);
-            assert_eq!(view.workspace.active_tab, original.0);
+            assert_eq!(view.active_tool_tab, original.0);
             assert_eq!(view.tabs.len(), 1);
             assert_eq!(view.tabs[0].input.read(cx).value(), original.1);
             assert_eq!(view.tabs[0].output.read(cx).value(), original.2);
@@ -803,7 +880,7 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
     })
     .unwrap();
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.workspace.active_tab, original.0);
+        assert_eq!(view.active_tool_tab, original.0);
         assert_eq!(view.tabs[0].input.read(cx).value(), original.1);
         assert_eq!(view.tabs[0].output.read(cx).value(), original.2);
     });
@@ -811,6 +888,5 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
         .load()
         .unwrap();
     assert_eq!(saved.module, Module::Tools);
-    assert_eq!(saved.active_tab, original.0);
-    assert_eq!(saved.tabs[0].input, original.1);
+    assert_eq!(saved.tool_draft(Tool::Base64).unwrap().input, original.1);
 }

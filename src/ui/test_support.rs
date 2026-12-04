@@ -1,5 +1,4 @@
 use super::{Draft, Store, Tool, Workbench, Workspace};
-use devkit::workspace::Module;
 use gpui_kit::{
     AppContext, Context, ElementId, Entity, MouseButton, TestAppContext, Window, WindowHandle,
     base::Root,
@@ -21,14 +20,16 @@ impl Harness {
     pub(super) fn new(cx: &mut TestAppContext, tool: Tool, input: &str) -> Self {
         let mut draft = Draft::new(tool);
         draft.input = input.into();
-        let workspace = Workspace {
-            active_tab: Some(draft.id.clone()),
-            tabs: vec![draft],
-            module: Module::Tools,
-            ..Workspace::default()
-        };
+        Self::with_tool_draft(cx, draft)
+    }
+
+    pub(super) fn with_tool_draft(cx: &mut TestAppContext, draft: Draft) -> Self {
+        let tool = draft.tool;
+        let mut workspace = Workspace::default();
+        workspace.remember_tool_draft(draft);
         let result = Self::with_workspace(cx, workspace);
-        result.click(cx, ("module", Module::Tools as usize));
+        result.update(cx, |view, window, cx| view.open_tool(tool, window, cx));
+        result.settle(cx);
         result
     }
 

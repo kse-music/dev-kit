@@ -1,7 +1,9 @@
 use super::super::api_requests::SnapshotKey;
-use super::super::{Draft, Workspace, api_requests};
+use super::super::{Draft, ToolMemory, Workspace, api_requests, protected::protect};
+use super::JWT_DRAFT_BINDING;
 use crate::{
     api::SavedApi,
+    catalog::Tool,
     database::{DriverKind, SavedDatabase},
     models::ModelCatalog,
 };
@@ -33,6 +35,8 @@ macro_rules! table {
         }
     };
 }
+
+const PROTECTED_TOOL_DRAFTS: Table = table!(protected_tool_drafts, "tool", "ciphertext");
 
 #[derive(Default)]
 struct Rows(BTreeMap<Table, BTreeMap<Key, Fields>>);
@@ -115,6 +119,7 @@ impl WorkspaceChanges {
         previous: Option<&Workspace>,
         next: &Workspace,
         path: &Path,
+        legacy_tool_tabs: bool,
     ) -> Result<Self> {
         let mut changes = Self(Vec::new());
         let mut before = Rows::default();
@@ -123,14 +128,17 @@ impl WorkspaceChanges {
             state(&mut before, old)?;
         }
         state(&mut after, next)?;
-        if previous.is_none_or(|w| w.tabs != next.tabs) {
-            changes.tabs(previous, next, &mut after)?;
-        }
-        if previous.is_none_or(|w| w.tool_memory != next.tool_memory) {
+        if legacy_tool_tabs || previous.is_none_or(|w| w.tool_memory != next.tool_memory) {
             if let Some(old) = previous {
-                tool_memory(&mut before, old)?;
+                // Imported drafts are in the loaded snapshot but may not be in tool_memory on disk.
+                let old_memory = old
+                    .tool_memory
+                    .iter()
+                    .filter(|(tool, _)| !legacy_tool_tabs || !next.tool_memory.contains_key(tool));
+                tool_memory(&mut before, old_memory)?;
             }
-            tool_memory(&mut after, next)?;
+            tool_memory(&mut after, &next.tool_memory)?;
+            changes.jwt_draft(previous, next, path)?;
         }
         if previous.is_none_or(|w| w.database != next.database) {
             if let Some(old) = previous {
@@ -195,37 +203,29 @@ impl WorkspaceChanges {
         }));
     }
 
-    fn tabs(&mut self, old: Option<&Workspace>, next: &Workspace, rows: &mut Rows) -> Result<()> {
-        let table = table!(
-            tool_tabs,
-            "id",
-            "position tool input secondary options comparison_cleared"
-        );
-        let mut prior = old.map(tab_index).transpose()?.unwrap_or_default();
-        for (id, (pos, draft)) in tab_index(next)? {
-            if prior.remove(id) == Some((pos, draft)) {
-                continue;
-            }
-            rows.add(
-                table,
-                vec![id.to_owned()],
-                params![
-                    i64::try_from(pos)?,
-                    tag(&draft.tool)?,
-                    draft.input,
-                    draft.secondary,
-                    json(&draft.options)?,
-                    draft.comparison_cleared
-                ],
-            )?;
+    fn jwt_draft(&mut self, old: Option<&Workspace>, next: &Workspace, path: &Path) -> Result<()> {
+        fn draft_to_save(workspace: &Workspace) -> Option<&Draft> {
+            workspace
+                .tool_draft(Tool::Jwt)
+                .filter(|draft| draft.tool == Tool::Jwt && !draft.input.is_empty())
         }
-        for id in prior.into_keys() {
-            self.0.push(Operation {
-                table,
-                key: vec![id.to_owned()],
-                fields: None,
-            });
+
+        let draft = draft_to_save(next);
+        if old.and_then(draft_to_save) == draft {
+            return Ok(());
         }
+        let fields = if let Some(draft) = draft {
+            let bytes = protect(path, serde_json::to_vec(draft)?, JWT_DRAFT_BINDING, true)
+                .context("无法加密 JWT 草稿")?;
+            Some(vec![Value::Blob(bytes)])
+        } else {
+            None
+        };
+        self.0.push(Operation {
+            table: PROTECTED_TOOL_DRAFTS,
+            key: vec![tag(&Tool::Jwt)?],
+            fields,
+        });
         Ok(())
     }
 
@@ -283,6 +283,18 @@ impl WorkspaceChanges {
     }
 
     pub(super) fn apply(&self, db: &Connection) -> Result<()> {
+        if self
+            .0
+            .iter()
+            .any(|op| op.table == PROTECTED_TOOL_DRAFTS && op.fields.is_some())
+        {
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS protected_tool_drafts (
+                    tool TEXT PRIMARY KEY NOT NULL, ciphertext BLOB NOT NULL
+                );",
+            )
+            .context("无法创建加密工具草稿表")?;
+        }
         for op in &self.0 {
             op.execute(db)
                 .with_context(|| format!("写入工作区表 {} 失败", op.table.name))?;
@@ -309,23 +321,16 @@ fn blob(value: Option<&str>) -> Result<Option<Vec<u8>>> {
 
 fn state(rows: &mut Rows, w: &Workspace) -> Result<()> {
     let g = w.general;
-    let active = w
-        .tabs
-        .iter()
-        .filter(|t| !t.tool.sensitive())
-        .find(|t| Some(&t.id) == w.active_tab.as_ref())
-        .or_else(|| w.tabs.iter().find(|t| !t.tool.sensitive()))
-        .map(|t| &t.id);
     let module = if w.module == super::super::Module::Settings {
         super::super::Module::Home
     } else {
         w.module
     };
     rows.add(
-        table!(workspace_state, "id", "module active_tab dark follow_system_theme palette language sidebar_width font_scale window_width window_height shortcuts database_sidebar_width api_sidebar_width es_index_details_width chat2db_width chat2db_model_id"),
+        table!(workspace_state, "id", "module dark follow_system_theme palette language sidebar_width font_scale window_width window_height shortcuts database_sidebar_width api_sidebar_width es_index_details_width chat2db_width chat2db_model_id"),
         vec!["1".into()],
         params![
-            tag(&module)?, active, w.dark, w.follow_system_theme,
+            tag(&module)?, w.dark, w.follow_system_theme,
             g.palette.as_ref().map(tag).transpose()?, tag(&g.language)?,
             g.sidebar_width, g.font_scale,
             w.window_size.map(|s| s.width), w.window_size.map(|s| s.height),
@@ -335,21 +340,13 @@ fn state(rows: &mut Rows, w: &Workspace) -> Result<()> {
     )
 }
 
-fn tab_index(w: &Workspace) -> Result<BTreeMap<&str, (usize, &Draft)>> {
-    let mut tabs = BTreeMap::new();
-    for (pos, tab) in w.tabs.iter().filter(|t| !t.tool.sensitive()).enumerate() {
-        ensure!(
-            tabs.insert(tab.id.as_str(), (pos, tab)).is_none(),
-            "工具草稿标识重复"
-        );
-    }
-    Ok(tabs)
-}
-
-fn tool_memory(rows: &mut Rows, w: &Workspace) -> Result<()> {
-    for (tool, memory) in &w.tool_memory {
+fn tool_memory<'a>(
+    rows: &mut Rows,
+    memory: impl IntoIterator<Item = (&'a Tool, &'a ToolMemory)>,
+) -> Result<()> {
+    for (tool, memory) in memory {
         let draft = memory
-            .last_closed
+            .last_draft
             .as_ref()
             .filter(|d| d.tool == *tool && !tool.sensitive());
         rows.add(

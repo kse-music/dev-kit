@@ -8,9 +8,10 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/mod.rs`：GPUI Kit 工作台入口，负责模块切换、窗口生命周期和工作空间保存。`src/ui/tools/` 管理工具标签、编辑器、工具执行和文件操作。
 - `src/ui/image_http.rs` 为文档预览提供 GPUI 图片下载客户端。
 - `src/core/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
-- `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口；每次启动展示首页，保留草稿但只在用户进入工具区后恢复计算结果。
+- `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。旧版页签中的草稿在读取时导入，随下一次成功保存一并迁移。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
 - `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化完整的 SQLite 数据库。读取和保存使用同一表结构，变更在事务中提交，修订号用于检测多实例的保存冲突。`src/core/workspace/api_requests.rs` 按请求 ID 加密保存敏感请求字段与输出，按执行历史 ID 加密保存每次执行的完整请求与结果。
+- JWT 草稿使用工作区的本地加密机制。首次保存 JWT 输入时，在同一事务中创建加密草稿表并写入密文。打开工具后从草稿重新计算解析结果。
 - `src/core/workspace/store/history.rs` 为 API 执行历史准备加密摘要与快照，再在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。列表按日期和游标查询，文本筛选只解密摘要，打开详情时按历史 ID 读取快照。
 - `src/core/workspace/store/recovery.rs` 比较已加载版本、待保存快照和磁盘最新版本，按对象标识合并。两边都改动的对象由用户选择版本。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
@@ -26,7 +27,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - 业务确认使用紧凑宽度，表单、长文档编辑和向导根据内容分配宽度。取消使用低强调按钮，保存和提交使用主按钮，删除等危险操作使用危险样式。系统文件选择框负责打开、保存和覆盖确认，控制台与脚本执行器使用独立窗口。
 - `src/core/database/mod.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/core/database/config.rs`，命令会话和取消机制在 `src/core/database/session.rs`，结果集、行数限制和复制格式在 `src/core/database/result.rs`。
 - 查询标签的“解释”在当前会话中使用驱动原生计划命令，和“运行”共用排队、取消和结果展示。MySQL / MariaDB 与 PostgreSQL 使用支持单条语句的协议，SQLite 校验批次只有一条语句并限制计划编译的操作。MongoDB 使用 `explain` 的 `queryPlanner` 模式。
-- 每种驱动在 `src/core/database/` 下有独立目录，对应工作台连接类型。`mysql/` 同时支持 MariaDB，`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
+- 每种驱动在 `src/core/database/` 下有独立目录。MySQL 和 MariaDB 分别保存为 `mysql` 和 `mariadb`，共用 `mysql/` 驱动和 SQL 方言。`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
 - `src/ui/database/mod.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
 - `src/core/database/password.rs` 使用 Windows DPAPI 的当前用户保护范围，按连接 ID 和认证目标加密密码。密文与配置在同一次工作空间保存中原子替换，编辑或打开连接时才解密。
 - `src/core/database/catalog.rs` 定义工作台使用的浏览请求、回复、分页和独立浏览会话。各驱动在自己的目录内执行请求。`src/core/database/catalog/transfer.rs` 定义 MySQL、PostgreSQL 和 SQLite 共用的文件格式、传输请求及导出临时文件，`src/core/database/catalog/transfer/xlsx.rs` 负责 Excel 表头和单元格读取。

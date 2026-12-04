@@ -30,9 +30,9 @@ pub(super) fn query_config(
 ) -> anyhow::Result<ConnectionConfig> {
     let mut config = config.clone();
     match &mut config {
-        ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => {
-            server.database = database.into()
-        }
+        ConnectionConfig::Mysql(server)
+        | ConnectionConfig::Mariadb(server)
+        | ConnectionConfig::Postgres(server) => server.database = database.into(),
         ConnectionConfig::Mongodb(server) => server.database = database.into(),
         ConnectionConfig::Redis(server) => {
             server.database = database.parse().context("无效的 Redis 库号")?
@@ -55,7 +55,7 @@ impl DatabaseSwitch {
         target: &str,
     ) -> anyhow::Result<Self> {
         match config {
-            ConnectionConfig::Mysql(_) => {
+            ConnectionConfig::Mysql(_) | ConnectionConfig::Mariadb(_) => {
                 let command = format!(
                     "USE {}",
                     devkit::database::catalog::quote_identifier(DriverKind::Mysql, target)

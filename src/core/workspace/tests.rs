@@ -98,8 +98,7 @@ fn shortcuts_round_trip_without_changing_tool_drafts() {
     let mut original = Workspace::default();
     let mut draft = Draft::new(Tool::Json);
     draft.input = "existing draft".into();
-    original.active_tab = Some(draft.id.clone());
-    original.tabs.push(draft);
+    original.remember_tool_draft(draft);
     store.save(&original).unwrap();
     let mut loaded = store.load().unwrap();
     assert_eq!(loaded, original);
@@ -456,35 +455,129 @@ fn new_workspace_starts_on_home_without_tool_drafts() {
     assert_eq!(workspace.module, Module::Home);
     assert!(workspace.follow_system_theme);
     assert_eq!(workspace.general.palette, None);
-    assert!(workspace.tabs.is_empty());
-    assert!(workspace.active_tab.is_none());
+    assert!(workspace.tool_memory.is_empty());
     assert!(!store.path().exists());
 }
 
 #[test]
-fn sensitive_drafts_never_reach_disk() {
+fn legacy_tabs_are_moved_to_per_tool_drafts_on_the_next_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::at(temp.path().join("workspace.sqlite3"));
+    let mut original = Workspace::default();
+    original.remember_tool_draft(Draft {
+        input: "previously closed".into(),
+        ..Draft::new(Tool::Json)
+    });
+    original.tool_memory_mut(Tool::Json).editor_sizes = Some([460., 340.]);
+    original.remember_tool_draft(Draft::new(Tool::Base64));
+    store.save(&original).unwrap();
+    let db = rusqlite::Connection::open(store.path()).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO tool_tabs VALUES
+            ('first', 0, 'json', 'first open draft', '', '{}', 0),
+            ('selected', 1, 'json', 'selected open draft', '', '{"indent":"4"}', 0),
+            ('diff', 2, 'diff', 'left', 'right', '{}', 1);
+           UPDATE workspace_state SET active_tab='selected' WHERE id=1;
+           CREATE TRIGGER block_cleanup BEFORE DELETE ON tool_tabs
+               BEGIN SELECT RAISE(ABORT, 'test rollback'); END;"#,
+    )
+    .unwrap();
+
+    let loaded = store.load().unwrap();
+    let json = loaded.tool_draft(Tool::Json).unwrap();
+    assert_eq!(json.input, "selected open draft");
+    assert_eq!(json.option("indent"), "4");
+    assert_eq!(
+        loaded.tool_memory[&Tool::Json].editor_sizes,
+        Some([460., 340.])
+    );
+    let diff = loaded.tool_draft(Tool::Diff).unwrap();
+    assert_eq!(
+        (diff.input.as_str(), diff.secondary.as_str()),
+        ("left", "right")
+    );
+    assert!(diff.comparison_cleared);
+    assert_eq!(
+        loaded.tool_draft(Tool::Base64),
+        original.tool_draft(Tool::Base64)
+    );
+
+    assert!(store.save(&loaded).is_err());
+    let old_rows = || {
+        db.query_row("SELECT count(*) FROM tool_tabs", [], |r| r.get::<_, u32>(0))
+            .unwrap()
+    };
+    assert_eq!(old_rows(), 3);
+    db.execute_batch("DROP TRIGGER block_cleanup").unwrap();
+    store.save(&loaded).unwrap();
+    assert_eq!(old_rows(), 0);
+    let active: Option<String> = db
+        .query_row("SELECT active_tab FROM workspace_state", [], |r| r.get(0))
+        .unwrap();
+    assert!(active.is_none());
+    assert_eq!(Store::at(store.path().to_owned()).load().unwrap(), loaded);
+}
+
+#[test]
+fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
     let mut w = Workspace::default();
-    w.tabs.push(Draft::new(Tool::Json));
-    let mut draft = Draft::new(Tool::Jwt);
-    draft.input = "PRIVATE_TOKEN_DO_NOT_PERSIST".into();
-    draft.secondary = "PRIVATE_TOKEN_DO_NOT_PERSIST".into();
-    draft
-        .options
-        .insert("key".into(), "PRIVATE_TOKEN_DO_NOT_PERSIST".into());
-    let memory = w.tool_memory_mut(Tool::Jwt);
-    memory.last_closed = Some(draft.clone());
-    memory.editor_sizes = Some([420., 380.]);
-    w.tabs.push(draft);
+    w.remember_tool_draft(Draft::new(Tool::Json));
+    w.tool_memory_mut(Tool::Jwt).editor_sizes = Some([420., 380.]);
     store.save(&w).unwrap();
-    let bytes = String::from_utf8_lossy(&fs::read(store.path()).unwrap()).into_owned();
-    assert!(!bytes.contains("PRIVATE_TOKEN_DO_NOT_PERSIST"));
+    let store = Store::at(store.path().to_owned());
+    let mut w = store.load().unwrap();
+    assert!(w.tool_draft(Tool::Jwt).is_none());
+
+    let marker = "synthetic-draft-marker";
+    let mut draft = Draft::new(Tool::Jwt);
+    draft.input = marker.into();
+    draft.secondary = marker.into();
+    draft.options.insert("test-field".into(), marker.into());
+    w.remember_tool_draft(draft);
+    store.save(&w).unwrap();
+    let bytes = fs::read(store.path()).unwrap();
+    assert!(
+        !bytes
+            .windows(marker.len())
+            .any(|bytes| bytes == marker.as_bytes())
+    );
+    assert_eq!(Store::at(store.path().to_owned()).load().unwrap(), w);
+
+    let db = rusqlite::Connection::open(store.path()).unwrap();
+    let public: Option<String> = db
+        .query_row(
+            "SELECT last_closed FROM tool_memory WHERE tool='jwt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(public.is_none());
+    let ciphertext = || {
+        db.query_row(
+            "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
+            [],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+    };
+    let saved = ciphertext().unwrap();
+    w.dark = !w.dark;
+    store.save(&w).unwrap();
+    assert_eq!(ciphertext().unwrap(), saved);
+
+    w.remember_tool_draft(Draft::new(Tool::Jwt));
+    store.save(&w).unwrap();
+    assert!(matches!(
+        ciphertext(),
+        Err(rusqlite::Error::QueryReturnedNoRows)
+    ));
     let loaded = store.load().unwrap();
-    assert_eq!(loaded.tabs.len(), 1);
-    let memory = loaded.tool_memory(Tool::Jwt).unwrap();
-    assert!(memory.last_closed.is_none());
-    assert_eq!(memory.editor_sizes, Some([420., 380.]));
+    assert!(loaded.tool_draft(Tool::Jwt).is_none());
+    assert_eq!(
+        loaded.tool_memory[&Tool::Jwt].editor_sizes,
+        Some([420., 380.])
+    );
 }
 
 #[test]
@@ -593,23 +686,25 @@ fn api_request_snapshot_protects_exact_body_uploads_and_binary_output() {
 }
 
 #[test]
-fn object_updates_are_atomic_and_leave_other_tabs_untouched() {
+fn object_updates_are_atomic_and_leave_other_tool_drafts_untouched() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
     let mut original = Workspace::default();
-    for input in ["first", "second"] {
-        original.tabs.push(Draft {
+    for (tool, input) in [(Tool::Json, "first"), (Tool::Base64, "second")] {
+        original.remember_tool_draft(Draft {
             input: input.into(),
-            ..Draft::new(Tool::Json)
+            ..Draft::new(tool)
         });
     }
-    original.active_tab = Some(original.tabs[0].id.clone());
     store.save(&original).unwrap();
     let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch("CREATE TRIGGER keep_second BEFORE UPDATE ON tool_tabs WHEN OLD.input='second' BEGIN SELECT RAISE(ABORT,'unexpected write'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER keep_second BEFORE UPDATE ON tool_memory WHEN json_extract(OLD.last_closed, '$.input')='second' BEGIN SELECT RAISE(ABORT,'unexpected write'); END;").unwrap();
     let mut edited = original.clone();
     edited.dark = !original.dark;
-    edited.tabs[0].input = "updated".into();
+    edited.remember_tool_draft(Draft {
+        input: "updated".into(),
+        ..Draft::new(Tool::Json)
+    });
     store.save(&edited).unwrap();
     assert_eq!(store.load().unwrap(), edited);
     let mut invalid = edited.clone();
@@ -620,14 +715,16 @@ fn object_updates_are_atomic_and_leave_other_tabs_untouched() {
     let mut second = Store::at(store.path().to_owned()).load().unwrap();
     let other = Store::at(store.path().to_owned());
     other.load().unwrap();
-    second.tabs.remove(0);
-    second.active_tab = Some(second.tabs[0].id.clone());
+    second.tool_memory.remove(&Tool::Json);
     db.execute_batch("DROP TRIGGER keep_second; BEGIN IMMEDIATE")
         .unwrap();
     assert!(other.save(&second).is_err());
     db.execute_batch("ROLLBACK").unwrap();
     other.save(&second).unwrap();
-    edited.tabs[0].input = "stale".into();
+    edited.remember_tool_draft(Draft {
+        input: "stale".into(),
+        ..Draft::new(Tool::Json)
+    });
     assert!(
         store
             .save(&edited)
@@ -799,36 +896,50 @@ fn recovery_merges_distinct_drafts_and_requires_a_choice_for_the_same_draft() {
     let path = temp.path().join("workspace.sqlite3");
     let store = Store::at(path.clone());
     let mut base = Workspace::default();
-    for input in ["first", "second", "third"] {
-        let mut draft = Draft::new(Tool::Json);
+    let update_draft = |workspace: &mut Workspace, tool, input: &str| {
+        let mut draft = Draft::new(tool);
         draft.input = input.into();
-        base.tabs.push(draft);
+        workspace.remember_tool_draft(draft);
+    };
+    for (tool, input) in [
+        (Tool::Json, "first"),
+        (Tool::Base64, "second"),
+        (Tool::Diff, "third"),
+    ] {
+        update_draft(&mut base, tool, input);
     }
     store.save(&base).unwrap();
     let concurrent = Store::at(path.clone());
     let mut disk = concurrent.load().unwrap();
     let mut local = base.clone();
-    local.tabs[0].input = "local first".into();
-    disk.tabs[1].input = "disk second".into();
+    update_draft(&mut local, Tool::Json, "local first");
+    update_draft(&mut disk, Tool::Base64, "disk second");
     concurrent.save(&disk).unwrap();
     assert!(store.save(&local).unwrap_err().is::<super::SaveConflict>());
     let recovery = store.prepare_recovery(local.clone()).unwrap();
     assert!(!recovery.has_conflicts());
     let (store, merged) = recovery.commit(true, &[]).unwrap();
-    assert_eq!(merged.tabs[0].input, "local first");
-    assert_eq!(merged.tabs[1].input, "disk second");
+    assert_eq!(merged.tool_draft(Tool::Json).unwrap().input, "local first");
+    assert_eq!(
+        merged.tool_draft(Tool::Base64).unwrap().input,
+        "disk second"
+    );
 
     let concurrent = Store::at(path);
     let mut disk = concurrent.load().unwrap();
     local = merged;
-    local.tabs[0].input = "local collision".into();
-    local.tabs[2].input = "local third".into();
-    disk.tabs[0].input = "disk collision".into();
+    update_draft(&mut local, Tool::Json, "local collision");
+    update_draft(&mut local, Tool::Diff, "local third");
+    update_draft(&mut disk, Tool::Json, "disk collision");
     concurrent.save(&disk).unwrap();
     let recovery = store.prepare_recovery(local.clone()).unwrap();
     assert!(recovery.has_conflicts());
 
-    disk.tabs[1].input = "new revision after confirmation appeared".into();
+    update_draft(
+        &mut disk,
+        Tool::Base64,
+        "new revision after confirmation appeared",
+    );
     concurrent.save(&disk).unwrap();
     assert!(
         recovery
@@ -839,12 +950,15 @@ fn recovery_merges_distinct_drafts_and_requires_a_choice_for_the_same_draft() {
     );
     let recovery = store.prepare_recovery(local).unwrap();
     let (store, merged) = recovery.commit(false, &[]).unwrap();
-    assert_eq!(merged.tabs[0].input, "disk collision");
     assert_eq!(
-        merged.tabs[1].input,
+        merged.tool_draft(Tool::Json).unwrap().input,
+        "disk collision"
+    );
+    assert_eq!(
+        merged.tool_draft(Tool::Base64).unwrap().input,
         "new revision after confirmation appeared"
     );
-    assert_eq!(merged.tabs[2].input, "local third");
+    assert_eq!(merged.tool_draft(Tool::Diff).unwrap().input, "local third");
     assert_eq!(store.load().unwrap(), merged);
 }
 
@@ -854,8 +968,7 @@ fn recovery_reloads_a_moved_workspace_without_touching_the_original() {
     let location = temp.path().join("original");
     let source = Store::in_config_dir(location.clone());
     let mut base = Workspace::default();
-    base.tabs.push(Draft::new(Tool::Json));
-    base.active_tab = Some(base.tabs[0].id.clone());
+    base.remember_tool_draft(Draft::new(Tool::Json));
     source.save(&base).unwrap();
     let other = Store::in_config_dir(location);
     other.load().unwrap();
@@ -865,7 +978,10 @@ fn recovery_reloads_a_moved_workspace_without_touching_the_original() {
         .unwrap()
         .unwrap();
     let mut local = base.clone();
-    local.tabs[0].input = "recover after move".into();
+    local.remember_tool_draft(Draft {
+        input: "recover after move".into(),
+        ..Draft::new(Tool::Json)
+    });
     assert_eq!(
         source
             .save(&local)

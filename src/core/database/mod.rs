@@ -18,9 +18,9 @@ mod session;
 mod sqlite;
 
 pub use config::{
-    ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, ElasticsearchConfig,
-    MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase, ServerConfig, SqlDraft,
-    SqliteConfig, TableColumnWidths,
+    ConnectionConfig, ConnectionGroup, ConnectionProfile, ConnectionType, DriverKind,
+    ElasticsearchConfig, MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase,
+    ServerConfig, SqlDraft, SqliteConfig, TableColumnWidths,
 };
 pub use mongodb::validate_mongo_document_edit;
 pub use password::ProtectedPassword;
@@ -58,7 +58,9 @@ fn connect_driver(
 ) -> Result<(Box<dyn DatabaseDriver>, String, CancelAction)> {
     match config {
         ConnectionConfig::Sqlite(config) => sqlite::connect(config),
-        ConnectionConfig::Mysql(config) => mysql::connect(config, password),
+        ConnectionConfig::Mysql(config) | ConnectionConfig::Mariadb(config) => {
+            mysql::connect(config, password)
+        }
         ConnectionConfig::Postgres(config) => postgres::connect(config, password),
         ConnectionConfig::Mongodb(config) => mongodb::connect(config, password),
         ConnectionConfig::Redis(config) => redis::connect(config, password),

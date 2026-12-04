@@ -1,10 +1,11 @@
 use super::{display::action_icon, *};
 use anyhow::Context as _;
 use devkit::database::{
-    Cell, ConnectionConfig, ConnectionGroup, ConnectionProfile, DriverKind, ElasticsearchConfig,
-    Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology, ResultSet,
-    SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig, TableColumnWidths,
+    Cell, ConnectionConfig, ConnectionGroup, ConnectionProfile, ConnectionType, DriverKind,
+    ElasticsearchConfig, Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology,
+    ResultSet, SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig, TableColumnWidths,
 };
+use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt;
@@ -801,7 +802,7 @@ struct ConnectionForm {
     editing: Option<String>,
     group: Option<String>,
     name: Entity<InputState>,
-    kind: Entity<ChoiceState>,
+    connection_type: ConnectionType,
     host: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
@@ -818,8 +819,8 @@ struct ConnectionForm {
     sentinel_service: Entity<InputState>,
     sentinel_auth: Entity<ChoiceState>,
     saved_redis_database: u32,
-    previous_kind: DriverKind,
     previous_default_port: u16,
+    body_scroll: ScrollHandle,
     tls: bool,
     message: String,
     error: bool,
@@ -858,15 +859,22 @@ impl ConnectionForm {
             .map(|s| s.as_ref())
             .unwrap_or("单机")
     }
-    fn driver(&self, cx: &App) -> DriverKind {
-        let selected = self.kind.read(cx).selected_value();
-        DriverKind::ALL
-            .into_iter()
-            .find(|kind| selected.is_some_and(|value| value.as_ref() == kind.name()))
-            .unwrap_or_default()
+    fn update_default_port(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+        let kind = self.connection_type.driver();
+        let port = if kind == DriverKind::Redis && self.redis_mode(cx) == "哨兵" {
+            26379
+        } else {
+            kind.port()
+        };
+        if self.port.read(cx).value() == self.previous_default_port.to_string() {
+            self.port.update(cx, |state, cx| {
+                state.set_value(port.to_string(), window, cx)
+            });
+        }
+        self.previous_default_port = port;
     }
     fn values(&self, cx: &App) -> anyhow::Result<(ConnectionProfile, String)> {
-        let kind = self.driver(cx);
+        let kind = self.connection_type.driver();
         let (with_user, with_password) = self.credential_fields(kind, cx);
         let password = if with_password {
             self.password.read(cx).value().to_string()
@@ -905,6 +913,9 @@ impl ConnectionForm {
             DriverKind::Sqlite => ConnectionConfig::Sqlite(SqliteConfig {
                 path: self.sqlite_path.read(cx).value().trim().into(),
             }),
+            DriverKind::Mysql if self.connection_type == ConnectionType::Mariadb => {
+                ConnectionConfig::Mariadb(server)
+            }
             DriverKind::Mysql => ConnectionConfig::Mysql(server),
             DriverKind::Postgres => ConnectionConfig::Postgres(server),
             DriverKind::Mongodb => ConnectionConfig::Mongodb(MongoConfig {
@@ -1022,9 +1033,10 @@ impl Workbench {
         } else {
             None
         };
-        let kind = connection
-            .map(|connection| connection.profile.config.kind())
+        let connection_type = connection
+            .map(|connection| connection.profile.config.connection_type())
             .unwrap_or_default();
+        let kind = connection_type.driver();
         let server = connection
             .map(|connection| {
                 let config = &connection.profile.config;
@@ -1163,68 +1175,55 @@ impl Workbench {
             )
         });
         let auth_database = input(auth_value, "admin", window, cx);
-        let initial_kind = kind;
-        let kind = cx.new(|cx| {
-            SelectState::new(
-                DriverKind::ALL
-                    .into_iter()
-                    .map(|kind| kind.name().into())
-                    .collect::<Vec<SharedString>>(),
-                Some(IndexPath::new(
-                    DriverKind::ALL
-                        .iter()
-                        .position(|value| *value == kind)
-                        .unwrap(),
-                )),
-                window,
-                cx,
-            )
-        });
-        let subscriptions = [&kind, &redis_mode, &mongo_auth, &redis_auth].map(|select| {
-            cx.subscribe_in(
-                select,
-                window,
-                |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-                    if let Some(form) = &mut this.database.form {
-                        let kind = form.driver(cx);
-                        let previous = form.previous_kind;
-                        let port = if kind == DriverKind::Redis && form.redis_mode(cx) == "哨兵" {
-                            26379
-                        } else {
-                            kind.port()
-                        };
-                        let current_port = form.port.read(cx).value();
-                        if current_port == form.previous_default_port.to_string() {
-                            form.port.update(cx, |state, cx| {
-                                state.set_value(port.to_string(), window, cx)
-                            });
+        let mut subscriptions = Vec::from(
+            [&redis_mode, &mongo_auth, &redis_auth, &sentinel_auth].map(|select| {
+                cx.subscribe_in(
+                    select,
+                    window,
+                    |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                        if let Some(form) = &mut this.database.form {
+                            form.update_default_port(window, cx);
+                            form.message.clear();
+                            form.error = false;
+                            cx.notify();
                         }
-                        form.previous_default_port = port;
-                        if previous != kind {
-                            let current_user = form.user.read(cx).value();
-                            if current_user == previous.default_user() {
-                                form.user.update(cx, |state, cx| {
-                                    state.set_value(kind.default_user(), window, cx)
-                                });
-                            }
-                            form.database.update(cx, |state, cx| {
-                                state.set_value(kind.default_database(), window, cx);
-                            });
-                            form.previous_kind = kind;
-                        }
+                    },
+                )
+            }),
+        );
+        subscriptions.extend(
+            [
+                &name,
+                &host,
+                &port,
+                &user,
+                &password,
+                &sqlite_path,
+                &database,
+                &auth_database,
+                &redis_nodes,
+                &sentinel_service,
+            ]
+            .map(|input| {
+                cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(form) = &mut this.database.form
+                        && !form.testing
+                        && !form.message.is_empty()
+                    {
                         form.message.clear();
                         form.error = false;
                         cx.notify();
                     }
-                },
-            )
-        });
+                })
+            }),
+        );
         self.database.form = Some(ConnectionForm {
             id: rand::random(),
             editing,
             group,
             name,
-            kind,
+            connection_type,
             host,
             port,
             user,
@@ -1241,19 +1240,44 @@ impl Workbench {
             sentinel_service,
             sentinel_auth,
             saved_redis_database,
-            previous_kind: initial_kind,
-            previous_default_port: if mode_index == 2 {
-                26379
-            } else {
-                initial_kind.port()
-            },
+            previous_default_port: if mode_index == 2 { 26379 } else { kind.port() },
+            body_scroll: ScrollHandle::new(),
             tls: server.tls,
             error: password_error.is_some(),
             message: password_error.unwrap_or_default(),
             testing: false,
-            _subscriptions: subscriptions.into(),
+            _subscriptions: subscriptions,
         });
         self.database.focus(window, cx);
+        cx.notify();
+    }
+    fn select_database_form_type(
+        &mut self,
+        connection_type: ConnectionType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &mut self.database.form else {
+            return;
+        };
+        if form.testing || form.connection_type == connection_type {
+            return;
+        }
+        let previous = std::mem::replace(&mut form.connection_type, connection_type).driver();
+        let kind = connection_type.driver();
+        form.update_default_port(window, cx);
+        if form.user.read(cx).value() == previous.default_user() {
+            form.user.update(cx, |state, cx| {
+                state.set_value(kind.default_user(), window, cx)
+            });
+        }
+        form.database.update(cx, |state, cx| {
+            state.set_value(kind.default_database(), window, cx)
+        });
+        form.message.clear();
+        form.error = false;
+        form.body_scroll.set_offset(Point::default());
+        form.name.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
     fn pick_sqlite_file(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1282,7 +1306,7 @@ impl Workbench {
                     .database
                     .form
                     .as_mut()
-                    .filter(|f| f.id == id && f.driver(cx) == DriverKind::Sqlite)
+                    .filter(|f| f.id == id && f.connection_type == ConnectionType::Sqlite)
                 else {
                     return;
                 };
@@ -1901,21 +1925,82 @@ impl Workbench {
             .as_deref()
             .and_then(|id| self.database.connection_index(id))
             .is_some_and(|i| self.database.connections[i].main.connected);
-        let kind = form.driver(cx);
+        let connection_type = form.connection_type;
+        let kind = connection_type.driver();
         let redis_mode = form.redis_mode(cx);
-        let field = |label: &'static str, id: &'static str, input: &Entity<InputState>| {
+        let (with_user, with_password) = form.credential_fields(kind, cx);
+        let type_mark = |kind: ConnectionType, size: f32| {
+            let (mark, light, dark) = match kind {
+                ConnectionType::Mysql => ("My", 0x315eb8, 0x9abaff),
+                ConnectionType::Mariadb => ("Ma", 0x875a38, 0xe7c0a1),
+                ConnectionType::Postgres => ("Pg", 0x2a5c9e, 0xabc9ff),
+                ConnectionType::Sqlite => ("Sq", 0x1f6074, 0xa9d8ec),
+                ConnectionType::Mongodb => ("Mg", 0x2f6948, 0xa3d8b1),
+                ConnectionType::Redis => ("Re", 0x9b4045, 0xffb4b6),
+                ConnectionType::Elasticsearch => ("Es", 0x6646a1, 0xd4bafa),
+            };
+            let color: Hsla = rgb(if self.workspace.dark { dark } else { light }).into();
             div()
-                .flex_1()
+                .size(px(size))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .bg(color.opacity(0.16))
+                .text_color(color)
+                .text_size(ui_px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(mark)
+        };
+        let type_choices = ConnectionType::ALL.map(|choice| {
+            let selected = choice == connection_type;
+            Button::new(("database-form-driver", choice as usize))
+                .ghost()
+                .selected(selected)
+                .toggled(selected)
+                .disabled(form.testing)
+                .accessibility_label(choice.name())
+                .w_full()
+                .h(px(38.))
+                .px_2()
+                .rounded_md()
+                .text_size(ui_px(13.))
+                .when(selected, |button| {
+                    button
+                        .bg(palette.tint)
+                        .border_1()
+                        .border_color(palette.accent.opacity(0.42))
+                        .text_color(palette.accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(type_mark(choice, 26.))
+                        .child(div().min_w_0().text_ellipsis().child(choice.name())),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_database_form_type(choice, window, cx);
+                }))
+        });
+        let caption = |label| {
+            div()
+                .text_size(ui_px(12.))
+                .text_color(palette.muted)
+                .child(tr(label))
+        };
+        let field = |label, id: &'static str, input: &Entity<InputState>| {
+            div()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
-                        .text_size(ui_px(12.))
-                        .text_color(palette.muted)
-                        .child(label),
-                )
+                .child(caption(label))
                 .child(
                     div()
                         .id(id)
@@ -1923,285 +2008,316 @@ impl Workbench {
                         .child(Input::new(input).disabled(form.testing)),
                 )
         };
+        let select = |label, id: &'static str, state: &Entity<ChoiceState>| {
+            div()
+                .id(id)
+                .test_support()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(caption(label))
+                .child(Select::new(state).disabled(form.testing))
+        };
+        let driver_rail = div()
+            .id("database-form-driver-list")
+            .test_support()
+            .aria_label(tr("数据库类型"))
+            .w(ui_px(220.))
+            .flex_none()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(palette.border)
+            .bg(palette.soft.opacity(0.54))
+            .px_2()
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                caption("数据库类型")
+                    .px_2()
+                    .pb_1()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .children(type_choices);
+        let body = div()
+            .id("database-form-body")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&form.body_scroll)
+            .px(px(20.))
+            .py(px(18.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .id("database-form-driver-heading")
+                    .test_support()
+                    .aria_label(connection_type.name())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(type_mark(connection_type, 32.))
+                    .child(
+                        div()
+                            .text_size(ui_px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(connection_type.name()),
+                    ),
+            )
+            .child(field("连接名称", "database-form-name", &form.name));
+        let body = if kind == DriverKind::Sqlite {
+            body.child(field(
+                "数据库文件",
+                "database-form-sqlite-path",
+                &form.sqlite_path,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        dialogs::button("database-form-sqlite-browse")
+                            .label(tr("浏览…"))
+                            .disabled(form.testing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_sqlite_file(false, window, cx);
+                            })),
+                    )
+                    .child(
+                        dialogs::button("database-form-sqlite-create")
+                            .label(tr("新建文件…"))
+                            .disabled(form.testing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_sqlite_file(true, window, cx);
+                            })),
+                    ),
+            )
+            .child(caption("连接名称留空时使用文件名。"))
+        } else {
+            let host_label = match (kind, redis_mode) {
+                (DriverKind::Redis, "集群") => "集群种子节点",
+                (DriverKind::Redis, "哨兵") => "哨兵节点",
+                _ => "主机",
+            };
+            body.when(kind == DriverKind::Redis, |body| {
+                body.child(select(
+                    "连接模式",
+                    "database-form-redis-mode",
+                    &form.redis_mode,
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(field(host_label, "database-form-host", &form.host).flex_1())
+                    .child(field("端口", "database-form-port", &form.port).w(px(100.))),
+            )
+            .when(kind == DriverKind::Redis && redis_mode != "单机", |body| {
+                body.child(field(
+                    "其他节点（可选）",
+                    "database-form-redis-nodes",
+                    &form.redis_nodes,
+                ))
+            })
+            .when(kind == DriverKind::Redis && redis_mode == "哨兵", |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(
+                            field(
+                                "主服务名",
+                                "database-form-sentinel-service",
+                                &form.sentinel_service,
+                            )
+                            .flex_1(),
+                        )
+                        .child(
+                            select(
+                                "哨兵认证",
+                                "database-form-sentinel-auth",
+                                &form.sentinel_auth,
+                            )
+                            .flex_1(),
+                        ),
+                )
+            })
+            .when(kind == DriverKind::Postgres, |body| {
+                body.child(field(
+                    "初始数据库",
+                    "database-form-database",
+                    &form.database,
+                ))
+            })
+            .when(
+                matches!(kind, DriverKind::Mongodb | DriverKind::Redis),
+                |body| {
+                    let auth = if kind == DriverKind::Mongodb {
+                        &form.mongo_auth
+                    } else {
+                        &form.redis_auth
+                    };
+                    body.child(select("验证", "database-form-auth-mode", auth))
+                },
+            )
+            .when(with_password, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .when(with_user, |row| {
+                            row.child(field("用户名", "database-form-user", &form.user).flex_1())
+                        })
+                        .child(field("密码", "database-form-password", &form.password).flex_1()),
+                )
+            })
+            .when(kind == DriverKind::Mongodb && with_user, |body| {
+                body.child(field(
+                    "认证数据库",
+                    "database-form-auth-database",
+                    &form.auth_database,
+                ))
+            })
+            .child(
+                div()
+                    .id("database-form-tls")
+                    .self_start()
+                    .test_support()
+                    .child(
+                        Checkbox::new("database-form-tls-toggle")
+                            .label(tr("启用 TLS（验证证书）"))
+                            .checked(form.tls)
+                            .disabled(form.testing)
+                            .on_change(cx.listener(|this, checked, _, cx| {
+                                if let Some(form) = &mut this.database.form {
+                                    form.tls = *checked;
+                                    form.message.clear();
+                                    form.error = false;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+        };
         let title = tr(if form.editing.is_some() {
             "编辑数据库连接"
         } else {
             "新建数据库连接"
         });
+        let theme = cx.global::<Theme>();
+        let (status_icon, status_color) = if form.error {
+            (assets::IconName::CircleAlert, theme.danger)
+        } else if form.testing {
+            (assets::IconName::Info, palette.accent)
+        } else {
+            (assets::IconName::Check, theme.success)
+        };
+        let save_style = ButtonCustomVariant::new(cx)
+            .color(palette.accent)
+            .foreground(if self.workspace.dark {
+                palette.background
+            } else {
+                palette.panel
+            })
+            .hover(palette.accent.opacity(0.96))
+            .active(palette.accent.opacity(0.9));
         dialogs::overlay(cx)
             .child(
                 dialogs::surface(cx)
                     .id("database-connection-form")
                     .test_support()
-                    .w(px(640.))
+                    .w(px(dialogs::EDITOR))
+                    .h(px(610.))
                     .child(
-                        dialogs::header(title, cx).child(
-                            dialogs::style_close(Button::new("database-form-close"))
-                                .icon(action_icon(assets::IconName::X, true))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.database.close_form();
-                                    this.focus_current(window, cx);
-                                    cx.notify();
-                                })),
-                        ),
+                        dialogs::header_row(cx)
+                            .child(
+                                div()
+                                    .size(px(32.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_md()
+                                    .bg(palette.tint)
+                                    .text_color(palette.accent)
+                                    .child(Icon::new(assets::IconName::Database).size(px(16.))),
+                            )
+                            .child(
+                                div()
+                                    .id("workbench-dialog-title")
+                                    .test_support()
+                                    .aria_label(title)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(ui_px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                dialogs::style_close(Button::new("database-form-close"))
+                                    .icon(action_icon(assets::IconName::X, true))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.database.close_form();
+                                        this.focus_current(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
-                            .id("database-form-body")
-                            .min_h_0()
-                            .max_h(px(460.))
-                            .overflow_y_scroll()
-                            .px(px(20.))
-                            .py(px(12.))
                             .flex()
-                            .flex_col()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_4()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_size(ui_px(12.))
-                                                    .text_color(palette.muted)
-                                                    .child(tr("数据库类型")),
-                                            )
-                                            .child(Select::new(&form.kind).disabled(form.testing)),
-                                    )
-                                    .child(field("连接名称", "database-form-name", &form.name)),
-                            )
-                            .when(kind == DriverKind::Sqlite, |body| {
-                                body.child(
-                                    div()
-                                        .flex()
-                                        .items_end()
-                                        .gap_2()
-                                        .child(field(
-                                            "数据库文件",
-                                            "database-form-sqlite-path",
-                                            &form.sqlite_path,
-                                        ))
-                                        .child(
-                                            Button::new("database-form-sqlite-browse")
-                                                .label(tr("浏览…"))
-                                                .disabled(form.testing)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.pick_sqlite_file(false, window, cx)
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("database-form-sqlite-create")
-                                                .label(tr("新建文件…"))
-                                                .disabled(form.testing)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.pick_sqlite_file(true, window, cx)
-                                                })),
-                                        ),
-                                )
-                            })
-                            .when(kind != DriverKind::Sqlite, |body| {
-                                body.child(
-                                    div()
-                                        .text_size(ui_px(12.))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .child(tr("连接地址")),
-                                )
-                                .when(kind == DriverKind::Redis, |body| {
-                                    body.child(
-                                        div()
-                                            .id("database-form-redis-mode")
-                                            .test_support()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_size(ui_px(12.))
-                                                    .text_color(palette.muted)
-                                                    .child(tr("连接模式")),
-                                            )
-                                            .child(
-                                                Select::new(&form.redis_mode)
-                                                    .disabled(form.testing),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_4()
-                                        .child(field(
-                                            match (kind, redis_mode) {
-                                                (DriverKind::Redis, "集群") => "集群种子节点",
-                                                (DriverKind::Redis, "哨兵") => "哨兵节点",
-                                                _ => "主机",
-                                            },
-                                            "database-form-host",
-                                            &form.host,
-                                        ))
-                                        .child(div().w(px(112.)).flex_none().child(field(
-                                            "端口",
-                                            "database-form-port",
-                                            &form.port,
-                                        ))),
-                                )
-                                .child(
-                                    div()
-                                        .id("database-form-tls")
-                                        .self_start()
-                                        .test_support()
-                                        .child(
-                                            Checkbox::new("database-form-tls-toggle")
-                                                .label(tr("TLS（验证证书）"))
-                                                .checked(form.tls)
-                                                .disabled(form.testing)
-                                                .on_change(cx.listener(|this, checked, _, cx| {
-                                                    if let Some(form) = &mut this.database.form {
-                                                        form.tls = *checked;
-                                                        form.message.clear();
-                                                        form.error = false;
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                        ),
-                                )
-                                .when(kind == DriverKind::Redis && redis_mode != "单机", |body| {
-                                    body.child(field(
-                                        "其他节点（可选）",
-                                        "database-form-redis-nodes",
-                                        &form.redis_nodes,
-                                    ))
-                                })
-                                .when(kind == DriverKind::Redis && redis_mode == "哨兵", |body| {
-                                    body.child(
-                                        div()
-                                            .flex()
-                                            .gap_4()
-                                            .child(field(
-                                                "主服务名",
-                                                "database-form-sentinel-service",
-                                                &form.sentinel_service,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .text_size(ui_px(12.))
-                                                            .text_color(palette.muted)
-                                                            .child(tr("哨兵认证")),
-                                                    )
-                                                    .child(
-                                                        Select::new(&form.sentinel_auth)
-                                                            .disabled(form.testing),
-                                                    ),
-                                            ),
-                                    )
-                                })
-                                .when(kind == DriverKind::Postgres, |body| {
-                                    body.child(field(
-                                        "初始数据库",
-                                        "database-form-database",
-                                        &form.database,
-                                    ))
-                                })
-                                .when(
-                                    matches!(kind, DriverKind::Mongodb | DriverKind::Redis),
-                                    |body| {
-                                        let auth = if kind == DriverKind::Mongodb {
-                                            &form.mongo_auth
-                                        } else {
-                                            &form.redis_auth
-                                        };
-                                        body.child(
-                                            div()
-                                                .id("database-form-auth-mode")
-                                                .test_support()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .text_size(ui_px(12.))
-                                                        .text_color(palette.muted)
-                                                        .child(tr("验证")),
-                                                )
-                                                .child(Select::new(auth).disabled(form.testing)),
-                                        )
-                                    },
-                                )
-                                .when(
-                                    kind == DriverKind::Mongodb
-                                        && form.credential_fields(kind, cx).0,
-                                    |body| {
-                                        body.child(field(
-                                            "认证数据库",
-                                            "database-form-auth-database",
-                                            &form.auth_database,
-                                        ))
-                                    },
-                                )
-                                .when(
-                                    form.credential_fields(kind, cx).1,
-                                    |body| {
-                                        body.child(
-                                            div()
-                                                .flex()
-                                                .gap_4()
-                                                .when(form.credential_fields(kind, cx).0, |row| {
-                                                    row.child(field(
-                                                        "用户名",
-                                                        "database-form-user",
-                                                        &form.user,
-                                                    ))
-                                                })
-                                                .child(field(
-                                                    "密码",
-                                                    "database-form-password",
-                                                    &form.password,
-                                                )),
-                                        )
-                                    },
-                                )
-                            }),
+                            .min_h_0()
+                            .flex_1()
+                            .child(driver_rail)
+                            .child(body),
                     )
                     .when(!form.message.is_empty(), |el| {
                         el.child(
                             div()
+                                .id("database-form-message")
+                                .test_support()
                                 .max_h(px(72.))
                                 .flex_none()
-                                .mx(px(20.))
+                                .mx(px(16.))
+                                .mt_2()
                                 .mb_3()
-                                .id("database-form-message")
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(status_color.opacity(0.12))
                                 .overflow_y_scroll()
-                                .text_size(ui_px(12.))
-                                .text_color(if form.error {
-                                    rgb(0xe58b98).into()
-                                } else {
-                                    palette.accent
-                                })
-                                .child(form.message.clone()),
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(
+                                    Icon::new(status_icon)
+                                        .size(px(15.))
+                                        .text_color(status_color),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(ui_px(12.))
+                                        .child(form.message.clone()),
+                                ),
                         )
                     })
                     .child(
                         dialogs::footer(cx)
                             .child(
                                 dialogs::button("database-test")
-                                    .label(if form.testing {
+                                    .label(tr(if form.testing {
                                         "测试连接中…"
                                     } else {
                                         "测试连接"
-                                    })
+                                    }))
                                     .disabled(form.testing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.test_database_form(window, cx)
@@ -2220,12 +2336,13 @@ impl Workbench {
                             )
                             .child(
                                 dialogs::button("database-form-save")
-                                    .label(if reconnect {
+                                    .label(tr(if reconnect {
                                         "保存并重新连接"
                                     } else {
                                         "保存"
-                                    })
-                                    .primary()
+                                    }))
+                                    .custom(save_style)
+                                    .when(!form.testing, |button| button.bg(palette.accent))
                                     .disabled(form.testing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_database_form(window, cx)

@@ -1,8 +1,8 @@
 use super::test_support::*;
-use super::{Cell, ConnectionConfig, DatabaseState, IndexPath, Store, Tool};
+use super::{Cell, ConnectionConfig, ConnectionType, DatabaseState, IndexPath, Store, Tool};
 use crate::ui::test_support::Harness;
 use gpui_kit::TestAppContext;
-use gpui_kit::{AppContext, px, size, test::TestWindowExt};
+use gpui_kit::{AppContext, ScrollDelta, point, px, size, test::TestWindowExt};
 
 #[test]
 fn nosql_json_preview_fits_one_line_without_changing_cell_contents() {
@@ -34,6 +34,7 @@ fn form_focus_keeps_the_normal_field_border_in_both_themes(cx: &mut TestAppConte
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, ("database-form-driver", ConnectionType::Redis as usize));
     for dark in [true, false] {
         let fields = h.update(cx, |view, window, cx| {
             if view.workspace.dark != dark {
@@ -46,8 +47,8 @@ fn form_focus_keeps_the_normal_field_border_in_both_themes(cx: &mut TestAppConte
                     form.name.focus_handle(cx),
                 ),
                 (
-                    ("select", form.kind.entity_id()).into(),
-                    form.kind.focus_handle(cx),
+                    ("select", form.redis_mode.entity_id()).into(),
+                    form.redis_mode.focus_handle(cx),
                 ),
             ]
         });
@@ -79,6 +80,24 @@ fn form_focus_keeps_the_normal_field_border_in_both_themes(cx: &mut TestAppConte
                 );
             });
         }
+        h.update(cx, |_, window, _| {
+            let button = window
+                .find("database-form-save")
+                .bounds()
+                .scale(window.scale_factor());
+            let accent = super::Palette::new(dark).accent.into();
+            let fills: Vec<_> = window
+                .painted_quads()
+                .iter()
+                .filter(|quad| {
+                    quad.bounds
+                        .is_contained_within(&button.dilate(px(2.).scale(window.scale_factor())))
+                        && quad.bounds.contains(&button.center())
+                })
+                .map(|quad| quad.background)
+                .collect();
+            assert!(fills.contains(&accent), "Save button fills: {fills:?}");
+        });
         h.click(cx, "database-form-name");
         cx.update_window(h.window.into(), |_, window, cx| {
             window.input("x", cx);
@@ -101,28 +120,25 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
     cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    let (initial_panel, initial_save) = h.update(cx, |_, window, _| {
+        (
+            window.find("database-connection-form").bounds(),
+            window.find("database-form-save").bounds(),
+        )
+    });
+    assert!(initial_panel.size.height >= px(600.));
     for dark in [true, false] {
         h.update(cx, |view, window, cx| {
             if view.workspace.dark != dark {
                 view.theme(&super::super::SwitchTheme, window, cx);
             }
         });
-        for (index, kind) in DriverKind::ALL.into_iter().enumerate() {
-            h.update(cx, |view, window, cx| {
-                view.database
-                    .form
-                    .as_ref()
-                    .unwrap()
-                    .kind
-                    .update(cx, |state, cx| {
-                        state.set_selected_index(Some(IndexPath::new(index)), window, cx);
-                        cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
-                    });
-            });
-            h.settle(cx);
+        for connection_type in ConnectionType::ALL {
+            let kind = connection_type.driver();
+            h.click(cx, ("database-form-driver", connection_type as usize));
             h.update(cx, |view, _, cx| {
                 let form = view.database.form.as_ref().unwrap();
-                assert_eq!(form.driver(cx), kind);
+                assert_eq!(form.connection_type, connection_type);
                 assert_eq!(form.port.read(cx).value(), kind.port().to_string());
                 assert_eq!(form.database.read(cx).value(), kind.default_database());
                 if kind == DriverKind::Sqlite {
@@ -133,6 +149,7 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 assert!(password.is_empty());
                 assert_eq!(profile.name, format!("127.0.0.1:{}", kind.port()));
                 assert_eq!(profile.config.kind(), kind);
+                assert_eq!(profile.config.connection_type(), connection_type);
                 assert!(!profile.config.endpoint().3, "{kind:?}");
                 if let ConnectionConfig::Mongodb(config) = profile.config {
                     assert_eq!(config.auth_database, "admin");
@@ -140,11 +157,20 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
             });
             cx.update_window(h.window.into(), |_, window, _| {
                 let panel = window.find("database-connection-form").bounds();
-                let fields = window.within("database-connection-form").elements();
+                let rail = window.find("database-form-driver-list").bounds();
+                let body = window.find("database-form-body").bounds();
+                let selected = window.find(("database-form-driver", connection_type as usize));
+                assert_eq!(panel, initial_panel, "{connection_type:?}");
+                assert_eq!(window.find("database-form-save").bounds(), initial_save);
+                assert!(selected.visible());
+                assert_eq!(selected.checked(), Some(true));
+                assert!(selected.bounds().is_contained_within(&rail));
+                assert!(rail.right() <= body.left());
                 assert!(
-                    fields
-                        .iter()
-                        .any(|field| field.value() == Some(kind.name()))
+                    window
+                        .within("database-form-body")
+                        .find_by_label(connection_type.name())
+                        .visible()
                 );
                 assert_eq!(
                     !window.find_all("database-form-tls").is_empty(),
@@ -201,12 +227,8 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
         let form = view.database.form.as_ref().unwrap();
         form.port
             .update(cx, |state, cx| state.set_value("12345", window, cx));
-        form.kind.update(cx, |state, cx| {
-            state.set_selected_index(Some(IndexPath::new(3)), window, cx);
-            cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
-        });
     });
-    h.settle(cx);
+    h.click(cx, ("database-form-driver", ConnectionType::Redis as usize));
     h.update(cx, |view, window, cx| {
         let form = view.database.form.as_ref().unwrap();
         assert_eq!(form.port.read(cx).value(), "12345");
@@ -214,10 +236,43 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
             state.set_selected_index(Some(IndexPath::new(2)), window, cx);
             cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
         });
+        form.redis_auth.update(cx, |state, cx| {
+            state.set_selected_value(&"用户名和密码".into(), window, cx);
+            cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
+        });
     });
     h.settle(cx);
+    let (name, save) = cx
+        .update_window(h.window.into(), |_, window, cx| {
+            let name = window.find("database-form-name").bounds();
+            let save = window.find("database-form-save").bounds();
+            window.scroll(
+                "database-form-body",
+                ScrollDelta::Lines(point(0., -28.)),
+                cx,
+            );
+            (name, save)
+        })
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-form-name").bounds().top() < name.top());
+        assert_eq!(window.find("database-form-save").bounds(), save);
+        assert!(window.find("database-form-tls").visible());
+    });
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::Postgres as usize),
+    );
+    h.click(cx, ("database-form-driver", ConnectionType::Redis as usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.find("database-form-name").visible());
+    });
     h.update(cx, |view, window, cx| {
         let form = view.database.form.as_ref().unwrap();
+        form.redis_auth.update(cx, |state, cx| {
+            state.set_selected_value(&"无认证".into(), window, cx);
+        });
         assert_eq!(form.port.read(cx).value(), "12345");
         assert!(
             form.values(cx)
@@ -351,19 +406,11 @@ fn network_connection_form_uses_host_and_port_for_blank_names(cx: &mut TestAppCo
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
-    for (index, kind) in super::DriverKind::ALL
+    for connection_type in ConnectionType::ALL
         .into_iter()
-        .enumerate()
-        .filter(|(_, kind)| *kind != super::DriverKind::Sqlite)
+        .filter(|kind| *kind != ConnectionType::Sqlite)
     {
-        h.update(cx, |view, window, cx| {
-            let form = view.database.form.as_ref().unwrap();
-            form.kind.update(cx, |state, cx| {
-                state.set_selected_index(Some(IndexPath::new(index)), window, cx);
-                cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
-            });
-        });
-        h.settle(cx);
+        h.click(cx, ("database-form-driver", connection_type as usize));
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
             form.host.update(cx, |state, cx| {
@@ -379,7 +426,7 @@ fn network_connection_form_uses_host_and_port_for_blank_names(cx: &mut TestAppCo
                 form.name
                     .update(cx, |state, cx| state.set_value(name, window, cx));
                 let (profile, _) = form.values(cx).unwrap();
-                assert_eq!(profile.name, expected, "{kind:?}: {name:?}");
+                assert_eq!(profile.name, expected, "{connection_type:?}: {name:?}");
                 assert_eq!(profile.config.endpoint().0, "db.example.test");
                 assert_eq!(profile.config.endpoint().1, 15432);
             }
@@ -394,18 +441,13 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
     for index in 2..5 {
-        h.update(cx, |view, window, cx| {
-            view.database
-                .form
-                .as_ref()
-                .unwrap()
-                .kind
-                .update(cx, |state, cx| {
-                    state.set_selected_index(Some(IndexPath::new(index)), window, cx);
-                    cx.emit(super::SelectEvent::Confirm(state.selected_value().cloned()));
-                });
-        });
-        h.settle(cx);
+        h.click(
+            cx,
+            (
+                "database-form-driver",
+                ConnectionType::from(DriverKind::ALL[index]) as usize,
+            ),
+        );
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
             if index == 2 || index == 3 {
@@ -455,10 +497,99 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn mysql_and_mariadb_keep_distinct_types_through_save_edit_and_copy(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    let workspace = h.directory.path().join("workspace.sqlite3");
+    h.click(cx, ("module", 1usize));
+    h.update(cx, |view, window, cx| {
+        let config: ConnectionConfig = serde_json::from_str(
+            r#"{"driver":"mysql","settings":{"host":"legacy.example.test","port":13306,"user":"local_user","database":"seed_db","tls":true}}"#,
+        )
+        .unwrap();
+        let legacy = super::ConnectionProfile {
+            id: "legacy-mysql".into(),
+            name: "旧连接".into(),
+            config,
+            command: String::new(),
+            group: None,
+        };
+        view.database.connections.push(super::DatabaseConnection::new(legacy, window, cx));
+        cx.notify();
+    });
+    h.settle(cx);
+    choose_connection_menu(&h, cx, 0, "编辑连接");
+    h.update(cx, |view, _, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.connection_type, ConnectionType::Mysql);
+        assert_eq!(form.port.read(cx).value(), "13306");
+        assert_eq!(form.values(cx).unwrap().0.config.database(), "seed_db");
+        assert!(form.tls);
+    });
+    h.click(cx, "database-form-cancel");
+
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::Mariadb as usize),
+    );
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.port.read(cx).value(), "3306");
+        assert_eq!(form.user.read(cx).value(), "root");
+        form.name
+            .update(cx, |state, cx| state.set_value("MariaDB 示例", window, cx));
+    });
+    h.click(cx, "database-form-save");
+
+    choose_connection_menu(&h, cx, 1, "编辑连接");
+    h.update(cx, |view, _, _| {
+        assert_eq!(
+            view.database.form.as_ref().unwrap().connection_type,
+            ConnectionType::Mariadb
+        );
+    });
+    h.click(cx, "database-form-cancel");
+    choose_connection_menu(&h, cx, 1, "新建连接…");
+    h.update(cx, |view, _, _| {
+        assert_eq!(
+            view.database.form.as_ref().unwrap().connection_type,
+            ConnectionType::Mariadb
+        );
+    });
+    h.click(cx, "database-form-cancel");
+    choose_connection_menu(&h, cx, 1, "复制连接…");
+    h.click(cx, "database-form-save");
+
+    let stored = Store::at(workspace).load().unwrap().database;
+    assert_eq!(stored.connections.len(), 3);
+    assert_eq!(
+        stored.connections[0].config.connection_type(),
+        ConnectionType::Mysql
+    );
+    assert_eq!(stored.connections[0].config.database(), "seed_db");
+    for profile in &stored.connections[1..] {
+        assert!(matches!(profile.config, ConnectionConfig::Mariadb(_)));
+        assert_eq!(profile.config.kind(), super::DriverKind::Mysql);
+        assert_eq!(
+            serde_json::to_value(&profile.config).unwrap()["driver"],
+            "mariadb"
+        );
+    }
+    assert_eq!(stored.connections[1].config, stored.connections[2].config);
+    assert_ne!(stored.connections[1].id, stored.connections[2].id);
+}
+
+#[gpui_kit::test]
 fn connection_form_validates_before_saving_and_cancel_preserves_tools(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "工具草稿保留");
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    let (panel, test_button) = h.update(cx, |_, window, _| {
+        (
+            window.find("database-connection-form").bounds(),
+            window.find("database-test").bounds(),
+        )
+    });
     h.update(cx, |view, window, cx| {
         let form = view.database.form.as_ref().unwrap();
         form.host
@@ -468,11 +599,26 @@ fn connection_form_validates_before_saving_and_cancel_preserves_tools(cx: &mut T
         });
     });
     h.click(cx, "database-form-save");
-    h.update(cx, |view, _, _| {
+    h.update(cx, |view, window, _| {
         assert!(view.database.connections.is_empty());
         let form = view.database.form.as_ref().unwrap();
         assert!(form.error);
         assert!(form.message.contains("主机不能为空"));
+        let feedback = window.find("database-form-message");
+        assert!(feedback.visible());
+        assert_eq!(window.find("database-connection-form").bounds(), panel);
+        assert_eq!(window.find("database-test").bounds(), test_button);
+        assert!(feedback.bounds().bottom() <= window.find("database-test").bounds().top());
+    });
+    h.click(cx, "database-form-host");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.input("localhost", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    h.update(cx, |view, window, _| {
+        assert!(view.database.form.as_ref().unwrap().message.is_empty());
+        assert!(window.try_find("database-form-message").is_none());
     });
     h.click(cx, "database-form-cancel");
     h.click(cx, ("module", 0usize));
@@ -498,11 +644,14 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
         let h = Harness::new(cx, Tool::Base64, "工具区内容");
         h.click(cx, ("module", 1usize));
         choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+        if postgres {
+            h.click(
+                cx,
+                ("database-form-driver", ConnectionType::Postgres as usize),
+            );
+        }
         h.update(cx, |view, window, cx| {
             let form = view.database.form.as_ref().unwrap();
-            form.kind.update(cx, |state, cx| {
-                state.set_selected_index(Some(IndexPath::new(usize::from(postgres))), window, cx)
-            });
             for (state, text) in [
                 (&form.name, "数据库界面验收".into()),
                 (&form.host, value("HOST")),

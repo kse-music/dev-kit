@@ -20,12 +20,14 @@ pub use recovery::{Recovery, SaveConflict};
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
 const SCHEMA_VERSION: i64 = 8;
+const JWT_DRAFT_BINDING: &[u8] = b"DevKit/tool-draft/jwt";
 
 enum State {
     Unloaded,
     Ready {
         revision: Option<i64>,
         workspace: Box<Workspace>,
+        legacy_tool_tabs: bool,
     },
     Unavailable,
 }
@@ -89,25 +91,26 @@ impl Store {
     pub fn load(&self) -> Result<Workspace> {
         *self.state.borrow_mut() = State::Unavailable;
         self.check_location()?;
-        let (revision, workspace) = if self.path.try_exists().context("检查工作区路径失败")?
-        {
-            let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let tx = db.transaction()?;
-            check_schema(&tx)?;
-            ensure!(
-                !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
-                "工作区对象关联无效"
-            );
-            let revision = revision(&tx)?;
-            let workspace = read::workspace(&tx, &self.path)?;
-            tx.commit()?;
-            (Some(revision), workspace)
-        } else {
-            (None, Workspace::default())
-        };
+        let (revision, workspace, legacy_tool_tabs) =
+            if self.path.try_exists().context("检查工作区路径失败")? {
+                let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                let tx = db.transaction()?;
+                check_schema(&tx)?;
+                ensure!(
+                    !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+                    "工作区对象关联无效"
+                );
+                let revision = revision(&tx)?;
+                let (workspace, legacy_tool_tabs) = read::workspace(&tx, &self.path)?;
+                tx.commit()?;
+                (Some(revision), workspace, legacy_tool_tabs)
+            } else {
+                (None, Workspace::default(), false)
+            };
         *self.state.borrow_mut() = State::Ready {
             revision,
             workspace: Box::new(workspace.clone()),
+            legacy_tool_tabs,
         };
         Ok(workspace)
     }
@@ -128,6 +131,7 @@ impl Store {
         let State::Ready {
             revision,
             workspace: previous,
+            legacy_tool_tabs,
         } = &mut *state
         else {
             anyhow::bail!("工作空间无法保存，原文件保留");
@@ -136,11 +140,16 @@ impl Store {
         if revision.is_none() {
             fs::create_dir_all(parent).context("创建配置目录失败")?;
         }
-        let changes =
-            WorkspaceChanges::between(revision.map(|_| previous.as_ref()), workspace, &self.path)?;
-        let workspace_changed = !changes.is_empty();
+        let changes = WorkspaceChanges::between(
+            revision.map(|_| previous.as_ref()),
+            workspace,
+            &self.path,
+            *legacy_tool_tabs,
+        )?;
+        let workspace_changed = *legacy_tool_tabs || !changes.is_empty();
         if workspace_changed || !history.is_empty() {
-            *revision = Some(self.apply(&changes, history, *revision)?);
+            *revision = Some(self.apply(&changes, history, *revision, *legacy_tool_tabs)?);
+            *legacy_tool_tabs = false;
         }
         if workspace_changed {
             **previous = workspace.clone();
@@ -160,6 +169,7 @@ impl Store {
         changes: &WorkspaceChanges,
         history: &[HistoryChange<'_>],
         expected: Option<i64>,
+        legacy_tool_tabs: bool,
     ) -> Result<i64> {
         let temporary = if expected.is_none() {
             Some(
@@ -185,6 +195,12 @@ impl Store {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         changes.apply(&tx)?;
+        if legacy_tool_tabs {
+            tx.execute_batch(
+                "UPDATE workspace_state SET active_tab=NULL WHERE id=1; DELETE FROM tool_tabs;",
+            )
+            .context("清理已迁移的工具页签失败")?;
+        }
         for change in history {
             change.apply(&tx, &self.path).context("写入执行历史失败")?;
         }

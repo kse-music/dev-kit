@@ -1,3 +1,4 @@
+-- Retained in schema version 8 for importing tool drafts from older versions.
 CREATE TABLE tool_tabs (
     id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, tool TEXT NOT NULL,
     input TEXT NOT NULL, secondary TEXT NOT NULL, options TEXT NOT NULL, comparison_cleared INTEGER NOT NULL

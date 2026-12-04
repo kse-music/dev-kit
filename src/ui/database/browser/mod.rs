@@ -228,15 +228,10 @@ fn connection_menu(
             assets::IconName::Plug,
             {
                 let group = connection.profile.group.clone();
-                let kind = connection.profile.config.kind();
+                let kind = connection.profile.config.connection_type();
                 move |this, window, cx| {
                     this.open_database_form(None, group.clone(), window, cx);
-                    if let Some(form) = &this.database.form {
-                        form.kind.update(cx, |state, cx| {
-                            state.set_selected_value(&kind.name().into(), window, cx);
-                            cx.emit(SelectEvent::Confirm(state.selected_value().cloned()));
-                        });
-                    }
+                    this.select_database_form_type(kind, window, cx);
                 }
             },
         ))
@@ -781,7 +776,9 @@ impl TablePage {
     fn tab_title(&self, profile: &ConnectionProfile) -> String {
         let object = &self.object;
         let connection = match &profile.config {
-            ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => {
+            ConnectionConfig::Mysql(server)
+            | ConnectionConfig::Mariadb(server)
+            | ConnectionConfig::Postgres(server) => {
                 format!("{} {}", server.host, server.port)
             }
             ConnectionConfig::Sqlite(_) => profile.name.clone(),
