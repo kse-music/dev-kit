@@ -5,7 +5,7 @@ use std::{
     net::{TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -15,26 +15,36 @@ pub(super) struct Server {
     stop: Arc<AtomicBool>,
     pub(super) requests: Arc<Mutex<Vec<Vec<u8>>>>,
     pub(super) closed: Arc<AtomicBool>,
+    pub(super) connections: Arc<AtomicUsize>,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Server {
     pub(super) fn new() -> Self {
+        Self::start(false)
+    }
+    pub(super) fn keep_alive() -> Self {
+        Self::start(true)
+    }
+    fn start(keep_alive: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback API fixture");
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let closed = Arc::new(AtomicBool::new(false));
+        let connections = Arc::new(AtomicUsize::new(0));
         let stopping = stop.clone();
         let captured = requests.clone();
         let disconnected = closed.clone();
+        let accepted = connections.clone();
         let worker = thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        accepted.fetch_add(1, Ordering::Relaxed);
                         let captured = captured.clone();
                         let disconnected = disconnected.clone();
-                        thread::spawn(move || handle(stream, captured, disconnected));
+                        thread::spawn(move || handle(stream, captured, disconnected, keep_alive));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2))
@@ -48,6 +58,7 @@ impl Server {
             stop,
             requests,
             closed,
+            connections,
             thread: Some(worker),
         }
     }
@@ -61,16 +72,33 @@ impl Drop for Server {
         self.thread.take().unwrap().join().unwrap();
     }
 }
-fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc<AtomicBool>) {
+fn handle(
+    mut stream: TcpStream,
+    captured: Arc<Mutex<Vec<Vec<u8>>>>,
+    closed: Arc<AtomicBool>,
+    keep_alive: bool,
+) {
     stream.set_nonblocking(false).unwrap();
+    if keep_alive {
+        stream.set_nodelay(true).unwrap();
+    }
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
+    while handle_request(&mut stream, &captured, &closed, keep_alive) {}
+}
+
+fn handle_request(
+    stream: &mut TcpStream,
+    captured: &Mutex<Vec<Vec<u8>>>,
+    closed: &AtomicBool,
+    keep_alive: bool,
+) -> bool {
     let mut request = Vec::new();
     let mut byte = [0];
     while !request.ends_with(b"\r\n\r\n") {
         if stream.read(&mut byte).unwrap_or(0) == 0 {
-            return;
+            return false;
         }
         request.push(byte[0]);
     }
@@ -115,6 +143,31 @@ fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc
         .split_whitespace()
         .nth(1)
         .unwrap();
+    if let Some((bytes, marker)) = path
+        .strip_prefix("/batch-binary/")
+        .and_then(|parameters| parameters.split_once('/'))
+        .and_then(|(bytes, marker)| {
+            Some((bytes.parse::<usize>().ok()?, marker.parse::<u8>().ok()?))
+        })
+    {
+        let block = [marker; 64 * 1024];
+        if write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {bytes}\r\nConnection: close\r\n\r\n"
+        )
+        .is_ok()
+        {
+            let mut left = bytes;
+            while left > 0 {
+                let size = left.min(block.len());
+                if stream.write_all(&block[..size]).is_err() {
+                    break;
+                }
+                left -= size;
+            }
+        }
+        return false;
+    }
     let chat_question = (path == "/chat2db/chat/completions").then(|| {
         let (_, body) = request.split_at(headers.len());
         let request: serde_json::Value = serde_json::from_slice(body).unwrap();
@@ -150,8 +203,9 @@ fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc
                 Err(_) => break,
             }
         }
-        return;
+        return false;
     }
+    let redirect_header;
     let (status, extra, body) = if let Some(question) = chat_question {
         let content = if question.starts_with("DevKit model connection test.") {
             "OK".to_owned()
@@ -189,6 +243,15 @@ fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc
             }}"#
             .to_vec(),
         )
+    } else if let Some(location) = path.strip_prefix("/redirect-to?") {
+        redirect_header = format!("Location: {location}\r\n");
+        ("302 Found", redirect_header.as_str(), vec![])
+    } else if path == "/redirect-slow" {
+        thread::sleep(Duration::from_millis(300));
+        ("302 Found", "Location: /slow\r\n", vec![])
+    } else if path == "/slow" {
+        thread::sleep(Duration::from_millis(300));
+        ("200 OK", "", b"ok".to_vec())
     } else if path.starts_with("/redirect") {
         ("302 Found", "Location: /echo\r\n", vec![])
     } else if path.starts_with("/cookie") {
@@ -252,10 +315,10 @@ fn handle(mut stream: TcpStream, captured: Arc<Mutex<Vec<Vec<u8>>>>, closed: Arc
                 .into_bytes(),
         )
     };
+    let connection = if keep_alive { "keep-alive" } else { "close" };
     let head = format!(
-        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: {connection}\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&body);
+    stream.write_all(head.as_bytes()).is_ok() && stream.write_all(&body).is_ok() && keep_alive
 }

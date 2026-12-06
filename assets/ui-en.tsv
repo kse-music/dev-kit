@@ -348,6 +348,8 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 代码段	Snippets
 复制结果	Copy result
 查询结果	Query results
+查询预览	Query preview
+已显示前 {rows} 行 · 正在继续读取…	Showing the first {rows} rows · Reading more…
 连接查询	Connection query
 复制单元格	Copy cell
 搜索数据库	Search databases

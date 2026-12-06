@@ -1,9 +1,12 @@
 use super::protected::protect;
-use crate::api::{Request, RequestOutput, response_bytes};
+use crate::api::{Field, Request, RequestOutput, Response, assertions::Verdict, response_bytes};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
+use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
+use serde_json::ser::Formatter;
 use std::{
     fmt,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -55,7 +58,70 @@ impl SnapshotKey<'_> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct BinaryBody(#[serde(with = "response_bytes")] Vec<u8>);
+struct BinaryBody(
+    #[serde(
+        serialize_with = "serialize_binary",
+        deserialize_with = "response_bytes::deserialize"
+    )]
+    Vec<u8>,
+);
+
+struct SnapshotFormatter;
+
+impl Formatter for SnapshotFormatter {
+    fn write_byte_array<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        value: &[u8],
+    ) -> io::Result<()> {
+        // The standard base64 alphabet can be written as a JSON string without escaping.
+        writer.write_all(b"\"")?;
+        let mut encoder = EncoderWriter::new(writer, &STANDARD);
+        encoder.write_all(value)?;
+        encoder.finish()?.write_all(b"\"")
+    }
+}
+
+fn serialize_binary<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bytes(bytes)
+}
+
+#[derive(Serialize)]
+#[serde(remote = "Response")]
+struct SnapshotResponse {
+    status: u16,
+    status_text: String,
+    headers: Vec<(String, String)>,
+    #[serde(serialize_with = "serialize_binary")]
+    body: std::sync::Arc<[u8]>,
+    duration_ms: u64,
+    url: String,
+    sent_headers: Vec<Field>,
+}
+
+fn serialize_output<S: Serializer>(
+    output: &Option<RequestOutput>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct ResponseRef<'a>(#[serde(with = "SnapshotResponse")] &'a Response);
+
+    #[derive(Serialize)]
+    struct OutputRef<'a> {
+        response: Option<ResponseRef<'a>>,
+        verdicts: &'a [Verdict],
+        error: &'a Option<String>,
+    }
+
+    output
+        .as_ref()
+        .map(|output| OutputRef {
+            response: output.response.as_ref().map(ResponseRef),
+            verdicts: &output.verdicts,
+            error: &output.error,
+        })
+        .serialize(serializer)
+}
 
 #[derive(Serialize, Deserialize)]
 struct RequestSnapshot {
@@ -64,6 +130,7 @@ struct RequestSnapshot {
     body_path: Option<PathBuf>,
     binary_body: Option<BinaryBody>,
     form_paths: Vec<(usize, PathBuf)>,
+    #[serde(serialize_with = "serialize_output")]
     output: Option<RequestOutput>,
 }
 
@@ -71,6 +138,15 @@ pub(super) fn encode_snapshot(
     request: &Request,
     output: Option<&RequestOutput>,
 ) -> Result<Vec<u8>> {
+    let encoded_body_bytes = [
+        request.body.binary.as_ref().map_or(0, Vec::len),
+        output
+            .and_then(|output| output.response.as_ref())
+            .map_or(0, |response| response.body.len()),
+    ]
+    .into_iter()
+    .filter_map(|len| base64::encoded_len(len, true))
+    .sum::<usize>();
     let snapshot = RequestSnapshot {
         request: request.clone(),
         raw_headers: request.raw_headers.clone(),
@@ -85,7 +161,18 @@ pub(super) fn encode_snapshot(
             .collect(),
         output: output.cloned(),
     };
-    encode_json(&snapshot)
+    let capacity = if encoded_body_bytes >= 256 * 1024 {
+        encoded_body_bytes.saturating_add(4 * 1024)
+    } else {
+        PLAIN_JSON_PREFIX.len()
+    };
+    let mut bytes = Vec::with_capacity(capacity);
+    bytes.extend_from_slice(PLAIN_JSON_PREFIX);
+    snapshot.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut bytes,
+        SnapshotFormatter,
+    ))?;
+    Ok(bytes)
 }
 
 pub(super) fn open(
@@ -109,4 +196,44 @@ pub(super) fn open(
             .path = Some(path);
     }
     Ok((request, snapshot.output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_binary_bodies_match_the_portable_json_representation() {
+        let sample: Vec<u8> = (0..=255).collect();
+        let mut request = Request::default();
+        request.body.binary = Some(sample.clone());
+        let response = Response {
+            status: 206,
+            status_text: "Partial Content".into(),
+            headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+            body: sample.clone().into(),
+            duration_ms: 36,
+            url: "https://example.test/synthetic".into(),
+            sent_headers: vec![Field::new("Accept", "application/octet-stream")],
+        };
+        let output = RequestOutput {
+            response: Some(response),
+            ..Default::default()
+        };
+        let bytes = encode_snapshot(&request, Some(&output)).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(bytes.strip_prefix(PLAIN_JSON_PREFIX).unwrap()).unwrap();
+        use base64::Engine;
+        assert_eq!(json["binary_body"], STANDARD.encode(sample));
+        assert_eq!(json["output"], serde_json::to_value(&output).unwrap());
+        let (restored, restored_output) = open(
+            Path::new("synthetic"),
+            SnapshotKey::Request(&request.id),
+            &request.id,
+            bytes,
+        )
+        .unwrap();
+        assert_eq!(restored.body.binary, request.body.binary);
+        assert_eq!(restored_output.unwrap(), output);
+    }
 }

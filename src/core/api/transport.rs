@@ -5,10 +5,89 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{
-    Client, Method,
+    Client, Method, Url,
     cookie::{CookieStore, Jar},
     header::{HeaderMap, HeaderName, HeaderValue},
 };
+use tokio::runtime::{Builder, Runtime};
+
+#[derive(Default)]
+struct HttpTransport {
+    clients: HttpClients,
+    runtime: Option<Runtime>,
+}
+
+impl HttpTransport {
+    fn execute(
+        &mut self,
+        session: &Session,
+        request: &Request,
+        settings: &Settings,
+        variables: &[Field],
+        cancel: &AtomicBool,
+    ) -> Result<Response> {
+        let runtime = match &self.runtime {
+            Some(runtime) => runtime,
+            None => self.runtime.insert(
+                Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .context("创建 HTTP 运行时失败")?,
+            ),
+        };
+        let clients = &mut self.clients;
+        runtime.block_on(async {
+            let network = session.send(clients, request, settings, variables, cancel);
+            tokio::pin!(network);
+            loop {
+                ensure!(!cancel.load(Ordering::Relaxed), "请求已取消");
+                tokio::select! {
+                    result = &mut network => {
+                        ensure!(!cancel.load(Ordering::Relaxed), "请求已取消");
+                        return result;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(15)) => {}
+                }
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct HttpClients {
+    direct: Option<Client>,
+    system_proxy: Option<Client>,
+}
+
+impl HttpClients {
+    fn for_initial_url(&mut self, url: &Url, timeout_ms: u64) -> Result<&Client> {
+        let direct = url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        let slot = if direct {
+            &mut self.direct
+        } else {
+            &mut self.system_proxy
+        };
+        if let Some(client) = slot {
+            return Ok(client);
+        }
+        let mut builder = Client::builder()
+            .timeout(Duration::from_millis(timeout_ms))
+            .redirect(reqwest::redirect::Policy::none())
+            .gzip(false)
+            .brotli(false)
+            .deflate(false)
+            .retry(reqwest::retry::never());
+        if direct {
+            builder = builder.no_proxy();
+        }
+        Ok(slot.insert(builder.build().context("创建 HTTP 客户端失败")?))
+    }
+}
 use std::{
     sync::{
         Arc, Mutex,
@@ -51,17 +130,11 @@ impl Session {
         variables: &[Field],
         cancel: &AtomicBool,
     ) -> Result<Response> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("创建 HTTP 运行时失败")?;
-        runtime.block_on(async {
-            let network=self.send(request,settings,variables,cancel);tokio::pin!(network);
-            loop {ensure!(!cancel.load(Ordering::Relaxed),"请求已取消");tokio::select! {result=&mut network=>{ensure!(!cancel.load(Ordering::Relaxed),"请求已取消");return result},_=tokio::time::sleep(Duration::from_millis(15))=>{}}}
-        })
+        HttpTransport::default().execute(self, request, settings, variables, cancel)
     }
     async fn send(
         &self,
+        clients: &mut HttpClients,
         request: &Request,
         settings: &Settings,
         variables: &[Field],
@@ -73,22 +146,7 @@ impl Session {
         ensure!(timeout > 0, "超时必须大于 0");
         let jar = self.jar.lock().unwrap().clone();
         let mut url = reqwest::Url::parse(&request.url).context("请求地址无效")?;
-        let mut client = Client::builder()
-            .timeout(Duration::from_millis(timeout))
-            .redirect(reqwest::redirect::Policy::none())
-            .gzip(false)
-            .brotli(false)
-            .deflate(false)
-            .retry(reqwest::retry::never());
-        if url.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }) {
-            client = client.no_proxy();
-        }
-        let client = client.build().context("创建 HTTP 客户端失败")?;
+        let client = clients.for_initial_url(&url, timeout)?;
         ensure!(
             matches!(url.scheme(), "http" | "https"),
             "仅支持 HTTP 或 HTTPS 地址"
@@ -437,8 +495,26 @@ pub fn run_with_progress(
     cancel: &AtomicBool,
     mut progress: impl FnMut(&Step),
 ) -> Vec<Step> {
-    let variables = api.environment_variables();
     let mut steps = Vec::new();
+    run_each_step(session, api, requests, stop_on_failure, cancel, |step| {
+        progress(&step);
+        steps.push(step);
+        true
+    });
+    steps
+}
+
+/// Deliver completed responses by value. Returning false stops before the next request.
+pub fn run_each_step(
+    session: &Session,
+    api: &SavedApi,
+    requests: Vec<Request>,
+    stop_on_failure: bool,
+    cancel: &AtomicBool,
+    mut consume: impl FnMut(Step) -> bool,
+) {
+    let variables = api.environment_variables();
+    let mut transport = HttpTransport::default();
     for request in requests {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -446,7 +522,7 @@ pub fn run_with_progress(
         let result = if api.request_is_unreadable(&request.id) {
             Err(anyhow::anyhow!(super::UNREADABLE_REQUEST))
         } else {
-            session.execute(&request, &api.settings, variables, cancel)
+            transport.execute(session, &request, &api.settings, variables, cancel)
         };
         let step = match result {
             Ok(response) => {
@@ -466,13 +542,10 @@ pub fn run_with_progress(
             },
         };
         let stop = stop_on_failure && !step.passed();
-        progress(&step);
-        steps.push(step);
-        if stop {
+        if !consume(step) || stop {
             break;
         }
     }
-    steps
 }
 pub fn curl(request: &Request, variables: &[Field]) -> Result<String> {
     let request = resolve(request, variables)?;

@@ -25,6 +25,7 @@ pub use config::{
 pub use mongodb::validate_mongo_document_edit;
 pub use password::ProtectedPassword;
 pub use redis::validate_redis_key_edit;
+use result::QueryPreview;
 pub use result::{Cell, Execution, ROW_LIMIT, ResultSet};
 pub use session::Session;
 
@@ -35,6 +36,14 @@ type CancelAction = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 // The UI and worker lifecycle do not depend on a particular SQL client library.
 trait DatabaseDriver: Send {
     fn execute(&mut self, command: &str, cancel: &AtomicBool) -> Execution;
+    fn execute_with_preview(
+        &mut self,
+        command: &str,
+        cancel: &AtomicBool,
+        _preview: &mut QueryPreview,
+    ) -> Execution {
+        self.execute(command, cancel)
+    }
     fn explain(&mut self, _command: &str, _cancel: &AtomicBool) -> Execution {
         Execution {
             error: Some("当前驱动不支持解释查询".into()),

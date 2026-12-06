@@ -9,6 +9,7 @@ use devkit::api::{
 use serde_json::Value;
 use std::{
     net::TcpListener,
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,11 +22,43 @@ use std::{
 mod support;
 use support::Server;
 
+fn request(url: impl Into<String>) -> Request {
+    Request {
+        url: url.into(),
+        ..Request::default()
+    }
+}
+
 fn execute(session: &Session, request: &Request) -> api::Response {
     session
         .execute(request, &Settings::default(), &[], &AtomicBool::new(false))
         .unwrap_or_else(|e| panic!("{}: {e:#}", request.url))
 }
+
+#[test]
+#[ignore = "requires a synthetic HTTP/1.1 endpoint returning 'ok'"]
+fn short_batch_benchmark() {
+    let url = std::env::var("DEVKIT_BENCH_API_SHORT_URL").unwrap();
+    let requests: Vec<_> = (0..240).map(|_| request(&url)).collect();
+    let count = requests.len();
+    let started = Instant::now();
+    let steps = run(
+        &Session::default(),
+        &SavedApi::default(),
+        requests,
+        true,
+        &AtomicBool::new(false),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(steps.len(), count, "{:?}", steps.last().unwrap().error);
+    assert!(
+        steps.iter().all(|step| {
+            step.passed() && step.response.as_ref().unwrap().body.as_ref() == b"ok"
+        })
+    );
+    println!("short_batch_ms={:.3}", elapsed.as_secs_f64() * 1_000.0);
+}
+
 #[test]
 fn request_bytes_bodies_headers_global_redirects_and_cookies() {
     let server = Server::new();
@@ -296,6 +329,207 @@ fn batch_substitutes_environment_variables_and_supports_stop_on_failure() {
     assert!(!steps[0].passed());
     assert_eq!(server.requests.lock().unwrap().len(), before + 1);
 }
+
+#[test]
+fn batch_reuses_connections_with_cookies_and_redirects() {
+    let server = Server::keep_alive();
+    let target = Server::keep_alive();
+    let api = SavedApi {
+        settings: Settings {
+            follow_redirects: true,
+            ..Settings::default()
+        },
+        ..SavedApi::default()
+    };
+    let steps = run(
+        &Session::default(),
+        &api,
+        vec![
+            request(server.url("/cookie")),
+            Request {
+                method: "POST".into(),
+                body: Body {
+                    kind: BodyKind::Text,
+                    text: "redirected body".into(),
+                    ..Body::default()
+                },
+                ..request(server.url("/redirect"))
+            },
+            Request {
+                cookies: false,
+                ..request(server.url("/echo"))
+            },
+            Request {
+                headers: vec![Field::new("Cookie", "explicit=synthetic")],
+                ..request(server.url("/echo"))
+            },
+            Request {
+                headers: vec![
+                    Field::new("Authorization", "Bearer synthetic"),
+                    Field::new("Cookie", "explicit=synthetic"),
+                    Field {
+                        secret: true,
+                        ..Field::new("X-Private", "synthetic")
+                    },
+                ],
+                ..request(server.url(&format!("/redirect-to?{}", target.url("/echo"))))
+            },
+        ],
+        true,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(steps.len(), 5, "{:?}", steps.last().unwrap().error);
+    assert!(steps.iter().all(|step| step.passed()));
+    assert_eq!(server.connections.load(Ordering::Relaxed), 1);
+    assert_eq!(target.connections.load(Ordering::Relaxed), 1);
+    let echo = |index: usize| {
+        let body: Value =
+            serde_json::from_slice(&steps[index].response.as_ref().unwrap().body).unwrap();
+        body["request"].as_str().unwrap().to_lowercase()
+    };
+    let redirected = echo(1);
+    assert!(redirected.starts_with("get /echo http/1.1"));
+    assert!(redirected.contains("cookie: sid=synthetic"));
+    assert!(!redirected.contains("redirected body"));
+    assert!(!echo(2).contains("cookie:"));
+    assert!(echo(3).contains("cookie: explicit=synthetic"));
+    assert!(!echo(3).contains("sid=synthetic"));
+    let cross_origin = echo(4);
+    assert!(cross_origin.starts_with("get /echo http/1.1"));
+    assert!(!cross_origin.contains("authorization:"));
+    assert!(!cross_origin.contains("cookie:"));
+    assert!(!cross_origin.contains("x-private:"));
+}
+
+#[test]
+fn batch_reuses_direct_and_proxied_connections_independently() {
+    const DIRECT_ADDRESS: &str = "DEVKIT_TEST_API_PROXY_DIRECT";
+    if let Ok(direct) = std::env::var(DIRECT_ADDRESS) {
+        let api = SavedApi::default();
+        let proxied = "http://devkit-proxy.invalid/echo";
+        let steps = run(
+            &Session::default(),
+            &api,
+            vec![
+                request(&direct),
+                request(proxied),
+                request(&direct),
+                request(proxied),
+            ],
+            true,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(steps.len(), 4, "{:?}", steps.last().unwrap().error);
+        assert!(steps.iter().all(|step| step.passed()));
+        return;
+    }
+
+    let direct = Server::keep_alive();
+    let proxy = Server::keep_alive();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "batch_reuses_direct_and_proxied_connections_independently",
+        ])
+        .env(DIRECT_ADDRESS, direct.url("/echo"))
+        .env("HTTP_PROXY", proxy.url(""))
+        .env("http_proxy", proxy.url(""))
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("REQUEST_METHOD")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for (server, start) in [
+        (&direct, b"GET /echo HTTP/1.1\r\n".as_slice()),
+        (&proxy, b"GET http://devkit-proxy.invalid/echo HTTP/1.1\r\n"),
+    ] {
+        assert_eq!(server.connections.load(Ordering::Relaxed), 1);
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.starts_with(start)));
+    }
+}
+
+#[test]
+fn batch_redirects_share_the_request_timeout_and_next_step_gets_a_new_deadline() {
+    let server = Server::keep_alive();
+    let api = SavedApi {
+        settings: Settings {
+            timeout_ms: 500,
+            follow_redirects: true,
+            ..Settings::default()
+        },
+        ..SavedApi::default()
+    };
+    let steps = run(
+        &Session::default(),
+        &api,
+        vec![
+            request(server.url("/echo")),
+            request(server.url("/redirect-slow")),
+            request(server.url("/echo")),
+        ],
+        false,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0].passed());
+    let error = steps[1].error.as_deref().unwrap();
+    assert!(
+        error.contains("timed out") || error.contains("超时"),
+        "{error}"
+    );
+    assert!(steps[2].passed());
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[2].starts_with(b"GET /slow "));
+}
+
+#[test]
+fn batch_cancellation_closes_a_reused_connection_and_skips_later_steps() {
+    let server = Server::keep_alive();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let active = cancel.clone();
+    let requests = vec![
+        request(server.url("/echo")),
+        request(server.url("/stall")),
+        request(server.url("/never")),
+    ];
+    let worker = thread::spawn(move || {
+        run(
+            &Session::default(),
+            &SavedApi::default(),
+            requests,
+            false,
+            &active,
+        )
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while server.requests.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(server.connections.load(Ordering::Relaxed), 1);
+    cancel.store(true, Ordering::Relaxed);
+    let started = Instant::now();
+    let steps = worker.join().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(steps.len(), 2);
+    assert!(steps[0].passed());
+    assert!(steps[1].error.as_deref().unwrap().contains("取消"));
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    while !server.closed.load(Ordering::Relaxed) {
+        assert!(started.elapsed() < Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn cancellation_closes_network_and_timeout_is_a_failure() {
     let server = Server::new();
@@ -340,7 +574,8 @@ fn cancellation_closes_network_and_timeout_is_a_failure() {
     assert!(result.is_err());
 }
 #[test]
-fn https_rejects_an_untrusted_certificate_without_changing_system_trust() {
+fn batch_https_rejects_an_untrusted_certificate_without_changing_system_trust() {
+    let server = Server::keep_alive();
     let fixture: Value =
         serde_json::from_str(include_str!("fixtures/api-tls-identity.json")).unwrap();
     let identity = native_tls::Identity::from_pkcs12(
@@ -358,19 +593,28 @@ fn https_rejects_an_untrusted_certificate_without_changing_system_trust() {
             .unwrap();
         acceptor.accept(stream).is_err()
     });
-    let result = Session::default().execute(
-        &Request {
-            url: format!("https://{address}/"),
-            ..Request::default()
+    let steps = run(
+        &Session::default(),
+        &SavedApi {
+            settings: Settings {
+                timeout_ms: 2500,
+                ..Settings::default()
+            },
+            ..SavedApi::default()
         },
-        &Settings {
-            timeout_ms: 2500,
-            ..Settings::default()
-        },
-        &[],
+        vec![
+            request(server.url("/echo")),
+            request(format!("https://{address}/")),
+            request(server.url("/echo")),
+        ],
+        false,
         &AtomicBool::new(false),
     );
-    let error = format!("{:#}", result.unwrap_err());
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0].passed());
+    assert!(steps[2].passed());
+    assert_eq!(server.connections.load(Ordering::Relaxed), 1);
+    let error = steps[1].error.as_deref().unwrap();
     assert!(
         error.to_ascii_lowercase().contains("certificate") || error.contains("证书"),
         "{error}"

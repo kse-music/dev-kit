@@ -36,8 +36,9 @@ fn independent_history_writes_filter_by_date_page_and_delete_atomically() {
         })
         .collect::<Vec<_>>();
     writer.prepare_history_write().unwrap()(HistoryChange::Append(&entries)).unwrap();
-    workspace.dark = !workspace.dark;
-    stale.save(&workspace).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP INDEX api_history_execution_second")
+        .unwrap();
     let range = HistoryRange::new(
         "2026-12-02T16:00:00Z".parse::<DateTime<Utc>>().unwrap(),
         "2026-12-03T16:00:00Z".parse::<DateTime<Utc>>().unwrap(),
@@ -56,6 +57,16 @@ fn independent_history_writes_filter_by_date_page_and_delete_atomically() {
     assert_eq!(first.entries[0].id, "synthetic-9990");
     assert_eq!(second.entries[0].id, "synthetic-8490");
     assert!(
+        db.prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='api_history_execution_second'"
+        )
+        .unwrap()
+        .exists([])
+        .unwrap()
+    );
+    workspace.dark = !workspace.dark;
+    stale.save(&workspace).unwrap();
+    assert!(
         first
             .entries
             .iter()
@@ -68,7 +79,6 @@ fn independent_history_writes_filter_by_date_page_and_delete_atomically() {
             .page_after("", Some(&range), 0, None, &cancelled)
             .is_err()
     );
-    let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
         "CREATE TRIGGER reject_history BEFORE DELETE ON api_history
       BEGIN SELECT RAISE(ABORT, 'synthetic delete failure'); END;",

@@ -5,8 +5,8 @@ mod table_change;
 mod transfer;
 use crate::database::catalog::{BrowseReply, BrowseRequest};
 use crate::database::{
-    CancelAction, Cell, DatabaseDriver, Execution, QUERY_TIMEOUT, ROW_LIMIT, ResultSet,
-    ServerConfig,
+    CancelAction, Cell, DatabaseDriver, Execution, QUERY_TIMEOUT, QueryPreview, ROW_LIMIT,
+    ResultSet, ServerConfig,
 };
 use anyhow::{Context, Result};
 use futures::StreamExt;
@@ -103,16 +103,30 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     fn execute(&mut self, command: &str, _: &AtomicBool) -> Execution {
-        self.execute_command(command, false)
+        self.execute_command(command, false, &mut QueryPreview::default())
+    }
+
+    fn execute_with_preview(
+        &mut self,
+        command: &str,
+        _: &AtomicBool,
+        preview: &mut QueryPreview,
+    ) -> Execution {
+        self.execute_command(command, false, preview)
     }
 
     fn explain(&mut self, command: &str, _: &AtomicBool) -> Execution {
-        self.execute_command(command, true)
+        self.execute_command(command, true, &mut QueryPreview::default())
     }
 }
 
 impl PostgresDriver {
-    fn execute_command(&self, command: &str, explain: bool) -> Execution {
+    fn execute_command(
+        &self,
+        command: &str,
+        explain: bool,
+        preview: &mut QueryPreview,
+    ) -> Execution {
         let mut execution = Execution::default();
         let result = self.runtime.block_on(async {
             tokio::time::timeout(QUERY_TIMEOUT, async {
@@ -162,6 +176,7 @@ impl PostgresDriver {
                                         })
                                         .collect(),
                                 );
+                                preview.observe(&data);
                             } else {
                                 data.row_count += 1;
                             }

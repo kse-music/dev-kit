@@ -7,6 +7,7 @@ pub(super) enum QueryReportPage {
     #[default]
     Messages,
     Summary,
+    Preview,
     Results,
 }
 
@@ -29,6 +30,7 @@ pub(super) struct QueryReport {
     pub database: String,
     pub command: String,
     pub plan: Option<ExplainPlan>,
+    pub preview_rows: Option<usize>,
 }
 
 impl QueryReport {
@@ -42,6 +44,7 @@ impl QueryReport {
             database,
             command,
             plan: None,
+            preview_rows: None,
         }
     }
 }

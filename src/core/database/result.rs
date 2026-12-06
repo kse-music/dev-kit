@@ -1,6 +1,9 @@
-use std::time::Duration;
+use futures::channel::oneshot;
+use std::{mem::size_of, time::Duration};
 
 pub const ROW_LIMIT: usize = 1000;
+const PREVIEW_ROWS: usize = 64;
+const PREVIEW_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cell {
@@ -69,6 +72,53 @@ impl ResultSet {
         lines.join("\r\n")
     }
 }
+
+#[derive(Default)]
+pub(super) struct QueryPreview(pub(super) Option<oneshot::Sender<ResultSet>>);
+
+impl QueryPreview {
+    pub(super) fn observe(&mut self, result: &ResultSet) {
+        if result.rows.len() != PREVIEW_ROWS || result.columns.is_empty() {
+            return;
+        }
+        let Some(sender) = self.0.take() else { return };
+        let mut bytes = result
+            .columns
+            .iter()
+            .map(|name| size_of::<String>() + name.len())
+            .sum::<usize>();
+        let mut rows = 0;
+        for row in &result.rows {
+            bytes = bytes.saturating_add(size_of::<Vec<Cell>>());
+            for cell in row {
+                let payload = match cell {
+                    Cell::Text(text) => text.len(),
+                    Cell::Binary(data) => data.len(),
+                    Cell::Null => 0,
+                };
+                bytes = bytes
+                    .saturating_add(size_of::<Cell>())
+                    .saturating_add(payload);
+                if bytes > PREVIEW_BYTES {
+                    break;
+                }
+            }
+            if bytes > PREVIEW_BYTES {
+                break;
+            }
+            rows += 1;
+        }
+        if rows != 0 {
+            let _ = sender.send(ResultSet {
+                columns: result.columns.clone(),
+                rows: result.rows[..rows].to_vec(),
+                row_count: rows as u64,
+                ..Default::default()
+            });
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Execution {
     pub results: Vec<ResultSet>,
@@ -109,5 +159,25 @@ mod tests {
         assert_eq!(result.rows.len(), ROW_LIMIT);
         assert_eq!(result.row_count, (ROW_LIMIT + 5) as u64);
         assert!(result.truncated());
+    }
+
+    #[test]
+    fn query_preview_can_bound_large_cells_without_changing_full_result() {
+        let (sender, mut receiver) = oneshot::channel();
+        let mut preview = QueryPreview(Some(sender));
+        let mut result = ResultSet {
+            columns: vec!["binary".into()],
+            ..Default::default()
+        };
+        for _ in 0..PREVIEW_ROWS {
+            result.push(vec![Cell::Binary(vec![42; 32 * 1024])]);
+        }
+        preview.observe(&result);
+        let displayed = receiver.try_recv().unwrap().unwrap();
+        assert!((1..PREVIEW_ROWS).contains(&displayed.rows.len()));
+        assert_eq!(displayed.rows, result.rows[..displayed.rows.len()]);
+        assert_eq!(result.row_count, PREVIEW_ROWS as u64);
+        assert_eq!(result.rows.len(), PREVIEW_ROWS);
+        assert!(preview.0.is_none());
     }
 }

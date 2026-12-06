@@ -873,7 +873,7 @@ fn deserialize_response_body<'de, D: serde::Deserializer<'de>>(
 
 pub(crate) mod response_bytes {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer, de};
 
     pub(crate) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&base64::display::Base64Display::new(bytes, &STANDARD))
@@ -882,9 +882,21 @@ pub(crate) mod response_bytes {
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<u8>, D::Error> {
-        STANDARD
-            .decode(String::deserialize(deserializer)?)
-            .map_err(serde::de::Error::custom)
+        struct Base64Body;
+
+        impl<'de> de::Visitor<'de> for Base64Body {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a base64 string")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                STANDARD.decode(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(Base64Body)
     }
 }
 impl Response {

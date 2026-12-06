@@ -1,5 +1,6 @@
 use super::{
-    CancelAction, Cell, DatabaseDriver, DriverKind, Execution, ResultSet, SqliteConfig,
+    CancelAction, Cell, DatabaseDriver, DriverKind, Execution, QueryPreview, ResultSet,
+    SqliteConfig,
     catalog::{
         self, BrowseReply, BrowseRequest, CatalogEntry, ChatTable, PageCursor, PageCursors,
         PageKey, TABLE_PAGE_SIZE, TableChange, TableRef,
@@ -109,7 +110,7 @@ fn quote(s: &str) -> String {
 }
 
 fn rows(statement: &mut Statement<'_>, values: impl Params, limit: bool) -> Result<ResultSet> {
-    Ok(rows_with_keys(statement, values, limit, &[])?.0)
+    Ok(rows_with_keys(statement, values, limit, &[], &mut QueryPreview::default())?.0)
 }
 
 fn rows_with_keys(
@@ -117,6 +118,7 @@ fn rows_with_keys(
     values: impl Params,
     limit: bool,
     key_columns: &[usize],
+    preview: &mut QueryPreview,
 ) -> Result<(ResultSet, Vec<Vec<PageKey>>)> {
     let columns: Vec<_> = statement
         .column_names()
@@ -166,6 +168,7 @@ fn rows_with_keys(
             );
         }
         result.row_count += 1;
+        preview.observe(&result);
     }
     Ok((result, keys))
 }
@@ -386,6 +389,7 @@ impl Sqlite {
             params_from_iter(args),
             false,
             &key_columns,
+            &mut QueryPreview::default(),
         )?;
         if seek.is_some()
             && (result.rows.is_empty() || backwards && result.rows.len() < TABLE_PAGE_SIZE)
@@ -532,6 +536,15 @@ impl DatabaseDriver for Sqlite {
     }
 
     fn execute(&mut self, sql: &str, cancel: &AtomicBool) -> Execution {
+        self.execute_with_preview(sql, cancel, &mut QueryPreview::default())
+    }
+
+    fn execute_with_preview(
+        &mut self,
+        sql: &str,
+        cancel: &AtomicBool,
+        preview: &mut QueryPreview,
+    ) -> Execution {
         self.cancelled.store(false, Ordering::Relaxed);
         let mut exec = Execution::default();
         let result = (|| -> Result<()> {
@@ -542,7 +555,7 @@ impl DatabaseDriver for Sqlite {
                     break;
                 }
                 let before = self.db.total_changes();
-                let mut set = rows(&mut statement, [], true)?;
+                let (mut set, _) = rows_with_keys(&mut statement, [], true, &[], preview)?;
                 if set.columns.is_empty() {
                     set.affected_rows = Some(if self.db.total_changes() == before {
                         0

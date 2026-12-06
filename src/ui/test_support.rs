@@ -88,6 +88,7 @@ impl Harness {
                 view.tabs.iter().any(|tab| tab.busy)
                     || view.database.working()
                     || view.api.working()
+                    || view.draft_save.is_some()
             }) {
                 break;
             }

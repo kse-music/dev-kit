@@ -16,10 +16,19 @@ use std::{
 
 const PAGE_SIZE: usize = 50;
 const READ_BATCH: usize = PAGE_SIZE + 1;
+const DATE_PROBE_ROWS: usize = 256;
+const DATE_INDEX: &str = "api_history_execution_second";
 // Strip subsecond digits before SQLite parses the timestamp so values just
 // before midnight cannot round into the next date.
 const EXECUTION_SECOND: &str = "unixepoch(substr(timestamp, 1, 19) ||
     CASE WHEN substr(timestamp, -1) = 'Z' THEN 'Z' ELSE substr(timestamp, -6) END)";
+
+pub(super) fn create_date_index(db: &Connection) -> Result<()> {
+    db.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS {DATE_INDEX} ON api_history ({EXECUTION_SECOND})"
+    ))
+    .context("创建历史日期索引失败")
+}
 
 pub enum HistoryChange<'a> {
     /// Entries are supplied in execution order (oldest first).
@@ -55,6 +64,14 @@ struct PreparedHistoryEntry<'a> {
     snapshot: Vec<u8>,
 }
 
+impl<'a> PreparedHistoryEntry<'a> {
+    fn encode(entry: &History) -> Result<(String, Vec<u8>)> {
+        let index = HistoryIndex::encode(entry)?;
+        let snapshot = api_requests::encode_snapshot(&entry.request, Some(&entry.output))?;
+        Ok((index, snapshot))
+    }
+}
+
 enum PreparedHistory<'a> {
     Append(Vec<PreparedHistoryEntry<'a>>),
     Delete(&'a str),
@@ -73,13 +90,11 @@ impl<'a> HistoryChange<'a> {
                 entries
                     .iter()
                     .map(|entry| {
+                        let (index, snapshot) = PreparedHistoryEntry::encode(entry)?;
                         Ok(PreparedHistoryEntry {
                             entry,
-                            index: HistoryIndex::encode(entry)?,
-                            snapshot: api_requests::encode_snapshot(
-                                &entry.request,
-                                Some(&entry.output),
-                            )?,
+                            index,
+                            snapshot,
                         })
                     })
                     .collect::<Result<_>>()?,
@@ -247,6 +262,8 @@ pub struct HistoryReader {
     location: Option<Location>,
 }
 
+pub struct HistoryWriter(HistoryReader);
+
 impl Store {
     pub fn history_reader(&self) -> Result<HistoryReader> {
         ensure!(!self.unavailable(), "当前工作区无法读取执行历史");
@@ -259,21 +276,49 @@ impl Store {
     pub fn prepare_history_write(
         &self,
     ) -> Result<impl FnOnce(HistoryChange<'_>) -> Result<()> + Send + 'static + use<>> {
-        let reader = self.history_reader()?;
-        Ok(move |change: HistoryChange<'_>| {
-            if let Some(location) = &reader.location {
-                location.check_current(&reader.path)?;
-            }
-            let prepared = change.prepare().context("准备执行历史写入失败")?;
-            let mut db = connect(&reader.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(location) = &reader.location {
-                location.check_current(&reader.path)?;
-            }
-            check_schema(&tx)?;
-            prepared.apply(&tx).context("写入执行历史失败")?;
-            tx.commit().context("提交执行历史失败")
-        })
+        let writer = self.history_writer()?;
+        Ok(move |change: HistoryChange<'_>| writer.write(change))
+    }
+
+    pub fn history_writer(&self) -> Result<HistoryWriter> {
+        Ok(HistoryWriter(self.history_reader()?))
+    }
+}
+
+impl HistoryWriter {
+    fn check_location(&self) -> Result<()> {
+        if let Some(location) = &self.0.location {
+            location.check_current(&self.0.path)?;
+        }
+        Ok(())
+    }
+
+    pub fn write(&self, change: HistoryChange<'_>) -> Result<()> {
+        self.check_location()?;
+        let prepared = change.prepare().context("准备执行历史写入失败")?;
+        self.commit(prepared)
+    }
+
+    /// The serialized snapshot is sufficient once SQLite begins the write.
+    pub fn append(&self, mut entry: History) -> Result<()> {
+        self.check_location()?;
+        let (index, snapshot) =
+            PreparedHistoryEntry::encode(&entry).context("准备执行历史写入失败")?;
+        entry.output = Arc::default();
+        self.commit(PreparedHistory::Append(vec![PreparedHistoryEntry {
+            entry: &entry,
+            index,
+            snapshot,
+        }]))
+    }
+
+    fn commit(&self, prepared: PreparedHistory<'_>) -> Result<()> {
+        let mut db = connect(&self.0.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.check_location()?;
+        check_schema(&tx)?;
+        prepared.apply(&tx).context("写入执行历史失败")?;
+        tx.commit().context("提交执行历史失败")
     }
 }
 
@@ -294,6 +339,24 @@ impl HistoryReader {
         self.page_after(query, None, page, None, cancel)
     }
 
+    fn ensure_date_index(&self, reader: &Connection) -> Result<()> {
+        if reader
+            .prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?1")?
+            .exists([DATE_INDEX])?
+        {
+            return Ok(());
+        }
+        // Version 9 workspaces created before the index still work on read-only media.
+        let mut writer = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(location) = &self.location {
+            location.check_current(&self.path)?;
+        }
+        check_schema(&tx)?;
+        create_date_index(&tx)?;
+        tx.commit().context("提交历史日期索引失败")
+    }
+
     pub fn page_after(
         &self,
         query: &str,
@@ -306,6 +369,11 @@ impl HistoryReader {
         let Some(db) = self.connect()? else {
             return Ok(HistoryPage::default());
         };
+        if range.is_some()
+            && let Err(error) = self.ensure_date_index(&db)
+        {
+            log::debug!("暂时无法创建历史日期索引：{error:#}");
+        }
         let query = query.to_lowercase();
         let offset = if after.is_some() { 0 } else { page }
             .checked_mul(PAGE_SIZE)
@@ -317,25 +385,52 @@ impl HistoryReader {
         };
         let mut skip = if query.is_empty() { 0 } else { offset };
         let limit = READ_BATCH as i64;
+        let date_filter = range.map_or_else(String::new, |_| {
+            format!("AND {EXECUTION_SECOND} >= ?5 AND {EXECUTION_SECOND} < ?6")
+        });
+        let by_position = "SELECT id, position, timestamp, request, status, duration_ms, outcome
+                           FROM api_history WHERE (position, id) > (?1, ?2)";
         let mut statement = db.prepare(&format!(
-            "SELECT id, position, timestamp, request, status, duration_ms, outcome
-             FROM api_history WHERE (position, id) > (?1, ?2)
-             AND (?4 IS NULL OR {EXECUTION_SECOND} >= ?4)
-             AND (?5 IS NULL OR {EXECUTION_SECOND} < ?5)
-             ORDER BY position, id LIMIT ?3 OFFSET ?6",
+            "{by_position} {date_filter} ORDER BY position, id LIMIT ?3 OFFSET ?4"
         ))?;
+        // Dense ranges can fill a batch in position order without sorting all date matches.
+        let mut probe = if range.is_some() && sql_offset == 0 {
+            Some(db.prepare(&format!(
+                "SELECT * FROM ({by_position} ORDER BY position, id LIMIT {DATE_PROBE_ROWS})
+                 WHERE {EXECUTION_SECOND} >= ?5 AND {EXECUTION_SECOND} < ?6
+                 ORDER BY position, id LIMIT ?3 OFFSET ?4"
+            ))?)
+        } else {
+            None
+        };
         let mut cursor = after
             .cloned()
             .unwrap_or_else(|| HistoryCursor(i64::MIN, String::new()));
-        let start = range.map(|range| &range.start);
-        let end = range.map(|range| &range.end);
         let mut selected_cursor = None;
         let mut entries = Vec::with_capacity(PAGE_SIZE);
         loop {
             ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
-            let batch = HistoryRow::batch(
-                statement.query(params![cursor.0, cursor.1, limit, start, end, sql_offset])?,
-            )?;
+            let batch = if let Some(range) = range {
+                let args = params![
+                    cursor.0,
+                    cursor.1,
+                    limit,
+                    sql_offset,
+                    range.start,
+                    range.end
+                ];
+                let nearby = match &mut probe {
+                    Some(probe) => HistoryRow::batch(probe.query(args)?)?,
+                    None => Vec::new(),
+                };
+                if nearby.len() == READ_BATCH {
+                    nearby
+                } else {
+                    HistoryRow::batch(statement.query(args)?)?
+                }
+            } else {
+                HistoryRow::batch(statement.query(params![cursor.0, cursor.1, limit, sql_offset])?)?
+            };
             let Some(last) = batch.last() else { break };
             cursor = HistoryCursor(last.position, last.id.clone());
             sql_offset = 0;

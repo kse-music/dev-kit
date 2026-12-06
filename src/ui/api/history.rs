@@ -4,7 +4,7 @@ use devkit::workspace::{HistoryChange, HistoryCursor, HistoryPage, HistoryRange}
 use std::collections::VecDeque;
 
 pub(super) enum HistoryMutation {
-    Append(api::History),
+    Append(api::History, Option<BatchBody>),
     Delete(String),
     Clear,
     ClearRange(HistoryRange),
@@ -251,14 +251,17 @@ impl Workbench {
 
     fn start_history_write(&mut self, window: &Window, cx: &mut Context<Self>) {
         let writes = &mut self.api.history_writes;
+        self.api
+            .batch_body_buffer
+            .set_history_pending(writes.pending());
         if self.moving_storage || writes.active || writes.error.is_some() {
             return;
         }
         let Some(change) = writes.queue.front().cloned() else {
             return;
         };
-        let write = match self.store.prepare_history_write() {
-            Ok(write) => write,
+        let writer = match self.store.history_writer() {
+            Ok(writer) => writer,
             Err(error) => {
                 self.history_write_failed(error, cx);
                 return;
@@ -269,14 +272,25 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_spawn(async move {
-                    write(match job.as_ref() {
-                        HistoryMutation::Append(entry) => {
-                            HistoryChange::Append(std::slice::from_ref(entry))
+                    match job.as_ref() {
+                        HistoryMutation::Append(entry, Some(body)) => {
+                            let mut entry = entry.clone();
+                            Arc::make_mut(&mut entry.output)
+                                .response
+                                .as_mut()
+                                .context("执行历史缺少批量响应")?
+                                .body = body.read_for_history()?;
+                            writer.append(entry)
                         }
-                        HistoryMutation::Delete(id) => HistoryChange::Delete(id),
-                        HistoryMutation::Clear => HistoryChange::Clear,
-                        HistoryMutation::ClearRange(range) => HistoryChange::ClearRange(range),
-                    })
+                        HistoryMutation::Append(entry, None) => {
+                            writer.write(HistoryChange::Append(std::slice::from_ref(entry)))
+                        }
+                        HistoryMutation::Delete(id) => writer.write(HistoryChange::Delete(id)),
+                        HistoryMutation::Clear => writer.write(HistoryChange::Clear),
+                        HistoryMutation::ClearRange(range) => {
+                            writer.write(HistoryChange::ClearRange(range))
+                        }
+                    }
                 })
                 .await;
             let _ = view.update_in(cx, |this, window, cx| {

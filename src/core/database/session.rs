@@ -1,4 +1,7 @@
-use super::{CancelAction, Cell, ConnectionConfig, DriverKind, Execution, catalog, connect_driver};
+use super::{
+    CancelAction, Cell, ConnectionConfig, DriverKind, Execution, QueryPreview, ResultSet, catalog,
+    connect_driver,
+};
 use anyhow::{Context, Result, ensure};
 use futures::channel::oneshot;
 use std::sync::{
@@ -11,6 +14,7 @@ use std::time::Instant;
 struct Query {
     command: String,
     explain: bool,
+    preview: QueryPreview,
     response: oneshot::Sender<Execution>,
 }
 pub struct Session {
@@ -80,7 +84,7 @@ impl Session {
                 if ready.send(Ok(description)).is_err() {
                     return;
                 }
-                for request in receiver {
+                for mut request in receiver {
                     let started = Instant::now();
                     let mut result = if cancelled.load(Ordering::Relaxed) {
                         Execution {
@@ -90,8 +94,13 @@ impl Session {
                     } else if request.explain {
                         driver.explain(&request.command, &cancelled)
                     } else {
-                        driver.execute(&request.command, &cancelled)
+                        driver.execute_with_preview(
+                            &request.command,
+                            &cancelled,
+                            &mut request.preview,
+                        )
                     };
+                    drop(request.preview);
                     result.elapsed = started.elapsed();
                     result.cancelled |= cancelled.load(Ordering::Relaxed);
                     let disconnected = result.disconnected;
@@ -113,12 +122,26 @@ impl Session {
         ))
     }
     pub fn execute(&self, command: String) -> Result<oneshot::Receiver<Execution>> {
-        self.submit(command, false)
+        self.submit(command, false, None)
+    }
+    /// The preview may arrive once before completion. Counts and errors come from the final reply.
+    pub fn execute_with_preview(
+        &self,
+        command: String,
+    ) -> Result<(oneshot::Receiver<ResultSet>, oneshot::Receiver<Execution>)> {
+        let (preview, receiver) = oneshot::channel();
+        let response = self.submit(command, false, Some(preview))?;
+        Ok((receiver, response))
     }
     pub fn explain(&self, command: String) -> Result<oneshot::Receiver<Execution>> {
-        self.submit(command, true)
+        self.submit(command, true, None)
     }
-    fn submit(&self, command: String, explain: bool) -> Result<oneshot::Receiver<Execution>> {
+    fn submit(
+        &self,
+        command: String,
+        explain: bool,
+        preview: Option<oneshot::Sender<ResultSet>>,
+    ) -> Result<oneshot::Receiver<Execution>> {
         ensure!(!command.trim().is_empty(), "请输入命令");
         ensure!(
             !self.running.swap(true, Ordering::AcqRel),
@@ -131,6 +154,7 @@ impl Session {
             .send(Query {
                 command,
                 explain,
+                preview: QueryPreview(preview),
                 response,
             })
             .is_err()
@@ -139,6 +163,9 @@ impl Session {
             anyhow::bail!("数据库连接已关闭，请重新连接");
         }
         Ok(receiver)
+    }
+    pub fn can_show_preview(&self) -> bool {
+        self.running.load(Ordering::Acquire) && !self.cancel.load(Ordering::Relaxed)
     }
     pub fn cancel(&self) -> Result<oneshot::Receiver<Result<()>>> {
         self.cancel.store(true, Ordering::Relaxed);

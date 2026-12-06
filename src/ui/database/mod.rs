@@ -1609,11 +1609,18 @@ impl Workbench {
         let mut report = QueryReport::new(explain, profile, database, command.clone());
         pane.show_output = true;
         let response = if explain {
-            session.explain(command)
+            session.explain(command).map(|response| (None, response))
+        } else if matches!(
+            kind,
+            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+        ) {
+            session
+                .execute_with_preview(command)
+                .map(|(preview, response)| (Some(preview), response))
         } else {
-            session.execute(command)
+            session.execute(command).map(|response| (None, response))
         };
-        let response = match response {
+        let (preview, response) = match response {
             Ok(response) => response,
             Err(error) => {
                 pane.message = format!("{error:#}");
@@ -1648,6 +1655,40 @@ impl Workbench {
             }
         }
         cx.spawn_in(window, async move |view, cx| {
+            if let Some(preview) = preview
+                && let Ok(data) = preview.await
+            {
+                let _ = view.update_in(cx, |this, _, cx| {
+                    let Some(pane) = this
+                        .database
+                        .connections
+                        .iter_mut()
+                        .find(|connection| {
+                            connection.profile.id == id && connection.generation == generation
+                        })
+                        .and_then(|connection| connection.pane_mut(query))
+                    else {
+                        return;
+                    };
+                    if !pane.session.as_ref().is_some_and(Session::can_show_preview) {
+                        return;
+                    }
+                    let Some(report) = &mut pane.query_report else {
+                        return;
+                    };
+                    report.preview_rows = Some(data.rows.len());
+                    if report.page == QueryReportPage::Messages {
+                        report.page = QueryReportPage::Preview;
+                    }
+                    pane.grid.update(cx, |grid, cx| {
+                        let delegate = grid.delegate_mut();
+                        delegate.query_plan = false;
+                        delegate.data = data;
+                        grid.refresh(cx);
+                    });
+                    cx.notify();
+                });
+            }
             let result = response.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 let Some(connection) = this.database.connections.iter_mut().find(|connection| {
@@ -1704,6 +1745,10 @@ impl Workbench {
                 }
                 let data = if let Some(report) = &mut pane.query_report {
                     report.finished = Some(chrono::Local::now());
+                    report.preview_rows = None;
+                    if report.page == QueryReportPage::Preview {
+                        report.page = QueryReportPage::Messages;
+                    }
                     if explain && !pane.execution.cancelled {
                         report.plan =
                             ExplainPlan::from_execution(kind, &pane.execution, window, cx);
@@ -1792,6 +1837,12 @@ impl Workbench {
             }
         };
         pane.cancel_pending = true;
+        if let Some(report) = &mut pane.query_report {
+            report.preview_rows = None;
+            if report.page == QueryReportPage::Preview {
+                report.page = QueryReportPage::Messages;
+            }
+        }
         pane.message = "正在请求取消查询…".into();
         cx.spawn_in(window, async move |view, cx| {
             let result = response

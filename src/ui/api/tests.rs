@@ -16,6 +16,108 @@ fn history_page(store: &devkit::workspace::Store) -> devkit::workspace::HistoryP
         .unwrap()
 }
 
+#[gpui_kit::test]
+fn batch_large_responses_keep_history_detail_and_full_downloads(cx: &mut TestAppContext) {
+    use super::{BatchEnd, ResourceAction};
+    use devkit::{
+        api::{Container, Request},
+        workspace::Workspace,
+    };
+    let (count, bytes) = if std::env::var_os("DEVKIT_TEST_LARGE_API_BATCH").is_some() {
+        (24, 16 * 1024 * 1024)
+    } else {
+        (4, 2 * 1024 * 1024)
+    };
+    let server = api_server::Server::new();
+    let project = Container::default();
+    let mut workspace = Workspace::default();
+    workspace.api.requests = (0..count)
+        .map(|index| Request {
+            name: format!("Synthetic {index:02}"),
+            parent: Some(project.id.clone()),
+            url: server.url(&format!("/batch-binary/{bytes}/{}", 128 + index)),
+            ..Request::default()
+        })
+        .collect();
+    let first = workspace.api.requests[0].id.clone();
+    workspace.api.active_request = Some(first.clone());
+    workspace.api.open_tabs.push(first);
+    workspace.api.containers.push(project.clone());
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", 2usize));
+    h.update(cx, |view, window, cx| {
+        view.api_resource_action(ResourceAction::Run, project.id, window, cx);
+    });
+    h.click(cx, "api-action-confirm");
+    h.update(cx, |view, _, _| {
+        assert!(matches!(view.api.batch_end, BatchEnd::Completed));
+        assert_eq!(view.api.steps.len(), count);
+        assert!(view.api.steps.iter().all(|step| step.passed()));
+        assert_eq!(history_page(&view.store).entries.len(), count);
+        println!(
+            "Full response file reads avoided during history writes: {}",
+            view.api.batch_body_buffer.history_reads_avoided()
+        );
+        if count == 4 {
+            assert_eq!(view.api.batch_responses.len(), count);
+            assert_eq!(view.api.responses.len(), 1);
+            assert!(
+                view.api
+                    .steps
+                    .iter()
+                    .all(|step| step.response.as_ref().unwrap().body.is_empty())
+            );
+        }
+    });
+    println!("Batch and history writes complete ({count} responses, {bytes} bytes each)");
+
+    let download = |cx: &mut TestAppContext, name, byte| {
+        h.click(cx, "api-response-download");
+        h.click(cx, "api-action-confirm");
+        let file = h.directory.path().join(name);
+        h.save_to(cx, &file);
+        let payload = std::fs::read(file).unwrap();
+        assert_eq!(payload.len(), bytes);
+        assert!(payload.iter().all(|&value| value == byte));
+    };
+    h.click(cx, ("api-step-open", 1usize));
+    h.click(cx, "api-response-view-raw");
+    download(cx, "batch-live.bin", 129);
+
+    page(&h, cx, 1);
+    h.click(cx, ("api-history-open", 0usize));
+    h.update(cx, |view, window, cx| {
+        assert!(window.find("api-history-request-name").visible());
+        let detail = view.api.history_detail.as_ref().unwrap();
+        assert!(
+            detail
+                .address
+                .read(cx)
+                .value()
+                .ends_with(&format!("/{}", 127 + count))
+        );
+        let body = &detail.entry.output.response.as_ref().unwrap().body;
+        assert_eq!(body.len(), bytes);
+        assert!(body.iter().all(|&value| value == 127 + count as u8));
+    });
+    download(cx, "batch-history.bin", 127 + count as u8);
+
+    if count == 4 {
+        h.update(cx, |view, window, cx| {
+            view.api_write_history(super::HistoryMutation::Clear, window, cx);
+        });
+        h.settle(cx);
+        h.update(cx, |view, _, _| {
+            assert!(history_page(&view.store).entries.is_empty())
+        });
+        page(&h, cx, 0);
+        h.click(cx, "api-response-view-results");
+        h.click(cx, ("api-step-open", 0usize));
+        h.click(cx, "api-response-view-raw");
+        download(cx, "batch-live-after-history-clear.bin", 128);
+    }
+}
+
 fn history_entries(store: &devkit::workspace::Store) -> Vec<devkit::api::History> {
     let reader = store.history_reader().unwrap();
     history_page(store)
@@ -80,8 +182,9 @@ fn batch_plan_sends_only_checked_requests_in_displayed_order_and_stops_on_failur
 
 #[gpui_kit::test]
 fn history_write_remains_queued_during_a_lock_and_retries_in_order(cx: &mut TestAppContext) {
-    use super::HistoryMutation;
-    use devkit::api::{History, Request};
+    use super::{BatchBody, BatchBodyBuffer, HistoryMutation};
+    use devkit::api::{History, Request, RequestOutput, Response};
+    use std::sync::Arc;
     let h = Harness::new(cx, Tool::Base64, "");
     let db = rusqlite::Connection::open(h.directory.path().join("workspace.sqlite3")).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -94,10 +197,26 @@ fn history_write_remains_queued_during_a_lock_and_retries_in_order(cx: &mut Test
         outcome: "passed".into(),
         output: Default::default(),
     };
+    let payload = [0, 255, 128, 42];
+    let mut response = Response {
+        status: 200,
+        body: payload.as_slice().into(),
+        ..Response::default()
+    };
+    let spooled = BatchBody::spool(&mut response, &BatchBodyBuffer::default())
+        .unwrap()
+        .unwrap();
+    let last = History {
+        output: Arc::new(RequestOutput {
+            response: Some(response),
+            ..RequestOutput::default()
+        }),
+        ..entry("last")
+    };
     h.update(cx, |view, window, cx| {
-        view.api_write_history(HistoryMutation::Append(entry("first")), window, cx);
+        view.api_write_history(HistoryMutation::Append(entry("first"), None), window, cx);
         view.api_write_history(HistoryMutation::Clear, window, cx);
-        view.api_write_history(HistoryMutation::Append(entry("last")), window, cx);
+        view.api_write_history(HistoryMutation::Append(last, Some(spooled)), window, cx);
         assert!(view.api.history_writes.active);
         assert!(!view.request_close(window, cx));
     });
@@ -111,8 +230,13 @@ fn history_write_remains_queued_during_a_lock_and_retries_in_order(cx: &mut Test
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(!view.api.history_writes.pending());
-        assert_eq!(history_entries(&view.store)[0].id, "last");
-        assert_eq!(history_entries(&view.store).len(), 1);
+        let entries = history_entries(&view.store);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "last");
+        assert_eq!(
+            entries[0].output.response.as_ref().unwrap().body.as_ref(),
+            payload
+        );
     });
 }
 

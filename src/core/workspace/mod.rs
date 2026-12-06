@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 mod api_requests;
 mod store;
 pub use store::{
-    HistoryChange, HistoryCursor, HistoryPage, HistoryRange, HistoryReader, Recovery, SaveConflict,
-    Store,
+    HistoryChange, HistoryCursor, HistoryPage, HistoryRange, HistoryReader, HistoryWriter,
+    Recovery, SaveConflict, Store,
 };
 pub(crate) mod protected;
 #[cfg(test)]

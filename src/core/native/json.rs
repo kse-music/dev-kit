@@ -1,69 +1,71 @@
 use crate::engine::{Output, Request};
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 /// Normalize numbers to IEEE-754 and order integer property names first.
 pub fn parse(source: &str) -> Result<Value> {
+    parse_and_normalize(source, false)
+}
+
+fn parse_and_normalize(source: &str, non_finite_to_null: bool) -> Result<Value> {
     let mut value: Value = serde_json::from_str(source)
         .map_err(|e| anyhow::anyhow!("第 {} 行，第 {} 列：{e}", e.line(), e.column()))?;
-    fn normalize(v: &mut Value) {
+    fn normalize(v: &mut Value, non_finite_to_null: bool) {
         match v {
             Value::Number(n) => {
-                let f = n.to_string().parse::<f64>().unwrap_or(f64::NAN);
-                *v = if f.is_finite() {
-                    serde_json::from_str(ryu_js::Buffer::new().format(if f == 0.0 {
-                        0.0
-                    } else {
-                        f
-                    }))
-                    .unwrap()
-                } else {
-                    Value::Number(n.clone())
-                };
+                if let Some(number) = normalized_number(n) {
+                    *v = number;
+                } else if non_finite_to_null {
+                    *v = Value::Null;
+                }
             }
-            Value::Array(a) => a.iter_mut().for_each(normalize),
+            Value::Array(a) => a
+                .iter_mut()
+                .for_each(|item| normalize(item, non_finite_to_null)),
             Value::Object(o) => {
-                o.values_mut().for_each(normalize);
-                let old = std::mem::take(o);
-                let mut indexed: Vec<_> = old
-                    .iter()
-                    .filter_map(|(k, _)| array_index(k).map(|n| (n, k.clone())))
-                    .collect();
-                indexed.sort_by_key(|(n, _)| *n);
-                for (_, k) in indexed {
-                    o.insert(k.clone(), old[&k].clone());
+                o.values_mut()
+                    .for_each(|item| normalize(item, non_finite_to_null));
+                if o.len() < 2 || !o.keys().any(|key| array_index(key).is_some()) {
+                    return;
                 }
-                for (k, v) in old {
-                    o.entry(k).or_insert(v);
+                let mut numbered = Vec::new();
+                let mut named = Vec::new();
+                for (key, value) in std::mem::take(o) {
+                    if let Some(index) = array_index(&key) {
+                        numbered.push((index, key, value));
+                    } else {
+                        named.push((key, value));
+                    }
                 }
+                numbered.sort_unstable_by_key(|(index, _, _)| *index);
+                o.extend(numbered.into_iter().map(|(_, key, value)| (key, value)));
+                o.extend(named);
             }
             _ => {}
         }
     }
-    normalize(&mut value);
+    normalize(&mut value, non_finite_to_null);
     Ok(value)
 }
+
+fn normalized_number(number: &Number) -> Option<Value> {
+    number.as_f64().map(|f| {
+        serde_json::from_str(ryu_js::Buffer::new().format(if f == 0.0 { 0.0 } else { f })).unwrap()
+    })
+}
+
 fn array_index(s: &str) -> Option<u32> {
-    let n = s.parse::<u32>().ok()?;
-    (n != u32::MAX && n.to_string() == s).then_some(n)
+    match s.as_bytes() {
+        [b'0'] => Some(0),
+        [b'1'..=b'9', ..] => s.parse().ok().filter(|&index| index != u32::MAX),
+        _ => None,
+    }
 }
 pub fn stringify(value: &Value, indent: &str) -> String {
     fn serializable(v: &Value) -> Value {
         match v {
-            Value::Number(n) => {
-                let f = n.to_string().parse::<f64>().unwrap_or(f64::NAN);
-                if f.is_finite() {
-                    serde_json::from_str(ryu_js::Buffer::new().format(if f == 0.0 {
-                        0.0
-                    } else {
-                        f
-                    }))
-                    .unwrap()
-                } else {
-                    Value::Null
-                }
-            }
+            Value::Number(n) => normalized_number(n).unwrap_or(Value::Null),
             Value::Array(a) => Value::Array(a.iter().map(serializable).collect()),
             Value::Object(o) => Value::Object(
                 o.iter()
@@ -111,6 +113,6 @@ pub fn execute(r: &Request) -> Result<Output> {
         r.action
     );
     ensure!(!r.input.trim().is_empty(), "请先输入 JSON 内容");
-    let value = parse(&r.input)?;
-    Ok(Output::text(stringify(&value, "  ")))
+    let value = parse_and_normalize(&r.input, true)?;
+    Ok(Output::text(serde_json::to_string_pretty(&value)?))
 }

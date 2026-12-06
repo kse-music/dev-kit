@@ -29,8 +29,9 @@ pub struct Recovery {
 
 impl Store {
     pub fn prepare_recovery(&self, local: Workspace) -> Result<Recovery> {
-        let State::Ready { workspace, .. } = &*self.state.borrow() else {
-            bail!("工作区没有可用于恢复的已加载版本");
+        let base = match &*self.lock_state() {
+            State::Ready { workspace, .. } => (**workspace).clone(),
+            _ => bail!("工作区没有可用于恢复的已加载版本"),
         };
         let path = match &self.location {
             Some(location) => location.path()?,
@@ -43,7 +44,7 @@ impl Store {
         let disk = store.load()?;
         Ok(Recovery {
             store,
-            base: (**workspace).clone(),
+            base,
             local,
             disk,
         })

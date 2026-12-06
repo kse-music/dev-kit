@@ -115,6 +115,32 @@ fn json_workbench_rejects_unknown_actions() {
 }
 
 #[test]
+fn json_format_preserves_numeric_semantics_and_property_order() {
+    let mut draft = Draft::new(Tool::Json);
+    draft.input = r#"{"01":1e21,"4294967295":1e-7,"2":{"3":-0,"1":1e999},"0":9007199254740993,"4294967294":-1e999,"+1":1e-6}"#.into();
+    let result = Engine::new()
+        .execute(
+            &Request::from_draft(&draft, "format"),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+    assert_eq!(
+        result.text,
+        r#"{
+  "0": 9007199254740992,
+  "2": {
+    "1": null,
+    "3": 0
+  },
+  "4294967294": null,
+  "01": 1e+21,
+  "4294967295": 1e-7,
+  "+1": 0.000001
+}"#
+    );
+}
+
+#[test]
 fn diff_keeps_extended_latin_word_boundaries() {
     let mut d = Draft::new(Tool::Diff);
     d.input = "ḁold".into();

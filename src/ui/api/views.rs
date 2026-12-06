@@ -5,6 +5,16 @@ use gpui_kit::component::button::DropdownButton;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use std::collections::HashMap;
+
+struct ApiTreeItem<'a> {
+    id: &'a str,
+    name: &'a str,
+    kind: Option<ContainerKind>,
+    request: Option<&'a api::Request>,
+}
+
+type ApiTreeChildren<'a> = HashMap<Option<&'a str>, Vec<ApiTreeItem<'a>>>;
 
 fn menu_item(
     view: &WeakEntity<Workbench>,
@@ -997,7 +1007,30 @@ impl Workbench {
             );
         }
         let query = self.api.search.read(cx).value().to_lowercase();
-        let rows = self.api_tree(None, 0, &query, cx);
+        let mut children = ApiTreeChildren::new();
+        for container in &self.api.saved.containers {
+            children
+                .entry(container.parent.as_deref())
+                .or_default()
+                .push(ApiTreeItem {
+                    id: &container.id,
+                    name: &container.name,
+                    kind: Some(container.kind),
+                    request: None,
+                });
+        }
+        for request in &self.api.saved.requests {
+            children
+                .entry(request.parent.as_deref())
+                .or_default()
+                .push(ApiTreeItem {
+                    id: &request.id,
+                    name: &request.name,
+                    kind: None,
+                    request: Some(request),
+                });
+        }
+        let rows = self.api_tree(&mut children, None, 0, &query, cx);
         if self.api.reveal_request.take()
             && let Some(index) = rows
                 .iter()
@@ -1021,9 +1054,10 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn api_tree(
+    fn api_tree<'a>(
         &self,
-        parent: Option<&str>,
+        children_by_parent: &mut ApiTreeChildren<'a>,
+        parent: Option<&'a str>,
         depth: usize,
         query: &str,
         cx: &mut Context<Self>,
@@ -1038,30 +1072,31 @@ impl Workbench {
         } else {
             &self.api.collapsed
         };
-        let mut children: Vec<_> = self
-            .api
-            .saved
-            .containers
-            .iter()
-            .filter(|c| c.parent.as_deref() == parent)
-            .map(|c| (c.id.clone(), c.name.as_str(), Some(c.kind), None))
-            .chain(
-                self.api
-                    .saved
-                    .requests
-                    .iter()
-                    .filter(|r| r.parent.as_deref() == parent)
-                    .filter(|r| {
-                        query.is_empty()
-                            || r.name.to_lowercase().contains(query)
-                            || r.url.to_lowercase().contains(query)
-                    })
-                    .map(|r| (r.id.clone(), r.name.as_str(), None, Some(r.method.as_str()))),
-            )
-            .collect();
-        children.sort_by(|a, b| b.2.is_some().cmp(&a.2.is_some()).then(a.1.cmp(&b.1)));
+        let mut children = children_by_parent.remove(&parent).unwrap_or_default();
+        if searching {
+            children.retain(|item| {
+                item.request.is_none_or(|request| {
+                    request.name.to_lowercase().contains(query)
+                        || request.url.to_lowercase().contains(query)
+                })
+            });
+        }
+        children.sort_by(|a, b| {
+            b.kind
+                .is_some()
+                .cmp(&a.kind.is_some())
+                .then(a.name.cmp(b.name))
+        });
         let mut rows = Vec::new();
-        for (id, name, kind, method) in children {
+        for ApiTreeItem {
+            id: key,
+            name,
+            kind,
+            request,
+        } in children
+        {
+            let id = key.to_owned();
+            let method = request.map(|request| request.method.as_str());
             let unreadable = self.api.saved.request_is_unreadable(&id);
             let active = if kind.is_some() {
                 self.api.selected_container.as_ref() == Some(&id)
@@ -1194,7 +1229,7 @@ impl Workbench {
                     .into_any_element(),
             ));
             if kind.is_some() && !collapsed {
-                rows.extend(self.api_tree(Some(&id), depth + 1, query, cx));
+                rows.extend(self.api_tree(children_by_parent, Some(key), depth + 1, query, cx));
             }
         }
         rows
@@ -3016,7 +3051,7 @@ impl Workbench {
                     .as_ref()
                     .and_then(|id| self.api.request_errors.get(id))
                     .map(String::as_str)
-                    .unwrap_or(if self.api.busy {
+                    .unwrap_or(if self.api.busy || self.api.batch_response_load.is_some() {
                         "正在等待本次响应…"
                     } else {
                         "等待发送请求"

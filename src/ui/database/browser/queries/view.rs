@@ -624,6 +624,27 @@ impl Workbench {
                         })),
                 )
             })
+            .when_some(
+                report.filter(|report| report.preview_rows.is_some()),
+                |tabs, report| {
+                    tabs.child(
+                        Button::new("database-result-preview")
+                            .small()
+                            .ghost()
+                            .label(tr("查询预览"))
+                            .selected(report.page == QueryReportPage::Preview)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(pane) = this.active_command_pane(query)
+                                    && let Some(report) = &mut pane.query_report
+                                    && report.preview_rows.is_some()
+                                {
+                                    report.page = QueryReportPage::Preview;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                },
+            )
             .children(
                 pane.execution
                     .results
@@ -677,6 +698,27 @@ impl Workbench {
             );
         results = results.child(tabs);
         if let Some(report) = report {
+            if report.page == QueryReportPage::Preview
+                && let Some(rows) = report.preview_rows
+            {
+                return results
+                    .child(
+                        div()
+                            .id("database-query-preview-status")
+                            .test_support()
+                            .flex_none()
+                            .px_3()
+                            .py_2()
+                            .text_size(ui_px(11.))
+                            .text_color(palette.muted)
+                            .child(
+                                tr("已显示前 {rows} 行 · 正在继续读取…")
+                                    .replace("{rows}", &rows.to_string()),
+                            ),
+                    )
+                    .child(Self::query_result_grid(pane, false, palette, cx))
+                    .into_any_element();
+            }
             if report.page != QueryReportPage::Results {
                 return results
                     .child(self.query_overview(report, pane, palette))
@@ -794,40 +836,7 @@ impl Workbench {
                         .child(tr("语句执行成功")),
                 );
             } else {
-                results = results.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .id("database-query-grid")
-                                .test_support()
-                                .flex_1()
-                                .min_h_0()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(
-                                    DataTable::new(&pane.grid)
-                                        .stripe(true)
-                                        .small()
-                                        .scrollbar_visible(true, false)
-                                        .accessibility_label(tr(if explaining {
-                                            "执行计划"
-                                        } else {
-                                            "查询结果"
-                                        })),
-                                ),
-                        )
-                        .child(database_grid_horizontal_scrollbar(
-                            "database-query-horizontal-scroll",
-                            pane.grid.read(cx),
-                            palette,
-                        )),
-                );
+                results = results.child(Self::query_result_grid(pane, explaining, palette, cx));
             }
         } else {
             results = results.child(
@@ -842,6 +851,41 @@ impl Workbench {
             );
         }
         results.into_any_element()
+    }
+
+    fn query_result_grid(pane: &CommandPane, explaining: bool, palette: Palette, cx: &App) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("database-query-grid")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        DataTable::new(&pane.grid)
+                            .stripe(true)
+                            .small()
+                            .scrollbar_visible(true, false)
+                            .accessibility_label(tr(if explaining {
+                                "执行计划"
+                            } else {
+                                "查询结果"
+                            })),
+                    ),
+            )
+            .child(database_grid_horizontal_scrollbar(
+                "database-query-horizontal-scroll",
+                pane.grid.read(cx),
+                palette,
+            ))
     }
 }
 

@@ -103,7 +103,7 @@ impl Store {
             .clone()
             .context("当前工作区不支持更改数据目录")?;
         let source = self.path.clone();
-        let state = self.state.borrow();
+        let state = self.lock_state();
         let State::Ready {
             revision: Some(expected),
             workspace,
@@ -121,7 +121,7 @@ impl Store {
                 location: Some(location),
                 ..Self::at(path)
             };
-            *next.state.borrow_mut() = State::Ready {
+            *next.lock_state() = State::Ready {
                 revision: Some(expected),
                 workspace,
             };

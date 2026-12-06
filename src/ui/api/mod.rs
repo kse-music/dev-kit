@@ -12,7 +12,9 @@ use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use gpui_kit::component::select::SelectItem;
 use std::{cell::Cell, io::Write, path::Path};
 
+mod batch;
 mod history;
+use batch::{BatchBody, BatchBodyBuffer, BatchResponse};
 use history::{HistoryDetail, HistoryList, HistoryMutation, HistoryWrites};
 #[cfg(test)]
 mod tests;
@@ -163,8 +165,8 @@ impl AssertionRow {
     }
 }
 enum ApiEvent {
-    Step(Step),
-    Done,
+    Step(Step, Option<BatchBody>),
+    Done(Option<anyhow::Error>),
 }
 
 #[derive(Default)]
@@ -461,6 +463,10 @@ pub(super) struct ApiState {
     setting_timeout: Entity<InputState>,
     setting_response_view: Entity<SelectState<Vec<ResponseViewOption>>>,
     pub(super) responses: BTreeMap<String, api::Response>,
+    batch_responses: BTreeMap<String, BatchResponse>,
+    batch_body_buffer: BatchBodyBuffer,
+    loaded_batch_response: Option<String>,
+    batch_response_load: Option<(String, Task<()>)>,
     verdicts: BTreeMap<String, Vec<Verdict>>,
     request_errors: BTreeMap<String, String>,
     steps: Vec<Step>,
@@ -862,6 +868,10 @@ impl ApiState {
                 .iter()
                 .filter_map(|(id, output)| output.error.clone().map(|error| (id.clone(), error)))
                 .collect(),
+            batch_responses: BTreeMap::new(),
+            batch_body_buffer: BatchBodyBuffer::default(),
+            loaded_batch_response: None,
+            batch_response_load: None,
             response_display: ResponseDisplay::new(&saved.settings.response_view, window, cx),
             setting_methods: input(
                 saved.settings.methods.join(", "),
@@ -1042,6 +1052,7 @@ impl ApiState {
             || self.file_saves != 0
             || self.history_list.loading()
             || self.history_load.is_some()
+            || self.batch_response_load.is_some()
             || self
                 .import
                 .as_ref()
@@ -1675,6 +1686,7 @@ impl Workbench {
     ) {
         let exists = |id: &str| self.api.saved.requests.iter().any(|r| r.id == id);
         self.api.responses.retain(|id, _| exists(id));
+        self.api.batch_responses.retain(|id, _| exists(id));
         self.api.verdicts.retain(|id, _| exists(id));
         self.api.request_errors.retain(|id, _| exists(id));
         self.api.saved.open_tabs = tabs.into_iter().filter(|id| exists(id)).collect();
@@ -1690,6 +1702,7 @@ impl Workbench {
                 self.api_show_request(&id, window, cx);
             }
         }
+        self.api.clear_inactive_batch_response();
     }
     fn api_request_to_save(
         &mut self,
@@ -1776,8 +1789,17 @@ impl Workbench {
         source: &str,
         target: &str,
     ) -> Result<()> {
+        let response = match self.api.responses.get(source) {
+            Some(response) => Some(response.clone()),
+            None => self
+                .api
+                .batch_responses
+                .get(source)
+                .map(BatchResponse::load)
+                .transpose()?,
+        };
         let output = api::RequestOutput {
-            response: self.api.responses.get(source).cloned(),
+            response,
             verdicts: self.api.verdicts.get(source).cloned().unwrap_or_default(),
             error: self.api.request_errors.get(source).cloned(),
         };
@@ -1869,6 +1891,7 @@ impl Workbench {
         }
     }
     pub(super) fn api_refresh_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.api_load_active_batch_response(window, cx);
         let response = self
             .api
             .saved
@@ -1917,7 +1940,7 @@ impl Workbench {
             return;
         }
         for request in &requests {
-            self.api.responses.remove(&request.id);
+            self.api.clear_response(&request.id);
             self.api.verdicts.remove(&request.id);
             self.api.request_errors.remove(&request.id);
         }
@@ -1943,21 +1966,31 @@ impl Workbench {
         let cancel = self.api.cancel.clone();
         let api = self.api.saved.clone();
         let session = self.api.session.clone();
+        let batch_body_buffer = self.api.batch_body_buffer.clone();
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
         let spawned = std::thread::Builder::new()
             .name("devkit-api".into())
             .spawn(move || {
-                api::transport::run_with_progress(
+                let mut spool_error = None;
+                api::transport::run_each_step(
                     &session,
                     &api,
                     requests,
                     stop_on_failure,
                     &cancel,
-                    |step| {
-                        let _ = sender.unbounded_send(ApiEvent::Step(step.clone()));
+                    |mut step| {
+                        let mut body = None;
+                        if batch && let Some(response) = &mut step.response {
+                            match BatchBody::spool(response, &batch_body_buffer) {
+                                Ok(stored) => body = stored,
+                                Err(error) => spool_error = Some(error),
+                            }
+                        }
+                        sender.unbounded_send(ApiEvent::Step(step, body)).is_ok()
+                            && spool_error.is_none()
                     },
                 );
-                let _ = sender.unbounded_send(ApiEvent::Done);
+                let _ = sender.unbounded_send(ApiEvent::Done(spool_error));
             });
         if let Err(error) = spawned {
             self.api.busy = false;
@@ -1971,14 +2004,14 @@ impl Workbench {
             let mut finished = false;
             let mut passed = 0;
             while let Some(event) = receiver.next().await {
-                let done = matches!(event, ApiEvent::Done);
+                let done = matches!(event, ApiEvent::Done(_));
                 finished |= done;
                 let _ = view.update_in(cx, |this, window, cx| {
                     if this.api.generation != generation {
                         return;
                     }
                     match event {
-                        ApiEvent::Step(step) => {
+                        ApiEvent::Step(step, body) => {
                             passed += usize::from(step.passed());
                             let entry = api::History {
                                 id: api::id(),
@@ -1998,9 +2031,19 @@ impl Workbench {
                                 outcome: if step.passed() { "通过" } else { "失败" }.into(),
                             };
                             if let Some(response) = &step.response {
-                                this.api
-                                    .responses
-                                    .insert(step.request.id.clone(), response.clone());
+                                if let Some(body) = &body {
+                                    this.api.batch_responses.insert(
+                                        step.request.id.clone(),
+                                        BatchResponse {
+                                            metadata: response.clone(),
+                                            body: body.clone(),
+                                        },
+                                    );
+                                } else {
+                                    this.api
+                                        .responses
+                                        .insert(step.request.id.clone(), response.clone());
+                                }
                             }
                             this.api
                                 .verdicts
@@ -2010,25 +2053,37 @@ impl Workbench {
                                     .request_errors
                                     .insert(step.request.id.clone(), error.clone());
                             }
+                            let is_active_request =
+                                this.api.saved.active_request.as_ref() == Some(&step.request.id);
                             this.api.steps.push(step);
                             this.api.message = format!(
                                 "正在执行：已完成 {}，其中 {passed} 个通过",
                                 this.api.steps.len()
                             );
-                            this.api_refresh_output(window, cx);
-                            this.api_write_history(HistoryMutation::Append(entry), window, cx);
+                            if is_active_request {
+                                this.api_refresh_output(window, cx);
+                            }
+                            this.api_write_history(
+                                HistoryMutation::Append(entry, body),
+                                window,
+                                cx,
+                            );
                         }
-                        ApiEvent::Done => {
+                        ApiEvent::Done(error) => {
                             this.api.busy = false;
-                            this.api.batch_end =
-                                if this.api.steps.len() < this.api.batch_names.len() {
-                                    BatchEnd::Stopped
-                                } else {
-                                    BatchEnd::Completed
-                                };
+                            this.api.batch_end = if error.is_some() {
+                                BatchEnd::Failed
+                            } else if this.api.steps.len() < this.api.batch_names.len() {
+                                BatchEnd::Stopped
+                            } else {
+                                BatchEnd::Completed
+                            };
                             this.api.message =
                                 format!("执行完成：{passed}/{} 通过", this.api.steps.len());
                             this.api.error = passed != this.api.steps.len();
+                            if let Some(error) = error {
+                                this.api.result(Err(error));
+                            }
                         }
                     }
                     cx.notify();

@@ -74,6 +74,39 @@ fn main_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "initial");
+    let path = h.directory.path().join("workspace.sqlite3");
+    let mut blocker = rusqlite::Connection::open(&path).unwrap();
+    let lock = blocker
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    h.update(cx, |view, _, cx| {
+        view.tabs[0].draft.input = "older".into();
+        view.persist(cx);
+        assert!(view.draft_save.is_some());
+        view.tabs[0].draft.input = "newest draft".into();
+        view.persist(cx);
+        assert!(view.draft_save.as_ref().unwrap().pending);
+    });
+    lock.rollback().unwrap();
+    h.settle(cx);
+
+    let reader = Store::at(path);
+    let input = |workspace: &Workspace| workspace.tool_draft(Tool::Base64).unwrap().input.clone();
+    assert_eq!(input(&reader.load().unwrap()), "newest draft");
+
+    h.update(cx, |view, _, cx| {
+        view.tabs[0].draft.input = "queued draft".into();
+        view.persist(cx);
+        view.tabs[0].draft.input = "manual save".into();
+        view.save_workspace(view.database.snapshot()).unwrap();
+    });
+    h.settle(cx);
+    assert_eq!(input(&reader.load().unwrap()), "manual save");
+}
+
+#[gpui_kit::test]
 fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
     cx: &mut TestAppContext,
 ) {

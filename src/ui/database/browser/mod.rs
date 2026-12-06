@@ -25,6 +25,8 @@ mod objects;
 mod postgres;
 mod queries;
 mod redis;
+#[cfg(test)]
+mod result_preview_tests;
 mod row_clipboard;
 mod script_window;
 mod sqlite;

@@ -89,6 +89,12 @@ struct DocumentJob {
     directory: PathBuf,
     dark: bool,
 }
+
+struct DraftSave {
+    superseded: Arc<AtomicBool>,
+    pending: bool,
+}
+
 pub struct Workbench {
     workspace: Workspace,
     store: Store,
@@ -119,6 +125,7 @@ pub struct Workbench {
     status_error: bool,
     runtime_status: Entity<runtime_status::RuntimeStatus>,
     autosave: Option<Task<()>>,
+    draft_save: Option<DraftSave>,
     recovery_draft: Option<Box<Workspace>>,
     preview_directory: tempfile::TempDir,
     preview_expanded: bool,
@@ -361,6 +368,7 @@ impl Workbench {
             status_error,
             runtime_status: cx.new(runtime_status::RuntimeStatus::new),
             autosave: None,
+            draft_save: None,
             recovery_draft: None,
             preview_directory: tempfile::Builder::new()
                 .prefix("devkit-previews-")
@@ -469,10 +477,64 @@ impl Workbench {
         if self.moving_storage || self.store.unavailable() {
             return;
         }
-        if let Err(error) = self.save_workspace(self.database.snapshot()) {
-            self.status = format!("保存草稿失败：{error:#}");
-            self.status_error = true;
-            cx.notify();
+        if let Some(save) = &mut self.draft_save {
+            save.pending = true;
+            return;
+        }
+        self.remember_tool_drafts();
+        let previous_db = std::mem::take(&mut self.workspace.database);
+        let previous_api = std::mem::take(&mut self.workspace.api);
+        let snapshot = Workspace {
+            database: self.database.snapshot(),
+            api: self.api.snapshot(),
+            ..self.workspace.clone()
+        };
+        self.workspace.database = previous_db;
+        self.workspace.api = previous_api;
+
+        let save = self.store.prepare_autosave();
+        let superseded = Arc::new(AtomicBool::new(false));
+        self.draft_save = Some(DraftSave {
+            superseded: superseded.clone(),
+            pending: false,
+        });
+        let flag = superseded.clone();
+        let job = cx.background_spawn(async move {
+            let result = save(&snapshot, &flag);
+            (snapshot, result)
+        });
+        cx.spawn(async move |view, cx| {
+            let (snapshot, result) = job.await;
+            let _ = view.update(cx, |this, cx| {
+                if superseded.load(Ordering::Relaxed) {
+                    return;
+                }
+                let pending = this.draft_save.take().is_some_and(|save| save.pending);
+                match result {
+                    Ok(()) => {
+                        this.workspace.database = snapshot.database;
+                        this.workspace.api = snapshot.api;
+                    }
+                    Err(error) => {
+                        if error.is::<SaveConflict>() {
+                            this.record_workspace_conflict(snapshot);
+                        }
+                        this.status = format!("保存草稿失败：{error:#}");
+                        this.status_error = true;
+                        cx.notify();
+                    }
+                }
+                if pending {
+                    this.persist(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn supersede_draft_save(&mut self) {
+        if let Some(save) = self.draft_save.take() {
+            save.superseded.store(true, Ordering::Relaxed);
         }
     }
     fn save_workspace(&mut self, database: devkit::database::SavedDatabase) -> anyhow::Result<()> {
@@ -486,6 +548,7 @@ impl Workbench {
         saved_request: Option<&str>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.moving_storage, "正在更改数据目录，请稍后再保存");
+        self.supersede_draft_save();
         self.remember_tool_drafts();
         let previous_db = std::mem::replace(&mut self.workspace.database, database);
         let previous_api = std::mem::replace(&mut self.workspace.api, api);
@@ -496,22 +559,25 @@ impl Workbench {
         };
         if let Err(error) = result {
             if error.is::<SaveConflict>() {
-                let mut draft = self.workspace.clone();
-                if let Some(previous) = &self.recovery_draft {
-                    if draft.api == self.api.snapshot() {
-                        draft.api = previous.api.clone();
-                    }
-                    if draft.database == self.database.snapshot() {
-                        draft.database = previous.database.clone();
-                    }
-                }
-                self.recovery_draft = Some(Box::new(draft));
+                self.record_workspace_conflict(self.workspace.clone());
             }
             self.workspace.database = previous_db;
             self.workspace.api = previous_api;
             return Err(error);
         }
         Ok(())
+    }
+
+    fn record_workspace_conflict(&mut self, mut draft: Workspace) {
+        if let Some(previous) = &self.recovery_draft {
+            if draft.api == self.api.snapshot() {
+                draft.api = previous.api.clone();
+            }
+            if draft.database == self.database.snapshot() {
+                draft.database = previous.database.clone();
+            }
+        }
+        self.recovery_draft = Some(Box::new(draft));
     }
 
     fn remember_workspace_recovery(&mut self) {
@@ -539,6 +605,7 @@ impl Workbench {
         }
         self.autosave.take();
         let mut draft = (**draft).clone();
+        self.supersede_draft_save();
         self.remember_tool_drafts();
         draft.tool_memory.clone_from(&self.workspace.tool_memory);
         let recovery = match self.store.prepare_recovery(draft) {
@@ -595,6 +662,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.supersede_draft_save();
         let result = recovery
             .commit(keep_local, &[])
             .and_then(|(store, workspace)| Self::with_store(store, Ok(workspace), window, cx));

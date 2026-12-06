@@ -3,9 +3,12 @@ use anyhow::{Context, Result, ensure};
 use changes::WorkspaceChanges;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
-    cell::RefCell,
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -15,7 +18,9 @@ mod location;
 mod read;
 mod recovery;
 
-pub use history::{HistoryChange, HistoryCursor, HistoryPage, HistoryRange, HistoryReader};
+pub use history::{
+    HistoryChange, HistoryCursor, HistoryPage, HistoryRange, HistoryReader, HistoryWriter,
+};
 pub use recovery::{Recovery, SaveConflict};
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
@@ -34,7 +39,7 @@ enum State {
 pub struct Store {
     path: PathBuf,
     location: Option<location::Location>,
-    state: RefCell<State>,
+    state: Arc<Mutex<State>>,
 }
 
 impl Store {
@@ -65,7 +70,7 @@ impl Store {
         Self {
             path,
             location: None,
-            state: RefCell::new(State::Unloaded),
+            state: Arc::new(Mutex::new(State::Unloaded)),
         }
     }
     pub fn path(&self) -> &Path {
@@ -84,10 +89,17 @@ impl Store {
         self.location.is_some() && !self.unavailable()
     }
     pub fn unavailable(&self) -> bool {
-        matches!(*self.state.borrow(), State::Unavailable)
+        matches!(self.state.try_lock().as_deref(), Ok(State::Unavailable))
+    }
+    fn lock_state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("工作区状态锁已中毒")
     }
     pub fn load(&self) -> Result<Workspace> {
-        *self.state.borrow_mut() = State::Unavailable;
+        self.load_locked(&mut self.lock_state())
+    }
+
+    fn load_locked(&self, state: &mut State) -> Result<Workspace> {
+        *state = State::Unavailable;
         self.check_location()?;
         let (revision, workspace) = if self.path.try_exists().context("检查工作区路径失败")?
         {
@@ -103,7 +115,7 @@ impl Store {
         } else {
             (None, Workspace::default())
         };
-        *self.state.borrow_mut() = State::Ready {
+        *state = State::Ready {
             revision,
             workspace: Box::new(workspace.clone()),
         };
@@ -133,7 +145,19 @@ impl Store {
         workspace: &Workspace,
         history: &[HistoryChange<'_>],
     ) -> Result<()> {
-        self.save_changes(workspace, history, None)
+        self.save_changes(workspace, history, None, None)
+    }
+
+    /// Run draft persistence off the UI thread using the same revision baseline as manual saves.
+    pub fn prepare_autosave(
+        &self,
+    ) -> impl FnOnce(&Workspace, &AtomicBool) -> Result<()> + Send + 'static + use<> {
+        let store = Self {
+            path: self.path.clone(),
+            location: self.location.clone(),
+            state: self.state.clone(),
+        };
+        move |workspace, superseded| store.save_changes(workspace, &[], None, Some(superseded))
     }
 
     pub fn save_api_request(&self, workspace: &Workspace, id: &str) -> Result<()> {
@@ -150,7 +174,7 @@ impl Store {
             "{}",
             crate::api::UNREADABLE_REQUEST
         );
-        self.save_changes(workspace, &[], Some(id))
+        self.save_changes(workspace, &[], Some(id), None)
     }
 
     fn save_changes(
@@ -158,11 +182,15 @@ impl Store {
         workspace: &Workspace,
         history: &[HistoryChange<'_>],
         saved_request: Option<&str>,
+        superseded: Option<&AtomicBool>,
     ) -> Result<()> {
-        if matches!(*self.state.borrow(), State::Unloaded) {
-            self.load()?;
+        let mut state = self.lock_state();
+        if superseded.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Ok(());
         }
-        let mut state = self.state.borrow_mut();
+        if matches!(*state, State::Unloaded) {
+            self.load_locked(&mut state)?;
+        }
         let State::Ready {
             revision,
             workspace: previous,
@@ -191,6 +219,9 @@ impl Store {
             &self.path,
             legacy_request,
         )?;
+        if superseded.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Ok(());
+        }
         let workspace_changed = !changes.is_empty();
         if workspace_changed || !history.is_empty() {
             *revision = Some(self.apply(&changes, history, *revision)?);
@@ -235,6 +266,7 @@ impl Store {
             }
         } else {
             tx.execute_batch(include_str!("schema.sql"))?;
+            history::create_date_index(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         changes.apply(&tx)?;

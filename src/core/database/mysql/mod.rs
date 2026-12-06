@@ -6,8 +6,8 @@ mod table_change;
 mod transfer;
 use crate::database::catalog::{BrowseReply, BrowseRequest};
 use crate::database::{
-    CancelAction, Cell, DatabaseDriver, Execution, QUERY_TIMEOUT, ROW_LIMIT, ResultSet,
-    ServerConfig,
+    CancelAction, Cell, DatabaseDriver, Execution, QUERY_TIMEOUT, QueryPreview, ROW_LIMIT,
+    ResultSet, ServerConfig,
 };
 use ::mysql::prelude::{Protocol, Queryable};
 use anyhow::{Context, Result};
@@ -69,13 +69,22 @@ impl DatabaseDriver for MysqlDriver {
         self.commit_edits(table, columns, changes, true)
     }
 
-    fn execute(&mut self, command: &str, _: &AtomicBool) -> Execution {
+    fn execute(&mut self, command: &str, cancel: &AtomicBool) -> Execution {
+        self.execute_with_preview(command, cancel, &mut QueryPreview::default())
+    }
+
+    fn execute_with_preview(
+        &mut self,
+        command: &str,
+        _: &AtomicBool,
+        preview: &mut QueryPreview,
+    ) -> Execution {
         let mut execution = Execution::default();
         let result = self
             .0
             .query_iter(command)
             .map_err(anyhow::Error::from)
-            .and_then(|query| collect_results(query, &mut execution));
+            .and_then(|query| collect_results(query, &mut execution, preview));
         finish_execution(execution, result)
     }
 
@@ -86,7 +95,11 @@ impl DatabaseDriver for MysqlDriver {
             // Prepare a single statement with fixed EXPLAIN options.
             let plan = connection.prep(format!("{explain_prefix}\n{command}"))?;
             if !cancel.load(Ordering::Relaxed) {
-                collect_results(connection.exec_iter(&plan, ())?, &mut execution)?;
+                collect_results(
+                    connection.exec_iter(&plan, ())?,
+                    &mut execution,
+                    &mut QueryPreview::default(),
+                )?;
             }
             Ok(())
         })();
@@ -119,6 +132,7 @@ impl DatabaseDriver for MysqlDriver {
 fn collect_results<T: Protocol>(
     mut query: mysql::QueryResult<'_, '_, '_, T>,
     execution: &mut Execution,
+    preview: &mut QueryPreview,
 ) -> Result<()> {
     while let Some(mut result) = query.iter() {
         let columns = result.columns().as_ref().to_vec();
@@ -141,6 +155,7 @@ fn collect_results<T: Protocol>(
                         .map(|(value, column)| mysql_cell(value, column))
                         .collect(),
                 );
+                preview.observe(&data);
             } else {
                 data.row_count += 1;
             }
