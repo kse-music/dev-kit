@@ -10,16 +10,16 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
-- `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化 SQLite 数据库。变更在事务中提交，修订号用于检测多实例的保存冲突。草稿与界面偏好在后台保存，合并等待中的改动。手动保存、退出和数据目录切换使用同一修订基线完成保存。`src/core/workspace/api_requests.rs` 写入有格式前缀的明文 JSON 快照，并兼容读取绑定到请求或历史 ID 的旧加密快照。
-- JWT 草稿通过工作区的本地加密机制写入 `protected_tool_drafts`。打开工具后从草稿重新计算解析结果。读取工作区时跳过无法解密的 JWT 草稿，其余数据校验通过且修订号未变化时，在事务中清理该记录。
-- `src/core/workspace/store/history.rs` 将 API 执行历史摘要与快照在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。日期筛选按原有游标顺序分页，较密集的范围可直接从队首附近取满一页，其余范围用 UTC 秒索引定位。已有工作区在首次使用日期筛选时补建索引。文本筛选读取摘要，打开详情时按历史 ID 读取完整快照。
+- `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化 SQLite 数据库。变更在事务中提交，修订号用于检测多实例的保存冲突。草稿与界面偏好在后台保存，合并等待中的改动。手动保存、退出和数据目录切换使用同一修订基线完成保存。`src/core/workspace/api_requests.rs` 读写带格式前缀的明文 JSON 快照。
+- JWT 草稿通过工作区的本地加密机制写入 `protected_tool_drafts`。打开工具后从草稿重新计算解析结果。
+- `src/core/workspace/store/history.rs` 将 API 执行历史摘要与快照在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。日期筛选按游标顺序分页，较密集的范围可直接从队首附近取满一页，其余范围用初始化工作区时创建的 UTC 秒索引定位。文本筛选读取摘要，打开详情时按历史 ID 读取完整快照。
 - `src/core/workspace/store/recovery.rs` 比较已加载版本、待保存快照和磁盘最新版本，按对象标识合并。两边都改动的对象由用户选择版本。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
 - `src/core/models/chat2db.rs` 将 SQL 方言、当前数据库结构及对话组装为模型请求，并按模型配置校验上下文预算。`src/core/database/catalog/chat_schema.rs` 将各驱动经浏览会话批量读取的名称、类型和注释转换为模型使用的结构。`src/ui/database/browser/queries/chat2db.rs` 管理各查询标签的侧栏、消息和可取消的请求。草稿的「执行」复用查询标签的会话、取消和结果区。上次选择的模型 ID 与侧栏宽度保存在工作区。
 - `src/core/api/mod.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
-- `src/core/api/transport.rs` 在独立后台线程执行 Tokio/reqwest 请求，处理取消、TLS 验证、重定向、Cookie 和批量执行进度。每次批量执行共享一个 Tokio 运行时，依请求初始地址按需创建回环直连客户端和系统代理客户端，并在批次内复用各自的连接池。批量响应正文写入随句柄关闭自动清理的临时文件，供当前会话按需读取。历史队列空闲时，`src/ui/api/batch.rs` 最多暂留 16 MiB 原始正文供下一次归档复用。已有待处理记录时从临时文件读取。快照编码将 Base64 直接写入原有 JSON 字段，并在提交事务前释放归档过程的正文引用。
+- `src/core/api/transport.rs` 在独立后台线程执行 Tokio/reqwest 请求，处理取消、TLS 验证、重定向、Cookie 和批量执行进度。每次批量执行共享一个 Tokio 运行时，依请求初始地址按需创建回环直连客户端和系统代理客户端，并在批次内复用各自的连接池。批量响应正文写入随句柄关闭自动清理的临时文件，供当前会话按需读取。历史队列空闲时，`src/ui/api/batch.rs` 最多暂留 16 MiB 原始正文供下一次归档复用。已有待处理记录时从临时文件读取。快照编码在 JSON 中直接写入 Base64 正文，并在提交事务前释放归档过程的正文引用。
 - `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
 - `src/core/api/exchange.rs` 校验并导入 Talend v6、Postman v2.1、OpenAPI 3.1 和 HAR 1.2 集合。`src/core/api/exchange/formats.rs` 处理集合导出及 DevKit 扩展。`src/core/api/preview.rs` 处理 HTML 和图片预览、表单及链接。
 - `src/ui/api/mod.rs` / `src/ui/api/views.rs` 管理 API 状态与界面。资源树渲染先按父级分组，再展开并排序各层。文件导入、导出、上传和下载的交互回归在 `src/ui/api/tests.rs`。

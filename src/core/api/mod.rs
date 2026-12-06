@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, LazyLock},
 };
@@ -507,7 +507,6 @@ pub struct History {
 pub struct SavedApi {
     pub requests: Vec<Request>,
     pub request_outputs: BTreeMap<String, Arc<RequestOutput>>,
-    pub unreadable_requests: BTreeSet<String>,
     pub containers: Vec<Container>,
     pub environments: Vec<Environment>,
     pub active_environment: Option<String>,
@@ -517,13 +516,7 @@ pub struct SavedApi {
     pub request_pane_height: Option<f32>,
     pub response_headers_width: Option<f32>,
 }
-pub const UNREADABLE_REQUEST: &str = "当前设备无法解密此请求，已保留原数据。";
-
 impl SavedApi {
-    pub fn request_is_unreadable(&self, id: &str) -> bool {
-        self.unreadable_requests.contains(id)
-    }
-
     pub fn disk_snapshot(&self) -> Self {
         let mut out = self.clone();
         out.request_outputs.clear();
@@ -533,10 +526,8 @@ impl SavedApi {
             .flat_map(|e| e.variables.iter().map(|f| f.name.clone()))
             .collect();
         for (original, saved) in self.requests.iter().zip(&mut out.requests) {
-            if !self.request_is_unreadable(&original.id) {
-                *saved = original.disk_snapshot();
-                preserve_references(original, saved, &names);
-            }
+            *saved = original.disk_snapshot();
+            preserve_references(original, saved, &names);
         }
         for env in &mut out.environments {
             for field in &mut env.variables {
@@ -630,9 +621,7 @@ impl SavedApi {
         let mut children: Vec<_> = self
             .requests
             .iter()
-            .filter(|r| {
-                r.parent.as_deref() == Some(container_id) && !self.request_is_unreadable(&r.id)
-            })
+            .filter(|r| r.parent.as_deref() == Some(container_id))
             .map(|r| (r.name.clone(), r.id.clone(), true))
             .chain(
                 self.containers
@@ -653,10 +642,6 @@ impl SavedApi {
         Ok(out)
     }
     pub fn move_resource(&mut self, resource: &str, parent: Option<String>) -> Result<()> {
-        ensure!(
-            !self.request_is_unreadable(resource),
-            "{UNREADABLE_REQUEST}"
-        );
         let mut next = self.clone();
         if let Some(r) = next.requests.iter_mut().find(|r| r.id == resource) {
             r.parent = parent.clone();
@@ -697,12 +682,6 @@ impl SavedApi {
             .filter(|c| ids.contains(&c.id))
             .cloned()
             .collect();
-        ensure!(
-            !requests
-                .iter()
-                .any(|request| self.request_is_unreadable(&request.id)),
-            "{UNREADABLE_REQUEST}"
-        );
         ensure!(
             !requests.is_empty() || !containers.is_empty(),
             "复制资源不存在"
@@ -758,8 +737,6 @@ impl SavedApi {
         self.requests.retain(|r| !selected(r));
         self.request_outputs
             .retain(|id, _| self.requests.iter().any(|r| &r.id == id));
-        self.unreadable_requests
-            .retain(|id| self.requests.iter().any(|r| &r.id == id));
         self.containers.retain(|c| !ids.contains(&c.id));
         self.open_tabs
             .retain(|id| self.requests.iter().any(|r| &r.id == id));

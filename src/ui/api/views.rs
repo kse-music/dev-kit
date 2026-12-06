@@ -786,7 +786,6 @@ impl Workbench {
             .find(|c| c.id == id)
             .map(|c| c.kind);
         let busy = self.api.busy;
-        let unreadable = self.api.saved.request_is_unreadable(&id);
         move |menu, _, _| {
             let delete = id.clone();
             let remove = icon_menu_item(
@@ -797,9 +796,6 @@ impl Workbench {
                     this.api_resource_action(ResourceAction::Delete, delete.clone(), window, cx);
                 },
             );
-            if unreadable {
-                return menu.item(remove);
-            }
             let copy = id.clone();
             let duplicate = icon_menu_item(
                 &view,
@@ -1097,7 +1093,6 @@ impl Workbench {
         {
             let id = key.to_owned();
             let method = request.map(|request| request.method.as_str());
-            let unreadable = self.api.saved.request_is_unreadable(&id);
             let active = if kind.is_some() {
                 self.api.selected_container.as_ref() == Some(&id)
             } else {
@@ -1177,15 +1172,13 @@ impl Workbench {
                 .items_center()
                 .gap_1()
                 .min_w_0()
-                .when(!unreadable, |item| {
-                    item.on_drag(
-                        ApiDrag {
-                            id: id.clone(),
-                            name: name.to_owned(),
-                        },
-                        |payload, _, _, cx| cx.new(|_| payload.clone()),
-                    )
-                });
+                .on_drag(
+                    ApiDrag {
+                        id: id.clone(),
+                        name: name.to_owned(),
+                    },
+                    |payload, _, _, cx| cx.new(|_| payload.clone()),
+                );
             if kind.is_some() {
                 let destination = id.clone();
                 item = item
@@ -1212,15 +1205,6 @@ impl Workbench {
             rows.push((
                 id.clone(),
                 item.child(content)
-                    .when(unreadable, |item| {
-                        item.child(
-                            div()
-                                .pr_2()
-                                .text_size(ui_px(11.))
-                                .text_color(p.muted)
-                                .child(tr("无法解密")),
-                        )
-                    })
                     .child(self.api_resource_menu(
                         &id,
                         format!("api-resource-more-{id}").into(),
@@ -1749,26 +1733,6 @@ impl Workbench {
             .overflow_hidden()
             .flex()
             .flex_col();
-        if let Some(request) = self
-            .api
-            .request()
-            .filter(|r| self.api.saved.request_is_unreadable(&r.id))
-        {
-            return root
-                .child(
-                    div()
-                        .id("api-unreadable-request")
-                        .test_support()
-                        .p_6()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(div().text_size(ui_px(20.)).child(request.name.clone()))
-                        .child(Label::new(format!("{} {}", request.method, request.url)).truncate())
-                        .child(div().text_color(p.muted).child(tr(api::UNREADABLE_REQUEST))),
-                )
-                .into_any_element();
-        }
         let (Some(_), Some(_)) = (&self.api.editor, self.api.request()) else {
             return root
                 .child(
@@ -3841,7 +3805,7 @@ impl Workbench {
         let mut group = String::new();
         for (i, entry) in history.data.entries.iter().enumerate() {
             let address = &entry.address;
-            let (origin, mut path) = url::Url::parse(address)
+            let (origin, path) = url::Url::parse(address)
                 .map(|url| {
                     let mut path = url.path().to_string();
                     if let Some(query) = url.query() {
@@ -3851,12 +3815,6 @@ impl Workbench {
                     (url.origin().ascii_serialization(), path)
                 })
                 .unwrap_or_else(|_| ("其他请求".into(), address.to_string()));
-            let name = if entry.unreadable {
-                path = tr("无法解密的历史记录").into();
-                path.as_str()
-            } else {
-                &entry.name
-            };
             if origin != group {
                 list = list.child(
                     div()
@@ -3944,9 +3902,7 @@ impl Workbench {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.api_load_history_entry(&open, false, window, cx)
                             }))
-                            .when(!entry.unreadable, |row| {
-                                row.child(method_badge(&entry.method, p, self.workspace.dark))
-                            })
+                            .child(method_badge(&entry.method, p, self.workspace.dark))
                             .child(
                                 div()
                                     .flex_1()
@@ -3959,7 +3915,7 @@ impl Workbench {
                                             .text_size(ui_px(12.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_ellipsis()
-                                            .child(path.clone()),
+                                            .child(path),
                                     )
                                     .child(
                                         div()
@@ -3991,7 +3947,7 @@ impl Workbench {
                     .child(
                         api_button(("api-history-more", i))
                             .icon(Icon::new(assets::IconName::EllipsisVertical))
-                            .accessibility_label(format!("{name}的历史操作"))
+                            .accessibility_label(format!("{}的历史操作", entry.name))
                             .small()
                             .ghost()
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

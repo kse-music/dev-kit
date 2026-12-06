@@ -538,26 +538,20 @@ impl Workbench {
         }
     }
     fn save_workspace(&mut self, database: devkit::database::SavedDatabase) -> anyhow::Result<()> {
-        self.save_workspace_data(database, self.api.snapshot(), None)
+        self.save_workspace_data(database, self.api.snapshot())
     }
 
     fn save_workspace_data(
         &mut self,
         database: devkit::database::SavedDatabase,
         api: devkit::api::SavedApi,
-        saved_request: Option<&str>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.moving_storage, "正在更改数据目录，请稍后再保存");
         self.supersede_draft_save();
         self.remember_tool_drafts();
         let previous_db = std::mem::replace(&mut self.workspace.database, database);
         let previous_api = std::mem::replace(&mut self.workspace.api, api);
-        let result = if let Some(id) = saved_request {
-            self.store.save_api_request(&self.workspace, id)
-        } else {
-            self.store.save(&self.workspace)
-        };
-        if let Err(error) = result {
+        if let Err(error) = self.store.save(&self.workspace) {
             if error.is::<SaveConflict>() {
                 self.record_workspace_conflict(self.workspace.clone());
             }

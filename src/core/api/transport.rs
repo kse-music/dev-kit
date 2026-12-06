@@ -519,11 +519,7 @@ pub fn run_each_step(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let result = if api.request_is_unreadable(&request.id) {
-            Err(anyhow::anyhow!(super::UNREADABLE_REQUEST))
-        } else {
-            transport.execute(session, &request, &api.settings, variables, cancel)
-        };
+        let result = transport.execute(session, &request, &api.settings, variables, cancel);
         let step = match result {
             Ok(response) => {
                 let verdicts = assertions::evaluate_all(&request.assertions, &response, variables);

@@ -1,13 +1,12 @@
 use super::{super::api_requests, Store, check_schema, connect, location::Location};
 use crate::api::History;
 use anyhow::{Context, Result, ensure};
-use api_requests::SnapshotKey;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,7 +16,6 @@ use std::{
 const PAGE_SIZE: usize = 50;
 const READ_BATCH: usize = PAGE_SIZE + 1;
 const DATE_PROBE_ROWS: usize = 256;
-const DATE_INDEX: &str = "api_history_execution_second";
 // Strip subsecond digits before SQLite parses the timestamp so values just
 // before midnight cannot round into the next date.
 const EXECUTION_SECOND: &str = "unixepoch(substr(timestamp, 1, 19) ||
@@ -25,7 +23,7 @@ const EXECUTION_SECOND: &str = "unixepoch(substr(timestamp, 1, 19) ||
 
 pub(super) fn create_date_index(db: &Connection) -> Result<()> {
     db.execute_batch(&format!(
-        "CREATE INDEX IF NOT EXISTS {DATE_INDEX} ON api_history ({EXECUTION_SECOND})"
+        "CREATE INDEX api_history_execution_second ON api_history ({EXECUTION_SECOND})"
     ))
     .context("创建历史日期索引失败")
 }
@@ -179,24 +177,13 @@ impl HistoryIndex {
         })?)
     }
 
-    fn binding(id: &str) -> String {
-        format!("DevKit/api-history-summary/{id}")
-    }
-
-    fn label(&self, path: &Path, id: &str) -> Result<Option<HistoryLabel>> {
+    fn label(&self) -> Result<HistoryLabel> {
         let data = STANDARD.decode(&self.summary)?;
-        match api_requests::decode_json(path, &Self::binding(id), data) {
-            Ok(label) => Ok(Some(label)),
-            Err(error) if error.is::<api_requests::SnapshotDecryptionFailed>() => {
-                log::debug!("暂时无法解密执行历史摘要：{error:#}");
-                Ok(None)
-            }
-            Err(error) => Err(error).context("执行历史摘要格式无效"),
-        }
+        api_requests::decode_json(data)
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct HistoryLabel {
     name: String,
     method: String,
@@ -243,7 +230,6 @@ pub struct HistorySummary {
     pub timestamp: String,
     pub status: Option<u16>,
     pub duration_ms: u64,
-    pub unreadable: bool,
 }
 
 #[derive(Default)]
@@ -339,24 +325,6 @@ impl HistoryReader {
         self.page_after(query, None, page, None, cancel)
     }
 
-    fn ensure_date_index(&self, reader: &Connection) -> Result<()> {
-        if reader
-            .prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?1")?
-            .exists([DATE_INDEX])?
-        {
-            return Ok(());
-        }
-        // Version 9 workspaces created before the index still work on read-only media.
-        let mut writer = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(location) = &self.location {
-            location.check_current(&self.path)?;
-        }
-        check_schema(&tx)?;
-        create_date_index(&tx)?;
-        tx.commit().context("提交历史日期索引失败")
-    }
-
     pub fn page_after(
         &self,
         query: &str,
@@ -369,11 +337,6 @@ impl HistoryReader {
         let Some(db) = self.connect()? else {
             return Ok(HistoryPage::default());
         };
-        if range.is_some()
-            && let Err(error) = self.ensure_date_index(&db)
-        {
-            log::debug!("暂时无法创建历史日期索引：{error:#}");
-        }
         let query = query.to_lowercase();
         let offset = if after.is_some() { 0 } else { page }
             .checked_mul(PAGE_SIZE)
@@ -437,11 +400,8 @@ impl HistoryReader {
             let scan_more = !query.is_empty() && batch.len() == READ_BATCH;
             for row in batch {
                 ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
-                let label = row
-                    .index
-                    .label(&self.path, &row.id)
-                    .context("读取执行历史摘要失败")?;
-                if !query.is_empty() && !label.as_ref().is_some_and(|label| label.matches(&query)) {
+                let label = row.index.label().context("读取执行历史摘要失败")?;
+                if !query.is_empty() && !label.matches(&query) {
                     continue;
                 }
                 if skip > 0 {
@@ -455,8 +415,6 @@ impl HistoryReader {
                         next: selected_cursor,
                     });
                 }
-                let unreadable = label.is_none();
-                let label = label.unwrap_or_default();
                 let address = label.address().to_owned();
                 selected_cursor = Some(HistoryCursor(row.position, row.id.clone()));
                 entries.push(HistorySummary {
@@ -468,7 +426,6 @@ impl HistoryReader {
                     timestamp: row.timestamp,
                     status: row.status,
                     duration_ms: row.duration_ms,
-                    unreadable,
                 });
             }
             if !scan_more {
@@ -493,9 +450,9 @@ impl HistoryReader {
             let mut rows = statement.query([id])?;
             HistoryRow::read(rows.next()?.context("历史记录不存在")?)?
         };
-        let ciphertext = row.ciphertext(&tx)?;
+        let snapshot = row.snapshot(&tx)?;
         tx.commit()?;
-        row.open_snapshot(&self.path, ciphertext)
+        row.open_snapshot(snapshot)
     }
 }
 
@@ -532,7 +489,7 @@ impl HistoryRow {
         })
     }
 
-    fn ciphertext(&self, db: &Connection) -> Result<Vec<u8>> {
+    fn snapshot(&self, db: &Connection) -> Result<Vec<u8>> {
         db.query_row(
             "SELECT ciphertext FROM api_history_snapshots WHERE history_id = ?1",
             [&self.id],
@@ -542,10 +499,9 @@ impl HistoryRow {
         .context("执行历史缺少快照")
     }
 
-    fn open_snapshot(&self, path: &Path, bytes: Vec<u8>) -> Result<History> {
+    fn open_snapshot(&self, bytes: Vec<u8>) -> Result<History> {
         let (request, output) =
-            api_requests::open(path, SnapshotKey::History(&self.id), &self.index.id, bytes)
-                .context("恢复 API 执行历史失败")?;
+            api_requests::open(&self.index.id, bytes).context("恢复 API 执行历史失败")?;
         Ok(History {
             id: self.id.clone(),
             timestamp: self.timestamp.clone(),

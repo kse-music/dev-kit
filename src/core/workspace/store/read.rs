@@ -1,4 +1,3 @@
-use super::super::api_requests::SnapshotKey;
 use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests, protected::protect};
 use super::JWT_DRAFT_BINDING;
 use crate::{
@@ -56,7 +55,7 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool)> {
+pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.module = tag(r.get("module")?)?;
@@ -113,7 +112,6 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool
         w.tool_memory.insert(tool, memory);
         Ok(())
     })?;
-    let mut discard_jwt_draft = false;
     if let Some(ciphertext) = db
         .query_row(
             "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
@@ -122,18 +120,12 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool
         )
         .optional()?
     {
-        match protect(path, ciphertext, JWT_DRAFT_BINDING, false) {
-            Ok(bytes) => {
-                let bytes = zeroize::Zeroizing::new(bytes);
-                let draft: Draft = serde_json::from_slice(&bytes).context("JWT 草稿格式无效")?;
-                ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
-                w.remember_tool_draft(draft);
-            }
-            Err(error) => {
-                log::debug!("跳过无法解密的 JWT 草稿：{error:#}");
-                discard_jwt_draft = true;
-            }
-        }
+        let bytes = zeroize::Zeroizing::new(
+            protect(path, ciphertext, JWT_DRAFT_BINDING, false).context("读取 JWT 草稿失败")?,
+        );
+        let draft: Draft = serde_json::from_slice(&bytes).context("JWT 草稿格式无效")?;
+        ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
+        w.remember_tool_draft(draft);
     }
     one(db, "local_model_auth", |r| {
         w.models.local.codex = r.get("codex")?;
@@ -151,8 +143,8 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<(Workspace, bool
         Ok(())
     })?;
     database(db, &mut w.database)?;
-    api(db, path, &mut w.api)?;
-    Ok((w, discard_jwt_draft))
+    api(db, &mut w.api)?;
+    Ok(w)
 }
 
 fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Result<()> {
@@ -241,7 +233,7 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
     )
 }
 
-fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result<()> {
+fn api(db: &Connection, saved: &mut crate::api::SavedApi) -> Result<()> {
     one(db, "api_state", |r| {
         saved.active_request = r.get("active_request")?;
         saved.active_environment = r.get("active_environment")?;
@@ -265,21 +257,14 @@ fn api(db: &Connection, path: &Path, saved: &mut crate::api::SavedApi) -> Result
         "SELECT r.*, s.ciphertext FROM api_requests r LEFT JOIN api_request_snapshots s ON s.request_id=r.id ORDER BY r.position",
         |r| {
             let id: String = r.get("id")?;
-            if let Some(ciphertext) = r.get("ciphertext")? {
-                match api_requests::open(path, SnapshotKey::Request(&id), &id, ciphertext) {
-                    Ok((request, output)) => {
-                        if let Some(output) = output {
-                            saved.request_outputs.insert(id, Arc::new(output));
-                        }
-                        saved.requests.push(request);
-                        return Ok(());
-                    }
-                    Err(error) if error.is::<api_requests::SnapshotDecryptionFailed>() => {
-                        log::debug!("暂时无法读取已保存的 API 请求快照：{error:#}");
-                        saved.unreadable_requests.insert(id.clone());
-                    }
-                    Err(error) => return Err(error).context("恢复已保存的 API 请求快照失败"),
+            if let Some(snapshot) = r.get("ciphertext")? {
+                let (request, output) =
+                    api_requests::open(&id, snapshot).context("恢复已保存的 API 请求快照失败")?;
+                if let Some(output) = output {
+                    saved.request_outputs.insert(id, Arc::new(output));
                 }
+                saved.requests.push(request);
+                return Ok(());
             }
             saved.requests.push(Request {
                 id,

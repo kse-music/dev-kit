@@ -196,7 +196,7 @@ fn move_workspace(
             "工作区副本校验失败"
         );
     }
-    let (_, loaded, _) = Store::at(staged_db.clone())
+    let (_, loaded) = Store::at(staged_db.clone())
         .read_snapshot()
         .context("无法重新打开工作区副本")?;
     #[cfg(unix)]

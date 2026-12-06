@@ -1,13 +1,11 @@
-use super::protected::protect;
 use crate::api::{Field, Request, RequestOutput, Response, assertions::Verdict, response_bytes};
 use anyhow::{Context, Result, ensure};
 use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::ser::Formatter;
 use std::{
-    fmt,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 pub(super) const PLAIN_JSON_PREFIX: &[u8] = b"DevKit/API/JSON/1\0";
@@ -18,43 +16,12 @@ pub(super) fn encode_json(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn decode_json<T: DeserializeOwned>(
-    path: &Path,
-    binding: &str,
-    data: Vec<u8>,
-) -> Result<T> {
-    let (bytes, offset) = if data.starts_with(PLAIN_JSON_PREFIX) {
-        (data, PLAIN_JSON_PREFIX.len())
-    } else {
-        (
-            protect(path, data, binding.as_bytes(), false).context(SnapshotDecryptionFailed)?,
-            0,
-        )
-    };
-    let bytes = zeroize::Zeroizing::new(bytes);
-    serde_json::from_slice(&bytes[offset..]).map_err(|_| anyhow::anyhow!("API 快照格式无效"))
-}
-
-#[derive(Debug)]
-pub(super) struct SnapshotDecryptionFailed;
-
-impl fmt::Display for SnapshotDecryptionFailed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("无法解密请求快照")
-    }
-}
-
-pub(super) enum SnapshotKey<'a> {
-    Request(&'a str),
-    History(&'a str),
-}
-impl SnapshotKey<'_> {
-    fn binding(&self) -> String {
-        match self {
-            Self::Request(id) => format!("DevKit/api-request/{id}"),
-            Self::History(id) => format!("DevKit/api-history/{id}"),
-        }
-    }
+pub(super) fn decode_json<T: DeserializeOwned>(data: Vec<u8>) -> Result<T> {
+    let bytes = zeroize::Zeroizing::new(data);
+    let json = bytes
+        .strip_prefix(PLAIN_JSON_PREFIX)
+        .context("API 快照格式前缀无效")?;
+    serde_json::from_slice(json).map_err(|_| anyhow::anyhow!("API 快照格式无效"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,13 +142,8 @@ pub(super) fn encode_snapshot(
     Ok(bytes)
 }
 
-pub(super) fn open(
-    path: &Path,
-    key: SnapshotKey<'_>,
-    id: &str,
-    data: Vec<u8>,
-) -> Result<(Request, Option<RequestOutput>)> {
-    let snapshot: RequestSnapshot = decode_json(path, &key.binding(), data)?;
+pub(super) fn open(id: &str, data: Vec<u8>) -> Result<(Request, Option<RequestOutput>)> {
+    let snapshot: RequestSnapshot = decode_json(data)?;
     let mut request = snapshot.request;
     ensure!(request.id == id, "请求快照标识无效");
     request.raw_headers = snapshot.raw_headers;
@@ -226,13 +188,7 @@ mod tests {
         use base64::Engine;
         assert_eq!(json["binary_body"], STANDARD.encode(sample));
         assert_eq!(json["output"], serde_json::to_value(&output).unwrap());
-        let (restored, restored_output) = open(
-            Path::new("synthetic"),
-            SnapshotKey::Request(&request.id),
-            &request.id,
-            bytes,
-        )
-        .unwrap();
+        let (restored, restored_output) = open(&request.id, bytes).unwrap();
         assert_eq!(restored.body.binary, request.body.binary);
         assert_eq!(restored_output.unwrap(), output);
     }

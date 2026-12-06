@@ -1,7 +1,7 @@
-use super::{Workspace, api_requests::PLAIN_JSON_PREFIX};
+use super::Workspace;
 use anyhow::{Context, Result, ensure};
 use changes::WorkspaceChanges;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -103,14 +103,7 @@ impl Store {
         self.check_location()?;
         let (revision, workspace) = if self.path.try_exists().context("检查工作区路径失败")?
         {
-            let (mut revision, workspace, discard_jwt_draft) = self.read_snapshot()?;
-            if discard_jwt_draft {
-                let changes = WorkspaceChanges::discard_jwt_draft();
-                match self.apply(&changes, &[], Some(revision)) {
-                    Ok(saved_revision) => revision = saved_revision,
-                    Err(error) => log::warn!("未能清理无法解密的 JWT 草稿：{error:#}"),
-                }
-            }
+            let (revision, workspace) = self.read_snapshot()?;
             (Some(revision), workspace)
         } else {
             (None, Workspace::default())
@@ -122,7 +115,7 @@ impl Store {
         Ok(workspace)
     }
 
-    fn read_snapshot(&self) -> Result<(i64, Workspace, bool)> {
+    fn read_snapshot(&self) -> Result<(i64, Workspace)> {
         let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
@@ -131,9 +124,9 @@ impl Store {
             "工作区对象关联无效"
         );
         let revision = revision(&tx)?;
-        let (workspace, discard_jwt_draft) = read::workspace(&tx, &self.path)?;
+        let workspace = read::workspace(&tx, &self.path)?;
         tx.commit()?;
-        Ok((revision, workspace, discard_jwt_draft))
+        Ok((revision, workspace))
     }
 
     pub fn save(&self, workspace: &Workspace) -> Result<()> {
@@ -145,7 +138,7 @@ impl Store {
         workspace: &Workspace,
         history: &[HistoryChange<'_>],
     ) -> Result<()> {
-        self.save_changes(workspace, history, None, None)
+        self.save_changes(workspace, history, None)
     }
 
     /// Run draft persistence off the UI thread using the same revision baseline as manual saves.
@@ -157,31 +150,13 @@ impl Store {
             location: self.location.clone(),
             state: self.state.clone(),
         };
-        move |workspace, superseded| store.save_changes(workspace, &[], None, Some(superseded))
-    }
-
-    pub fn save_api_request(&self, workspace: &Workspace, id: &str) -> Result<()> {
-        ensure!(
-            workspace
-                .api
-                .requests
-                .iter()
-                .any(|request| request.id == id),
-            "请求不存在"
-        );
-        ensure!(
-            !workspace.api.request_is_unreadable(id),
-            "{}",
-            crate::api::UNREADABLE_REQUEST
-        );
-        self.save_changes(workspace, &[], Some(id), None)
+        move |workspace, superseded| store.save_changes(workspace, &[], Some(superseded))
     }
 
     fn save_changes(
         &self,
         workspace: &Workspace,
         history: &[HistoryChange<'_>],
-        saved_request: Option<&str>,
         superseded: Option<&AtomicBool>,
     ) -> Result<()> {
         let mut state = self.lock_state();
@@ -202,23 +177,8 @@ impl Store {
         if revision.is_none() {
             fs::create_dir_all(parent).context("创建配置目录失败")?;
         }
-        let legacy_request = if let Some(id) = saved_request.filter(|_| revision.is_some()) {
-            let db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let legacy: Option<bool> = db.query_row(
-                "SELECT substr(ciphertext, 1, ?1) != ?2 FROM api_request_snapshots WHERE request_id=?3",
-                params![PLAIN_JSON_PREFIX.len() as i64, PLAIN_JSON_PREFIX, id],
-                |row| row.get(0),
-            ).optional()?;
-            legacy.unwrap_or(false).then_some(id)
-        } else {
-            None
-        };
-        let changes = WorkspaceChanges::between(
-            revision.map(|_| previous.as_ref()),
-            workspace,
-            &self.path,
-            legacy_request,
-        )?;
+        let changes =
+            WorkspaceChanges::between(revision.map(|_| previous.as_ref()), workspace, &self.path)?;
         if superseded.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Ok(());
         }
