@@ -6,16 +6,20 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 const PAGE_SIZE: usize = 50;
 const READ_BATCH: usize = PAGE_SIZE + 1;
+const SEARCH_BATCH: usize = 256;
 const DATE_PROBE_ROWS: usize = 256;
+const LABEL_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const HISTORY_COLUMNS: &str = "id, position, timestamp, request, status, duration_ms, outcome";
 // Strip subsecond digits before SQLite parses the timestamp so values just
 // before midnight cannot round into the next date.
 const EXECUTION_SECOND: &str = "unixepoch(substr(timestamp, 1, 19) ||
@@ -181,6 +185,10 @@ impl HistoryIndex {
         let data = STANDARD.decode(&self.summary)?;
         api_requests::decode_json(data)
     }
+
+    fn read(index: &str) -> Result<Self> {
+        serde_json::from_str(index).map_err(|_| anyhow::anyhow!("执行历史索引格式无效"))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,15 +217,61 @@ impl HistoryLabel {
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.request_url)
     }
+}
 
-    fn matches(&self, query: &str) -> bool {
-        [
-            &self.name,
-            &self.request_url,
-            self.response_url.as_ref().unwrap_or(&self.request_url),
-        ]
-        .into_iter()
-        .any(|value| value.to_lowercase().contains(query))
+struct SearchLabel {
+    request_id: String,
+    label: HistoryLabel,
+    terms: [String; 3],
+}
+
+#[derive(Default)]
+pub(super) struct HistoryLabels {
+    bytes: usize,
+    entries: HashMap<String, Arc<SearchLabel>>,
+}
+
+impl HistoryLabels {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn get(&mut self, source: &str) -> Result<Arc<SearchLabel>> {
+        if let Some(entry) = self.entries.get(source) {
+            return Ok(entry.clone());
+        }
+        let index = HistoryIndex::read(source)?;
+        let label = index.label().context("读取执行历史摘要失败")?;
+        let terms = [
+            label.name.to_lowercase(),
+            label.request_url.to_lowercase(),
+            label
+                .response_url
+                .as_deref()
+                .unwrap_or_default()
+                .to_lowercase(),
+        ];
+        let cost = 256
+            + source.len()
+            + index.id.len()
+            + label.name.len()
+            + label.method.len()
+            + label.request_url.len()
+            + label.response_url.as_ref().map_or(0, String::len)
+            + terms.iter().map(String::len).sum::<usize>();
+        let entry = Arc::new(SearchLabel {
+            request_id: index.id,
+            label,
+            terms,
+        });
+        if cost <= LABEL_CACHE_BYTES {
+            if self.bytes + cost > LABEL_CACHE_BYTES {
+                self.clear();
+            }
+            self.bytes += cost;
+            self.entries.insert(source.to_owned(), entry.clone());
+        }
+        Ok(entry)
     }
 }
 
@@ -246,6 +300,7 @@ pub struct HistoryCursor(i64, String);
 pub struct HistoryReader {
     path: PathBuf,
     location: Option<Location>,
+    labels: Arc<Mutex<HistoryLabels>>,
 }
 
 pub struct HistoryWriter(HistoryReader);
@@ -256,6 +311,7 @@ impl Store {
         Ok(HistoryReader {
             path: self.path.clone(),
             location: self.location.clone(),
+            labels: self.history_labels.clone(),
         })
     }
 
@@ -304,7 +360,15 @@ impl HistoryWriter {
         self.check_location()?;
         check_schema(&tx)?;
         prepared.apply(&tx).context("写入执行历史失败")?;
-        tx.commit().context("提交执行历史失败")
+        tx.commit().context("提交执行历史失败")?;
+        if !matches!(prepared, PreparedHistory::Append(_)) {
+            self.0
+                .labels
+                .lock()
+                .expect("执行历史摘要缓存锁已中毒")
+                .clear();
+        }
+        Ok(())
     }
 }
 
@@ -347,19 +411,29 @@ impl HistoryReader {
             0
         };
         let mut skip = if query.is_empty() { 0 } else { offset };
-        let limit = READ_BATCH as i64;
+        let batch_size = if query.is_empty() {
+            READ_BATCH
+        } else {
+            SEARCH_BATCH
+        };
+        let limit = batch_size as i64;
+        let date_probe_rows = if query.is_empty() {
+            DATE_PROBE_ROWS
+        } else {
+            SEARCH_BATCH * 4
+        };
         let date_filter = range.map_or_else(String::new, |_| {
             format!("AND {EXECUTION_SECOND} >= ?5 AND {EXECUTION_SECOND} < ?6")
         });
-        let by_position = "SELECT id, position, timestamp, request, status, duration_ms, outcome
-                           FROM api_history WHERE (position, id) > (?1, ?2)";
+        let by_position =
+            format!("SELECT {HISTORY_COLUMNS} FROM api_history WHERE (position, id) > (?1, ?2)");
         let mut statement = db.prepare(&format!(
             "{by_position} {date_filter} ORDER BY position, id LIMIT ?3 OFFSET ?4"
         ))?;
         // Dense ranges can fill a batch in position order without sorting all date matches.
         let mut probe = if range.is_some() && sql_offset == 0 {
             Some(db.prepare(&format!(
-                "SELECT * FROM ({by_position} ORDER BY position, id LIMIT {DATE_PROBE_ROWS})
+                "SELECT * FROM ({by_position} ORDER BY position, id LIMIT {date_probe_rows})
                  WHERE {EXECUTION_SECOND} >= ?5 AND {EXECUTION_SECOND} < ?6
                  ORDER BY position, id LIMIT ?3 OFFSET ?4"
             ))?)
@@ -386,7 +460,7 @@ impl HistoryReader {
                     Some(probe) => HistoryRow::batch(probe.query(args)?)?,
                     None => Vec::new(),
                 };
-                if nearby.len() == READ_BATCH {
+                if nearby.len() == batch_size {
                     nearby
                 } else {
                     HistoryRow::batch(statement.query(args)?)?
@@ -397,11 +471,15 @@ impl HistoryReader {
             let Some(last) = batch.last() else { break };
             cursor = HistoryCursor(last.position, last.id.clone());
             sql_offset = 0;
-            let scan_more = !query.is_empty() && batch.len() == READ_BATCH;
+            let scan_more = !query.is_empty() && batch.len() == batch_size;
             for row in batch {
                 ensure!(!cancel.load(Ordering::Relaxed), "已取消读取执行历史");
-                let label = row.index.label().context("读取执行历史摘要失败")?;
-                if !query.is_empty() && !label.matches(&query) {
+                let entry = self
+                    .labels
+                    .lock()
+                    .expect("执行历史摘要缓存锁已中毒")
+                    .get(&row.index)?;
+                if !query.is_empty() && !entry.terms.iter().any(|term| term.contains(&query)) {
                     continue;
                 }
                 if skip > 0 {
@@ -415,14 +493,14 @@ impl HistoryReader {
                         next: selected_cursor,
                     });
                 }
-                let address = label.address().to_owned();
+                let label = &entry.label;
                 selected_cursor = Some(HistoryCursor(row.position, row.id.clone()));
                 entries.push(HistorySummary {
                     id: row.id,
-                    request_id: row.index.id,
-                    name: label.name,
-                    method: label.method,
-                    address,
+                    request_id: entry.request_id.clone(),
+                    name: label.name.clone(),
+                    method: label.method.clone(),
+                    address: label.address().to_owned(),
                     timestamp: row.timestamp,
                     status: row.status,
                     duration_ms: row.duration_ms,
@@ -443,10 +521,9 @@ impl HistoryReader {
         let mut db = self.connect()?.context("历史记录不存在")?;
         let tx = db.transaction()?;
         let row = {
-            let mut statement = tx.prepare(
-                "SELECT id, position, timestamp, request, status, duration_ms, outcome
-                 FROM api_history WHERE id = ?1",
-            )?;
+            let mut statement = tx.prepare(&format!(
+                "SELECT {HISTORY_COLUMNS} FROM api_history WHERE id = ?1"
+            ))?;
             let mut rows = statement.query([id])?;
             HistoryRow::read(rows.next()?.context("历史记录不存在")?)?
         };
@@ -460,7 +537,7 @@ struct HistoryRow {
     id: String,
     position: i64,
     timestamp: String,
-    index: HistoryIndex,
+    index: String,
     status: Option<u16>,
     duration_ms: u64,
     outcome: String,
@@ -476,16 +553,14 @@ impl HistoryRow {
     }
 
     fn read(row: &Row<'_>) -> Result<Self> {
-        let index: String = row.get("request")?;
         Ok(Self {
-            id: row.get("id")?,
-            position: row.get("position")?,
-            timestamp: row.get("timestamp")?,
-            index: serde_json::from_str(&index)
-                .map_err(|_| anyhow::anyhow!("执行历史索引格式无效"))?,
-            status: row.get("status")?,
-            duration_ms: u64::try_from(row.get::<_, i64>("duration_ms")?)?,
-            outcome: row.get("outcome")?,
+            id: row.get(0)?,
+            position: row.get(1)?,
+            timestamp: row.get(2)?,
+            index: row.get(3)?,
+            status: row.get(4)?,
+            duration_ms: u64::try_from(row.get::<_, i64>(5)?)?,
+            outcome: row.get(6)?,
         })
     }
 
@@ -500,8 +575,9 @@ impl HistoryRow {
     }
 
     fn open_snapshot(&self, bytes: Vec<u8>) -> Result<History> {
+        let index = HistoryIndex::read(&self.index)?;
         let (request, output) =
-            api_requests::open(&self.index.id, bytes).context("恢复 API 执行历史失败")?;
+            api_requests::open(&index.id, bytes).context("恢复 API 执行历史失败")?;
         Ok(History {
             id: self.id.clone(),
             timestamp: self.timestamp.clone(),

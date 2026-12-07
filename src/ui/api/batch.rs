@@ -229,6 +229,9 @@ impl Workbench {
                 match result {
                     Ok(response) => {
                         this.api.responses.insert(request_id.clone(), response);
+                        if this.api.deferred_assertions.remove(&request_id) {
+                            this.api_revalidate(cx);
+                        }
                         this.api.loaded_batch_response = Some(request_id);
                         this.api_refresh_output(window, cx);
                     }

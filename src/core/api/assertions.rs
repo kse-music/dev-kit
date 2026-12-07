@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use jsonpath_rust::JsonPath;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -202,12 +203,57 @@ pub struct Verdict {
     pub message: String,
 }
 pub fn evaluate(assertion: &Assertion, response: &Response, variables: &[Field]) -> Verdict {
+    evaluate_with(assertion, &ResponseValues::new(response), variables)
+}
+
+struct ResponseValues<'a> {
+    response: &'a Response,
+    text: OnceCell<String>,
+    json: OnceCell<Result<Value>>,
+    xml: OnceCell<Result<sxd_document::Package>>,
+}
+
+impl<'a> ResponseValues<'a> {
+    fn new(response: &'a Response) -> Self {
+        Self {
+            response,
+            text: OnceCell::new(),
+            json: OnceCell::new(),
+            xml: OnceCell::new(),
+        }
+    }
+
+    fn text(&self) -> &str {
+        self.text.get_or_init(|| self.response.text())
+    }
+
+    fn json(&self) -> Result<&Value> {
+        self.json
+            .get_or_init(|| serde_json::from_str(self.text()).context("响应不是合法 JSON"))
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error:#}"))
+    }
+
+    fn xml(&self) -> Result<&sxd_document::Package> {
+        self.xml
+            .get_or_init(|| parse_xml(self.text()))
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error:#}"))
+    }
+}
+
+fn evaluate_with(
+    assertion: &Assertion,
+    values: &ResponseValues<'_>,
+    variables: &[Field],
+) -> Verdict {
+    let response = values.response;
     let result = (|| -> Result<(bool, Value, String)> {
         let expected = expand_variables(&assertion.expected, variables)?;
         let value = match assertion.target {
             Target::Status => Some(json!(response.status)),
             Target::StatusText => Some(response.status_text.clone().into()),
-            Target::Body => Some(response.text().into()),
+            Target::Body => Some(values.text().into()),
             Target::BodyLength => Some(json!(response.body.len())),
             Target::Duration => Some(json!(response.duration_ms)),
             Target::Header => {
@@ -244,9 +290,7 @@ pub fn evaluate(assertion: &Assertion, response: &Response, variables: &[Field])
                 }
             }
             Target::JsonPath => {
-                let body: Value =
-                    serde_json::from_str(&response.text()).context("响应不是合法 JSON")?;
-                let mut values = select_json(&body, &assertion.selector)?;
+                let mut values = select_json(values.json()?, &assertion.selector)?;
                 match values.len() {
                     0 => None,
                     1 => Some(values.remove(0)),
@@ -254,7 +298,7 @@ pub fn evaluate(assertion: &Assertion, response: &Response, variables: &[Field])
                 }
             }
             Target::XPath => {
-                let value = select_xml(&response.text(), &assertion.selector)?;
+                let value = select_xml(values.xml()?, &assertion.selector)?;
                 if value.as_array().is_some_and(Vec::is_empty) {
                     None
                 } else {
@@ -304,11 +348,24 @@ pub fn evaluate_all(
     response: &Response,
     variables: &[Field],
 ) -> Vec<Verdict> {
-    assertions
-        .iter()
-        .filter(|a| a.enabled)
-        .map(|a| evaluate(a, response, variables))
-        .collect()
+    evaluate_all_while(assertions, response, variables, || true).expect("评估未取消")
+}
+
+pub fn evaluate_all_while(
+    assertions: &[Assertion],
+    response: &Response,
+    variables: &[Field],
+    mut active: impl FnMut() -> bool,
+) -> Option<Vec<Verdict>> {
+    let values = ResponseValues::new(response);
+    let mut verdicts = Vec::new();
+    for assertion in assertions.iter().filter(|assertion| assertion.enabled) {
+        if !active() {
+            return None;
+        }
+        verdicts.push(evaluate_with(assertion, &values, variables));
+    }
+    active().then_some(verdicts)
 }
 fn len(value: &Value) -> Result<usize> {
     match value {
@@ -526,8 +583,11 @@ fn select_json(value: &Value, path: &str) -> Result<Vec<Value>> {
         .map_err(|e| anyhow::anyhow!("JSONPath 无效：{e}"))
         .map(|items| items.into_iter().cloned().collect())
 }
-fn select_xml(text: &str, path: &str) -> Result<Value> {
-    let package = sxd_document::parser::parse(text).context("XML 解析失败")?;
+fn parse_xml(text: &str) -> Result<sxd_document::Package> {
+    sxd_document::parser::parse(text).context("XML 解析失败")
+}
+
+fn select_xml(package: &sxd_document::Package, path: &str) -> Result<Value> {
     let document = package.as_document();
     let xpath = sxd_xpath::Factory::new()
         .build(path)
@@ -640,7 +700,8 @@ fn xml_expected(text: &str) -> Result<String> {
         } else {
             trimmed
         };
-        return Ok(select_xml(&format!("<__devkit>{body}</__devkit>"), "/__devkit/*")?.to_string());
+        let package = parse_xml(&format!("<__devkit>{body}</__devkit>"))?;
+        return Ok(select_xml(&package, "/__devkit/*")?.to_string());
     }
     if let Ok(Value::Array(values)) = serde_json::from_str::<Value>(trimmed) {
         return Ok(Value::Array(
@@ -648,7 +709,8 @@ fn xml_expected(text: &str) -> Result<String> {
                 .into_iter()
                 .map(|value| {
                     if let Some(s) = value.as_str().filter(|s| s.starts_with('<')) {
-                        select_xml(s, "/*")
+                        parse_xml(s)
+                            .and_then(|package| select_xml(&package, "/*"))
                             .ok()
                             .and_then(|v| v.as_array().and_then(|a| a.first()).cloned())
                             .unwrap_or(value)
@@ -666,6 +728,53 @@ fn xml_expected(text: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batch_assertions_match_single_results_for_namespaces_errors_and_cancellation() {
+        let response = Response {
+            body: br#"<p:items xmlns:p="urn:test"><p:id>42</p:id></p:items>"#
+                .as_slice()
+                .into(),
+            ..Response::default()
+        };
+        let rules = [
+            Assertion {
+                target: Target::XPath,
+                selector: "string(/p:items/p:id)".into(),
+                expected: "42".into(),
+                ..Assertion::default()
+            },
+            Assertion {
+                target: Target::XPath,
+                selector: "count(/p:items/p:id)".into(),
+                expected: "1".into(),
+                ..Assertion::default()
+            },
+            Assertion {
+                target: Target::JsonPath,
+                selector: "$.id".into(),
+                ..Assertion::default()
+            },
+        ];
+        let verdicts = evaluate_all(&rules, &response, &[]);
+        assert_eq!(
+            verdicts,
+            rules
+                .iter()
+                .map(|rule| evaluate(rule, &response, &[]))
+                .collect::<Vec<_>>()
+        );
+        assert!(verdicts[..2].iter().all(|verdict| verdict.passed));
+        assert!(verdicts[2].message.contains("响应不是合法 JSON"));
+        let mut checks = 0;
+        assert!(
+            evaluate_all_while(&rules, &response, &[], || {
+                checks += 1;
+                checks < 2
+            })
+            .is_none()
+        );
+        assert_eq!(checks, 2);
+    }
     #[test]
     fn operators_and_target_errors_are_not_success() {
         assert!(compare(Some(&json!([1, 2, 3])), Operator::Contains, "[1,3]").unwrap());

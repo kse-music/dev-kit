@@ -7,19 +7,13 @@ pub(super) struct RedisFilter {
 }
 
 impl RedisFilter {
-    pub(super) fn request(&self, table: &TableRef, page: u64) -> BrowseRequest {
-        if self.pattern.is_empty() && self.kind.is_none() {
-            BrowseRequest::Data {
-                table: table.clone(),
-                page,
-            }
-        } else {
-            BrowseRequest::RedisScan {
-                table: table.clone(),
-                page,
-                pattern: self.pattern.clone(),
-                kind: self.kind.clone(),
-            }
+    pub(super) fn request(&self, table: &TableRef, page: u64, restart: bool) -> BrowseRequest {
+        BrowseRequest::RedisScan {
+            table: table.clone(),
+            page,
+            pattern: self.pattern.clone(),
+            kind: self.kind.clone(),
+            restart,
         }
     }
 }

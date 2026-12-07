@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use changes::WorkspaceChanges;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -32,6 +33,7 @@ enum State {
     Ready {
         revision: Option<i64>,
         workspace: Box<Workspace>,
+        opened_outputs: BTreeMap<String, Arc<crate::api::RequestOutput>>,
     },
     Unavailable,
 }
@@ -40,6 +42,7 @@ pub struct Store {
     path: PathBuf,
     location: Option<location::Location>,
     state: Arc<Mutex<State>>,
+    history_labels: Arc<Mutex<history::HistoryLabels>>,
 }
 
 impl Store {
@@ -71,6 +74,7 @@ impl Store {
             path,
             location: None,
             state: Arc::new(Mutex::new(State::Unloaded)),
+            history_labels: Arc::default(),
         }
     }
     pub fn path(&self) -> &Path {
@@ -95,15 +99,19 @@ impl Store {
         self.state.lock().expect("工作区状态锁已中毒")
     }
     pub fn load(&self) -> Result<Workspace> {
-        self.load_locked(&mut self.lock_state())
+        self.load_locked(&mut self.lock_state(), false)
     }
 
-    fn load_locked(&self, state: &mut State) -> Result<Workspace> {
+    pub fn load_for_workbench(&self) -> Result<Workspace> {
+        self.load_locked(&mut self.lock_state(), true)
+    }
+
+    fn load_locked(&self, state: &mut State, defer_outputs: bool) -> Result<Workspace> {
         *state = State::Unavailable;
         self.check_location()?;
         let (revision, workspace) = if self.path.try_exists().context("检查工作区路径失败")?
         {
-            let (revision, workspace) = self.read_snapshot()?;
+            let (revision, workspace) = self.read_snapshot_with_outputs(defer_outputs)?;
             (Some(revision), workspace)
         } else {
             (None, Workspace::default())
@@ -111,11 +119,16 @@ impl Store {
         *state = State::Ready {
             revision,
             workspace: Box::new(workspace.clone()),
+            opened_outputs: BTreeMap::new(),
         };
         Ok(workspace)
     }
 
     fn read_snapshot(&self) -> Result<(i64, Workspace)> {
+        self.read_snapshot_with_outputs(false)
+    }
+
+    fn read_snapshot_with_outputs(&self, defer_outputs: bool) -> Result<(i64, Workspace)> {
         let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
@@ -124,7 +137,7 @@ impl Store {
             "工作区对象关联无效"
         );
         let revision = revision(&tx)?;
-        let workspace = read::workspace(&tx, &self.path)?;
+        let workspace = read::workspace(&tx, &self.path, defer_outputs)?;
         tx.commit()?;
         Ok((revision, workspace))
     }
@@ -145,12 +158,64 @@ impl Store {
     pub fn prepare_autosave(
         &self,
     ) -> impl FnOnce(&Workspace, &AtomicBool) -> Result<()> + Send + 'static + use<> {
-        let store = Self {
+        let store = self.shared();
+        move |workspace, superseded| store.save_changes(workspace, &[], Some(superseded))
+    }
+
+    pub fn prepare_save(&self) -> impl FnOnce(&Workspace) -> Result<()> + Send + 'static + use<> {
+        let store = self.shared();
+        move |workspace| store.save(workspace)
+    }
+
+    pub fn prepare_request_output(
+        &self,
+    ) -> impl FnOnce(&str) -> Result<crate::api::RequestOutput> + Send + 'static + use<> {
+        let store = self.shared();
+        move |id| {
+            let mut db = connect(&store.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let tx = db.transaction()?;
+            let expected = {
+                let state = store.lock_state();
+                store.check_location()?;
+                check_schema(&tx)?;
+                let State::Ready {
+                    revision: Some(expected),
+                    ..
+                } = &*state
+                else {
+                    anyhow::bail!("工作区尚未加载");
+                };
+                if revision(&tx)? != *expected {
+                    return Err(SaveConflict::Revision.into());
+                }
+                *expected
+            };
+            let data = read::request_snapshot_data(&tx, id)?.context("缺少 API 请求快照")?;
+            tx.commit()?;
+            let (_, output) =
+                super::api_requests::open(id, data).context("恢复已保存的 API 请求快照失败")?;
+            let output = output.context("缺少 API 请求输出")?;
+            if let State::Ready {
+                revision: Some(current),
+                workspace,
+                opened_outputs,
+            } = &mut *store.lock_state()
+                && *current == expected
+                && workspace.api.deferred_outputs.contains(id)
+            {
+                opened_outputs.insert(id.to_owned(), Arc::new(output.clone()));
+            }
+            Ok(output)
+        }
+    }
+
+    fn shared(&self) -> Self {
+        Self {
             path: self.path.clone(),
             location: self.location.clone(),
             state: self.state.clone(),
-        };
-        move |workspace, superseded| store.save_changes(workspace, &[], Some(superseded))
+            history_labels: self.history_labels.clone(),
+        }
     }
 
     fn save_changes(
@@ -164,11 +229,12 @@ impl Store {
             return Ok(());
         }
         if matches!(*state, State::Unloaded) {
-            self.load_locked(&mut state)?;
+            self.load_locked(&mut state, false)?;
         }
         let State::Ready {
             revision,
             workspace: previous,
+            opened_outputs,
         } = &mut *state
         else {
             anyhow::bail!("工作空间无法保存，原文件保留");
@@ -187,6 +253,7 @@ impl Store {
             *revision = Some(self.apply(&changes, history, *revision)?);
         }
         if workspace_changed {
+            opened_outputs.retain(|id, _| workspace.api.deferred_outputs.contains(id));
             **previous = workspace.clone();
         }
         Ok(())
@@ -239,6 +306,15 @@ impl Store {
             |r| r.get(0),
         )?;
         tx.commit().context("提交工作区更改失败")?;
+        if history
+            .iter()
+            .any(|change| !matches!(change, HistoryChange::Append(_)))
+        {
+            self.history_labels
+                .lock()
+                .expect("执行历史摘要缓存锁已中毒")
+                .clear();
+        }
         drop(db);
         if let Some(file) = temporary {
             file.persist_noclobber(&self.path).map_err(|error| {

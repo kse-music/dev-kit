@@ -203,7 +203,7 @@ impl Workbench {
         store: Store,
         cx: &mut App,
     ) -> anyhow::Result<(AnyWindowHandle, Entity<Self>)> {
-        let loaded = store.load();
+        let loaded = store.load_for_workbench();
         let window_size = loaded
             .as_ref()
             .ok()
@@ -388,6 +388,7 @@ impl Workbench {
     }
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.moving_storage
+            || self.api.request_saving(cx)
             || !self.guard_api_close(window, cx)
             || !self.guard_database_close(window, cx)
         {
@@ -423,7 +424,7 @@ impl Workbench {
         self.flush_before_close(window, cx)
     }
     fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.moving_storage {
+        if self.moving_storage || self.api.request_saving(cx) {
             return false;
         }
         self.autosave.take();
@@ -474,23 +475,14 @@ impl Workbench {
         }));
     }
     fn persist(&mut self, cx: &mut Context<Self>) {
-        if self.moving_storage || self.store.unavailable() {
+        if self.moving_storage || self.store.unavailable() || self.api.request_save {
             return;
         }
         if let Some(save) = &mut self.draft_save {
             save.pending = true;
             return;
         }
-        self.remember_tool_drafts();
-        let previous_db = std::mem::take(&mut self.workspace.database);
-        let previous_api = std::mem::take(&mut self.workspace.api);
-        let snapshot = Workspace {
-            database: self.database.snapshot(),
-            api: self.api.snapshot(),
-            ..self.workspace.clone()
-        };
-        self.workspace.database = previous_db;
-        self.workspace.api = previous_api;
+        let snapshot = self.workspace_snapshot(self.api.snapshot());
 
         let save = self.store.prepare_autosave();
         let superseded = Arc::new(AtomicBool::new(false));
@@ -537,6 +529,19 @@ impl Workbench {
             save.superseded.store(true, Ordering::Relaxed);
         }
     }
+    fn workspace_snapshot(&mut self, api: devkit::api::SavedApi) -> Workspace {
+        self.remember_tool_drafts();
+        let previous_db = std::mem::take(&mut self.workspace.database);
+        let previous_api = std::mem::take(&mut self.workspace.api);
+        let snapshot = Workspace {
+            database: self.database.snapshot(),
+            api,
+            ..self.workspace.clone()
+        };
+        self.workspace.database = previous_db;
+        self.workspace.api = previous_api;
+        snapshot
+    }
     fn save_workspace(&mut self, database: devkit::database::SavedDatabase) -> anyhow::Result<()> {
         self.save_workspace_data(database, self.api.snapshot())
     }
@@ -547,6 +552,7 @@ impl Workbench {
         api: devkit::api::SavedApi,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.moving_storage, "正在更改数据目录，请稍后再保存");
+        anyhow::ensure!(!self.api.request_save, "请求正在保存，请稍后再试");
         self.supersede_draft_save();
         self.remember_tool_drafts();
         let previous_db = std::mem::replace(&mut self.workspace.database, database);

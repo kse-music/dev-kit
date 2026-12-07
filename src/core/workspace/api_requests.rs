@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::ser::Formatter;
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::PathBuf,
 };
 
@@ -158,6 +158,34 @@ pub(super) fn open(id: &str, data: Vec<u8>) -> Result<(Request, Option<RequestOu
             .path = Some(path);
     }
     Ok((request, snapshot.output))
+}
+
+pub(super) fn open_request(id: &str, mut blob: impl Read) -> Result<(Request, bool)> {
+    // The portable writer appends the output after the complete request definition.
+    const OUTPUT: &[u8] = b",\"output\":";
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    let mut offset = 0;
+    loop {
+        let read = blob.by_ref().take(8192).read_to_end(&mut bytes)?;
+        if let Some(index) = bytes[offset..]
+            .windows(OUTPUT.len() + 1)
+            .position(|part| part.starts_with(OUTPUT))
+        {
+            let boundary = offset + index + OUTPUT.len();
+            if bytes[boundary] == b'{' {
+                let mut definition = bytes[..boundary].to_vec();
+                definition.extend_from_slice(b"null}");
+                if let Ok((request, _)) = open(id, definition) {
+                    return Ok((request, true));
+                }
+            }
+        }
+        if read < 8192 {
+            let (request, output) = open(id, std::mem::take(&mut *bytes))?;
+            return Ok((request, output.is_some()));
+        }
+        offset = bytes.len().saturating_sub(OUTPUT.len());
+    }
 }
 
 #[cfg(test)]

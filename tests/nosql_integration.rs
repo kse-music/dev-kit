@@ -395,6 +395,144 @@ fn redis_catalog_discovers_empty_databases_without_config_access() {
 }
 
 #[test]
+fn redis_pages_batch_snapshots_reuse_cursors_and_refresh_expired_keys() {
+    use std::fmt::Write;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let expired = Arc::new(AtomicBool::new(false));
+    let expire_key = expired.clone();
+    let server = fixture::Server::new(move |socket, trace| {
+        fixture::redis_connection(socket, trace, |args| {
+            let expired = expire_key.load(Ordering::Relaxed);
+            let reply = match args[0].as_slice() {
+                b"CLIENT" | b"SELECT" => b"+OK\r\n".to_vec(),
+                b"PING" => b"+PONG\r\n".to_vec(),
+                b"SCAN" => {
+                    let offset = str::from_utf8(&args[1]).unwrap().parse::<usize>().unwrap();
+                    let keys = (0..350)
+                        .filter(|i| !expired || *i != 100)
+                        .collect::<Vec<_>>();
+                    let end = (offset + 100).min(keys.len());
+                    let start = offset.saturating_sub(1);
+                    let next = if end == keys.len() { 0 } else { end };
+                    let mut reply = format!("*2\r\n:{next}\r\n*{}\r\n", end - start);
+                    // The first key in each continuation repeats from the preceding batch.
+                    for i in &keys[start..end] {
+                        write!(reply, "$7\r\nkey-{i:03}\r\n").unwrap();
+                    }
+                    reply.into_bytes()
+                }
+                b"EVAL" => {
+                    let keys = &args[3..];
+                    assert_eq!(
+                        str::from_utf8(&args[2]).unwrap().parse::<usize>().unwrap(),
+                        keys.len()
+                    );
+                    assert!((1..=16).contains(&keys.len()));
+                    let mut reply = if keys.len() > 1 {
+                        format!("*{}\r\n", keys.len())
+                    } else {
+                        String::new()
+                    };
+                    for key in keys {
+                        if expired && key == b"key-100" {
+                            reply.push_str("$-1\r\n");
+                        } else {
+                            write!(
+                                reply,
+                                "*4\r\n+string\r\n:1234\r\n+version\r\n+{}\r\n",
+                                str::from_utf8(key).unwrap()
+                            )
+                            .unwrap();
+                        }
+                    }
+                    reply.into_bytes()
+                }
+                _ => panic!("unexpected Redis fixture command: {:?}", args[0]),
+            };
+            Some(reply)
+        });
+    });
+    let browser = Browser::new(
+        ConnectionConfig::Redis(RedisConfig {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            topology: RedisTopology::Standalone,
+            user: String::new(),
+            database: 0,
+            tls: false,
+        }),
+        String::new(),
+    )
+    .unwrap();
+    let table = TableRef {
+        database: "0".into(),
+        schema: None,
+        name: "keys".into(),
+    };
+    let page = |number, restart, pattern: &str| {
+        server.trace.lock().unwrap().clear();
+        let BrowseReply::Data {
+            result, has_more, ..
+        } = browse(
+            &browser,
+            BrowseRequest::RedisScan {
+                table: table.clone(),
+                page: number,
+                pattern: pattern.into(),
+                kind: (!pattern.is_empty()).then(|| "string".into()),
+                restart,
+            },
+        )
+        else {
+            panic!("expected Redis page")
+        };
+        assert!(has_more);
+        assert_eq!(result.rows.len(), 100);
+        for row in &result.rows {
+            assert_eq!(row[0], row[2]);
+            assert_eq!(row[3].text(), "2");
+            assert_eq!(row[4].text(), "version");
+        }
+        let trace = server.trace.lock().unwrap();
+        let scans = trace
+            .iter()
+            .filter(|entry| entry.starts_with("SCAN|"))
+            .cloned()
+            .collect::<Vec<_>>();
+        let snapshots = trace
+            .iter()
+            .filter(|entry| entry.starts_with("EVAL|"))
+            .count();
+        (result.rows[0][0].text().to_string(), scans, snapshots)
+    };
+    let (first, scans, snapshots) = page(0, false, "");
+    assert_eq!((first.as_str(), scans.len(), snapshots), ("key-000", 2, 7));
+    let (second, scans, snapshots) = page(1, false, "");
+    assert_eq!(
+        (second.as_str(), scans.as_slice(), snapshots),
+        ("key-100", &["SCAN|200|COUNT|100".to_owned()][..], 7)
+    );
+    let (first, scans, snapshots) = page(0, false, "");
+    assert_eq!((first.as_str(), scans.len(), snapshots), ("key-000", 0, 7));
+
+    expired.store(true, Ordering::Relaxed);
+    let (second, scans, snapshots) = page(1, false, "");
+    assert_eq!(
+        (second.as_str(), scans.len(), snapshots),
+        ("key-101", 3, 14)
+    );
+    assert_eq!(scans[0], "SCAN|0|COUNT|100");
+    let (_, scans, _) = page(1, true, "");
+    assert_eq!(scans[0], "SCAN|0|COUNT|100");
+    let (_, scans, _) = page(0, false, "key-*");
+    assert_eq!(scans[0], "SCAN|0|COUNT|100|MATCH|key-*|TYPE|string");
+}
+
+#[test]
 fn redis_sentinel_discovers_named_primary_and_keeps_auth_at_its_destination() {
     let primary = fixture::Server::new(|socket, trace| {
         fixture::redis_connection(socket, trace, |args| {

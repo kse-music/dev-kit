@@ -117,7 +117,11 @@ impl Operation {
     }
 }
 
-pub(super) struct WorkspaceChanges(Vec<Operation>);
+#[derive(Default)]
+pub(super) struct WorkspaceChanges {
+    operations: Vec<Operation>,
+    retained_outputs: Vec<crate::api::Request>,
+}
 
 impl WorkspaceChanges {
     pub(super) fn between(
@@ -125,7 +129,7 @@ impl WorkspaceChanges {
         next: &Workspace,
         path: &Path,
     ) -> Result<Self> {
-        let mut changes = Self(Vec::new());
+        let mut changes = Self::default();
         let mut before = Rows::default();
         let mut after = Rows::default();
         if let Some(old) = previous {
@@ -152,33 +156,13 @@ impl WorkspaceChanges {
             models(&mut after, &next.models)?;
         }
         if previous.is_none_or(|w| w.api != next.api) {
-            next.api.validate()?;
-            ensure!(
-                next.api.request_outputs.keys().all(|id| next
-                    .api
-                    .requests
-                    .iter()
-                    .any(|r| &r.id == id)),
-                "请求输出缺少对应请求"
-            );
-            let clean = next.api.disk_snapshot();
-            let old_clean = previous.map(|w| w.api.disk_snapshot());
-            if let Some(old_clean) = old_clean.as_ref() {
-                api(&mut before, old_clean)?;
-            }
-            api(&mut after, &clean)?;
-            changes.snapshots(
-                previous.map(|w| &w.api),
-                old_clean.as_ref(),
-                &next.api,
-                &clean,
-            )?;
+            changes.api(previous.map(|w| &w.api), &next.api, &mut before, &mut after)?;
         }
         for (table, rows) in after.0 {
             let mut old = before.0.remove(&table).unwrap_or_default();
             for (key, fields) in rows {
                 if old.remove(&key).as_ref() != Some(&fields) {
-                    changes.0.push(Operation {
+                    changes.operations.push(Operation {
                         table,
                         key,
                         fields: Some(fields),
@@ -194,11 +178,12 @@ impl WorkspaceChanges {
     }
 
     fn remove(&mut self, table: Table, rows: BTreeMap<Key, Fields>) {
-        self.0.extend(rows.into_keys().map(|key| Operation {
-            table,
-            key,
-            fields: None,
-        }));
+        self.operations
+            .extend(rows.into_keys().map(|key| Operation {
+                table,
+                key,
+                fields: None,
+            }));
     }
 
     fn jwt_draft(&mut self, old: Option<&Workspace>, next: &Workspace, path: &Path) -> Result<()> {
@@ -219,45 +204,129 @@ impl WorkspaceChanges {
         } else {
             None
         };
-        self.0.push(Operation::jwt_draft(fields));
+        self.operations.push(Operation::jwt_draft(fields));
         Ok(())
     }
 
-    fn snapshots(
+    fn api(
         &mut self,
         old: Option<&SavedApi>,
-        old_clean: Option<&SavedApi>,
         next: &SavedApi,
-        clean: &SavedApi,
+        before: &mut Rows,
+        after: &mut Rows,
     ) -> Result<()> {
+        if let Some(old) = old {
+            api_state(before, old)?;
+        }
+        api_state(after, next)?;
+        let old_layout = old.is_some_and(|old| {
+            old.containers == next.containers
+                && old.requests.len() == next.requests.len()
+                && old
+                    .requests
+                    .iter()
+                    .zip(&next.requests)
+                    .all(|(old, next)| old.id == next.id && old.parent == next.parent)
+        });
+        if !old_layout {
+            next.validate()?;
+        }
+        let names = next.environment_names();
+        let old_names = old.map(SavedApi::environment_names).unwrap_or_default();
+        if old.is_some_and(|old| {
+            old.requests == next.requests
+                && old.request_outputs == next.request_outputs
+                && old.deferred_outputs == next.deferred_outputs
+        }) && old_names == names
+        {
+            return Ok(());
+        }
+        let mut previous: BTreeMap<_, _> = old
+            .into_iter()
+            .flat_map(|old| {
+                old.requests.iter().enumerate().map(|(pos, r)| {
+                    let result = old.request_outputs.get(&r.id);
+                    (
+                        r.id.as_str(),
+                        (pos, r, result, old.deferred_outputs.contains(&r.id)),
+                    )
+                })
+            })
+            .collect();
+        let current_ids: std::collections::BTreeSet<_> =
+            next.requests.iter().map(|r| r.id.as_str()).collect();
+        ensure!(
+            next.request_outputs
+                .keys()
+                .chain(&next.deferred_outputs)
+                .all(|id| current_ids.contains(id.as_str())),
+            "请求输出缺少对应请求"
+        );
         let table = table!(api_request_snapshots, "request_id", "ciphertext");
-        // Keep request-scoped path values in the full snapshot.
-        let mut previous = BTreeMap::new();
-        if let Some((saved, redacted)) = old.zip(old_clean) {
-            for (r, public) in saved.requests.iter().zip(&redacted.requests) {
-                let output = saved.request_outputs.get(&r.id);
-                if r != public || output.is_some() || !r.path_params.is_empty() {
-                    previous.insert(r.id.as_str(), (r, output));
+        for (position, request) in next.requests.iter().enumerate() {
+            let output = next.request_outputs.get(&request.id);
+            let old = previous.remove(request.id.as_str());
+            let same_request = old.is_some_and(|(_, old, _, _)| old == request);
+            let same_public = same_request && old_names == names;
+            let same_position = old.is_some_and(|(pos, _, _, _)| pos == position);
+            let deferred = next.deferred_outputs.contains(&request.id);
+            ensure!(!deferred || output.is_none(), "API 请求输出重复");
+            let same_output = old.is_some_and(|(_, _, previous, was_deferred)| {
+                if deferred {
+                    was_deferred || previous.is_some()
+                } else {
+                    !was_deferred && previous == output
                 }
-            }
-        }
-        for (r, public) in next.requests.iter().zip(&clean.requests) {
-            let output = next.request_outputs.get(&r.id);
-            if r == public && output.is_none() && r.path_params.is_empty() {
-                continue;
-            }
-            if previous.remove(r.id.as_str()) == Some((r, output)) {
-                continue;
-            }
-            let bytes = api_requests::encode_snapshot(r, output.map(|o| o.as_ref()))?;
-            self.0.push(Operation {
-                table,
-                key: vec![r.id.clone()],
-                fields: Some(vec![Value::Blob(bytes)]),
             });
+            if same_public && same_position && same_output {
+                continue;
+            }
+            let public = crate::api::disk_request(request, &names);
+            let old_public = old.map(|(_, r, _, _)| {
+                if same_public {
+                    public.clone()
+                } else {
+                    crate::api::disk_request(r, &old_names)
+                }
+            });
+            if !same_position || old_public.as_ref() != Some(&public) {
+                if let Some(((pos, _, _, _), old_public)) = old.zip(old_public.as_ref()) {
+                    api_request(before, pos, old_public)?;
+                }
+                api_request(after, position, &public)?;
+            }
+            let needed = request != &public
+                || output.is_some()
+                || deferred
+                || !request.path_params.is_empty();
+            let existed =
+                old.zip(old_public.as_ref())
+                    .is_some_and(|((_, r, result, deferred), public)| {
+                        r != public || result.is_some() || deferred || !r.path_params.is_empty()
+                    });
+            if needed && !(existed && same_request && same_output) {
+                if deferred {
+                    ensure!(same_output, "缺少待保留的 API 请求输出");
+                    self.retained_outputs.push(request.clone());
+                } else {
+                    self.operations
+                        .push(snapshot_operation(request, output.map(AsRef::as_ref))?);
+                }
+            } else if !needed && existed {
+                self.operations.push(Operation {
+                    table,
+                    key: vec![request.id.clone()],
+                    fields: None,
+                });
+            }
         }
-        for id in previous.into_keys() {
-            self.0.push(Operation {
+        for (id, (position, request, _, _)) in previous {
+            api_request(
+                before,
+                position,
+                &crate::api::disk_request(request, &old_names),
+            )?;
+            self.operations.push(Operation {
                 table,
                 key: vec![id.to_owned()],
                 fields: None,
@@ -267,16 +336,35 @@ impl WorkspaceChanges {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.operations.is_empty() && self.retained_outputs.is_empty()
     }
 
     pub(super) fn apply(&self, db: &Connection) -> Result<()> {
-        for op in &self.0 {
+        for request in &self.retained_outputs {
+            let (_, output) = super::read::request_snapshot(db, &request.id)?
+                .context("缺少待保留的 API 请求快照")?;
+            let output = output.context("缺少待保留的 API 请求输出")?;
+            snapshot_operation(request, Some(&output))?.execute(db)?;
+        }
+        for op in &self.operations {
             op.execute(db)
                 .with_context(|| format!("写入工作区表 {} 失败", op.table.name))?;
         }
         Ok(())
     }
+}
+
+fn snapshot_operation(
+    request: &crate::api::Request,
+    output: Option<&crate::api::RequestOutput>,
+) -> Result<Operation> {
+    Ok(Operation {
+        table: table!(api_request_snapshots, "request_id", "ciphertext"),
+        key: vec![request.id.clone()],
+        fields: Some(vec![Value::Blob(api_requests::encode_snapshot(
+            request, output,
+        )?)]),
+    })
 }
 
 fn json(value: &impl Serialize) -> Result<String> {
@@ -453,7 +541,7 @@ fn models(rows: &mut Rows, m: &ModelCatalog) -> Result<()> {
     Ok(())
 }
 
-fn api(rows: &mut Rows, api: &SavedApi) -> Result<()> {
+fn api_state(rows: &mut Rows, api: &SavedApi) -> Result<()> {
     rows.add(
         table!(
             api_state,
@@ -486,33 +574,15 @@ fn api(rows: &mut Rows, api: &SavedApi) -> Result<()> {
             ],
         )?;
     }
-    for (pos, r) in api.requests.iter().enumerate() {
-        rows.add(
-            table!(
-                api_requests,
-                "id",
-                "position name parent method url query headers body assertions cookies"
-            ),
-            vec![r.id.clone()],
-            params![
-                i64::try_from(pos)?,
-                r.name,
-                r.parent,
-                r.method,
-                r.url,
-                json(&r.query)?,
-                json(&r.headers)?,
-                json(&r.body)?,
-                json(&r.assertions)?,
-                r.cookies
-            ],
-        )?;
-    }
     for (pos, e) in api.environments.iter().enumerate() {
+        let mut variables = e.variables.clone();
+        for field in &mut variables {
+            field.scrub();
+        }
         rows.add(
             table!(api_environments, "id", "position name variables"),
             vec![e.id.clone()],
-            params![i64::try_from(pos)?, e.name, json(&e.variables)?],
+            params![i64::try_from(pos)?, e.name, json(&variables)?],
         )?;
     }
     for (pos, id) in api.open_tabs.iter().enumerate() {
@@ -523,4 +593,27 @@ fn api(rows: &mut Rows, api: &SavedApi) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn api_request(rows: &mut Rows, position: usize, request: &crate::api::Request) -> Result<()> {
+    rows.add(
+        table!(
+            api_requests,
+            "id",
+            "position name parent method url query headers body assertions cookies"
+        ),
+        vec![request.id.clone()],
+        params![
+            i64::try_from(position)?,
+            request.name,
+            request.parent,
+            request.method,
+            request.url,
+            json(&request.query)?,
+            json(&request.headers)?,
+            json(&request.body)?,
+            json(&request.assertions)?,
+            request.cookies
+        ],
+    )
 }

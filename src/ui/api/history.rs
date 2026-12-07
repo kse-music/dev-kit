@@ -2,6 +2,9 @@ use super::*;
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 use devkit::workspace::{HistoryChange, HistoryCursor, HistoryPage, HistoryRange};
 use std::collections::VecDeque;
+use std::time::Instant;
+
+pub(super) const HISTORY_SEARCH_DELAY: Duration = Duration::from_millis(100);
 
 pub(super) enum HistoryMutation {
     Append(api::History, Option<BatchBody>),
@@ -33,6 +36,7 @@ pub(super) struct HistoryList {
     pub(super) range: Option<HistoryRange>,
     cursors: BTreeMap<usize, HistoryCursor>,
     load: Option<HistoryPageLoad>,
+    last_search_input: Option<Instant>,
 }
 
 pub(super) struct HistoryDates {
@@ -143,6 +147,7 @@ impl Workbench {
 
     pub(crate) fn cancel_api_history_loads(&mut self) {
         self.api.history_list.load = None;
+        self.api.history_list.last_search_input = None;
         self.api.history_load = None;
     }
 
@@ -177,6 +182,27 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.api_load_history_page(page, false, window, cx);
+    }
+
+    pub(super) fn api_search_history(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let list = &mut self.api.history_list;
+        let previous = list.last_search_input.take();
+        let typing = !self.api.search.read(cx).value().is_empty();
+        list.last_search_input = typing.then_some(now);
+        let delay = typing
+            && previous.is_some_and(|previous| now.duration_since(previous) < HISTORY_SEARCH_DELAY);
+        self.api_load_history_page(0, delay, window, cx);
+    }
+
+    fn api_load_history_page(
+        &mut self,
+        page: usize,
+        delay_search: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let list = &mut self.api.history_list;
         list.load = None;
         list.page = page;
@@ -195,11 +221,16 @@ impl Workbench {
             }
         };
         let query = self.api.search.read(cx).value().to_string();
+        let delay = (delay_search && !query.is_empty())
+            .then(|| cx.background_executor().timer(HISTORY_SEARCH_DELAY));
         let range = list.range.clone();
         let cursor = list.cursors.get(&page).cloned();
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = cancel.clone();
         let task = cx.spawn_in(window, async move |view, cx| {
+            if let Some(delay) = delay {
+                delay.await;
+            }
             let result = cx
                 .background_spawn(async move {
                     reader.page_after(&query, range.as_ref(), page, cursor.as_ref(), &task_cancel)

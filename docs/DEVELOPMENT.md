@@ -88,6 +88,9 @@ cargo test --test nosql_editing --locked
 
 # API 原生处理器、虚拟窗口、文件对话框及旧结果失效
 cargo test --bin devkit api::tests --locked
+
+# 1,000 和 5,000 条请求的请求树搜索、展开与滚动
+cargo test --bin devkit api_large_request_tree_latency --locked -- --ignored --nocapture --test-threads=1
 ```
 
 合成样本保存在 `tests/fixtures/` 并随仓库提交，其中的密钥和密文仅用于测试。文档测试和 GPUI 流程会将可复核产物分别写入 `.work/native-document-qa/` 和 `.work/native-ui-qa/`。涉及系统窗口行为时，使用下方的独立桌面验收入口。

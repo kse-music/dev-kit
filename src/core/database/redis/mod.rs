@@ -1,5 +1,6 @@
 mod connection;
 mod edit;
+mod scan;
 pub use edit::validate_redis_key_edit;
 
 use crate::database::catalog::{BrowseReply, BrowseRequest, CatalogEntry, TABLE_PAGE_SIZE};
@@ -13,6 +14,7 @@ use crate::database::{
 use anyhow::{Context, Result, ensure};
 use connection::RedisConnection;
 use redis::Value as RedisValue;
+use scan::KeyScan;
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
@@ -35,6 +37,7 @@ pub(super) fn connect(
             runtime,
             connection,
             database: config.database,
+            key_scan: None,
         }),
         "Redis".into(),
         no_cancel_connection(),
@@ -45,6 +48,7 @@ struct RedisDriver {
     runtime: tokio::runtime::Runtime,
     connection: RedisConnection,
     database: u32,
+    key_scan: Option<KeyScan>,
 }
 
 fn parse_command(text: &str) -> Result<Vec<String>> {
@@ -183,12 +187,14 @@ impl DatabaseDriver for RedisDriver {
                     .block_on(self.connection.query::<()>(redis::cmd("SELECT").arg(db)))
                     .with_context(|| format!("无法切换到 Redis {db} 号库"))?;
                 self.database = db;
+                self.key_scan = None;
             }
         }
         if let BrowseRequest::Commit {
             columns, changes, ..
         } = request
         {
+            self.key_scan = None;
             return Ok(BrowseReply::Commit(self.runtime.block_on(bounded_commit(
                 edit::commit(&mut self.connection, columns, changes),
             ))));
@@ -199,24 +205,65 @@ impl DatabaseDriver for RedisDriver {
                 BrowseRequest::RedisDatabases { only } => Ok(BrowseReply::RedisDatabases(self.connection.databases_with_key_counts(self.database, only.as_deref()).await?)),
                 BrowseRequest::Tables { database, .. } => Ok(BrowseReply::Tables(vec![CatalogEntry::new(database, None, "keys".into(), vec![database.clone()])])),
                 BrowseRequest::Data { page, .. } | BrowseRequest::RedisScan { page, .. } => {
-                    let offset = usize::try_from(*page).ok().and_then(|page| page.checked_mul(TABLE_PAGE_SIZE)).context("分页位置超出范围")?;
-                    let end = offset.checked_add(TABLE_PAGE_SIZE + 1).context("分页位置超出范围")?;
-                    let (pattern, kind) = match request {
-                        BrowseRequest::RedisScan { pattern, kind, .. } => (pattern.as_str(), kind.as_deref()),
-                        _ => ("", None),
+                    let (pattern, kind, restart) = match request {
+                        BrowseRequest::RedisScan { pattern, kind, restart, .. } => (pattern.as_str(), kind.as_deref(), *restart),
+                        _ => ("", None, true),
                     };
-                    let keys = self.connection.scan_keys(end, pattern, kind).await?;
-                    let mut data = ResultSet { columns: edit::metadata().columns.iter().map(|column| column.name.clone()).collect(), ..Default::default() };
-                    for key in keys.into_iter().skip(offset).take(TABLE_PAGE_SIZE + 1) {
-                        let snapshot = self.connection.query(redis::cmd("EVAL").arg(edit::SNAPSHOT).arg(1).arg(&key)).await?;
-                        if let Some(row) = edit::snapshot_row(key, snapshot)? { data.push(row); }
-                    }
-                    Ok(editable_data(data, *page, edit::metadata()))
+                    key_page(&mut self.connection, &mut self.key_scan, *page, pattern, kind, restart).await
                 }
                 BrowseRequest::Structure { .. } => Ok(BrowseReply::Structure { columns: json_rows(&[serde_json::json!({"字段":"key", "说明":"键名；已有键不可改名"}), serde_json::json!({"字段":"type", "说明":"string/list/hash/set/zset/stream；已有键类型不可修改"}), serde_json::json!({"字段":"value", "说明":"完整值；集合使用 JSON 数组；二进制集合成员使用 $binary 十六进制对象"}), serde_json::json!({"字段":"ttl", "说明":"正整数秒；-1 永久；未编辑时保留原过期时间"})]), indexes: ResultSet::default() }),
                 _ => anyhow::bail!("Redis 浏览视图不支持此操作，请使用 Redis 命令"),
             }
         }))
+    }
+}
+
+async fn key_page(
+    connection: &mut RedisConnection,
+    cache: &mut Option<KeyScan>,
+    page: u64,
+    pattern: &str,
+    kind: Option<&str>,
+    restart: bool,
+) -> Result<BrowseReply> {
+    const SNAPSHOT_BATCH: usize = 16;
+    let offset = usize::try_from(page)
+        .ok()
+        .and_then(|page| page.checked_mul(TABLE_PAGE_SIZE))
+        .context("分页位置超出范围")?;
+    let end = offset
+        .checked_add(TABLE_PAGE_SIZE + 1)
+        .context("分页位置超出范围")?;
+    let cached = cache
+        .take()
+        .filter(|scan| !restart && scan.matches(pattern, kind));
+    let mut from_cache = cached.is_some();
+    let mut scan = cached.unwrap_or_else(|| KeyScan::new(pattern, kind));
+    let editing = edit::metadata();
+    loop {
+        let keys = scan.keys(connection, offset, end).await?;
+        let mut data = ResultSet {
+            columns: editing
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect(),
+            ..Default::default()
+        };
+        for keys in keys.chunks(SNAPSHOT_BATCH) {
+            for (key, snapshot) in keys.iter().zip(connection.snapshots(keys).await?) {
+                if let Some(row) = edit::snapshot_row(key.to_vec(), snapshot)? {
+                    data.push(row);
+                }
+            }
+        }
+        if !from_cache || data.rows.len() == keys.len() {
+            *cache = scan.cacheable().then_some(scan);
+            return Ok(editable_data(data, page, editing));
+        }
+        // A cached key can expire between pages. Retry once with fresh page boundaries.
+        from_cache = false;
+        scan = KeyScan::new(pattern, kind);
     }
 }
 

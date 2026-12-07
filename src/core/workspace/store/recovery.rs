@@ -30,7 +30,18 @@ pub struct Recovery {
 impl Store {
     pub fn prepare_recovery(&self, local: Workspace) -> Result<Recovery> {
         let base = match &*self.lock_state() {
-            State::Ready { workspace, .. } => (**workspace).clone(),
+            State::Ready {
+                workspace,
+                opened_outputs,
+                ..
+            } => {
+                let mut base = (**workspace).clone();
+                for (id, output) in opened_outputs {
+                    base.api.deferred_outputs.remove(id);
+                    base.api.request_outputs.insert(id.clone(), output.clone());
+                }
+                base
+            }
             _ => bail!("工作区没有可用于恢复的已加载版本"),
         };
         let path = match &self.location {
@@ -119,7 +130,21 @@ impl Recovery {
             w.api
                 .requests
                 .iter()
-                .map(|item| (item.clone(), w.api.request_outputs.get(&item.id).cloned()))
+                .map(|item| {
+                    let output = if w.api.deferred_outputs.contains(&item.id) {
+                        // An unopened output follows the disk version unless the local edit replaced it.
+                        local.api.deferred_outputs.contains(&item.id).then(|| {
+                            base.api
+                                .request_outputs
+                                .get(&item.id)
+                                .or_else(|| disk.api.request_outputs.get(&item.id))
+                                .cloned()
+                        })
+                    } else {
+                        Some(w.api.request_outputs.get(&item.id).cloned())
+                    };
+                    (item.clone(), output)
+                })
                 .collect::<Vec<_>>()
         };
         out.api.requests.clear();
@@ -129,7 +154,7 @@ impl Recovery {
                 item.0.id.clone()
             })
         {
-            if let Some(output) = output {
+            if let Some(output) = output.flatten() {
                 out.api.request_outputs.insert(request.id.clone(), output);
             }
             out.api.requests.push(request);

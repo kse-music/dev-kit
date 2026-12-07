@@ -107,12 +107,14 @@ impl Store {
         let State::Ready {
             revision: Some(expected),
             workspace,
+            opened_outputs,
         } = &*state
         else {
             anyhow::bail!("请先保存工作区，再更改数据目录");
         };
         let expected = *expected;
         let workspace = workspace.clone();
+        let opened_outputs = opened_outputs.clone();
         Ok(move || {
             let Some(path) = move_workspace(&location, &source, expected, &directory)? else {
                 return Ok(None);
@@ -124,6 +126,7 @@ impl Store {
             *next.lock_state() = State::Ready {
                 revision: Some(expected),
                 workspace,
+                opened_outputs,
             };
             Ok(Some(next))
         })

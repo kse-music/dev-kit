@@ -359,6 +359,91 @@ fn history_pages_search_across_pages_and_preserve_existing_order() {
 }
 
 #[test]
+fn history_search_keeps_literal_unicode_matches_after_external_updates() {
+    use crate::api::{History, Request, RequestOutput, Response};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let store = Store::at(path.clone());
+    store.save(&Workspace::default()).unwrap();
+    let request = Request {
+        name: "Äudit 请求".into(),
+        url: "https://example.test/original".into(),
+        ..Default::default()
+    };
+    let mut entries = (0..270)
+        .map(|i| History {
+            id: format!("execution-{i}"),
+            timestamp: "2026-12-04T12:00:00+08:00".into(),
+            request: request.clone(),
+            status: Some(200),
+            duration_ms: 0,
+            outcome: "passed".into(),
+            output: Arc::default(),
+        })
+        .collect::<Vec<_>>();
+    entries[0].output = Arc::new(RequestOutput {
+        response: Some(Response {
+            url: "https://example.test/Äredirect%_".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    store
+        .history_writer()
+        .unwrap()
+        .write(HistoryChange::Append(&entries))
+        .unwrap();
+    let reader = store.history_reader().unwrap();
+    let cancel = AtomicBool::new(false);
+    let range = super::HistoryRange::new(
+        "2026-12-04T04:00:00Z".parse().unwrap(),
+        "2026-12-04T04:00:01Z".parse().unwrap(),
+    )
+    .unwrap();
+    let first = reader
+        .page_after("äUDIT", Some(&range), 0, None, &cancel)
+        .unwrap();
+    let second = reader
+        .page_after("äUDIT", Some(&range), 1, first.next.as_ref(), &cancel)
+        .unwrap();
+    assert_eq!(second.entries[0].id, "execution-219");
+    let search = || {
+        reader
+            .page_after("ÄREDIRECT%_", Some(&range), 0, None, &cancel)
+            .unwrap()
+    };
+    assert_eq!(search().entries[0].id, "execution-0");
+    assert_eq!(search().entries.len(), 1);
+    assert!(
+        reader
+            .page("äredirectxx", 0, &cancel)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+
+    let other = Store::at(path);
+    let writer = other.history_writer().unwrap();
+    writer.write(HistoryChange::Delete("execution-0")).unwrap();
+    assert!(search().entries.is_empty());
+    entries[0].request.name = "Replacement".into();
+    entries[0].output = Arc::default();
+    writer.append(entries.remove(0)).unwrap();
+    assert_eq!(
+        reader.page("replacement", 0, &cancel).unwrap().entries[0].id,
+        "execution-0"
+    );
+    assert!(search().entries.is_empty());
+    cancel.store(true, Ordering::Relaxed);
+    assert!(reader.page("äUDIT", 0, &cancel).is_err());
+}
+
+#[test]
 fn changing_data_directory_preserves_api_data_and_redirects_saves() {
     use crate::api::{Container, Field, History, Request, RequestOutput, Response};
 
@@ -574,6 +659,77 @@ fn invalid_jwt_draft_blocks_workspace_writes() {
 }
 
 #[test]
+fn deferred_api_outputs_respect_revision_checks_and_follow_disk_on_recovery() {
+    use crate::api::{Container, Request, RequestOutput, Response};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let store = Store::at(path.clone());
+    let project = Container::default();
+    let request = Request {
+        parent: Some(project.id.clone()),
+        ..Request::default()
+    };
+    let id = request.id.clone();
+    let output = |status| {
+        Arc::new(RequestOutput {
+            response: Some(Response {
+                status,
+                ..Response::default()
+            }),
+            ..RequestOutput::default()
+        })
+    };
+    let mut workspace = Workspace::default();
+    workspace.api.containers.push(project);
+    workspace.api.requests.push(request);
+    workspace
+        .api
+        .request_outputs
+        .insert(id.clone(), output(200));
+    store.save(&workspace).unwrap();
+    let mut local = store.load_for_workbench().unwrap();
+    let other = Store::at(path);
+    let mut disk = other.load().unwrap();
+    disk.api.request_outputs.insert(id.clone(), output(201));
+    other.save(&disk).unwrap();
+
+    assert!(
+        store.prepare_request_output()(&id)
+            .unwrap_err()
+            .is::<super::SaveConflict>()
+    );
+    local.api.open_tabs.push(id.clone());
+    local.api.active_request = Some(id.clone());
+    assert!(store.save(&local).unwrap_err().is::<super::SaveConflict>());
+    let recovery = store.prepare_recovery(local).unwrap();
+    assert!(!recovery.has_conflicts());
+    let (store, merged) = recovery.commit(false, &[]).unwrap();
+    assert_eq!(merged.api.active_request.as_ref(), Some(&id));
+    assert_eq!(merged.api.request_outputs[&id], output(201));
+
+    let mut local = store.load_for_workbench().unwrap();
+    let loaded_output = store.prepare_request_output()(&id).unwrap();
+    local.api.requests[0].name = "local rename".into();
+    local.api.deferred_outputs.remove(&id);
+    local
+        .api
+        .request_outputs
+        .insert(id.clone(), Arc::new(loaded_output));
+    let mut disk = other.load().unwrap();
+    disk.dark = !disk.dark;
+    other.save(&disk).unwrap();
+    assert!(store.save(&local).unwrap_err().is::<super::SaveConflict>());
+    let recovery = store.prepare_recovery(local).unwrap();
+    assert!(!recovery.has_conflicts());
+    let (_, merged) = recovery.commit(false, &[]).unwrap();
+    assert_eq!(merged.api.requests[0].name, "local rename");
+    assert_eq!(merged.api.request_outputs[&id], output(201));
+    assert_eq!(merged.dark, disk.dark);
+}
+
+#[test]
 fn api_request_snapshot_is_portable_and_exports_redacted_definitions() {
     use crate::api::exchange::{CollectionFormat, export_projects};
     use crate::api::{Body, BodyKind, Container, Field, Request, RequestOutput, Response};
@@ -613,6 +769,24 @@ fn api_request_snapshot_is_portable_and_exports_redacted_definitions() {
             }),
             ..RequestOutput::default()
         }),
+    );
+    store.save(&workspace).unwrap();
+    let mut startup = store.load_for_workbench().unwrap();
+    assert_eq!(startup.api.requests, [request.clone()]);
+    assert!(startup.api.request_outputs.is_empty());
+    assert!(startup.api.deferred_outputs.contains(&request.id));
+    startup.api.active_request = Some(request.id.clone());
+    startup.api.open_tabs.push(request.id.clone());
+    store.prepare_autosave()(&startup, &Default::default()).unwrap();
+    assert_eq!(
+        &store.prepare_request_output()(&request.id).unwrap(),
+        workspace.api.request_outputs[&request.id].as_ref()
+    );
+    startup.api.requests[0].name = "重命名后保留响应".into();
+    store.save(&startup).unwrap();
+    assert_eq!(
+        &store.prepare_request_output()(&request.id).unwrap(),
+        workspace.api.request_outputs[&request.id].as_ref()
     );
     store.save(&workspace).unwrap();
     let loaded = store.load().unwrap();

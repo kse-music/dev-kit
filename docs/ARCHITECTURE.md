@@ -12,7 +12,8 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
 - `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化 SQLite 数据库。变更在事务中提交，修订号用于检测多实例的保存冲突。草稿与界面偏好在后台保存，合并等待中的改动。手动保存、退出和数据目录切换使用同一修订基线完成保存。`src/core/workspace/api_requests.rs` 读写带格式前缀的明文 JSON 快照。
 - JWT 草稿通过工作区的本地加密机制写入 `protected_tool_drafts`。打开工具后从草稿重新计算解析结果。
-- `src/core/workspace/store/history.rs` 将 API 执行历史摘要与快照在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。日期筛选按游标顺序分页，较密集的范围可直接从队首附近取满一页，其余范围用初始化工作区时创建的 UTC 秒索引定位。文本筛选读取摘要，打开详情时按历史 ID 读取完整快照。
+- API 请求手动保存先捕获当前输入和输出，再在后台按修订号提交。工作区保存只为变化的请求生成脱敏行及快照，环境变量名称变化时重算受该规则影响的定义。启动通过 SQLite 增量读取解析现有请求快照的定义部分，选中请求时按 ID 在后台恢复响应，读取会核对工作区修订号。
+- `src/core/workspace/store/history.rs` 将 API 执行历史摘要与快照在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。日期筛选按游标顺序分页，较密集的范围可直接从队首附近取满一页，其余范围用初始化工作区时创建的 UTC 秒索引定位。文本搜索会合并连续输入，从数据库分批读取当前摘要，按原始摘要复用有 16 MiB 预算的进程内解码缓存。打开详情时按历史 ID 读取完整快照。
 - `src/core/workspace/store/recovery.rs` 比较已加载版本、待保存快照和磁盘最新版本，按对象标识合并。两边都改动的对象由用户选择版本。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
@@ -20,9 +21,9 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/models/chat2db.rs` 将当前数据库结构及对话组装为 SQL 或 MongoDB Extended JSON 的模型请求，并按模型配置校验上下文预算。`src/core/database/catalog/chat_schema.rs` 从独立浏览会话的目录响应提取表与字段结构。MongoDB 以当前目录中的字段定义为准，缺失时复用浏览会话中按数据库保存的推断结构。缓存失效后才重新限量抽样，缓存保留字段路径和 BSON 类型等结构元数据。`src/ui/database/browser/queries/chat2db.rs` 管理各查询标签的侧栏、消息和可取消的请求。草稿的「执行」复用查询标签的会话、取消和结果区。上次选择的模型 ID 与侧栏宽度保存在工作区。
 - `src/core/api/mod.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
 - `src/core/api/transport.rs` 在独立后台线程执行 Tokio/reqwest 请求，处理取消、TLS 验证、重定向、Cookie 和批量执行进度。每次批量执行共享一个 Tokio 运行时，依请求初始地址按需创建回环直连客户端和系统代理客户端，并在批次内复用各自的连接池。批量响应正文写入随句柄关闭自动清理的临时文件，供当前会话按需读取。历史队列空闲时，`src/ui/api/batch.rs` 最多暂留 16 MiB 原始正文供下一次归档复用。已有待处理记录时从临时文件读取。快照编码在 JSON 中直接写入 Base64 正文，并在提交事务前释放归档过程的正文引用。
-- `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
+- `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。一次评估按需复用已解码的正文与 JSON/XML 解析结果，工作台在断言或引用值变化后发起可取消的后台评估。
 - `src/core/api/exchange.rs` 校验并导入 Talend v6、Postman v2.1、OpenAPI 3.1 和 HAR 1.2 集合。`src/core/api/exchange/formats.rs` 处理集合导出及 DevKit 扩展。`src/core/api/preview.rs` 处理 HTML 和图片预览、表单及链接。
-- `src/ui/api/mod.rs` / `src/ui/api/views.rs` 管理 API 状态与界面。资源树渲染先按父级分组，再展开并排序各层。文件导入、导出、上传和下载的交互回归在 `src/ui/api/tests.rs`。
+- `src/ui/api/mod.rs` / `src/ui/api/views.rs` 管理 API 状态与界面。`src/ui/api/tree.rs` 在请求库变化后更新分组、排序和搜索索引，并缓存当前筛选和折叠状态下的行顺序。请求树只为 GPUI 虚拟列表中的可见范围创建行。文件导入、导出、上传和下载的交互回归在 `src/ui/api/tests.rs`。
 - `src/ui/dialogs.rs` 提供工作台内的弹窗外壳和共用样式。业务确认、关闭查询、数据库编辑器、选择器、预览和导入导出向导通过该模块打开 GPUI 弹窗。连接表单、API 管理窗口和工具搜索复用相同的遮罩、标题栏、正文间距及操作区。
 - 业务确认使用紧凑宽度，表单、长文档编辑和向导根据内容分配宽度。取消使用低强调按钮，保存和提交使用主按钮，删除等危险操作使用危险样式。系统文件选择框负责打开、保存和覆盖确认，控制台与脚本执行器使用独立窗口。
 - `src/core/database/mod.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/core/database/config.rs`，命令会话和取消机制在 `src/core/database/session.rs`，结果集、行数限制和复制格式在 `src/core/database/result.rs`。
@@ -62,7 +63,7 @@ MongoDB 使用一个后台执行线程的 Tokio 运行时，让驱动监控在�
 
 NoSQL 数据编辑复用公共暂存/提交生命周期，使用完整文档或键值行模型，隐藏并发令牌并标记不可修改的标识列。MongoDB 保存 canonical Extended JSON 并以 findAndModify 原子校验原文档；ES 使用 `_seq_no` / `_primary_term` 条件写入；Redis 使用 DUMP 指纹与 Lua 临时键构造/替换，保留 TTL 和 stream 消费者组状态。每个记录独立提交；统一结果区分全部成功、未写入、部分成功和结果未知。部分成功及未知结果在 UI 中锁住再次提交，核对并清除暂存后才能刷新，不能按 SQL 整批回滚语义处理。
 
-`src/ui/database/browser/redis/mod.rs` 将键菜单接到现有暂存网格，并将键名和类型筛选作为 SCAN 参数传给当前逻辑库。Redis 查询草稿由独立命令会话连接对应的逻辑库。
+`src/ui/database/browser/redis/mod.rs` 将键菜单接到现有暂存网格，并将键名和类型筛选作为 SCAN 参数传给当前逻辑库。浏览连接复用当前条件下各节点的游标和已经读到的键，缓存受时间和空间限制。刷新、切库、改变筛选以及提交后重新扫描。单机与哨兵每次批量读取最多 16 个键的完整快照，集群并发执行逐键快照并按槽路由。Redis 查询草稿由独立命令会话连接对应的逻辑库。
 
 `src/ui/database/browser/postgres/mod.rs` 提供模式目录和数据库、模式的右键操作。数据库 DDL 使用配置的默认库作为维护会话，模式 DDL 连接目标库。只读视图浏览和函数定义沿用独立浏览会话。模式查询使用单独的 SQL 会话，保存目标模式并在连接时设置搜索路径。
 

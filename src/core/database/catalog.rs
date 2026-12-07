@@ -275,6 +275,7 @@ pub enum BrowseRequest {
         page: u64,
         pattern: String,
         kind: Option<String>,
+        restart: bool,
     },
     Mongo(mongo::Operation),
     Commit {

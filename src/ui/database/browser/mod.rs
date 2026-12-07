@@ -1716,17 +1716,15 @@ impl Workbench {
                 find: find.clone(),
             }),
         };
+        let restart = applied.is_some()
+            || table
+                .data
+                .as_ref()
+                .is_none_or(|(_, current, _)| *current == page);
         let es_request = |find: &ElasticsearchFind| BrowseRequest::ElasticsearchIndex {
             table: object.clone(),
             request: if *find == ElasticsearchFind::default() {
-                ElasticsearchIndexRequest::BrowsePage {
-                    page,
-                    restart: applied.is_some()
-                        || table
-                            .data
-                            .as_ref()
-                            .is_none_or(|(_, current, _)| *current == page),
-                }
+                ElasticsearchIndexRequest::BrowsePage { page, restart }
             } else {
                 ElasticsearchIndexRequest::Find {
                     page,
@@ -1779,7 +1777,7 @@ impl Workbench {
                         page,
                         find: find.clone(),
                     },
-                    Some(TableFind::Redis(filter)) => filter.request(&object, page),
+                    Some(TableFind::Redis(filter)) => filter.request(&object, page, restart),
                     Some(TableFind::Elasticsearch(find)) => es_request(find),
                     None => {
                         if table.mysql_find != MysqlFind::default() {
@@ -1792,7 +1790,7 @@ impl Workbench {
                                 page,
                             }
                         } else if let Some(filter) = &table.redis_filter {
-                            filter.applied.request(&object, page)
+                            filter.applied.request(&object, page, restart)
                         } else if let Some(controls) = &table.es_find {
                             es_request(&controls.applied)
                         } else if let Some(find) = &table.mongo_find {

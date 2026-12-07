@@ -17,6 +17,129 @@ fn history_page(store: &devkit::workspace::Store) -> devkit::workspace::HistoryP
 }
 
 #[gpui_kit::test]
+fn saved_api_outputs_load_on_open_and_save_captures_the_click_state(cx: &mut TestAppContext) {
+    use devkit::{
+        api::{Container, Request, RequestOutput, Response, assertions::Assertion},
+        workspace::{Store, Workspace},
+    };
+    use std::sync::Arc;
+
+    let mut workspace = Workspace::default();
+    let project = Container::default();
+    let first = Request {
+        name: "first".into(),
+        parent: Some(project.id.clone()),
+        assertions: vec![Assertion {
+            expected: "200".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let second = Request {
+        name: "second".into(),
+        id: devkit::api::id(),
+        ..first.clone()
+    };
+    let response = |body: &'static [u8], status| Response {
+        body: body.into(),
+        status,
+        ..Default::default()
+    };
+    for (request, body) in [
+        (&first, b"original".as_slice()),
+        (&second, b"unopened".as_slice()),
+    ] {
+        workspace.api.request_outputs.insert(
+            request.id.clone(),
+            Arc::new(RequestOutput {
+                response: Some(response(body, 200)),
+                ..Default::default()
+            }),
+        );
+    }
+    workspace.api.active_request = Some(first.id.clone());
+    workspace.api.open_tabs = vec![first.id.clone()];
+    workspace.api.requests = vec![first.clone(), second.clone()];
+    workspace.api.containers.push(project);
+    let h = Harness::with_workspace(cx, workspace);
+    h.update(cx, |view, _, _| {
+        assert!(view.api.responses.is_empty());
+        assert_eq!(view.api.saved.deferred_outputs.len(), 2);
+    });
+    h.click(cx, ("module", 2usize));
+    h.update(cx, |view, window, cx| {
+        assert_eq!(view.api.responses[&first.id].body.as_ref(), b"original");
+        assert!(!view.api.responses.contains_key(&second.id));
+        let editor = view.api.editor.as_ref().unwrap();
+        let name = editor.name.clone();
+        let expected = editor.assertions[0].expected.clone();
+        let change = super::Change::Request(first.id.clone(), false);
+        name.update(cx, |s, cx| s.replace_all("at click", window, cx));
+        view.api_changed(change.clone(), window, cx);
+        assert!(view.api.assertion_checks.is_empty());
+        expected.update(cx, |s, cx| s.replace_all("201", window, cx));
+        view.api_changed(change.clone(), window, cx);
+        assert!(view.api.assertion_checks.contains_key(&first.id));
+        expected.update(cx, |s, cx| s.replace_all("200", window, cx));
+        view.api_changed(change.clone(), window, cx);
+        view.api_save_request(window, cx);
+        assert!(view.api.request_save);
+        name.update(cx, |s, cx| s.replace_all("later edit", window, cx));
+        view.api_changed(change, window, cx);
+        view.api
+            .responses
+            .insert(first.id.clone(), response(b"later response", 404));
+    });
+    h.settle(cx);
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap()
+        .api;
+    assert_eq!(saved.requests[0].name, "at click");
+    let output = &saved.request_outputs[&first.id];
+    assert_eq!(output.response.as_ref().unwrap().body.as_ref(), b"original");
+    assert!(output.verdicts[0].passed);
+    assert_eq!(
+        saved.request_outputs[&second.id]
+            .response
+            .as_ref()
+            .unwrap()
+            .body
+            .as_ref(),
+        b"unopened"
+    );
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.request().unwrap().name, "later edit");
+        assert!(view.api.request_changed());
+        assert!(!view.api.responses.contains_key(&second.id));
+    });
+
+    let lock = rusqlite::Connection::open(h.directory.path().join("workspace.sqlite3")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    h.click(cx, "api-save-request");
+    h.update(cx, |view, _, _| {
+        assert!(view.api.error);
+        assert_eq!(view.api.request().unwrap().name, "later edit");
+        assert!(view.api.request_changed());
+    });
+    lock.execute_batch("ROLLBACK").unwrap();
+    h.click(cx, "api-save-request");
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap();
+    assert_eq!(saved.api.requests[0].name, "later edit");
+    assert_eq!(
+        saved.api.request_outputs[&first.id]
+            .response
+            .as_ref()
+            .unwrap()
+            .body
+            .as_ref(),
+        b"later response"
+    );
+}
+
+#[gpui_kit::test]
 fn batch_large_responses_keep_history_detail_and_full_downloads(cx: &mut TestAppContext) {
     use super::{BatchEnd, ResourceAction};
     use devkit::{
@@ -750,8 +873,21 @@ fn history_switches_only_the_sidebar_and_search_keeps_the_current_request(cx: &m
     h.update(cx, |view, window, cx| {
         view.api
             .search
-            .update(cx, |s, cx| s.replace_all("missing", window, cx))
+            .update(cx, |s, cx| s.replace_all("no such execution", window, cx))
     });
+    cx.run_until_parked();
+    h.update(cx, |view, window, cx| {
+        view.api
+            .search
+            .update(cx, |s, cx| s.replace_all("missing", window, cx));
+    });
+    cx.run_until_parked();
+    h.update(cx, |view, _, _| {
+        assert!(view.api.history_list.loading());
+        assert!(view.api.history_list.data.entries.is_empty());
+    });
+    cx.executor()
+        .advance_clock(super::history::HISTORY_SEARCH_DELAY);
     h.settle(cx);
     cx.update_window(h.window.into(), |_, window, _| {
         assert!(window.find(("api-history-row", 0usize)).visible());
@@ -868,6 +1004,9 @@ fn history_pages_after_reopen_and_an_unreadable_detail_keeps_the_editor(cx: &mut
             .search
             .update(cx, |s, cx| s.replace_all("entry/0", window, cx));
     });
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(super::history::HISTORY_SEARCH_DELAY);
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert_eq!(view.api.history_list.page, 0);
@@ -2199,8 +2338,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
     h.update(cx, |view, window, cx| {
         let request = view.api.saved.requests[0].id.clone();
         view.api
-            .saved
-            .move_resource(&request, Some(service.clone()))
+            .move_tree_resource(&request, service.clone())
             .unwrap();
         view.api_resource_form(super::ResourceOperation::Edit(service.clone()), window, cx);
     });
@@ -3511,7 +3649,7 @@ fn api_request_section_controls_align_across_modes(cx: &mut TestAppContext) {
     });
     h.click(cx, ("api-request-section", 3usize));
     h.click(cx, "api-add-assertion");
-    h.update(cx, |view, _, _| {
+    h.update(cx, |view, _, cx| {
         let id = view.api.request().unwrap().id.clone();
         view.api.responses.insert(
             id,
@@ -3520,7 +3658,7 @@ fn api_request_section_controls_align_across_modes(cx: &mut TestAppContext) {
                 ..Response::default()
             },
         );
-        view.api_revalidate();
+        view.api_revalidate(cx);
     });
 
     let check_row = |cx: &mut TestAppContext, ids: &[ElementId]| {

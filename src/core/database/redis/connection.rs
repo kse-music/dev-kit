@@ -1,4 +1,4 @@
-use crate::database::{QUERY_TIMEOUT, RedisConfig, RedisNode, RedisTopology};
+use crate::database::{QUERY_TIMEOUT, RedisConfig, RedisTopology};
 use anyhow::{Context, Result, ensure};
 use redis::{
     AsyncConnectionConfig, Client, ConnectionAddr, FromRedisValue, IntoConnectionInfo,
@@ -6,11 +6,10 @@ use redis::{
     aio::MultiplexedConnection,
     cluster::ClusterClient,
     cluster_async::ClusterConnection,
-    cluster_routing::{MultipleNodeRoutingInfo, RoutingInfo, SingleNodeRoutingInfo},
     sentinel::{Sentinel, SentinelNodeConnectionInfo},
 };
-use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) enum RedisConnection {
     Direct(MultiplexedConnection),
@@ -205,74 +204,35 @@ impl RedisConnection {
             .collect())
     }
 
-    pub(super) async fn scan_keys(
-        &mut self,
-        end: usize,
-        pattern: &str,
-        kind: Option<&str>,
-    ) -> Result<Vec<Vec<u8>>> {
-        type Batch = (u64, Vec<Vec<u8>>);
-        let scan = |cursor: u64| {
-            let mut cmd = redis::cmd("SCAN");
-            cmd.arg(cursor).arg("COUNT").arg(100);
-            if !pattern.is_empty() {
-                cmd.arg("MATCH").arg(pattern);
+    pub(super) async fn snapshots(&mut self, keys: &[Arc<[u8]>]) -> Result<Vec<redis::Value>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let command = |keys: &[Arc<[u8]>]| {
+            let mut command = redis::cmd("EVAL");
+            command.arg(super::edit::SNAPSHOT).arg(keys.len());
+            for key in keys {
+                command.arg(key.as_ref());
             }
-            if let Some(kind) = kind {
-                cmd.arg("TYPE").arg(kind);
-            }
-            cmd
+            command
         };
-        // Cursors belong to one node. Stable node order keeps page offsets consistent.
-        let batches: Vec<(Option<RoutingInfo>, Batch)> = match self {
-            Self::Direct(conn) => vec![(None, scan(0).query_async(conn).await?)],
+        match self {
+            Self::Direct(conn) if keys.len() > 1 => {
+                let snapshots: Vec<redis::Value> = command(keys).query_async(conn).await?;
+                ensure!(snapshots.len() == keys.len(), "Redis 批量键快照不完整");
+                Ok(snapshots)
+            }
+            Self::Direct(conn) => Ok(vec![command(keys).query_async(conn).await?]),
             Self::Cluster(conn) => {
-                let response = conn
-                    .route_command(
-                        scan(0),
-                        RoutingInfo::MultiNode((MultipleNodeRoutingInfo::AllMasters, None)),
-                    )
-                    .await?;
-                BTreeMap::<String, Batch>::from_redis_value(response)?
-                    .into_iter()
-                    .map(|(address, batch)| {
-                        let RedisNode { host, port } = address.parse()?;
-                        Ok((
-                            Some(RoutingInfo::SingleNode(SingleNodeRoutingInfo::ByAddress {
-                                host,
-                                port,
-                            })),
-                            batch,
-                        ))
-                    })
-                    .collect::<Result<_>>()?
-            }
-        };
-        let mut keys = Vec::new();
-        let mut seen = HashSet::new();
-        for (route, mut batch) in batches {
-            loop {
-                for key in batch.1 {
-                    if seen.insert(key.clone()) {
-                        keys.push(key);
-                        if keys.len() == end {
-                            return Ok(keys);
-                        }
-                    }
-                }
-                if batch.0 == 0 {
-                    break;
-                }
-                let cmd = scan(batch.0);
-                batch = match (&mut *self, &route) {
-                    (Self::Cluster(conn), Some(route)) => {
-                        Batch::from_redis_value(conn.route_command(cmd, route.clone()).await?)?
-                    }
-                    _ => self.query(&cmd).await?,
-                };
+                // Each command declares one key so the driver can route it to its slot.
+                Ok(futures::future::try_join_all(keys.iter().map(|key| {
+                    let mut conn = conn.clone();
+                    let command = command(std::slice::from_ref(key));
+                    async move { command.query_async(&mut conn).await }
+                }))
+                .await?)
             }
         }
-        Ok(keys)
     }
 }
 

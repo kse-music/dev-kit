@@ -1,3 +1,4 @@
+use super::tree::{RequestTree, TreeEntry, TreeRow};
 use super::*;
 use gpui_kit::base::Popup;
 use gpui_kit::component::Selectable;
@@ -5,16 +6,6 @@ use gpui_kit::component::button::DropdownButton;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use std::collections::HashMap;
-
-struct ApiTreeItem<'a> {
-    id: &'a str,
-    name: &'a str,
-    kind: Option<ContainerKind>,
-    request: Option<&'a api::Request>,
-}
-
-type ApiTreeChildren<'a> = HashMap<Option<&'a str>, Vec<ApiTreeItem<'a>>>;
 
 fn menu_item(
     view: &WeakEntity<Workbench>,
@@ -747,44 +738,33 @@ impl Workbench {
             })
             .into_any_element()
     }
-    fn api_resource_menu(
-        &self,
-        id: &str,
-        trigger: SharedString,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn api_resource_menu(&self, entry: &TreeEntry, cx: &mut Context<Self>) -> AnyElement {
         let name = self
             .api
-            .saved
-            .containers
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.name.clone())
-            .or_else(|| self.api.request_by_id(id).map(|r| r.name.clone()))
-            .unwrap_or_else(|| "资源".into());
-        api_button(trigger)
-            .accessibility_label(format!("{name}的更多操作"))
-            .icon(Icon::new(assets::IconName::EllipsisVertical))
-            .tooltip(tr("更多操作"))
-            .ghost()
-            .dropdown_menu_with_anchor(Anchor::TopRight, self.api_resource_popup(id, cx))
-            .into_any_element()
+            .edited
+            .as_ref()
+            .filter(|request| entry.kind.is_none() && request.id == entry.id)
+            .map_or(entry.name.as_str(), |request| request.name.as_str());
+        api_button(SharedString::from(format!(
+            "api-resource-more-{}",
+            entry.id
+        )))
+        .accessibility_label(format!("{name}的更多操作"))
+        .icon(Icon::new(assets::IconName::EllipsisVertical))
+        .tooltip(tr("更多操作"))
+        .ghost()
+        .dropdown_menu_with_anchor(Anchor::TopRight, self.api_resource_popup(entry, cx))
+        .into_any_element()
     }
     fn api_resource_popup(
         &self,
-        id: &str,
+        entry: &TreeEntry,
         cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static + use<>
     {
         let view = cx.entity().downgrade();
-        let id = id.to_string();
-        let kind = self
-            .api
-            .saved
-            .containers
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.kind);
+        let id = entry.id.clone();
+        let kind = entry.kind;
         let busy = self.api.busy;
         move |menu, _, _| {
             let delete = id.clone();
@@ -984,58 +964,66 @@ impl Workbench {
                         .child(self.api_repository_menu(cx)),
                 ),
         );
-        let mut tree = div()
+        let tree = div()
             .id("api-resource-tree")
             .test_support()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.api.tree_scroll)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
             .px_2()
             .pb_3();
         if self.api.saved.containers.is_empty() {
-            tree = tree.child(
-                div()
-                    .p_3()
-                    .text_size(ui_px(11.))
-                    .text_color(p.muted)
-                    .child(tr("暂无项目，通过右侧菜单或工作区新建项目")),
-            );
+            return body
+                .child(
+                    tree.child(
+                        div()
+                            .p_3()
+                            .text_size(ui_px(11.))
+                            .text_color(p.muted)
+                            .child(tr("暂无项目，通过右侧菜单或工作区新建项目")),
+                    ),
+                )
+                .into_any_element();
         }
         let query = self.api.search.read(cx).value().to_lowercase();
-        let mut children = ApiTreeChildren::new();
-        for container in &self.api.saved.containers {
-            children
-                .entry(container.parent.as_deref())
-                .or_default()
-                .push(ApiTreeItem {
-                    id: &container.id,
-                    name: &container.name,
-                    kind: Some(container.kind),
-                    request: None,
-                });
-        }
-        for request in &self.api.saved.requests {
-            children
-                .entry(request.parent.as_deref())
-                .or_default()
-                .push(ApiTreeItem {
-                    id: &request.id,
-                    name: &request.name,
-                    kind: None,
-                    request: Some(request),
-                });
-        }
-        let rows = self.api_tree(&mut children, None, 0, &query, cx);
+        let searching = !query.is_empty();
+        let collapsed = if searching {
+            &self.api.search_collapsed
+        } else {
+            &self.api.collapsed
+        };
+        let rows = self
+            .api
+            .request_tree
+            .borrow_mut()
+            .get_or_insert_with(|| RequestTree::new(&self.api.saved))
+            .rows(&query, collapsed);
         if self.api.reveal_request.take()
             && let Some(index) = rows
                 .iter()
-                .position(|(id, _)| Some(id) == self.api.saved.active_request.as_ref())
+                .position(|row| Some(&row.entry.id) == self.api.saved.active_request.as_ref())
         {
-            self.api.tree_scroll.scroll_to_item(index);
+            self.api
+                .tree_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
         }
-        body.child(tree.children(rows.into_iter().map(|(_, row)| row)))
-            .into_any_element()
+        let list = uniform_list(
+            "api-resource-list",
+            rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                rows[range]
+                    .iter()
+                    .map(|row| this.api_tree_row(row, searching, cx))
+                    .collect()
+            }),
+        )
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .track_scroll(&self.api.tree_scroll);
+        body.child(tree.child(list)).into_any_element()
     }
     fn api_collapse_tree(&mut self, cx: &mut Context<Self>) {
         self.api.collapsed = self
@@ -1050,173 +1038,115 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn api_tree<'a>(
-        &self,
-        children_by_parent: &mut ApiTreeChildren<'a>,
-        parent: Option<&'a str>,
-        depth: usize,
-        query: &str,
-        cx: &mut Context<Self>,
-    ) -> Vec<(String, AnyElement)> {
-        if depth > self.api.saved.containers.len() {
-            return vec![];
-        }
+    fn api_tree_row(&self, row: &TreeRow, searching: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let searching = !query.is_empty();
-        let collapsed_containers = if searching {
-            &self.api.search_collapsed
+        let entry = &row.entry;
+        let id = &entry.id;
+        let name = &entry.name;
+        let kind = entry.kind;
+        let collapsed = row.collapsed;
+        let active = if kind.is_some() {
+            self.api.selected_container.as_ref() == Some(id)
         } else {
-            &self.api.collapsed
+            self.api.saved.active_request.as_ref() == Some(id) && self.api.resource.is_none()
         };
-        let mut children = children_by_parent.remove(&parent).unwrap_or_default();
-        if searching {
-            children.retain(|item| {
-                item.request.is_none_or(|request| {
-                    request.name.to_lowercase().contains(query)
-                        || request.url.to_lowercase().contains(query)
-                })
-            });
+        let open = id.clone();
+        let mut content = div()
+            .id(SharedString::from(format!("api-resource-open-{id}")))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if kind.is_some() {
+                    this.api.selected_container = Some(open.clone());
+                    let collapsed = if searching {
+                        &mut this.api.search_collapsed
+                    } else {
+                        &mut this.api.collapsed
+                    };
+                    if collapsed.contains(&open) {
+                        collapsed.retain(|id| id != &open);
+                    } else {
+                        collapsed.push(open.clone());
+                    }
+                    this.api.resource = None;
+                    this.api.page = Page::Requests;
+                    cx.notify();
+                } else {
+                    this.api_open_request(&open, None, window, cx);
+                }
+            }));
+        if let Some(kind) = kind {
+            content = content
+                .child(
+                    Icon::new(if collapsed {
+                        assets::IconName::ChevronRight
+                    } else {
+                        assets::IconName::ChevronDown
+                    })
+                    .size(px(12.)),
+                )
+                .child(
+                    Icon::new(if kind == ContainerKind::Project {
+                        assets::IconName::FolderClosed
+                    } else {
+                        assets::IconName::Folder
+                    })
+                    .size(px(16.))
+                    .text_color(p.muted),
+                );
+        } else if let Some(method) = entry.method.as_deref() {
+            content = content.child(method_badge(method, p, self.workspace.dark));
         }
-        children.sort_by(|a, b| {
-            b.kind
-                .is_some()
-                .cmp(&a.kind.is_some())
-                .then(a.name.cmp(b.name))
-        });
-        let mut rows = Vec::new();
-        for ApiTreeItem {
-            id: key,
-            name,
-            kind,
-            request,
-        } in children
-        {
-            let id = key.to_owned();
-            let method = request.map(|request| request.method.as_str());
-            let active = if kind.is_some() {
-                self.api.selected_container.as_ref() == Some(&id)
-            } else {
-                self.api.saved.active_request.as_ref() == Some(&id) && self.api.resource.is_none()
-            };
-            let collapsed = kind.is_some() && collapsed_containers.contains(&id);
-            let open = id.clone();
-            let mut content = div()
-                .id(SharedString::from(format!("api-resource-open-{id}")))
+        content = content.child(
+            div()
                 .flex_1()
                 .min_w_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if kind.is_some() {
-                        this.api.selected_container = Some(open.clone());
-                        let collapsed = if searching {
-                            &mut this.api.search_collapsed
-                        } else {
-                            &mut this.api.collapsed
-                        };
-                        if collapsed.contains(&open) {
-                            collapsed.retain(|id| id != &open);
-                        } else {
-                            collapsed.push(open.clone());
-                        }
-                        this.api.resource = None;
-                        this.api.page = Page::Requests;
-                        cx.notify();
-                    } else {
-                        this.api_open_request(&open, None, window, cx);
-                    }
-                }));
-            if let Some(kind) = kind {
-                content = content
-                    .child(
-                        Icon::new(if collapsed {
-                            assets::IconName::ChevronRight
-                        } else {
-                            assets::IconName::ChevronDown
-                        })
-                        .size(px(12.)),
-                    )
-                    .child(
-                        Icon::new(if kind == ContainerKind::Project {
-                            assets::IconName::FolderClosed
-                        } else {
-                            assets::IconName::Folder
-                        })
-                        .size(px(16.))
-                        .text_color(p.muted),
-                    );
-            } else if let Some(method) = method {
-                content = content.child(method_badge(method, p, self.workspace.dark));
-            }
-            content = content.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(ui_px(12.))
-                    .text_ellipsis()
-                    .child(name.to_owned()),
+                .text_size(ui_px(12.))
+                .text_ellipsis()
+                .child(name.to_owned()),
+        );
+        let mut item = div()
+            .id(SharedString::from(format!("api-resource-{id}")))
+            .test_support()
+            .pl(px((8 + row.depth * 18) as f32))
+            .pr_1()
+            .h(px(36.))
+            .rounded_md()
+            .bg(if active { p.tint } else { p.background })
+            .hover(move |style| style.bg(if active { p.tint } else { p.soft }))
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .on_drag(
+                ApiDrag {
+                    id: id.clone(),
+                    name: name.to_owned(),
+                },
+                |payload, _, _, cx| cx.new(|_| payload.clone()),
             );
-            let mut item = div()
-                .id(SharedString::from(format!("api-resource-{id}")))
-                .test_support()
-                .pl(px((8 + depth * 18) as f32))
-                .pr_1()
-                .h(px(36.))
-                .rounded_md()
-                .bg(if active { p.tint } else { p.background })
-                .hover(move |style| style.bg(if active { p.tint } else { p.soft }))
-                .flex()
-                .items_center()
-                .gap_1()
-                .min_w_0()
-                .on_drag(
-                    ApiDrag {
-                        id: id.clone(),
-                        name: name.to_owned(),
-                    },
-                    |payload, _, _, cx| cx.new(|_| payload.clone()),
-                );
-            if kind.is_some() {
-                let destination = id.clone();
-                item = item
-                    .drag_over::<ApiDrag>(move |style, _, _, _| style.bg(p.tint))
-                    .on_drop(cx.listener(move |this, payload: &ApiDrag, _, cx| {
-                        cx.stop_propagation();
-                        let result = this
-                            .api
-                            .saved
-                            .move_resource(&payload.id, Some(destination.clone()));
-                        if result.is_ok() {
-                            this.api.cancel();
-                            if let Some(edited) =
-                                this.api.edited.as_mut().filter(|r| r.id == payload.id)
-                            {
-                                edited.parent = Some(destination.clone());
-                            }
-                        }
-                        this.api.result(result);
-                        this.persist(cx);
-                        cx.notify();
-                    }));
-            }
-            rows.push((
-                id.clone(),
-                item.child(content)
-                    .child(self.api_resource_menu(
-                        &id,
-                        format!("api-resource-more-{id}").into(),
-                        cx,
-                    ))
-                    .into_any_element(),
-            ));
-            if kind.is_some() && !collapsed {
-                rows.extend(self.api_tree(children_by_parent, Some(key), depth + 1, query, cx));
-            }
+        if kind.is_some() {
+            let destination = id.clone();
+            item = item
+                .drag_over::<ApiDrag>(move |style, _, _, _| style.bg(p.tint))
+                .on_drop(cx.listener(move |this, payload: &ApiDrag, _, cx| {
+                    cx.stop_propagation();
+                    let result = this
+                        .api
+                        .move_tree_resource(&payload.id, destination.clone());
+                    this.api.result(result);
+                    this.persist(cx);
+                    cx.notify();
+                }));
         }
-        rows
+        item.child(content)
+            .child(self.api_resource_menu(entry, cx))
+            .into_any_element()
     }
     pub(crate) fn api_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
@@ -1573,6 +1503,7 @@ impl Workbench {
                             dialogs::button("api-close-save")
                                 .label(tr("保存并继续"))
                                 .primary()
+                                .disabled(self.api.request_save)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.api_finish_navigation(true, window, cx);
                                 })),
@@ -1649,8 +1580,10 @@ impl Workbench {
                                     .current_environment()
                                     .is_some_and(|env| env.id != id)
                                 {
+                                    let previous = this.api.saved.environment_variables().to_vec();
                                     this.api.saved.active_environment = Some(id.clone());
                                     this.api.cancel();
+                                    this.api_assertion_environment_changed(&previous, cx);
                                     this.persist(cx);
                                     cx.notify();
                                 }
@@ -1893,6 +1826,7 @@ impl Workbench {
             .button(
                 api_action_button("api-save-request", tr("保存"), assets::IconName::Save)
                     .tooltip(tr("保存当前请求和响应到请求库"))
+                    .disabled(self.api.request_save)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.api_save_request(window, cx);
                     })),
@@ -2622,10 +2556,12 @@ impl Workbench {
             list = list.child(assertion_heading(p));
         }
         for (i, a) in e.assertions.iter().enumerate() {
-            let verdict =
-                self.api.verdicts.get(&e.id).and_then(|v| {
-                    v.get(e.assertions[..i].iter().filter(|a| a.value.enabled).count())
-                });
+            let verdict = self
+                .api
+                .verdicts
+                .get(&e.id)
+                .filter(|_| !self.api.assertion_checks.contains_key(&e.id))
+                .and_then(|v| v.get(e.assertions[..i].iter().filter(|a| a.value.enabled).count()));
             let mut row = div()
                 .flex_none()
                 .flex()
@@ -3015,11 +2951,16 @@ impl Workbench {
                     .as_ref()
                     .and_then(|id| self.api.request_errors.get(id))
                     .map(String::as_str)
-                    .unwrap_or(if self.api.busy || self.api.batch_response_load.is_some() {
-                        "正在等待本次响应…"
-                    } else {
-                        "等待发送请求"
-                    })
+                    .unwrap_or(
+                        if self.api.busy
+                            || self.api.batch_response_load.is_some()
+                            || self.api.saved_output_load.is_some()
+                        {
+                            "正在等待本次响应…"
+                        } else {
+                            "等待发送请求"
+                        },
+                    )
             };
             return div()
                 .id("api-response-empty")
@@ -4091,6 +4032,7 @@ impl Workbench {
                             .danger()
                             .disabled(!self.api.saved.environments.iter().any(|e| e.id == id))
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                let previous = this.api.saved.environment_variables().to_vec();
                                 this.api.saved.environments.retain(|e| e.id != id);
                                 this.api.saved.active_environment = this
                                     .api
@@ -4099,6 +4041,7 @@ impl Workbench {
                                     .map(|env| env.id.clone());
                                 this.api_close_overlay();
                                 this.api.cancel();
+                                this.api_assertion_environment_changed(&previous, cx);
                                 this.persist(cx);
                                 this.api.focus(window, cx);
                                 cx.notify();

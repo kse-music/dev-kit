@@ -63,7 +63,7 @@ impl Field {
                     .next()
                     .is_some_and(|(name, _)| sensitive_name(&name))
     }
-    fn scrub(&mut self) {
+    pub(crate) fn scrub(&mut self) {
         if self.sensitive() || self.file {
             self.value.clear();
         }
@@ -507,6 +507,8 @@ pub struct History {
 pub struct SavedApi {
     pub requests: Vec<Request>,
     pub request_outputs: BTreeMap<String, Arc<RequestOutput>>,
+    /// Outputs still backed by request snapshots in the workspace database.
+    pub deferred_outputs: std::collections::BTreeSet<String>,
     pub containers: Vec<Container>,
     pub environments: Vec<Environment>,
     pub active_environment: Option<String>,
@@ -520,14 +522,10 @@ impl SavedApi {
     pub fn disk_snapshot(&self) -> Self {
         let mut out = self.clone();
         out.request_outputs.clear();
-        let names: std::collections::BTreeSet<_> = self
-            .environments
-            .iter()
-            .flat_map(|e| e.variables.iter().map(|f| f.name.clone()))
-            .collect();
+        out.deferred_outputs.clear();
+        let names = self.environment_names();
         for (original, saved) in self.requests.iter().zip(&mut out.requests) {
-            *saved = original.disk_snapshot();
-            preserve_references(original, saved, &names);
+            *saved = disk_request(original, &names);
         }
         for env in &mut out.environments {
             for field in &mut env.variables {
@@ -535,6 +533,12 @@ impl SavedApi {
             }
         }
         out
+    }
+    pub(crate) fn environment_names(&self) -> std::collections::BTreeSet<String> {
+        self.environments
+            .iter()
+            .flat_map(|e| e.variables.iter().map(|f| f.name.clone()))
+            .collect()
     }
     pub fn current_environment(&self) -> Option<&Environment> {
         self.environments
@@ -737,6 +741,8 @@ impl SavedApi {
         self.requests.retain(|r| !selected(r));
         self.request_outputs
             .retain(|id, _| self.requests.iter().any(|r| &r.id == id));
+        self.deferred_outputs
+            .retain(|id| self.requests.iter().any(|r| &r.id == id));
         self.containers.retain(|c| !ids.contains(&c.id));
         self.open_tabs
             .retain(|id| self.requests.iter().any(|r| &r.id == id));
@@ -750,6 +756,15 @@ impl SavedApi {
         Ok(())
     }
 }
+pub(crate) fn disk_request(
+    request: &Request,
+    names: &std::collections::BTreeSet<String>,
+) -> Request {
+    let mut saved = request.disk_snapshot();
+    preserve_references(request, &mut saved, names);
+    saved
+}
+
 fn preserve_references(
     original: &Request,
     saved: &mut Request,

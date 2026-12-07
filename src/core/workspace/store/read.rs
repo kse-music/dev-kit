@@ -55,7 +55,7 @@ fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
         .map(|v| STANDARD.encode(v)))
 }
 
-pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
+pub(super) fn workspace(db: &Connection, path: &Path, defer_outputs: bool) -> Result<Workspace> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.module = tag(r.get("module")?)?;
@@ -143,7 +143,7 @@ pub(super) fn workspace(db: &Connection, path: &Path) -> Result<Workspace> {
         Ok(())
     })?;
     database(db, &mut w.database)?;
-    api(db, &mut w.api)?;
+    api(db, &mut w.api, defer_outputs)?;
     Ok(w)
 }
 
@@ -233,7 +233,7 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
     )
 }
 
-fn api(db: &Connection, saved: &mut crate::api::SavedApi) -> Result<()> {
+fn api(db: &Connection, saved: &mut crate::api::SavedApi, defer_outputs: bool) -> Result<()> {
     one(db, "api_state", |r| {
         saved.active_request = r.get("active_request")?;
         saved.active_environment = r.get("active_environment")?;
@@ -252,14 +252,31 @@ fn api(db: &Connection, saved: &mut crate::api::SavedApi) -> Result<()> {
         });
         Ok(())
     })?;
+    let snapshot_field = if defer_outputs {
+        "s.rowid"
+    } else {
+        "s.ciphertext"
+    };
     each(
         db,
-        "SELECT r.*, s.ciphertext FROM api_requests r LEFT JOIN api_request_snapshots s ON s.request_id=r.id ORDER BY r.position",
+        &format!("SELECT r.*, {snapshot_field} AS snapshot
+                  FROM api_requests r LEFT JOIN api_request_snapshots s ON s.request_id=r.id ORDER BY r.position"),
         |r| {
             let id: String = r.get("id")?;
-            if let Some(snapshot) = r.get("ciphertext")? {
-                let (request, output) =
-                    api_requests::open(&id, snapshot).context("恢复已保存的 API 请求快照失败")?;
+            if defer_outputs {
+                if let Some(row) = r.get::<_, Option<i64>>("snapshot")? {
+                    let blob = db.blob_open("main", "api_request_snapshots", "ciphertext", row, true)?;
+                    let (request, deferred) = api_requests::open_request(&id, blob)
+                        .context("恢复已保存的 API 请求定义失败")?;
+                    if deferred {
+                        saved.deferred_outputs.insert(id);
+                    }
+                    saved.requests.push(request);
+                    return Ok(());
+                }
+            } else if let Some(snapshot) = r.get("snapshot")? {
+                let (request, output) = api_requests::open(&id, snapshot)
+                    .context("恢复已保存的 API 请求快照失败")?;
                 if let Some(output) = output {
                     saved.request_outputs.insert(id, Arc::new(output));
                 }
@@ -304,4 +321,23 @@ fn api(db: &Connection, saved: &mut crate::api::SavedApi) -> Result<()> {
         },
     )?;
     saved.validate()
+}
+
+pub(super) fn request_snapshot(
+    db: &Connection,
+    id: &str,
+) -> Result<Option<(Request, Option<crate::api::RequestOutput>)>> {
+    request_snapshot_data(db, id)?
+        .map(|data| api_requests::open(id, data).context("恢复已保存的 API 请求快照失败"))
+        .transpose()
+}
+
+pub(super) fn request_snapshot_data(db: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
+    Ok(db
+        .query_row(
+            "SELECT ciphertext FROM api_request_snapshots WHERE request_id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?)
 }

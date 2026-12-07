@@ -729,15 +729,28 @@ impl RedisFixture {
                         R::Array(vec![bulk("0"), R::Array(matching)])
                     }
                     "DBSIZE" => R::Int(keys.len() as i64),
-                    "EVAL" if args[2] == b"1" => match keys.get(&args[3]) {
-                        None => R::Nil,
-                        Some(entry) => R::Array(vec![
-                            bulk(&entry.kind),
-                            R::Int(entry.ttl),
-                            bulk(version(&entry.value)),
-                            entry.value.clone(),
-                        ]),
-                    },
+                    "EVAL"
+                        if std::str::from_utf8(&args[2])
+                            .unwrap()
+                            .parse::<usize>()
+                            .unwrap()
+                            == args.len() - 3 =>
+                    {
+                        let mut snapshots = args[3..].iter().map(|key| match keys.get(key) {
+                            None => R::Nil,
+                            Some(entry) => R::Array(vec![
+                                bulk(&entry.kind),
+                                R::Int(entry.ttl),
+                                bulk(version(&entry.value)),
+                                entry.value.clone(),
+                            ]),
+                        });
+                        if args.len() == 4 {
+                            snapshots.next().unwrap()
+                        } else {
+                            R::Array(snapshots.collect())
+                        }
+                    }
                     "EVAL" => {
                         let key = &args[3];
                         let mode = &args[5];
