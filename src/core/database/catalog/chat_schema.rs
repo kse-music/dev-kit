@@ -1,8 +1,16 @@
 use super::quote_identifier;
 use crate::database::{Cell, DriverKind, ResultSet};
 use anyhow::{Result, ensure};
+use mongodb::bson::{Bson, spec::ElementType};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug)]
+pub enum ChatSchema {
+    Tables(Vec<ChatTable>),
+    Collections(Vec<ChatCollection>),
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ChatTable {
@@ -20,10 +28,27 @@ struct ChatColumn {
     comment: Option<String>,
 }
 
-impl ChatTable {
+#[derive(Clone, Debug, Serialize)]
+pub struct ChatCollection {
+    collection: String,
+    fields: Vec<ChatField>,
+    #[serde(skip)]
+    is_collection: bool,
+    #[serde(skip)]
+    uuid: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct ChatField {
+    path: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    types: Vec<String>,
+}
+
+impl ChatSchema {
     // Each driver projects namespace, table name, table comment, field name,
     // type, and field comment. The query orders the fields by their ordinal.
-    pub(crate) fn from_rows(kind: DriverKind, result: ResultSet) -> Result<Vec<Self>> {
+    pub(crate) fn from_rows(kind: DriverKind, result: ResultSet) -> Result<Self> {
         ensure!(!result.truncated(), "数据库结构目录返回不完整");
         let mut tables = BTreeMap::new();
         for row in result.rows {
@@ -56,14 +81,175 @@ impl ChatTable {
                 _ => anyhow::bail!("数据库目录返回了无效的字段结构"),
             }
         }
-        Ok(tables
+        Ok(Self::Tables(
+            tables
+                .into_iter()
+                .map(|(table, (comment, columns))| ChatTable {
+                    table,
+                    comment,
+                    columns,
+                })
+                .collect(),
+        ))
+    }
+}
+
+impl ChatCollection {
+    pub(crate) fn from_catalog(entries: Vec<Value>) -> Result<Vec<Self>> {
+        let mut collections = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let name = entry["name"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("MongoDB 目录返回了无效的集合名"))?;
+            if name.starts_with("system.") {
+                continue;
+            }
+            let mut fields = Vec::new();
+            collect_fields(
+                &entry["options"]["validator"]["$jsonSchema"],
+                &mut Vec::new(),
+                &mut fields,
+            );
+            collections.push(Self {
+                collection: name.to_owned(),
+                fields,
+                is_collection: matches!(entry["type"].as_str(), Some("collection" | "timeseries")),
+                uuid: entry
+                    .pointer("/info/uuid/$binary/base64")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            });
+        }
+        collections.sort_by(|a, b| a.collection.cmp(&b.collection));
+        Ok(collections)
+    }
+
+    pub(crate) fn sample_target(&self) -> Option<&str> {
+        (self.is_collection && self.fields.is_empty()).then_some(self.collection.as_str())
+    }
+
+    pub(crate) fn reuse_sample(&mut self, cached: &Self) -> bool {
+        if self.uuid != cached.uuid {
+            return false;
+        }
+        self.fields.clone_from(&cached.fields);
+        true
+    }
+
+    pub(crate) fn infer_fields(&mut self, samples: &[Bson]) {
+        let mut observed = BTreeMap::new();
+        for sample in samples {
+            if let Bson::Document(_) = sample {
+                collect_sample_fields(sample, &mut Vec::new(), &mut observed);
+            }
+        }
+        self.fields = observed
             .into_iter()
-            .map(|(table, (comment, columns))| Self {
-                table,
-                comment,
-                columns,
+            .map(|(path, types)| ChatField {
+                path,
+                types: types.into_iter().map(str::to_owned).collect(),
             })
-            .collect())
+            .collect();
+    }
+}
+
+// Only document keys and BSON type tags cross into the model schema.
+fn collect_sample_fields(
+    value: &Bson,
+    path: &mut Vec<String>,
+    fields: &mut BTreeMap<Vec<String>, BTreeSet<&'static str>>,
+) {
+    match value {
+        Bson::Document(document) => {
+            for (name, field) in document {
+                path.push(name.to_owned());
+                fields
+                    .entry(path.clone())
+                    .or_default()
+                    .insert(bson_type(field.element_type()));
+                collect_sample_fields(field, path, fields);
+                path.pop();
+            }
+        }
+        Bson::Array(elements) => {
+            for element in elements {
+                collect_sample_fields(element, path, fields);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn bson_type(kind: ElementType) -> &'static str {
+    match kind {
+        ElementType::Double => "double",
+        ElementType::String => "string",
+        ElementType::EmbeddedDocument => "object",
+        ElementType::Array => "array",
+        ElementType::Binary => "binData",
+        ElementType::Undefined => "undefined",
+        ElementType::ObjectId => "objectId",
+        ElementType::Boolean => "bool",
+        ElementType::DateTime => "date",
+        ElementType::Null => "null",
+        ElementType::RegularExpression => "regex",
+        ElementType::DbPointer => "dbPointer",
+        ElementType::JavaScriptCode => "javascript",
+        ElementType::Symbol => "symbol",
+        ElementType::JavaScriptCodeWithScope => "javascriptWithScope",
+        ElementType::Int32 => "int",
+        ElementType::Timestamp => "timestamp",
+        ElementType::Int64 => "long",
+        ElementType::Decimal128 => "decimal",
+        ElementType::MaxKey => "maxKey",
+        ElementType::MinKey => "minKey",
+    }
+}
+
+fn collect_fields(schema: &Value, path: &mut Vec<String>, fields: &mut Vec<ChatField>) {
+    if let Some(properties) = schema["properties"].as_object() {
+        for (name, property) in properties {
+            path.push(name.clone());
+            let declared = property.get("bsonType").unwrap_or(&property["type"]);
+            let types = declared.as_array().map_or_else(
+                || declared.as_str().into_iter().collect::<Vec<_>>(),
+                |types| types.iter().filter_map(Value::as_str).collect(),
+            );
+            let types = types
+                .into_iter()
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "array"
+                            | "binData"
+                            | "bool"
+                            | "boolean"
+                            | "date"
+                            | "decimal"
+                            | "double"
+                            | "int"
+                            | "long"
+                            | "null"
+                            | "number"
+                            | "object"
+                            | "objectId"
+                            | "regex"
+                            | "string"
+                            | "timestamp"
+                    )
+                })
+                .map(str::to_owned)
+                .collect();
+            fields.push(ChatField {
+                path: path.clone(),
+                types,
+            });
+            collect_fields(property, path, fields);
+            path.pop();
+        }
+    }
+    if let Some(items) = schema.get("items").filter(|items| items.is_object()) {
+        collect_fields(items, path, fields);
     }
 }
 

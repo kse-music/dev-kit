@@ -22,6 +22,7 @@ pub use config::{
     ElasticsearchConfig, MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase,
     ServerConfig, SqlDraft, SqliteConfig, TableColumnWidths,
 };
+pub use mongodb::script as mongo_script;
 pub use mongodb::validate_mongo_document_edit;
 pub use password::ProtectedPassword;
 pub use redis::validate_redis_key_edit;

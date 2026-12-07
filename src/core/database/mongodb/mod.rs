@@ -1,6 +1,7 @@
 mod browse;
 pub mod catalog;
 mod edit;
+pub mod script;
 mod transfer;
 
 pub use edit::validate_mongo_document_edit;
@@ -80,6 +81,7 @@ pub(super) fn connect(
             client,
             database: config.database.clone(),
             sharded: None,
+            chat_samples: browse::ChatSampleCache::default(),
         }),
         "MongoDB".into(),
         no_cancel_connection(),
@@ -90,17 +92,9 @@ struct MongoDriver {
     client: Client,
     database: String,
     sharded: Option<bool>,
+    chat_samples: browse::ChatSampleCache,
 }
 
-fn parse_command(command: &str) -> Result<Document> {
-    let value: Value =
-        serde_json::from_str(command).context("请输入 JSON 对象形式的 MongoDB 命令")?;
-    ensure!(value.is_object(), "MongoDB 命令必须是 JSON 对象");
-    let document = Document::try_from(value.as_object().unwrap().clone())
-        .context("MongoDB Extended JSON 格式错误")?;
-    ensure!(!document.is_empty(), "MongoDB 命令不能为空");
-    Ok(document)
-}
 async fn command(
     client: &Client,
     database: &str,
@@ -195,10 +189,10 @@ impl MongoDriver {
 
 impl DatabaseDriver for MongoDriver {
     fn execute(&mut self, text: &str, cancel: &AtomicBool) -> Execution {
-        self.execute_command(parse_command(text), cancel)
+        self.execute_command(script::parse_command(text), cancel)
     }
     fn explain(&mut self, text: &str, cancel: &AtomicBool) -> Execution {
-        let input = match parse_command(text) {
+        let input = match script::parse_command(text) {
             Ok(value) => value,
             Err(error) => return syntax_error(error),
         };
@@ -220,23 +214,5 @@ impl DatabaseDriver for MongoDriver {
     }
     fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         self.browse_request(request)
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn mongo_commands_preserve_order_and_extended_json() {
-        let doc = parse_command(
-            r#"{"find":"users","filter":{"_id":{"$oid":"507f1f77bcf86cd799439011"}}}"#,
-        )
-        .unwrap();
-        assert_eq!(doc.keys().next().unwrap(), "find");
-        assert!(matches!(
-            doc.get_document("filter").unwrap().get("_id"),
-            Some(Bson::ObjectId(_))
-        ));
-        assert!(parse_command("db.users.find({})").is_err());
-        assert!(parse_command("[]").is_err());
     }
 }

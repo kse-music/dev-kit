@@ -1,4 +1,4 @@
-use super::{Scope, SqlCompletion, SqlContext, Suggestion, context, tr};
+use super::{QueryCompletion, Scope, SqlContext, Suggestion, context, tr};
 use devkit::database::{
     DriverKind,
     catalog::{
@@ -33,9 +33,9 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    fn names(
+    pub(super) fn names(
         &self,
-        provider: &SqlCompletion,
+        provider: &QueryCompletion,
         scope: &Scope,
         request: BrowseRequest,
         cx: &AsyncApp,
@@ -90,11 +90,11 @@ impl Catalog {
                     })
                     .collect(),
                 Ok(_) => {
-                    log::debug!("SQL 补全收到非预期的目录响应");
+                    log::debug!("查询补全收到非预期的目录响应");
                     vec![]
                 }
                 Err(error) => {
-                    log::debug!("无法加载 SQL 补全目录：{error:#}");
+                    log::debug!("无法加载查询补全目录：{error:#}");
                     vec![]
                 }
             })
@@ -115,7 +115,7 @@ impl Catalog {
 
     pub(super) async fn suggestions(
         &self,
-        provider: &SqlCompletion,
+        provider: &QueryCompletion,
         scope: &Scope,
         mut databases: Vec<String>,
         context: &SqlContext,

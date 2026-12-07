@@ -348,6 +348,45 @@ pub fn mongo(socket: Socket, trace: Trace) {
                     "stage": "FETCH", "inputStage": { "stage": "IXSCAN", "indexName": "_id_" }
                 } } }
             }
+            "find"
+                if command.get_bool("singleBatch").ok() == Some(true)
+                    && matches!(
+                        command.get_str("$db").ok(),
+                        Some("chat2db" | "chat2db-limited")
+                    ) =>
+            {
+                assert_eq!(command.get_i32("limit").unwrap(), 5);
+                assert_eq!(command.get_i32("maxTimeMS").unwrap(), 1500);
+                let database = command.get_str("$db").unwrap();
+                let samples = match (database, command.get_str("find").unwrap()) {
+                    ("chat2db-limited", "unvalidated") => {
+                        vec![doc! { "name": "fixture-private-limited" }]
+                    }
+                    (_, "unvalidated") => vec![
+                        doc! {
+                            "_id": mongodb::bson::oid::ObjectId::parse_str("507f1f77bcf86cd799439011").unwrap(),
+                            "contact": {"email": "sample-private@example.invalid"},
+                            "lines": [{"amount": 1928374657i64}],
+                            "state": "fixture-private-state"
+                        },
+                        doc! { "lines": [{"amount": 82941.75}, {"amount": 83479}], "state": mongodb::bson::Bson::Null },
+                        doc! { "createdAt": mongodb::bson::DateTime::from_millis(1700123456789) },
+                        doc! {},
+                        doc! { "last_field": false },
+                        doc! { "beyond_sample": "fixture-outside-the-limit" },
+                    ],
+                    (_, "empty") => vec![],
+                    (_, "denied") => {
+                        return Some(doc! {
+                            "ok": 0.0, "code": 13, "errmsg": "fixture-private-sample-failure"
+                        });
+                    }
+                    (_, other) => panic!("unexpected Chat2DB sample target: {other}"),
+                };
+                doc! { "ok": 1.0, "cursor": {
+                    "id": 0i64, "ns": format!("{database}.$cmd.find"), "firstBatch": samples
+                } }
+            }
             "find" => {
                 doc! { "ok": 1.0, "cursor": { "id": 12i64, "ns": "test.items", "firstBatch": [{ "_id": 1, "name": "中文", "amount": 9223372036854775807i64 }] } }
             }
@@ -355,6 +394,40 @@ pub fn mongo(socket: Socket, trace: Trace) {
                 doc! { "ok": 1.0, "cursor": { "id": 0i64, "ns": "test.items", "nextBatch": [{ "_id": 2, "extra": true }] } }
             }
             "listdatabases" => doc! { "ok": 1.0, "databases": [{"name": "test"}] },
+            "listcollections"
+                if command.get_str("$db").ok() == Some("chat2db")
+                    && command.get_bool("nameOnly").ok() != Some(true) =>
+            {
+                doc! { "ok": 1.0, "cursor": {
+                    "id": 0i64, "ns": "chat2db.$cmd.listCollections", "firstBatch": [
+                        {"name": "items", "type": "collection", "options": {"validator": {"$jsonSchema": {
+                            "properties": {
+                                "stock": {"bsonType": "int", "enum": [123456789]},
+                                "details": {"bsonType": "object", "properties": {
+                                    "active": {"bsonType": "bool", "description": "fixture private validator comment"}
+                                }}
+                            }
+                        }}}},
+                        {"name": "unvalidated", "type": "collection"},
+                        {"name": "denied", "type": "collection"},
+                        {"name": "empty", "type": "collection"},
+                        {"name": "items_view", "type": "view"},
+                        {"name": "system.profile", "type": "collection"}
+                    ]
+                } }
+            }
+            "listcollections" if command.get_str("$db").ok() == Some("chat2db-limited") => {
+                if command.get_bool("nameOnly").ok() == Some(true)
+                    && command.get_bool("authorizedCollections").ok() == Some(true)
+                {
+                    doc! { "ok": 1.0, "cursor": {
+                        "id": 0i64, "ns": "chat2db-limited.$cmd.listCollections",
+                        "firstBatch": [{"name": "unvalidated", "type": "collection"}]
+                    } }
+                } else {
+                    doc! { "ok": 0.0, "code": 13, "errmsg": "synthetic limited permissions" }
+                }
+            }
             "listcollections" => {
                 doc! { "ok": 1.0, "cursor": { "id": 0i64, "ns": "test.$cmd.listCollections", "firstBatch": [{"name": "items"}] } }
             }
@@ -419,8 +492,16 @@ pub fn mongo_connection(
             && command
                 .get_document("explain")
                 .is_ok_and(|query| query.get_str("find").ok() == Some("pending"));
+        let sample = name == "find"
+            && command.get_bool("singleBatch").ok() == Some(true)
+            && matches!(
+                command.get_str("$db").ok(),
+                Some("chat2db" | "chat2db-limited")
+            );
         trace.lock().unwrap().push(if pending_explain {
             "explain:pending".into()
+        } else if sample {
+            format!("find:sample:{}", command.get_str("find").unwrap())
         } else {
             name.clone()
         });

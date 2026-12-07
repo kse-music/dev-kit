@@ -4,8 +4,8 @@ use super::{
     check_write_reply, command, edit, raw_command, transfer,
 };
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, PageCursor, PageCursors, PageKey, TABLE_PAGE_SIZE,
-    TableChange, TableRef,
+    BrowseReply, BrowseRequest, CatalogEntry, ChatCollection, ChatSchema, PageCursor, PageCursors,
+    PageKey, TABLE_PAGE_SIZE, TableChange, TableRef,
 };
 use crate::database::nosql::{
     editable_data,
@@ -21,11 +21,32 @@ use mongodb::{
     options::ReadConcern,
 };
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, Weak, atomic::AtomicBool},
 };
+
+const CHAT_SAMPLE_TTL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Default)]
+pub(super) struct ChatSampleCache {
+    databases: HashMap<String, HashMap<String, CachedChatSample>>,
+}
+
+struct CachedChatSample {
+    sampled_at: Instant,
+    collection: ChatCollection,
+}
+
+impl ChatSampleCache {
+    fn expire(&mut self, now: Instant) {
+        self.databases.retain(|_, samples| {
+            samples.retain(|_, sample| now.duration_since(sample.sampled_at) < CHAT_SAMPLE_TTL);
+            !samples.is_empty()
+        });
+    }
+}
 
 impl MongoDriver {
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
@@ -69,6 +90,7 @@ impl MongoDriver {
                 Err(error) => write_failure(WriteFailure::Rejected(error), 0),
             }));
         }
+        let chat_samples = &mut self.chat_samples;
         self.runtime.block_on(interruptible(&AtomicBool::new(false), async {
             match request {
                 BrowseRequest::Databases => {
@@ -76,6 +98,7 @@ impl MongoDriver {
                     Ok(BrowseReply::Names(reply.get_array("databases")?.iter().filter_map(|value| value.as_document()?.get_str("name").ok().map(str::to_string)).collect()))
                 }
                 BrowseRequest::Tables { database, .. } => collection_entries(&self.client, database).await,
+                BrowseRequest::ChatSchema { database } => chat_schema(&self.client, database, chat_samples).await,
                 BrowseRequest::Data { table, page } => find_page(&self.client, table, *page, &Find::default(), None).await,
                 BrowseRequest::MongoFind { table, page, find } => find_page(&self.client, table, *page, find, None).await,
                 BrowseRequest::MongoSeek { table, page, find, boundary, backwards } => {
@@ -121,15 +144,158 @@ async fn collection_structure(client: &Client, table: &TableRef) -> Result<(Resu
     Ok((json_rows(&fields), json_rows(&indexes)))
 }
 
-async fn collection_entries(client: &Client, database: &str) -> Result<BrowseReply> {
-    let definitions = command(
+async fn collection_names(client: &Client, database: &str) -> Result<Vec<Value>> {
+    command(
         client,
         database,
         doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true },
         usize::MAX,
     )
-    .await?;
-    let mut entries: Vec<_> = definitions
+    .await
+}
+
+async fn chat_schema(
+    client: &Client,
+    database: &str,
+    cache: &mut ChatSampleCache,
+) -> Result<BrowseReply> {
+    const SAMPLE_SIZE: i32 = 5;
+    let entries = match command(client, database, doc! { "listCollections": 1 }, usize::MAX).await {
+        Err(error) if command_error(&error) == Some(13) => {
+            collection_names(client, database).await?
+        }
+        result => result?,
+    };
+    let mut collections = ChatCollection::from_catalog(entries)?;
+
+    cache.expire(Instant::now());
+    let mut previous = cache.databases.remove(database).unwrap_or_default();
+    let current = cache.databases.entry(database.to_owned()).or_default();
+    let mut targets = Vec::new();
+    for collection in &mut collections {
+        let Some(name) = collection.sample_target().map(str::to_owned) else {
+            continue;
+        };
+        if let Some(sample) = previous.remove(&name)
+            && collection.reuse_sample(&sample.collection)
+        {
+            current.insert(name, sample);
+        } else {
+            targets.push((collection, name));
+        }
+    }
+    let mut samples = stream::iter(targets)
+        .map(|(collection, name)| async move {
+            let result = raw_command(
+                client,
+                database,
+                doc! {
+                    "find": &name, "limit": SAMPLE_SIZE, "singleBatch": true, "maxTimeMS": 1500,
+                },
+                SAMPLE_SIZE as usize,
+            )
+            .await;
+            match result {
+                Ok(samples) => collection.infer_fields(&samples),
+                Err(error) => {
+                    let code = command_error(&error);
+                    log::debug!("Chat2DB 无法读取 MongoDB 集合样本（错误码：{code:?}）");
+                    if code != Some(13) {
+                        return None;
+                    }
+                }
+            }
+            Some((
+                name,
+                CachedChatSample {
+                    collection: collection.clone(),
+                    sampled_at: Instant::now(),
+                },
+            ))
+        })
+        .buffer_unordered(8);
+    let refresh = async move {
+        while let Some(sample) = samples.next().await {
+            if let Some((name, sample)) = sample {
+                current.insert(name, sample);
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(3), refresh)
+        .await
+        .is_err()
+    {
+        log::debug!("Chat2DB MongoDB 集合抽样超时，保留已读取的字段结构");
+    }
+    Ok(BrowseReply::ChatSchema(ChatSchema::Collections(
+        collections,
+    )))
+}
+
+#[cfg(test)]
+mod chat_sample_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn collection(uuid: &str) -> ChatCollection {
+        ChatCollection::from_catalog(vec![json!({
+            "name": "items",
+            "type": "collection",
+            "info": {
+                "uuid": {"$binary": {"base64": uuid, "subType": "04"}}
+            }
+        })])
+        .unwrap()
+        .pop()
+        .unwrap()
+    }
+
+    #[test]
+    fn mongo_chat_samples_expire_at_their_original_deadline() {
+        let started = Instant::now();
+        let mut cache = ChatSampleCache::default();
+        for (database, sampled_at) in [("old", started), ("recent", started + CHAT_SAMPLE_TTL / 2)]
+        {
+            cache
+                .databases
+                .entry(database.to_owned())
+                .or_default()
+                .insert(
+                    "items".into(),
+                    CachedChatSample {
+                        sampled_at,
+                        collection: collection("MDEyMzQ1Njc4OWFiY2RlZg=="),
+                    },
+                );
+        }
+        cache.expire(started + CHAT_SAMPLE_TTL / 2);
+        assert!(cache.databases.contains_key("old"));
+        cache.expire(started + CHAT_SAMPLE_TTL);
+        assert!(!cache.databases.contains_key("old"));
+        assert!(cache.databases.contains_key("recent"));
+        cache.expire(started + CHAT_SAMPLE_TTL + CHAT_SAMPLE_TTL / 2);
+        assert!(cache.databases.is_empty());
+    }
+
+    #[test]
+    fn mongo_chat_sample_is_reused_only_for_the_same_catalog_identity() {
+        let mut original = collection("MDEyMzQ1Njc4OWFiY2RlZg==");
+        original.infer_fields(&[Bson::Document(doc! { "count": 1 })]);
+        let mut same = collection("MDEyMzQ1Njc4OWFiY2RlZg==");
+        assert!(same.reuse_sample(&original));
+        assert_eq!(
+            serde_json::to_value(&same).unwrap(),
+            json!({"collection": "items", "fields": [{"path": ["count"], "types": ["int"]}]})
+        );
+        let mut replacement = collection("ZmVkY2JhOTg3NjU0MzIxMA==");
+        assert!(!replacement.reuse_sample(&original));
+        assert_eq!(replacement.sample_target(), Some("items"));
+    }
+}
+
+async fn collection_entries(client: &Client, database: &str) -> Result<BrowseReply> {
+    let mut entries: Vec<_> = collection_names(client, database)
+        .await?
         .iter()
         .filter_map(|value| {
             let name = value["name"].as_str()?;
@@ -675,6 +841,14 @@ fn command_error(error: &anyhow::Error) -> Option<i32> {
 
 async fn operate(client: &Client, operation: &Operation) -> Result<BrowseReply> {
     match operation {
+        Operation::CollectionNames(database) => {
+            let names = collection_names(client, database)
+                .await?
+                .into_iter()
+                .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+                .collect();
+            return Ok(BrowseReply::Names(names));
+        }
         Operation::CreateCollectionDesign { table, design } => {
             return create_designed_collection(client, table, design).await;
         }

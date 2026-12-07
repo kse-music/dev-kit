@@ -30,7 +30,7 @@ impl BatchBodyBuffer {
         }
         self.0
             .buffered
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_add(bytes.len())
                     .filter(|total| *total <= HISTORY_BUFFER_BYTES)
             })

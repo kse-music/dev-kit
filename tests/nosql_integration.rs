@@ -100,13 +100,28 @@ fn mongodb_wire_commands_cursor_batches_catalog_and_no_write_replay() {
         tls: false,
     });
     let session = connect(config.clone(), "");
-    let invalid = block_on(session.execute("db.items.find({})".into()).unwrap()).unwrap();
+    let invalid = block_on(
+        session
+            .execute("db.items.find({}); db.items.find({})".into())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(invalid.error.is_some() && !invalid.disconnected);
+    assert!(
+        !server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "find")
+    );
     let result = query(&session, r#"{"find":"items","filter":{}}"#);
     assert_eq!(result.results[0].row_count, 2);
     assert_eq!(result.results[0].rows[0][1].text(), "中文");
     assert_eq!(result.results[0].rows[0][2].text(), "9223372036854775807");
     assert_eq!(result.results[0].rows[1][1], Cell::Null);
+    let script = query(&session, "db.items.find({}).sort({_id: 1})");
+    assert_eq!(script.results[0].rows, result.results[0].rows);
     query(
         &session,
         r#"{"insert":"items","documents":[{"name":"synthetic"}]}"#,
@@ -123,6 +138,50 @@ fn mongodb_wire_commands_cursor_batches_catalog_and_no_write_replay() {
     );
     let browser = Browser::new(config.clone(), "".into()).unwrap();
     assert_eq!(catalog(&browser, "test").name, "items");
+    let chat_schema = |database: &str| {
+        let BrowseReply::ChatSchema(devkit::database::catalog::ChatSchema::Collections(
+            collections,
+        )) = browse(
+            &browser,
+            BrowseRequest::ChatSchema {
+                database: database.into(),
+            },
+        )
+        else {
+            panic!("expected authorized MongoDB collection metadata");
+        };
+        serde_json::to_value(collections).unwrap()
+    };
+    let limited = chat_schema("chat2db-limited");
+    assert_eq!(
+        limited,
+        serde_json::json!([{"collection": "unvalidated", "fields": [
+            {"path": ["name"], "types": ["string"]}
+        ]}])
+    );
+    let full = chat_schema("chat2db");
+    let unvalidated = full
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|collection| collection["collection"] == "unvalidated")
+        .unwrap();
+    assert_eq!(
+        unvalidated["fields"][0],
+        serde_json::json!({"path": ["_id"], "types": ["objectId"]})
+    );
+    assert_eq!(chat_schema("chat2db-limited"), limited);
+    assert_eq!(chat_schema("chat2db"), full);
+    assert_eq!(
+        server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| name.as_str() == "find:sample:unvalidated")
+            .count(),
+        2
+    );
     assert!(
         server
             .trace

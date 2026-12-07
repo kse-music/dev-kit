@@ -1,6 +1,6 @@
 use super::{MysqlDriver, mysql_cell};
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ChatTable, SqlObjectKind, data_page, sql_data_page,
+    BrowseReply, BrowseRequest, CatalogEntry, ChatSchema, SqlObjectKind, data_page, sql_data_page,
 };
 use crate::database::{DriverKind, ResultSet};
 use ::mysql::prelude::Queryable;
@@ -115,7 +115,7 @@ impl MysqlDriver {
                      ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION",
                     (database, database).into(),
                 )?;
-                Ok(BrowseReply::ChatSchema(ChatTable::from_rows(DriverKind::Mysql, rows)?))
+                Ok(BrowseReply::ChatSchema(ChatSchema::from_rows(DriverKind::Mysql, rows)?))
             }
             BrowseRequest::Data { table, page } => {
                 let editing = self.edit_metadata(table)?;

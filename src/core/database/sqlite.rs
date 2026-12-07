@@ -2,7 +2,7 @@ use super::{
     CancelAction, Cell, DatabaseDriver, DriverKind, Execution, QueryPreview, ResultSet,
     SqliteConfig,
     catalog::{
-        self, BrowseReply, BrowseRequest, CatalogEntry, ChatTable, PageCursor, PageCursors,
+        self, BrowseReply, BrowseRequest, CatalogEntry, ChatSchema, PageCursor, PageCursors,
         PageKey, TABLE_PAGE_SIZE, TableChange, TableRef,
         design::{
             DesignCatalog, DesignSnapshot, FieldDesign, ItemGroup, TableDefinition, TableObjects,
@@ -678,7 +678,7 @@ impl DatabaseDriver for Sqlite {
                     rows(&mut self.db.prepare(sql)?, [], false)?,
                 )?)
             }
-            BrowseRequest::ChatSchema { .. } => BrowseReply::ChatSchema(ChatTable::from_rows(
+            BrowseRequest::ChatSchema { .. } => BrowseReply::ChatSchema(ChatSchema::from_rows(
                 DriverKind::Sqlite,
                 rows(
                     &mut self.db.prepare(

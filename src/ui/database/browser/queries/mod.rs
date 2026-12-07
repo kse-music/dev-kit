@@ -213,7 +213,11 @@ impl Workbench {
             let pane = CommandPane::new(
                 connection.profile.id.clone(),
                 Some(query),
-                kind.language(),
+                if kind == DriverKind::Mongodb {
+                    "javascript"
+                } else {
+                    kind.language()
+                },
                 draft.command.clone(),
                 Some(tab_orders.allocate()),
                 window,

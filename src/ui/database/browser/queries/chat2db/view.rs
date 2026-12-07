@@ -9,7 +9,7 @@ impl Workbench {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let target = Target::new(connection, query).expect("Chat2DB belongs to an SQL query");
+        let target = Target::new(connection, query).expect("Chat2DB belongs to a supported query");
         let ready = target.ready(connection);
         let pending = chat.pending.is_some();
         let can_execute = ready && !connection.query_tabs[&query].working();
@@ -287,6 +287,7 @@ impl Workbench {
             ));
 
         let target = target.clone();
+        let mongo = target.kind == DriverKind::Mongodb;
         let answer = div().flex().flex_col().flex_1().min_w_0().gap_1().child(
             div()
                 .flex()
@@ -318,7 +319,11 @@ impl Workbench {
                     .id(("chat2db-waiting", index))
                     .test_support()
                     .text_color(p.muted)
-                    .child(tr("正在生成 SQL…")),
+                    .child(tr(if mongo {
+                        "正在生成 MongoDB 命令…"
+                    } else {
+                        "正在生成 SQL…"
+                    })),
             ),
             Reply::Cancelled => {
                 answer.child(div().text_color(p.muted).child(tr("已取消 Chat2DB 请求")))
@@ -332,7 +337,7 @@ impl Workbench {
                 .when(!reply.message.is_empty(), |answer| {
                     answer.child(div().child(reply.message.clone()))
                 })
-                .when_some(reply.sql.as_ref(), |answer, sql| {
+                .when_some(reply.command.as_ref(), |answer, command| {
                     answer.child(
                         div()
                             .flex()
@@ -347,8 +352,18 @@ impl Workbench {
                                     .items_center()
                                     .px_2()
                                     .py_1()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child("SQL"))
-                                    .child(chat_copy(("chat2db-copy-sql", index), "复制 SQL", sql)),
+                                    .child(
+                                        div().font_weight(FontWeight::SEMIBOLD).child(if mongo {
+                                            "MongoDB"
+                                        } else {
+                                            "SQL"
+                                        }),
+                                    )
+                                    .child(chat_copy(
+                                        ("chat2db-copy-sql", index),
+                                        if mongo { "复制命令" } else { "复制 SQL" },
+                                        command,
+                                    )),
                             )
                             .child(
                                 div()
@@ -360,7 +375,7 @@ impl Workbench {
                                     .border_color(p.border)
                                     .bg(p.soft)
                                     .font_family("monospace")
-                                    .child(sql.clone()),
+                                    .child(command.clone()),
                             )
                             .child(
                                 div().flex().justify_end().p_1().child(
@@ -374,7 +389,7 @@ impl Workbench {
                                         )
                                         .disabled(!can_execute)
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.execute_chat2db_sql(&target, index, window, cx)
+                                            this.execute_chat2db_command(&target, index, window, cx)
                                         })),
                                 ),
                             ),

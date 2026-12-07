@@ -770,7 +770,12 @@ impl Workbench {
         .detach();
     }
 
-    fn query_error(&mut self, label: &str, error: anyhow::Error, cx: &mut Context<Self>) {
+    pub(super) fn query_error(
+        &mut self,
+        label: &str,
+        error: anyhow::Error,
+        cx: &mut Context<Self>,
+    ) {
         self.status = format!("{label} · {error:#}");
         self.status_error = true;
         cx.notify();

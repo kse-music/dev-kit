@@ -1,7 +1,7 @@
 use super::PostgresDriver;
 use crate::database::catalog::edit::EditMetadata;
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ChatTable, PgCatalogChange, PgObjectKind,
+    BrowseReply, BrowseRequest, CatalogEntry, ChatSchema, PgCatalogChange, PgObjectKind,
     SqlObjectKind, TableRef, data_page,
     mysql_catalog::{Find, Operator},
     quote_identifier, select_page, sql_data_page,
@@ -224,7 +224,7 @@ impl PostgresDriver {
                      ORDER BY n.nspname, c.relname, a.attnum",
                     &[],
                 )?;
-                Ok(BrowseReply::ChatSchema(ChatTable::from_rows(DriverKind::Postgres, rows)?))
+                Ok(BrowseReply::ChatSchema(ChatSchema::from_rows(DriverKind::Postgres, rows)?))
             }
             BrowseRequest::PgObjects { database, schema, kind } => {
                 if *kind == PgObjectKind::Function {

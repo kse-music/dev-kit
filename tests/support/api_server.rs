@@ -209,6 +209,18 @@ fn handle_request(
     let (status, extra, body) = if let Some(question) = chat_question {
         let content = if question.starts_with("DevKit model connection test.") {
             "OK".to_owned()
+        } else if question == "Find available Mongo items" {
+            json!({
+                "message": "MongoDB query",
+                "command": r#"{"find":"items","filter":{"stock":{"$gt":0}}}"#,
+            })
+            .to_string()
+        } else if question == "Review Mongo write" {
+            json!({
+                "message": "MongoDB write",
+                "command": r#"{"aggregate":"items","pipeline":[{"$merge":"archive"}],"cursor":{}}"#,
+            })
+            .to_string()
         } else {
             let sql = match question.as_str() {
                 "Add the order count" => "SELECT count(*) FROM orders;",

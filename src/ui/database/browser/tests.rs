@@ -532,11 +532,13 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
     }
 }
 
-#[gpui_kit::test]
-fn mongo_query_explain_shows_the_plan_and_can_be_stopped(cx: &mut TestAppContext) {
-    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
-    let server = nosql_server::Server::new(nosql_server::mongo);
-    let id = "mongo-query-explain";
+fn open_test_mongo_query(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    server: &nosql_server::Server,
+    id: &str,
+    source: &str,
+) -> usize {
     h.update(cx, |view, window, cx| {
         view.database.connections.push(DatabaseConnection::new(
             ConnectionProfile {
@@ -558,8 +560,7 @@ fn mongo_query_explain_shows_the_plan_and_can_be_stopped(cx: &mut TestAppContext
         ));
     });
     h.click(cx, ("module", 1usize));
-    choose_connection_menu(&h, cx, 0, "打开连接");
-    let source = r#"{"find":"items","filter":{"_id":{"$oid":"507f1f77bcf86cd799439011"}}}"#;
+    choose_connection_menu(h, cx, 0, "打开连接");
     let query = h.update(cx, |view, window, cx| {
         assert!(
             view.database.connections[0].main.connected,
@@ -570,6 +571,126 @@ fn mongo_query_explain_shows_the_plan_and_can_be_stopped(cx: &mut TestAppContext
             .unwrap()
     });
     h.settle(cx);
+    query
+}
+
+#[gpui_kit::test]
+fn mongo_query_editor_completes_and_formats_with_undo(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::{Rope, RopeExt};
+    use std::time::{Duration, Instant};
+
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let server = nosql_server::Server::new(nosql_server::mongo);
+    let query = open_test_mongo_query(&h, cx, &server, "mongo-query-editor", "");
+    let editor = h.update(cx, |view, window, cx| {
+        let editor = view.database.connections[0].query_tabs[&query]
+            .editor
+            .clone();
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        editor
+    });
+    let set = |cx: &mut TestAppContext, source: &str, offset| {
+        h.update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_value(source, window, cx);
+                editor.set_cursor_position(
+                    Rope::from_str(source).offset_to_position(offset),
+                    window,
+                    cx,
+                );
+                editor.focus(window, cx);
+            });
+        });
+        h.settle(cx);
+    };
+    let input = |cx: &mut TestAppContext, text| {
+        cx.update_window(h.window.into(), |_, window, cx| window.input(text, cx))
+            .unwrap();
+        h.settle(cx);
+    };
+    let press = |cx: &mut TestAppContext, key| {
+        cx.update_window(h.window.into(), |_, window, cx| window.press(key, cx))
+            .unwrap();
+        h.settle(cx);
+    };
+    let wait_for = |cx: &mut TestAppContext, label| {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            h.settle(cx);
+            if h.update(cx, |_, window, cx| {
+                let menu = editor.read(cx).completion_menu_state();
+                menu.open
+                    && window.try_find("completion-menu").is_some()
+                    && menu.items.first().is_some_and(|item| item.label == label)
+            }) {
+                break;
+            }
+            assert!(Instant::now() < end, "missing MongoDB completion {label}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let value =
+        |cx: &mut TestAppContext| h.update(cx, |_, _, cx| editor.read(cx).value().to_string());
+
+    press(cx, "d");
+    wait_for(cx, "db");
+    press(cx, "enter");
+    input(cx, ".");
+    wait_for(cx, "items");
+    press(cx, "tab");
+    assert_eq!(value(cx), "db.items");
+    input(cx, ".");
+    press(cx, "f");
+    wait_for(cx, "find");
+    press(cx, "tab");
+    assert_eq!(value(cx), "db.items.find({})");
+
+    let source = "db.items.find({n:{}})";
+    set(cx, source, "db.items.find({n:{".len());
+    input(cx, "$");
+    press(cx, "g");
+    press(cx, "t");
+    wait_for(cx, "$gt");
+    press(cx, "enter");
+    assert_eq!(value(cx), "db.items.find({n:{$gt: }})");
+
+    let source = r#"{"find":"","filter":{}}"#;
+    set(cx, source, r#"{"find":""#.len());
+    input(cx, "i");
+    wait_for(cx, "items");
+    press(cx, "enter");
+    assert_eq!(value(cx), r#"{"find":"items","filter":{}}"#);
+
+    let source = "/* keep */db.items.find({n:{$gte:2}}).sort({_id:-1})";
+    set(cx, source, source.len());
+    h.click(cx, "query-format-mongo");
+    assert!(value(cx).contains("\n    $gte: 2\n"));
+    assert!(value(cx).starts_with("/* keep */ db.items.find("));
+    press(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        },
+    );
+    assert_eq!(value(cx), source);
+
+    let invalid = "db.items.find({";
+    set(cx, invalid, invalid.len());
+    h.click(cx, "query-format-mongo");
+    assert_eq!(value(cx), invalid);
+    h.update(cx, |view, _, _| {
+        assert!(view.status.contains("美化脚本失败"))
+    });
+}
+
+#[gpui_kit::test]
+fn mongo_query_explain_shows_the_plan_and_can_be_stopped(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let server = nosql_server::Server::new(nosql_server::mongo);
+    let source = r#"db.items.find({_id:{$oid:"507f1f77bcf86cd799439011"}})"#;
+    let query = open_test_mongo_query(&h, cx, &server, "mongo-query-explain", source);
     h.update(cx, |_, window, _| {
         assert!(window.try_find("query-format-sql").is_none())
     });

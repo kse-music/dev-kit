@@ -4,6 +4,7 @@ mod view;
 
 use super::super::*;
 use chrono::{DateTime, Utc};
+use devkit::database::mongo_script;
 use devkit::models::{
     RemoteModel,
     chat2db::{self, Answer, Turn},
@@ -122,7 +123,7 @@ impl Target {
         let pane = connection.query_tabs.get(&query)?;
         let draft = connection.drafts.get(&query)?;
         let kind = connection.profile.config.kind();
-        super::completion::supports(kind).then(|| Self {
+        chat2db::supports(kind).then(|| Self {
             connection: connection.profile.id.clone(),
             generation: connection.generation,
             query,
@@ -343,15 +344,15 @@ impl Workbench {
             let schema_reply = async { metadata?.await.context("数据库目录会话已关闭")? }
                 .await
                 .context(schema_error)?;
-            let BrowseReply::ChatSchema(tables) = schema_reply else {
-                anyhow::bail!("数据库目录返回了非预期的表结构");
+            let BrowseReply::ChatSchema(metadata) = schema_reply else {
+                anyhow::bail!("数据库目录返回了非预期的查询结构");
             };
             chat2db::generate(
                 &model,
                 &path,
                 kind,
                 schema.as_deref(),
-                &tables,
+                &metadata,
                 &history,
                 &ask,
             )
@@ -435,7 +436,7 @@ impl Workbench {
         }
     }
 
-    fn chat2db_sql(&self, target: &Target, turn: usize) -> Option<&str> {
+    fn chat2db_command(&self, target: &Target, turn: usize) -> Option<&str> {
         let index = target.active_index(self)?;
         let connection = &self.database.connections[index];
         let pane = &connection.query_tabs[&target.query];
@@ -444,32 +445,46 @@ impl Workbench {
             return None;
         }
         match &chat.turns.get(turn)?.reply {
-            Reply::Answered { answer, .. } => answer.sql.as_deref(),
+            Reply::Answered { answer, .. } => answer.command.as_deref(),
             _ => None,
         }
     }
 
-    fn execute_chat2db_sql(
+    fn execute_chat2db_command(
         &mut self,
         target: &Target,
         turn: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(sql) = self.chat2db_sql(target, turn).map(str::to_owned) else {
+        let Some(command) = self.chat2db_command(target, turn).map(str::to_owned) else {
             return;
         };
-        if super::completion::is_simple_read_query(&sql, target.kind) {
-            self.run_database_command(QueryAction::RunGenerated(sql), window, cx);
+        let mongo = target.kind == DriverKind::Mongodb;
+        let read_only = if mongo {
+            mongo_script::is_simple_read_query(&command)
+        } else {
+            super::completion::is_simple_read_query(&command, target.kind)
+        };
+        if read_only {
+            self.run_database_command(QueryAction::RunGenerated(command), window, cx);
             return;
         }
         let target = target.clone();
+        let (title, warning) = if mongo {
+            (
+                "执行生成的 MongoDB 命令？",
+                "此草稿可能修改数据库或执行管理操作，请核对后执行。",
+            )
+        } else {
+            (
+                "执行生成的 SQL？",
+                "此草稿可能修改数据库或包含多条语句，请核对后执行。",
+            )
+        };
         let confirmed = dialogs::confirm(
-            tr("执行生成的 SQL？"),
-            format!(
-                "{}\n\n{sql}",
-                tr("此草稿可能修改数据库或包含多条语句，请核对后执行。")
-            ),
+            tr(title),
+            format!("{}\n\n{command}", tr(warning)),
             Some("取消"),
             "执行",
             window,
@@ -478,8 +493,8 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             if confirmed.await.unwrap_or(false) {
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if view.chat2db_sql(&target, turn) == Some(sql.as_str()) {
-                        view.run_database_command(QueryAction::RunGenerated(sql), window, cx);
+                    if view.chat2db_command(&target, turn) == Some(command.as_str()) {
+                        view.run_database_command(QueryAction::RunGenerated(command), window, cx);
                     }
                 });
             }

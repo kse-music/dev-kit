@@ -1056,6 +1056,7 @@ impl Workbench {
                         this.load_database_table(target.connection, table, TableMode::Data, 0, window, cx);
                     }
                     Operation::Export { .. }
+                    | Operation::CollectionNames(_)
                     | Operation::DesignCollection(_)
                     | Operation::ViewDefinition(_)
                     | Operation::SaveView { .. }

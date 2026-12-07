@@ -74,7 +74,7 @@ impl DriverKind {
         match self {
             Self::Mysql | Self::Sqlite => "执行选中的 SQL，无选区时执行全部内容",
             Self::Postgres => "执行编辑器全部内容 · 更改按 SQL 和事务生效",
-            Self::Mongodb => "JSON 数据库命令，例如 {\"find\":\"users\",\"filter\":{}}",
+            Self::Mongodb => "MongoDB 脚本或 Extended JSON 命令，例如 db.users.find({})",
             Self::Redis => "单条命令，例如 GET key 或 SET key \"hello world\"",
             Self::Elasticsearch => "请求行 + JSON 正文，例如 GET /_search",
         }

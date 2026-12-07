@@ -17,7 +17,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
-- `src/core/models/chat2db.rs` 将 SQL 方言、当前数据库结构及对话组装为模型请求，并按模型配置校验上下文预算。`src/core/database/catalog/chat_schema.rs` 将各驱动经浏览会话批量读取的名称、类型和注释转换为模型使用的结构。`src/ui/database/browser/queries/chat2db.rs` 管理各查询标签的侧栏、消息和可取消的请求。草稿的「执行」复用查询标签的会话、取消和结果区。上次选择的模型 ID 与侧栏宽度保存在工作区。
+- `src/core/models/chat2db.rs` 将当前数据库结构及对话组装为 SQL 或 MongoDB Extended JSON 的模型请求，并按模型配置校验上下文预算。`src/core/database/catalog/chat_schema.rs` 从独立浏览会话的目录响应提取表与字段结构。MongoDB 以当前目录中的字段定义为准，缺失时复用浏览会话中按数据库保存的推断结构。缓存失效后才重新限量抽样，缓存保留字段路径和 BSON 类型等结构元数据。`src/ui/database/browser/queries/chat2db.rs` 管理各查询标签的侧栏、消息和可取消的请求。草稿的「执行」复用查询标签的会话、取消和结果区。上次选择的模型 ID 与侧栏宽度保存在工作区。
 - `src/core/api/mod.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
 - `src/core/api/transport.rs` 在独立后台线程执行 Tokio/reqwest 请求，处理取消、TLS 验证、重定向、Cookie 和批量执行进度。每次批量执行共享一个 Tokio 运行时，依请求初始地址按需创建回环直连客户端和系统代理客户端，并在批次内复用各自的连接池。批量响应正文写入随句柄关闭自动清理的临时文件，供当前会话按需读取。历史队列空闲时，`src/ui/api/batch.rs` 最多暂留 16 MiB 原始正文供下一次归档复用。已有待处理记录时从临时文件读取。快照编码在 JSON 中直接写入 Base64 正文，并在提交事务前释放归档过程的正文引用。
 - `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。
@@ -27,6 +27,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - 业务确认使用紧凑宽度，表单、长文档编辑和向导根据内容分配宽度。取消使用低强调按钮，保存和提交使用主按钮，删除等危险操作使用危险样式。系统文件选择框负责打开、保存和覆盖确认，控制台与脚本执行器使用独立窗口。
 - `src/core/database/mod.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/core/database/config.rs`，命令会话和取消机制在 `src/core/database/session.rs`，结果集、行数限制和复制格式在 `src/core/database/result.rs`。
 - 查询标签的“解释”在当前会话中使用驱动原生计划命令，和“运行”共用排队、取消和结果展示。MySQL / MariaDB 与 PostgreSQL 使用支持单条语句的协议，SQLite 校验批次只有一条语句并限制计划编译的操作。MongoDB 使用 `explain` 的 `queryPlanner` 模式。
+- MongoDB 的查询补全通过独立浏览会话按当前库读取集合名称，复用查询目录缓存和过期结果检查。`src/core/database/mongodb/script.rs` 将受支持的单条调用转换为 BSON 命令，由运行和解释共用。美化脚本只重排文本空白，保留原词法内容并记录一次编辑器撤销。
 - 每种驱动在 `src/core/database/` 下有独立目录。MySQL 和 MariaDB 分别保存为 `mysql` 和 `mariadb`，共用 `mysql/` 驱动和 SQL 方言。`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
 - `src/ui/database/mod.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
 - MySQL / MariaDB、PostgreSQL 和 SQLite 的查询标签在读到 64 行时可以显示一次有大小上限的预览。数据库会话继续消费原命令的结果，操作完成后按原顺序提供各语句的结果和完整行数。

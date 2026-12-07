@@ -81,26 +81,31 @@ Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are 
 用自然语言描述要查询的数据	Describe the data you want to query
 请输入查询问题	Enter a query question
 正在生成 SQL…	Generating SQL…
+正在生成 MongoDB 命令…	Generating MongoDB command…
 你	You
 复制问题	Copy question
 复制 SQL	Copy SQL
+复制命令	Copy command
 用时不到 1 秒	Took less than 1s
 用时 {seconds}秒	Took {seconds}s
 用时 {minutes}分钟 {seconds}秒	Took {minutes}m {seconds}s
 执行	Execute
 执行生成的 SQL？	Execute generated SQL?
+执行生成的 MongoDB 命令？	Execute generated MongoDB command?
 此草稿可能修改数据库或包含多条语句，请核对后执行。	This draft may change the database or contain multiple statements. Review it before executing.
+此草稿可能修改数据库或执行管理操作，请核对后执行。	This draft may change the database or perform an administrative operation. Review it before executing.
 Enter 发送 · Shift+Enter 换行	Enter to send · Shift+Enter for a new line
 新对话	New conversation
 收起	Collapse
 收起全部	Collapse all
 已取消 Chat2DB 请求	Chat2DB request canceled
 模型配置已变更，请重新选择模型	Model settings changed. Select a model again.
-生成 SQL 失败	Could not generate SQL
+生成查询失败	Could not generate query
 数据库结构超过模型上下文预算，请使用上下文窗口更大的模型	The database schema exceeds the model context budget. Choose a model with a larger context window.
 对话和数据库结构超过模型上下文预算，请缩短问题、开始新对话或换用更大的模型上下文窗口	The conversation and schema exceed the model context budget. Shorten your question, start a new conversation, or choose a model with a larger context window.
-模型没有返回 SQL 草稿或说明	The model returned neither a SQL draft nor an explanation
-模型未按约定返回 SQL 草稿，请重试	The model returned an invalid SQL draft. Try again.
+模型没有返回查询草稿或说明	The model returned neither a query draft nor an explanation
+模型未按约定返回查询草稿，请重试	The model returned an invalid query draft. Try again.
+模型返回的 MongoDB 草稿无效	The model returned an invalid MongoDB draft
 模型输出达到长度上限，请缩小查询范围或调整模型输出限制	The model reached its output limit. Narrow the query or adjust the model output limit.
 模型服务过滤了本次响应	The model service filtered this response
 删除模型	Delete model
@@ -549,6 +554,13 @@ JWT 解析	JWT Inspector
 运行	Run
 停止	Stop
 美化 SQL	Format SQL
+美化脚本	Format Script
+美化脚本失败	Could not format script
+MongoDB 脚本或 Extended JSON 命令，例如 db.users.find({})	MongoDB script or Extended JSON command, such as db.users.find({})
+MongoDB 操作符	MongoDB operator
+选择 MongoDB 脚本或 JSON 文件	Select a MongoDB script or JSON file
+当前数据库	Current database
+JSON 命令	JSON command
 解释	Explain
 查看执行计划	View the execution plan
 执行计划	Execution plan
@@ -718,6 +730,7 @@ WHERE · 条件查询	WHERE · Filter records
 ping · 测试连接	ping · Test connection
 find · 查询文档	find · Find documents
 count · 统计文档	count · Count documents
+find · MongoDB 脚本	find · MongoDB script
 PING · 测试连接	PING · Test connection
 GET · 读取键	GET · Read key
 TTL · 查询过期时间	TTL · Time to live

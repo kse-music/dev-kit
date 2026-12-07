@@ -1,11 +1,14 @@
 use super::Reply;
 use crate::ui::{
     Module, SettingsCategory, Workbench, Workspace,
-    database::{DatabaseConnection, test_support::choose_connection_menu},
+    database::{
+        DatabaseConnection,
+        test_support::{choose_connection_menu, nosql_server},
+    },
     test_support::Harness,
 };
 use chrono::Timelike;
-use devkit::database::{ConnectionConfig, ConnectionProfile, SqliteConfig};
+use devkit::database::{ConnectionConfig, ConnectionProfile, MongoConfig, SqliteConfig};
 use devkit::models::{RemoteConfig, RemoteEdit};
 use gpui_kit::{AppContext, Focusable, TestAppContext, point, px, size, test::TestWindowExt};
 use std::time::{Duration, Instant};
@@ -27,6 +30,37 @@ fn wait_for(h: &Harness, cx: &mut TestAppContext, check: impl Fn(&Workbench) -> 
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn register_fixture_model(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    server: &api_server::Server,
+) -> String {
+    let edit = RemoteEdit {
+        name: "SQL fixture".into(),
+        config: RemoteConfig {
+            base_url: server.url("/chat2db"),
+            model: "sql-fixture".into(),
+            ..Default::default()
+        },
+        api_key: zeroize::Zeroizing::new("synthetic-chat2db-key".into()),
+        clear_key: false,
+    };
+    let store_path = h.update(cx, |view, _, _| view.store.path().to_owned());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let receipt = runtime.block_on(edit.test(None, &store_path)).unwrap();
+    let model = edit.into_model(None, &store_path, Some(&receipt)).unwrap();
+    let id = model.id.clone();
+    h.update(cx, |view, _, cx| {
+        view.workspace.models.remote.push(model);
+        view.save_workspace(view.database.snapshot()).unwrap();
+        cx.notify();
+    });
+    id
 }
 
 #[gpui_kit::test]
@@ -80,28 +114,7 @@ fn chat2db_sends_current_database_schema_without_selecting_tables(cx: &mut TestA
         assert!(view.settings_category == SettingsCategory::Models);
     });
 
-    let edit = RemoteEdit {
-        name: "SQL fixture".into(),
-        config: RemoteConfig {
-            base_url: server.url("/chat2db"),
-            model: "sql-fixture".into(),
-            ..Default::default()
-        },
-        api_key: zeroize::Zeroizing::new("synthetic-chat2db-key".into()),
-        clear_key: false,
-    };
-    let store_path = h.update(cx, |view, _, _| view.store.path().to_owned());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let receipt = runtime.block_on(edit.test(None, &store_path)).unwrap();
-    let model = edit.into_model(None, &store_path, Some(&receipt)).unwrap();
-    h.update(cx, |view, _, cx| {
-        view.workspace.models.remote.push(model);
-        view.save_workspace(view.database.snapshot()).unwrap();
-        cx.notify();
-    });
+    register_fixture_model(&h, cx, &server);
     h.click(cx, ("module", Module::Database as usize));
     h.click(cx, "chat2db-model");
     cx.update_window(h.window.into(), |_, window, cx| {
@@ -400,6 +413,196 @@ fn chat2db_sends_current_database_schema_without_selecting_tables(cx: &mut TestA
             .unwrap();
         assert_eq!(chat.turns.len(), 3);
     });
+}
+
+#[gpui_kit::test]
+fn chat2db_mongo_uses_catalog_metadata_and_confirms_writes(cx: &mut TestAppContext) {
+    let server = api_server::Server::new();
+    let mongo = nosql_server::Server::new(nosql_server::mongo);
+    let h = Harness::with_workspace(cx, Workspace::default());
+    let model = register_fixture_model(&h, cx, &server);
+    let source = r#"{"ping":1}"#;
+    h.update(cx, |view, window, cx| {
+        view.workspace.chat2db_model_id = Some(model);
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "mongo-chat2db-test".into(),
+                name: "Synthetic collections".into(),
+                config: ConnectionConfig::Mongodb(MongoConfig {
+                    host: "127.0.0.1".into(),
+                    port: mongo.port,
+                    database: "chat2db".into(),
+                    auth_database: "admin".into(),
+                    user: String::new(),
+                    tls: false,
+                }),
+                group: None,
+                command: String::new(),
+            },
+            window,
+            cx,
+        ));
+    });
+    cx.simulate_window_resize(h.window.into(), size(px(1180.), px(780.)));
+    h.click(cx, ("module", Module::Database as usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let query = h.update(cx, |view, window, cx| {
+        view.open_query_text(
+            "mongo-chat2db-test",
+            "chat2db",
+            None,
+            source.into(),
+            window,
+            cx,
+        )
+        .unwrap()
+    });
+    h.settle(cx);
+    h.click(cx, "query-toggle-chat2db");
+
+    let send = |cx: &mut TestAppContext, text, index| {
+        h.update(cx, |view, window, cx| {
+            view.database.connections[0].query_tabs[&query]
+                .chat2db
+                .as_ref()
+                .unwrap()
+                .question
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        h.click(cx, "chat2db-send");
+        wait_for(&h, cx, |view| {
+            let chat = view.database.connections[0].query_tabs[&query]
+                .chat2db
+                .as_ref()
+                .unwrap();
+            chat.turns.len() > index && chat.pending.is_none()
+        });
+    };
+    send(cx, "Find available Mongo items", 0);
+    {
+        let requests = server.requests.lock().unwrap();
+        let raw = std::str::from_utf8(&requests[1]).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let system = payload["messages"][0]["content"].as_str().unwrap();
+        let (instructions, metadata) = system
+            .split_once("\nMongoDB collection metadata: ")
+            .unwrap();
+        assert!(instructions.contains("read-only MongoDB command object in Extended JSON"));
+        assert!(instructions.contains("small local sample"));
+        assert_eq!(payload["store"], false);
+        for excluded in [
+            "sample-private@example.invalid",
+            "fixture-private-state",
+            "fixture-private-sample-failure",
+            "507f1f77bcf86cd799439011",
+            "1700123456789",
+            "1928374657",
+            "82941.75",
+            "83479",
+            "fixture-outside-the-limit",
+        ] {
+            assert!(
+                !raw.contains(excluded),
+                "sample value was sent to the model"
+            );
+        }
+        let metadata: serde_json::Value = serde_json::from_str(metadata).unwrap();
+        assert_eq!(
+            metadata,
+            serde_json::json!([
+                {"collection": "denied", "fields": []},
+                {"collection": "empty", "fields": []},
+                {"collection": "items", "fields": [
+                    {"path": ["stock"], "types": ["int"]},
+                    {"path": ["details"], "types": ["object"]},
+                    {"path": ["details", "active"], "types": ["bool"]}
+                ]},
+                {"collection": "items_view", "fields": []},
+                {"collection": "unvalidated", "fields": [
+                    {"path": ["_id"], "types": ["objectId"]},
+                    {"path": ["contact"], "types": ["object"]},
+                    {"path": ["contact", "email"], "types": ["string"]},
+                    {"path": ["createdAt"], "types": ["date"]},
+                    {"path": ["last_field"], "types": ["bool"]},
+                    {"path": ["lines"], "types": ["array"]},
+                    {"path": ["lines", "amount"], "types": ["double", "int", "long"]},
+                    {"path": ["state"], "types": ["null", "string"]}
+                ]}
+            ])
+        );
+    }
+    let trace = &mongo.trace;
+    {
+        let trace = trace.lock().unwrap();
+        assert!(!trace.iter().any(|name| name == "find" || name == "getMore"));
+        let mut samples: Vec<_> = trace
+            .iter()
+            .filter_map(|name| name.strip_prefix("find:sample:"))
+            .collect();
+        samples.sort_unstable();
+        assert_eq!(samples, ["denied", "empty", "unvalidated"]);
+    }
+    h.click(cx, ("chat2db-copy-sql", 0usize));
+    cx.update(|cx| {
+        let text = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            serde_json::json!({"find": "items", "filter": {"stock": {"$gt": 0}}})
+        );
+    });
+    h.click(cx, ("chat2db-execute", 0usize));
+    assert!(h.confirmation(cx).is_none());
+    h.update(cx, |view, _, cx| {
+        let connection = &view.database.connections[0];
+        let pane = &connection.query_tabs[&query];
+        assert_eq!(pane.editor.read(cx).value(), source);
+        assert_eq!(connection.drafts[&query].command, source);
+        assert!(pane.execution.error.is_none(), "{:?}", pane.execution.error);
+        assert_eq!(pane.execution.results[0].row_count, 2);
+    });
+
+    let catalog_before_followup = trace
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|name| name.as_str() == "listCollections")
+        .count();
+    send(cx, "Review Mongo write", 1);
+    {
+        let requests = server.requests.lock().unwrap();
+        let system_message = |index: usize| {
+            let raw = std::str::from_utf8(&requests[index]).unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+            payload["messages"][0]["content"].clone()
+        };
+        assert_eq!(system_message(1), system_message(2));
+    }
+    {
+        let trace = trace.lock().unwrap();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|name| name.starts_with("find:sample:"))
+                .count(),
+            3
+        );
+        // The catalog is still checked for each turn, including cache hits.
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|name| name.as_str() == "listCollections")
+                .count(),
+            catalog_before_followup + 1
+        );
+    }
+    h.click(cx, ("chat2db-execute", 1usize));
+    let (title, details) = h.confirmation(cx).unwrap();
+    assert_eq!(title, "执行生成的 MongoDB 命令？");
+    assert!(details.contains("\"$merge\": \"archive\""));
+    h.click(cx, "confirm-cancel");
+    assert!(!trace.lock().unwrap().iter().any(|name| name == "aggregate"));
 }
 
 fn request_tables(payload: &serde_json::Value) -> serde_json::Value {

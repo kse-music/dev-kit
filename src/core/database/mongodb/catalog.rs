@@ -276,6 +276,7 @@ impl Format {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
+    CollectionNames(String),
     Create(TableRef),
     CreateCollectionDesign {
         table: TableRef,
@@ -334,7 +335,9 @@ pub enum Operation {
 impl Operation {
     pub(in crate::database) fn database(&self) -> &str {
         match self {
-            Self::DropDatabase(database) | Self::ListFunctions(database) => database,
+            Self::CollectionNames(database)
+            | Self::DropDatabase(database)
+            | Self::ListFunctions(database) => database,
             Self::Create(table)
             | Self::CreateCollectionDesign { table, .. }
             | Self::CreateDatabase(table)

@@ -110,7 +110,7 @@ impl ScriptWindow {
         }
         let prompt = dialogs::open_file(
             match self.kind {
-                DriverKind::Mongodb => "选择 MongoDB JSON 文件",
+                DriverKind::Mongodb => "选择 MongoDB 脚本或 JSON 文件",
                 DriverKind::Redis => "选择 Redis 命令文件",
                 _ => "选择 SQL 文件",
             },

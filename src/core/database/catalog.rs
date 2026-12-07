@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 mod chat_schema;
-pub use chat_schema::ChatTable;
+pub use chat_schema::{ChatCollection, ChatSchema};
 pub mod design;
 pub mod edit;
 mod table_change;
@@ -418,7 +418,7 @@ pub enum BrowseReply {
     Names(Vec<String>),
     RedisDatabases(Vec<(String, Option<u64>)>),
     Tables(Vec<CatalogEntry>),
-    ChatSchema(Vec<ChatTable>),
+    ChatSchema(ChatSchema),
     Data {
         result: ResultSet,
         page: u64,

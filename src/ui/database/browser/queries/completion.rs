@@ -1,5 +1,6 @@
 mod catalog;
 mod context;
+mod mongo;
 pub(super) use context::is_simple_read_query;
 #[cfg(test)]
 mod tests;
@@ -62,7 +63,7 @@ pub(super) fn with_keys(editor: Stateful<Div>, state: &Entity<EditorState>) -> S
 pub(super) fn supports(kind: DriverKind) -> bool {
     matches!(
         kind,
-        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Mongodb
     )
 }
 
@@ -74,7 +75,7 @@ pub(super) fn install(
     kind: DriverKind,
     cx: &mut Context<Workbench>,
 ) {
-    let provider = Rc::new(SqlCompletion {
+    let provider = Rc::new(QueryCompletion {
         kind,
         workbench,
         connection,
@@ -92,7 +93,7 @@ pub(super) fn install(
 }
 
 #[derive(Clone)]
-struct SqlCompletion {
+struct QueryCompletion {
     kind: DriverKind,
     workbench: WeakEntity<Workbench>,
     connection: String,
@@ -124,7 +125,7 @@ impl Scope {
     }
 }
 
-impl SqlCompletion {
+impl QueryCompletion {
     fn target<'a>(&self, view: &'a Workbench) -> Option<(&'a DatabaseConnection, &'a SqlDraft)> {
         let connection =
             &view.database.connections[view.database.connection_index(&self.connection)?];
@@ -137,9 +138,13 @@ impl SqlCompletion {
     }
 }
 
-impl CompletionProvider for SqlCompletion {
+impl CompletionProvider for QueryCompletion {
     fn is_completion_trigger(&self, _: usize, input: &str, _: &mut App) -> bool {
-        input == "." || (!input.is_empty() && input.chars().all(context::word_char))
+        if self.kind == DriverKind::Mongodb {
+            mongo::trigger(input)
+        } else {
+            input == "." || (!input.is_empty() && input.chars().all(context::word_char))
+        }
     }
 
     fn completions(
@@ -150,6 +155,9 @@ impl CompletionProvider for SqlCompletion {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<CompletionResponse>> {
+        if self.kind == DriverKind::Mongodb {
+            return mongo::complete(self, text, offset, cx);
+        }
         let kind = self.kind;
         let sql = text.to_string();
         let Some(context) = SqlContext::at(&sql, offset, kind) else {

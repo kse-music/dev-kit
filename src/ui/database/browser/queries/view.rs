@@ -24,6 +24,10 @@ fn snippets(kind: DriverKind) -> &'static [(&'static str, &'static str)] {
                 "count · 统计文档",
                 r#"{"count": "collection_name", "query": {}}"#,
             ),
+            (
+                "find · MongoDB 脚本",
+                "db.collection_name.find({}).limit(20)",
+            ),
         ],
         DriverKind::Redis => &[
             ("PING · 测试连接", "PING"),
@@ -252,7 +256,7 @@ impl Workbench {
                 .on_click(cx.listener(|this, _, w, cx| this.save_active_query(w, cx))),
             )
             .when_some(
-                query.filter(|_| completion::supports(kind)),
+                query.filter(|_| devkit::models::chat2db::supports(kind)),
                 |row, query| {
                     row.child(
                         tool_button(
@@ -292,6 +296,35 @@ impl Workbench {
                             }
                             state.focus_handle(cx).focus(window, cx);
                         });
+                    })),
+                )
+            })
+            .when(kind == DriverKind::Mongodb, |row| {
+                row.child(
+                    tool_button(
+                        "query-format-mongo",
+                        assets::IconName::WandSparkles,
+                        "美化脚本",
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(pane) = this.active_command_pane(query) else {
+                            return;
+                        };
+                        let formatted = pane.editor.update(cx, |state, cx| {
+                            let source = state.value();
+                            let result = devkit::database::mongo_script::format(&source);
+                            if let Ok(formatted) = &result
+                                && formatted != source.as_ref()
+                            {
+                                state.replace_all(formatted.clone(), window, cx);
+                            }
+                            state.focus_handle(cx).focus(window, cx);
+                            result
+                        });
+                        if let Err(error) = formatted {
+                            this.query_error(tr("美化脚本失败"), error, cx);
+                        }
                     })),
                 )
             })
