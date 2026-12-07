@@ -768,10 +768,6 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
         h.update(cx, |view, _, _| {
             assert!(!view.database.connections[0].main.connected)
         });
-        let contents = crate::ui::test_support::workspace_bytes_text(
-            h.directory.path().join("workspace.sqlite3"),
-        );
-        assert!(!contents.contains(&password));
         let loaded = Store::at(h.directory.path().join("workspace.sqlite3"))
             .load()
             .unwrap();
@@ -784,13 +780,11 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
             view.database = DatabaseState::new(loaded.database, window, cx);
             let connection = &view.database.connections[0];
             assert!(!connection.main.connected);
-            #[cfg(windows)]
-            assert!(connection.saved_password().unwrap() == password);
+            assert!(connection.saved_password() == password);
             assert!(connection.main.execution.results.is_empty());
             assert_eq!(connection.drafts[&0].command, "SELECT 99 AS recovered");
             assert!(connection.query_tabs.is_empty());
         });
-        #[cfg(windows)]
         {
             choose_connection_menu(&h, cx, 0, "打开连接");
             h.update(cx, |view, _, _| {

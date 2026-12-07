@@ -26,8 +26,7 @@ pub use recovery::{Recovery, SaveConflict};
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
 const APPLICATION_ID: i64 = 0x4445_564b; // DEVK
-const SCHEMA_VERSION: i64 = 1;
-const JWT_DRAFT_BINDING: &[u8] = b"DevKit/tool-draft/jwt";
+const SCHEMA_VERSION: i64 = 2;
 
 enum State {
     Unloaded,
@@ -138,7 +137,7 @@ impl Store {
             "工作区对象关联无效"
         );
         let revision = revision(&tx)?;
-        let workspace = read::workspace(&tx, &self.path, defer_outputs)?;
+        let workspace = read::workspace(&tx, defer_outputs)?;
         tx.commit()?;
         Ok((revision, workspace))
     }
@@ -243,8 +242,7 @@ impl Store {
         if revision.is_none() {
             fs::create_dir_all(parent).context("创建配置目录失败")?;
         }
-        let changes =
-            WorkspaceChanges::between(revision.map(|_| previous.as_ref()), workspace, &self.path)?;
+        let changes = WorkspaceChanges::between(revision.map(|_| previous.as_ref()), workspace)?;
         if superseded.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Ok(());
         }
@@ -339,6 +337,7 @@ fn check_schema(db: &Connection) -> Result<()> {
     let application: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
     ensure!(application == APPLICATION_ID, "工作区数据库标识无效");
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    ensure!(version != 1, "工作区为旧版加密格式，请先在原设备上迁移");
     ensure!(version == SCHEMA_VERSION, "工作区数据库版本无效");
     Ok(())
 }

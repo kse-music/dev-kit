@@ -134,12 +134,11 @@ fn main() -> anyhow::Result<()> {
             };
             let password =
                 std::env::var(format!("DEVKIT_TEST_{prefix}_PASSWORD")).unwrap_or_default();
-            if let Some(protected) = devkit::database::ProtectedPassword::seal(&profile, &password)?
-            {
+            if let Some(password) = devkit::database::SavedPassword::new(password) {
                 workspace
                     .database
-                    .protected_passwords
-                    .insert(profile.id.clone(), protected);
+                    .passwords
+                    .insert(profile.id.clone(), password);
             }
             workspace.database.connections.push(profile);
         }

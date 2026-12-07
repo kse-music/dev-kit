@@ -63,12 +63,6 @@ csv = "1.4"
 calamine = { version = "0.38", features = ["chrono"] }
 rust_xlsxwriter = { version = "0.102", features = ["constant_memory", "chrono"] }
 
-[target.'cfg(unix)'.dependencies]
-ring = "0.17"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }
-
 [build-dependencies]
 embed-resource = "3.0"
 

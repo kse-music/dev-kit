@@ -1,11 +1,10 @@
-use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests, protected::protect};
-use super::JWT_DRAFT_BINDING;
+use super::super::{ToolMemory, WindowSize, Workspace, api_requests};
 use crate::{
     api::{Container, Environment},
     catalog::Tool,
     database::{
-        ConnectionGroup, ConnectionProfile, DriverKind, ProtectedPassword, SqlDraft,
-        TableColumnWidths, catalog::TableRef,
+        ConnectionGroup, ConnectionProfile, DriverKind, SavedPassword, SqlDraft, TableColumnWidths,
+        catalog::TableRef,
     },
     models::RemoteModel,
     preferences::{
@@ -13,10 +12,9 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 fn each(db: &Connection, sql: &str, mut visit: impl FnMut(&Row<'_>) -> Result<()>) -> Result<()> {
     let mut statement = db.prepare(sql)?;
@@ -49,13 +47,7 @@ fn timestamp(row: &Row<'_>, field: &str) -> Result<Option<chrono::DateTime<chron
     let s: Option<String> = row.get(field)?;
     Ok(s.map(|v| v.parse()).transpose()?)
 }
-fn blob(row: &Row<'_>, field: &str) -> Result<Option<String>> {
-    Ok(row
-        .get::<_, Option<Vec<u8>>>(field)?
-        .map(|v| STANDARD.encode(v)))
-}
-
-pub(super) fn workspace(db: &Connection, path: &Path, defer_outputs: bool) -> Result<Workspace> {
+pub(super) fn workspace(db: &Connection, defer_outputs: bool) -> Result<Workspace> {
     let mut w = Workspace::default();
     one(db, "workspace_state", |r| {
         w.module = tag(r.get("module")?)?;
@@ -103,7 +95,7 @@ pub(super) fn workspace(db: &Connection, path: &Path, defer_outputs: bool) -> Re
             memory
                 .last_draft
                 .as_ref()
-                .is_none_or(|d| d.tool == tool && !d.tool.sensitive()),
+                .is_none_or(|d| d.tool == tool && (tool != Tool::Jwt || !d.input.is_empty())),
             "工作区工具记忆无效"
         );
         if let Some(draft) = &mut memory.last_draft {
@@ -112,21 +104,6 @@ pub(super) fn workspace(db: &Connection, path: &Path, defer_outputs: bool) -> Re
         w.tool_memory.insert(tool, memory);
         Ok(())
     })?;
-    if let Some(ciphertext) = db
-        .query_row(
-            "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-    {
-        let bytes = zeroize::Zeroizing::new(
-            protect(path, ciphertext, JWT_DRAFT_BINDING, false).context("读取 JWT 草稿失败")?,
-        );
-        let draft: Draft = serde_json::from_slice(&bytes).context("JWT 草稿格式无效")?;
-        ensure!(draft.tool == Tool::Jwt, "JWT 草稿工具类型无效");
-        w.remember_tool_draft(draft);
-    }
     one(db, "local_model_auth", |r| {
         w.models.local.codex = r.get("codex")?;
         w.models.local.claude = r.get("claude")?;
@@ -138,7 +115,9 @@ pub(super) fn workspace(db: &Connection, path: &Path, defer_outputs: bool) -> Re
             name: r.get("name")?,
             registered_at: r.get::<_, String>("registered_at")?.parse()?,
             config: json(r, "config")?,
-            protected_key: blob(r, "protected_key")?,
+            api_key: r
+                .get::<_, Option<String>>("api_key")?
+                .map(zeroize::Zeroizing::new),
         });
         Ok(())
     })?;
@@ -173,10 +152,11 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
             c.config.kind() == DriverKind::Elasticsearch || c.command.is_empty(),
             "连接中的请求草稿与驱动类型不符"
         );
-        if let Some(p) = blob(r, "password")? {
-            saved
-                .protected_passwords
-                .insert(c.id.clone(), ProtectedPassword(p));
+        if let Some(password) = r
+            .get::<_, Option<String>>("password")?
+            .and_then(SavedPassword::new)
+        {
+            saved.passwords.insert(c.id.clone(), password);
         }
         saved.connections.push(c);
         Ok(())

@@ -151,7 +151,6 @@ fn move_workspace(
         "workspace.sqlite3-journal",
         "workspace.sqlite3-wal",
         "workspace.sqlite3-shm",
-        "workspace.key",
     ] {
         match fs::symlink_metadata(directory.join(name)) {
             Ok(_) => anyhow::bail!("目标目录已有工作区文件，请选择其他目录"),
@@ -188,9 +187,6 @@ fn move_workspace(
         let journal: String = copy.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
         ensure!(journal == "delete", "工作区副本仍在使用外部日志文件");
     }
-    #[cfg(unix)]
-    let staged_key = stage_key(source, &staged_db)?;
-
     {
         let copy = connect(&staged_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let integrity: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
@@ -199,47 +195,17 @@ fn move_workspace(
             "工作区副本校验失败"
         );
     }
-    let (_, loaded) = Store::at(staged_db.clone())
+    Store::at(staged_db.clone())
         .read_snapshot()
         .context("无法重新打开工作区副本")?;
-    #[cfg(unix)]
-    for model in &loaded.models.remote {
-        model
-            .connection_key(&staged_db)
-            .context("工作区副本无法读取模型凭据")?;
-    }
-    #[cfg(not(unix))]
-    drop(loaded);
 
     let target = directory.join(DATABASE_FILE);
-    #[cfg(unix)]
-    let mut published_key = staged_key
-        .map(|key| publish(key, target.with_file_name("workspace.key")))
-        .transpose()?;
     let mut published_db = publish(staged_db, target.clone())?;
     location
         .save(&directory)
         .context("无法保存新的数据目录设置")?;
     published_db.disable_cleanup(true);
-    #[cfg(unix)]
-    if let Some(key) = &mut published_key {
-        key.disable_cleanup(true);
-    }
     Ok(Some(target))
-}
-
-#[cfg(unix)]
-fn stage_key(source: &Path, staged_db: &Path) -> Result<Option<PathBuf>> {
-    let path = staged_db.with_file_name("workspace.key");
-    if !source.with_file_name("workspace.key").try_exists()? {
-        return Ok(None);
-    }
-    let key = zeroize::Zeroizing::new(super::super::protected::workspace_key(source, false)?);
-    let mut file = NamedTempFile::new_in(path.parent().context("工作区密钥目录无效")?)?;
-    file.write_all(&*key)?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(&path).map_err(|error| error.error)?;
-    Ok(Some(path))
 }
 
 fn publish(staged: PathBuf, target: PathBuf) -> Result<TempPath> {

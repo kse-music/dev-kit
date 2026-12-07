@@ -47,13 +47,12 @@ fn register_fixture_model(
         api_key: zeroize::Zeroizing::new("synthetic-chat2db-key".into()),
         clear_key: false,
     };
-    let store_path = h.update(cx, |view, _, _| view.store.path().to_owned());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let receipt = runtime.block_on(edit.test(None, &store_path)).unwrap();
-    let model = edit.into_model(None, &store_path, Some(&receipt)).unwrap();
+    let receipt = runtime.block_on(edit.test(None)).unwrap();
+    let model = edit.into_model(None, Some(&receipt)).unwrap();
     let id = model.id.clone();
     h.update(cx, |view, _, cx| {
         view.workspace.models.remote.push(model);

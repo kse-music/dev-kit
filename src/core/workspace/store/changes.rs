@@ -1,5 +1,4 @@
-use super::super::{Draft, ToolMemory, Workspace, api_requests, protected::protect};
-use super::JWT_DRAFT_BINDING;
+use super::super::{ToolMemory, Workspace, api_requests};
 use crate::{
     api::SavedApi,
     catalog::Tool,
@@ -7,13 +6,12 @@ use crate::{
     models::ModelCatalog,
 };
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{
     Connection, ToSql, params, params_from_iter,
     types::{ToSqlOutput, Value},
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 type Key = Vec<String>;
 type Fields = Vec<Value>;
@@ -70,14 +68,6 @@ struct Operation {
 }
 
 impl Operation {
-    fn jwt_draft(fields: Option<Fields>) -> Self {
-        Self {
-            table: table!(protected_tool_drafts, "tool", "ciphertext"),
-            key: vec!["jwt".into()],
-            fields,
-        }
-    }
-
     fn execute(&self, db: &Connection) -> Result<()> {
         let Table {
             name,
@@ -123,11 +113,7 @@ pub(super) struct WorkspaceChanges {
 }
 
 impl WorkspaceChanges {
-    pub(super) fn between(
-        previous: Option<&Workspace>,
-        next: &Workspace,
-        path: &Path,
-    ) -> Result<Self> {
+    pub(super) fn between(previous: Option<&Workspace>, next: &Workspace) -> Result<Self> {
         let mut changes = Self::default();
         let mut before = Rows::default();
         let mut after = Rows::default();
@@ -140,7 +126,6 @@ impl WorkspaceChanges {
                 tool_memory(&mut before, &old.tool_memory)?;
             }
             tool_memory(&mut after, &next.tool_memory)?;
-            changes.jwt_draft(previous, next, path)?;
         }
         if previous.is_none_or(|w| w.database != next.database) {
             if let Some(old) = previous {
@@ -183,28 +168,6 @@ impl WorkspaceChanges {
                 key,
                 fields: None,
             }));
-    }
-
-    fn jwt_draft(&mut self, old: Option<&Workspace>, next: &Workspace, path: &Path) -> Result<()> {
-        fn draft_to_save(workspace: &Workspace) -> Option<&Draft> {
-            workspace
-                .tool_draft(Tool::Jwt)
-                .filter(|draft| draft.tool == Tool::Jwt && !draft.input.is_empty())
-        }
-
-        let draft = draft_to_save(next);
-        if old.and_then(draft_to_save) == draft {
-            return Ok(());
-        }
-        let fields = if let Some(draft) = draft {
-            let bytes = protect(path, serde_json::to_vec(draft)?, JWT_DRAFT_BINDING, true)
-                .context("无法加密 JWT 草稿")?;
-            Some(vec![Value::Blob(bytes)])
-        } else {
-            None
-        };
-        self.operations.push(Operation::jwt_draft(fields));
-        Ok(())
     }
 
     fn api(
@@ -328,13 +291,6 @@ fn tag(value: &impl Serialize) -> Result<String> {
         .context("工作区标识格式无效")?
         .to_owned())
 }
-fn blob(value: Option<&str>) -> Result<Option<Vec<u8>>> {
-    value
-        .map(|v| STANDARD.decode(v))
-        .transpose()
-        .context("凭据密文编码无效")
-}
-
 fn state(rows: &mut Rows, w: &Workspace) -> Result<()> {
     let g = w.general;
     let module = if w.module == super::super::Module::Settings {
@@ -361,7 +317,7 @@ fn tool_memory(rows: &mut Rows, memory: &BTreeMap<Tool, ToolMemory>) -> Result<(
         let draft = memory
             .last_draft
             .as_ref()
-            .filter(|d| d.tool == *tool && !tool.sensitive());
+            .filter(|d| d.tool == *tool && (*tool != Tool::Jwt || !d.input.is_empty()));
         rows.add(
             table!(tool_memory, "tool", "last_draft editor_sizes diff_sizes"),
             vec![tag(tool)?],
@@ -389,7 +345,7 @@ fn database(rows: &mut Rows, db: &SavedDatabase) -> Result<()> {
         )?;
     }
     ensure!(
-        db.protected_passwords
+        db.passwords
             .keys()
             .all(|id| db.connections.iter().any(|c| &c.id == id)),
         "连接凭据缺少对应连接"
@@ -412,7 +368,7 @@ fn database(rows: &mut Rows, db: &SavedDatabase) -> Result<()> {
                 c.group,
                 json(&c.config)?,
                 c.command,
-                blob(db.protected_passwords.get(&c.id).map(|p| p.0.as_str()))?
+                db.passwords.get(&c.id).map(|password| password.as_str())
             ],
         )?;
     }
@@ -478,7 +434,7 @@ fn models(rows: &mut Rows, m: &ModelCatalog) -> Result<()> {
             table!(
                 remote_models,
                 "id",
-                "position name registered_at config protected_key"
+                "position name registered_at config api_key"
             ),
             vec![model.id.clone()],
             params![
@@ -486,7 +442,7 @@ fn models(rows: &mut Rows, m: &ModelCatalog) -> Result<()> {
                 model.name,
                 model.registered_at.to_rfc3339(),
                 json(&model.config)?,
-                blob(model.protected_key.as_deref())?
+                model.api_key.as_ref().map(|key| key.as_str())
             ],
         )?;
     }

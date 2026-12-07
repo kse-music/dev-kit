@@ -571,7 +571,7 @@ fn new_workspace_starts_on_home_without_tool_drafts() {
 }
 
 #[test]
-fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
+fn jwt_draft_can_be_restored_from_a_single_file_and_removed_on_clear() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
     let mut w = Workspace::default();
@@ -579,17 +579,15 @@ fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
     w.tool_memory_mut(Tool::Jwt).editor_sizes = Some([420., 380.]);
     store.save(&w).unwrap();
     let db = rusqlite::Connection::open(store.path()).unwrap();
-    let ciphertext = || {
+    let last_draft = || {
         db.query_row(
-            "SELECT ciphertext FROM protected_tool_drafts WHERE tool='jwt'",
+            "SELECT last_draft FROM tool_memory WHERE tool='jwt'",
             [],
-            |r| r.get::<_, Vec<u8>>(0),
+            |r| r.get::<_, Option<String>>(0),
         )
+        .unwrap()
     };
-    assert!(matches!(
-        ciphertext(),
-        Err(rusqlite::Error::QueryReturnedNoRows)
-    ));
+    assert!(last_draft().is_none());
     let store = Store::at(store.path().to_owned());
     let mut w = store.load().unwrap();
     assert!(w.tool_draft(Tool::Jwt).is_none());
@@ -601,33 +599,23 @@ fn jwt_draft_is_saved_only_as_ciphertext_and_removed_on_clear() {
     draft.options.insert("test-field".into(), marker.into());
     w.remember_tool_draft(draft);
     store.save(&w).unwrap();
-    let bytes = fs::read(store.path()).unwrap();
-    assert!(
-        !bytes
-            .windows(marker.len())
-            .any(|bytes| bytes == marker.as_bytes())
-    );
-    assert_eq!(Store::at(store.path().to_owned()).load().unwrap(), w);
+    let destination = tempfile::tempdir().unwrap();
+    let copied = destination.path().join("workspace.sqlite3");
+    fs::copy(store.path(), &copied).unwrap();
+    assert_eq!(Store::at(copied).load().unwrap(), w);
 
-    let public: Option<String> = db
-        .query_row(
-            "SELECT last_draft FROM tool_memory WHERE tool='jwt'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(public.is_none());
-    let saved = ciphertext().unwrap();
+    let saved = last_draft().unwrap();
+    assert_eq!(
+        &serde_json::from_str::<Draft>(&saved).unwrap(),
+        w.tool_draft(Tool::Jwt).unwrap()
+    );
     w.dark = !w.dark;
     store.save(&w).unwrap();
-    assert_eq!(ciphertext().unwrap(), saved);
+    assert_eq!(last_draft().unwrap(), saved);
 
     w.remember_tool_draft(Draft::new(Tool::Jwt));
     store.save(&w).unwrap();
-    assert!(matches!(
-        ciphertext(),
-        Err(rusqlite::Error::QueryReturnedNoRows)
-    ));
+    assert!(last_draft().is_none());
     let loaded = store.load().unwrap();
     assert!(loaded.tool_draft(Tool::Jwt).is_none());
     assert_eq!(
@@ -645,14 +633,14 @@ fn invalid_jwt_draft_blocks_workspace_writes() {
 
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute(
-        "INSERT INTO protected_tool_drafts (tool, ciphertext) VALUES ('jwt', x'00')",
+        "INSERT INTO tool_memory (tool, last_draft) VALUES ('jwt', '{')",
         [],
     )
     .unwrap();
     let store = Store::at(path.clone());
     let before = fs::read(&path).unwrap();
     let error = store.load().unwrap_err();
-    assert!(format!("{error:#}").contains("读取 JWT 草稿失败"));
+    assert!(format!("{error:#}").contains("工作区字段 last_draft 格式无效"));
     assert!(store.unavailable());
     assert!(store.save(&workspace).is_err());
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -986,7 +974,7 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
         let application: i64 = db
             .pragma_query_value(None, "application_id", |r| r.get(0))
             .unwrap();
@@ -1004,17 +992,14 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
         db.pragma_update(None, "application_id", application)
             .unwrap();
         assert_eq!(store.load().unwrap(), workspace);
-        for unsupported in [version - 1, version + 1] {
+        for (unsupported, message) in [
+            (1, "工作区为旧版加密格式，请先在原设备上迁移"),
+            (version + 1, "工作区数据库版本无效"),
+        ] {
             db.pragma_update(None, "user_version", unsupported).unwrap();
             let original = fs::read(store.path()).unwrap();
-            assert_eq!(
-                store.save(&updated).unwrap_err().to_string(),
-                "工作区数据库版本无效"
-            );
-            assert_eq!(
-                store.load().unwrap_err().to_string(),
-                "工作区数据库版本无效"
-            );
+            assert_eq!(store.save(&updated).unwrap_err().to_string(), message);
+            assert_eq!(store.load().unwrap_err().to_string(), message);
             assert!(store.unavailable());
             assert!(store.save(&updated).is_err());
             assert_eq!(fs::read(store.path()).unwrap(), original);

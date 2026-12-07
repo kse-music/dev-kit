@@ -11,7 +11,6 @@ pub use store::{
     HistoryChange, HistoryCursor, HistoryPage, HistoryRange, HistoryReader, HistoryWriter,
     Recovery, SaveConflict, Store,
 };
-pub(crate) mod protected;
 #[cfg(test)]
 mod tests;
 

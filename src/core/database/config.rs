@@ -1,4 +1,4 @@
-use super::ProtectedPassword;
+use super::SavedPassword;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -384,7 +384,7 @@ pub struct SavedDatabase {
     pub active_connection: Option<String>,
     pub groups: Vec<ConnectionGroup>,
     pub queries: std::collections::BTreeMap<String, Vec<SqlDraft>>,
-    pub protected_passwords: std::collections::BTreeMap<String, ProtectedPassword>,
+    pub passwords: BTreeMap<String, SavedPassword>,
     pub object_column_widths: BTreeMap<String, BTreeMap<String, u16>>,
     pub table_widths: std::collections::BTreeMap<String, Vec<TableColumnWidths>>,
 }

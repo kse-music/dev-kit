@@ -1955,7 +1955,6 @@ dependencies = [
  "regress",
  "reqwest",
  "resvg 0.45.1",
- "ring",
  "roxmltree 0.21.2",
  "rusqlite",
  "rust_xlsxwriter",
@@ -1978,7 +1977,6 @@ dependencies = [
  "toml 1.2.1+spec-1.1.0",
  "url",
  "uuid",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 

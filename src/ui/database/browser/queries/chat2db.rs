@@ -321,7 +321,6 @@ impl Workbench {
                     database: target.database.clone(),
                 })
             });
-        let path = self.store.path().to_owned();
         let kind = target.kind;
         let schema = target.schema.clone();
         let (cancel, cancelled) = oneshot::channel();
@@ -347,16 +346,7 @@ impl Workbench {
             let BrowseReply::ChatSchema(metadata) = schema_reply else {
                 anyhow::bail!("数据库目录返回了非预期的查询结构");
             };
-            chat2db::generate(
-                &model,
-                &path,
-                kind,
-                schema.as_deref(),
-                &metadata,
-                &history,
-                &ask,
-            )
-            .await
+            chat2db::generate(&model, kind, schema.as_deref(), &metadata, &history, &ask).await
         };
         let (reply, outcome) = oneshot::channel();
         let worker = std::thread::Builder::new()

@@ -24,7 +24,7 @@ pub use config::{
 };
 pub use mongodb::script as mongo_script;
 pub use mongodb::validate_mongo_document_edit;
-pub use password::ProtectedPassword;
+pub use password::SavedPassword;
 pub use redis::validate_redis_key_edit;
 use result::QueryPreview;
 pub use result::{Cell, Execution, ROW_LIMIT, ResultSet};

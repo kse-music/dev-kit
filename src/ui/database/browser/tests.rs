@@ -2363,7 +2363,6 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
     });
 }
 
-#[cfg(windows)]
 #[gpui_kit::test]
 fn password_survives_reload_rotation_and_clear(cx: &mut TestAppContext) {
     use super::super::{DatabaseState, Store, Tool};
@@ -2403,29 +2402,21 @@ fn password_survives_reload_rotation_and_clear(cx: &mut TestAppContext) {
             h.update(cx, |view, _, _| {
                 let form = view.database.form.as_ref().unwrap();
                 assert!(form.error && form.message.contains("保存数据库连接失败"));
-                assert!(view.database.connections[0].saved_password().unwrap() == "示例-first");
+                assert!(view.database.connections[0].saved_password() == "示例-first");
                 view.store = Store::at(path.clone());
             });
             assert!(std::fs::read(&path).unwrap() == before);
         }
         h.click(cx, "database-form-save");
-        let contents = crate::ui::test_support::workspace_bytes_text(&path);
-        assert!(!contents.contains("示例-"));
         let loaded = Store::at(path.clone()).load().unwrap().database;
         assert_eq!(loaded.connections.len(), 1);
-        assert_eq!(loaded.protected_passwords.is_empty(), password.is_empty());
-        if !password.is_empty() {
-            let mut redirected = loaded.connections[0].clone();
-            let ConnectionConfig::Elasticsearch(config) = &mut redirected.config else {
-                panic!()
-            };
-            config.host = "different.example.test".into();
-            assert!(
-                loaded.protected_passwords[&redirected.id]
-                    .open(&redirected)
-                    .is_err()
-            );
-        }
+        assert_eq!(
+            loaded
+                .passwords
+                .get(&loaded.connections[0].id)
+                .map(|value| value.as_str()),
+            (!password.is_empty()).then_some(password)
+        );
         h.update(cx, |view, window, cx| {
             view.database = DatabaseState::new(loaded, window, cx);
             assert!(!view.database.connections[0].main.connected);

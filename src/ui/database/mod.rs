@@ -2,8 +2,8 @@ use super::{display::action_icon, *};
 use anyhow::Context as _;
 use devkit::database::{
     Cell, ConnectionConfig, ConnectionGroup, ConnectionProfile, ConnectionType, DriverKind,
-    ElasticsearchConfig, Execution, MongoConfig, ProtectedPassword, RedisConfig, RedisTopology,
-    ResultSet, SavedDatabase, ServerConfig, Session, SqlDraft, SqliteConfig, TableColumnWidths,
+    ElasticsearchConfig, Execution, MongoConfig, RedisConfig, RedisTopology, ResultSet,
+    SavedDatabase, SavedPassword, ServerConfig, Session, SqlDraft, SqliteConfig, TableColumnWidths,
 };
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::checkbox::Checkbox;
@@ -364,7 +364,7 @@ impl TableDelegate for ResultGrid {
 struct DatabaseConnection {
     profile: ConnectionProfile,
     password: String,
-    protected_password: Option<ProtectedPassword>,
+    saved_password: Option<SavedPassword>,
     main: CommandPane,
     generation: u64,
     description: String,
@@ -512,7 +512,7 @@ impl DatabaseConnection {
         Self {
             profile,
             password: String::new(),
-            protected_password: None,
+            saved_password: None,
             main,
             generation: 0,
             description: String::new(),
@@ -527,11 +527,10 @@ impl DatabaseConnection {
             query_tabs: BTreeMap::new(),
         }
     }
-    fn saved_password(&self) -> anyhow::Result<String> {
-        match &self.protected_password {
-            Some(protected) => protected.open(&self.profile),
-            None => Ok(self.password.clone()),
-        }
+    fn saved_password(&self) -> &str {
+        self.saved_password
+            .as_ref()
+            .map_or(&self.password, SavedPassword::as_str)
     }
     fn pane(&self, query: Option<usize>) -> Option<&CommandPane> {
         match query {
@@ -614,9 +613,9 @@ impl DatabaseState {
             .into_iter()
             .map(|profile| {
                 let drafts = saved.queries.remove(&profile.id).unwrap_or_default();
-                let protected_password = saved.protected_passwords.remove(&profile.id);
+                let password = saved.passwords.remove(&profile.id);
                 let mut connection = DatabaseConnection::new(profile, window, cx);
-                connection.protected_password = protected_password;
+                connection.saved_password = password;
                 connection.object_column_widths = saved
                     .object_column_widths
                     .remove(&connection.profile.id)
@@ -698,13 +697,13 @@ impl DatabaseState {
                     )
                 })
                 .collect(),
-            protected_passwords: self
+            passwords: self
                 .connections
                 .iter()
                 .filter_map(|connection| {
                     Some((
                         connection.profile.id.clone(),
-                        connection.protected_password.clone()?,
+                        connection.saved_password.clone()?,
                     ))
                 })
                 .collect(),
@@ -808,7 +807,6 @@ struct ConnectionForm {
     user: Entity<InputState>,
     password: Entity<InputState>,
     sqlite_path: Entity<InputState>,
-    password_unreadable: bool,
     database: Entity<InputState>,
     auth_database: Entity<InputState>,
     mongo_auth: Entity<ChoiceState>,
@@ -1049,16 +1047,9 @@ impl Workbench {
         let name_value = connection
             .map(|connection| connection.profile.name.clone())
             .unwrap_or_default();
-        let (password_value, password_error) = match connection
+        let password_value = connection
             .map(DatabaseConnection::saved_password)
-            .transpose()
-        {
-            Ok(value) => (value.unwrap_or_default(), None),
-            Err(error) => (
-                String::new(),
-                Some(format!("{error:#}。请重新输入密码后保存。")),
-            ),
-        };
+            .unwrap_or_default();
         let editing = connection.map(|connection| connection.profile.id.clone());
         let auth_value = match connection.map(|connection| &connection.profile.config) {
             Some(ConnectionConfig::Mongodb(config)) => config.auth_database.clone(),
@@ -1119,7 +1110,7 @@ impl Workbench {
             0
         } else if !server.user.is_empty() {
             2
-        } else if !password_value.is_empty() || password_error.is_some() {
+        } else if !password_value.is_empty() {
             1
         } else {
             0
@@ -1216,7 +1207,6 @@ impl Workbench {
             user,
             password,
             sqlite_path,
-            password_unreadable: password_error.is_some(),
             database,
             mongo_auth,
             redis_auth,
@@ -1228,8 +1218,8 @@ impl Workbench {
             previous_default_port: if mode_index == 2 { 26379 } else { kind.port() },
             body_scroll: ScrollHandle::new(),
             tls: server.tls,
-            error: password_error.is_some(),
-            message: password_error.unwrap_or_default(),
+            error: false,
+            message: String::new(),
             testing: false,
             _subscriptions: subscriptions,
         });
@@ -1335,12 +1325,6 @@ impl Workbench {
             return Ok(());
         }
         let (mut profile, password) = form.values(cx)?;
-        anyhow::ensure!(
-            !form.password_unreadable
-                || !password.is_empty()
-                || profile.config.kind() == DriverKind::Sqlite,
-            "请重新输入密码后保存。"
-        );
         let index = form
             .editing
             .as_ref()
@@ -1367,13 +1351,11 @@ impl Workbench {
         } else {
             saved.connections.push(profile.clone());
         }
-        let protected_password = ProtectedPassword::seal(&profile, &password)?;
-        if let Some(protected) = &protected_password {
-            saved
-                .protected_passwords
-                .insert(profile.id.clone(), protected.clone());
+        let saved_password = SavedPassword::new(password.clone());
+        if let Some(password) = &saved_password {
+            saved.passwords.insert(profile.id.clone(), password.clone());
         } else {
-            saved.protected_passwords.remove(&profile.id);
+            saved.passwords.remove(&profile.id);
         }
         self.save_workspace(saved).context("保存数据库连接失败")?;
         let id = profile.id.clone();
@@ -1392,7 +1374,7 @@ impl Workbench {
                 connection.profile = profile;
             }
             connection.password = password;
-            connection.protected_password = protected_password;
+            connection.saved_password = saved_password;
             connection.main.session = None;
             connection.main.connected = false;
             connection.main.tab_order = None;
@@ -1406,7 +1388,7 @@ impl Workbench {
         } else {
             let mut connection = DatabaseConnection::new(profile, window, cx);
             connection.password = password;
-            connection.protected_password = protected_password;
+            connection.saved_password = saved_password;
             self.database.connections.push(connection);
         }
         self.database.form = None;
@@ -1478,19 +1460,18 @@ impl Workbench {
         if !connection.can_manage(cx) || connection.main.connected {
             return;
         }
-        let (session, response) = match connection.saved_password().and_then(|password| {
-            let session = Session::connect(connection.profile.config.clone(), password.clone())?;
-            connection.password = password;
-            Ok(session)
-        }) {
-            Ok(value) => value,
-            Err(error) => {
-                connection.main.message = format!("{error:#}");
-                connection.main.error = true;
-                cx.notify();
-                return;
-            }
-        };
+        let password = connection.saved_password().to_owned();
+        let (session, response) =
+            match Session::connect(connection.profile.config.clone(), password.clone()) {
+                Ok(value) => value,
+                Err(error) => {
+                    connection.main.message = format!("{error:#}");
+                    connection.main.error = true;
+                    cx.notify();
+                    return;
+                }
+            };
+        connection.password = password;
         connection.generation += 1;
         let generation = connection.generation;
         let id = connection.profile.id.clone();

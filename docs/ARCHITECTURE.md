@@ -11,13 +11,13 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
 - `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化 SQLite 数据库。打开时校验数据库标识和结构版本。变更在事务中提交，修订号用于检测多实例的保存冲突。草稿与界面偏好在后台保存，合并等待中的改动。手动保存、退出和数据目录切换共用同一修订号。
-- JWT 草稿通过工作区的本地加密机制写入 `protected_tool_drafts`。打开工具后从草稿重新计算解析结果。
+- JWT 草稿与其他工具草稿一样以 JSON 写入 `tool_memory.last_draft`。打开工具后从草稿重新计算解析结果。工作区结构版本 2 将 JWT 草稿、连接密码和模型 API Key 保存在单个 SQLite 文件中，加载时无需系统密钥。
 - `src/core/workspace/api_requests.rs` 读写 API 请求定义、输出及执行快照的明文 JSON。手动保存捕获当前定义和输出，同一事务只写入发生变化的数据。启动读取定义和输出索引，打开请求时在后台按 ID 读取输出，并核对工作区修订号。导出集合时对请求定义脱敏。
 - `src/core/workspace/store/history.rs` 将 API 执行历史摘要与快照在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。日期筛选按游标分页，并使用 UTC 秒索引定位日期范围。文本搜索合并连续输入，从数据库分批读取摘要，并在进程内缓存已解析的摘要，缓存预算为 16 MiB。打开详情时按历史 ID 读取完整快照。
 - `src/core/workspace/store/recovery.rs` 比较已加载版本、待保存快照和磁盘最新版本，按对象标识合并。两边都改动的对象由用户选择版本。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
-- `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。Key 绑定模型 ID 和地址加密，和模型信息一起原子写入工作空间。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
+- `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。API Key 和模型信息一起原子写入工作空间。更换模型地址时须重新输入或清除已保存的 Key。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
 - `src/core/models/chat2db.rs` 将当前数据库结构及对话组装为 SQL 或 MongoDB Extended JSON 的模型请求，并按模型配置校验上下文预算。`src/core/database/catalog/chat_schema.rs` 从独立浏览会话的目录响应提取表与字段结构。MongoDB 以当前目录中的字段定义为准，缺失时复用浏览会话中按数据库保存的推断结构。缓存失效后才重新限量抽样，缓存保留字段路径和 BSON 类型等结构元数据。`src/ui/database/browser/queries/chat2db.rs` 管理各查询标签的侧栏、消息和可取消的请求。草稿的「执行」复用查询标签的会话、取消和结果区。上次选择的模型 ID 与侧栏宽度保存在工作区。
 - `src/core/api/mod.rs`：API 请求、输出、资源树、环境变量与历史，校验项目层级，处理资源移动、复制及脱敏。
 - `src/core/api/transport.rs` 在独立后台线程执行 Tokio/reqwest 请求，处理取消、TLS 验证、重定向、Cookie 和批量执行进度。每次批量执行共享一个 Tokio 运行时，依请求初始地址按需创建回环直连客户端和系统代理客户端，并在批次内复用各自的连接池。批量响应正文写入随句柄关闭自动清理的临时文件，供当前会话按需读取。历史队列空闲时，`src/ui/api/batch.rs` 最多暂留 16 MiB 原始正文供下一次归档复用。已有待处理记录时从临时文件读取。快照编码在 JSON 中直接写入 Base64 正文，并在提交事务前释放归档过程的正文引用。
@@ -32,7 +32,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - 每种驱动在 `src/core/database/` 下有独立目录。MySQL 和 MariaDB 分别保存为 `mysql` 和 `mariadb`，共用 `mysql/` 驱动和 SQL 方言。`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
 - `src/ui/database/mod.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
 - MySQL / MariaDB、PostgreSQL 和 SQLite 的查询标签在读到 64 行时可以显示一次有大小上限的预览。数据库会话继续消费原命令的结果，操作完成后按原顺序提供各语句的结果和完整行数。
-- `src/core/database/password.rs` 使用 Windows DPAPI 的当前用户保护范围，按连接 ID 和认证目标加密密码。密文与配置在同一次工作空间保存中原子替换，编辑或打开连接时才解密。
+- `src/core/database/password.rs` 封装内存中的已保存密码，并隐藏其调试输出。密码与连接配置在同一次工作空间保存中原子替换。
 - `src/core/database/catalog.rs` 定义工作台使用的浏览请求、回复、分页和独立浏览会话。各驱动在自己的目录内执行请求。`src/core/database/catalog/transfer.rs` 定义 MySQL、PostgreSQL 和 SQLite 共用的文件格式、传输请求及导出临时文件，`src/core/database/catalog/transfer/xlsx.rs` 负责 Excel 表头和单元格读取。
 - `src/ui/database/browser/mod.rs` 管理连接分组与拖拽、数据库和模式的展开以及对象分类导航。`src/ui/database/browser/objects/mod.rs` 使用同一份目录数据呈现右侧对象列表，管理对象选择、打开和列宽。MySQL、PostgreSQL、SQLite、MongoDB 和 Redis 的专属菜单与交互测试位于各自的驱动子目录。
 - `src/ui/database/browser/queries/mod.rs` 管理各驱动的查询标签和独立会话。服务端确认选库成功后，先更新编辑中的查询目标。用户手动保存后，稳定编号、目标和 SQL 才进入工作空间及目录。结果和会话保存在内存。`src/ui/database/browser/queries/actions.rs` 处理树、列表和标签共用的查询操作。`src/ui/database/browser/queries/view.rs` 绘制查询页，每个标签独立保存当前显示状态。

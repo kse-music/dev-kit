@@ -611,7 +611,6 @@ impl Workbench {
         };
         let previous = form.previous.clone();
         let ticket = form.ticket;
-        let path = self.store.path().to_path_buf();
         let (cancel, cancelled) = oneshot::channel();
         form.testing = Some(cancel);
         form.receipt = None;
@@ -619,7 +618,7 @@ impl Workbench {
         let task = run_task(
             async move {
                 tokio::select! {
-                    result = edit.test(previous.as_ref(), &path) => result,
+                    result = edit.test(previous.as_ref()) => result,
                     _ = cancelled => anyhow::bail!("模型测试已取消"),
                 }
             },
@@ -667,13 +666,9 @@ impl Workbench {
         if form.testing.is_some() {
             return;
         }
-        let result = form.values(cx).and_then(|edit| {
-            edit.into_model(
-                form.previous.as_ref(),
-                self.store.path(),
-                form.receipt.as_ref(),
-            )
-        });
+        let result = form
+            .values(cx)
+            .and_then(|edit| edit.into_model(form.previous.as_ref(), form.receipt.as_ref()));
         let result = result.and_then(|model| {
             self.change_catalog(
                 |catalog| {

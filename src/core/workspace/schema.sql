@@ -1,9 +1,6 @@
 CREATE TABLE tool_memory (
     tool TEXT PRIMARY KEY NOT NULL, last_draft TEXT, editor_sizes TEXT, diff_sizes TEXT
 );
-CREATE TABLE protected_tool_drafts (
-    tool TEXT PRIMARY KEY NOT NULL, ciphertext BLOB NOT NULL
-);
 CREATE TABLE workspace_state (
     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL DEFAULT 0,
     module TEXT NOT NULL,
@@ -20,7 +17,7 @@ CREATE TABLE db_groups (
 CREATE TABLE db_connections (
     id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
     group_id TEXT REFERENCES db_groups(id) DEFERRABLE INITIALLY DEFERRED,
-    config TEXT NOT NULL, command TEXT NOT NULL, password BLOB
+    config TEXT NOT NULL, command TEXT NOT NULL, password TEXT
 );
 CREATE TABLE db_state (
     id INTEGER PRIMARY KEY CHECK(id=1), sidebar_auto_hide INTEGER NOT NULL,
@@ -85,7 +82,7 @@ CREATE TABLE api_state (
 );
 CREATE TABLE remote_models (
     id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, registered_at TEXT NOT NULL,
-    config TEXT NOT NULL, protected_key BLOB
+    config TEXT NOT NULL, api_key TEXT
 );
 CREATE TABLE local_model_auth (
     id INTEGER PRIMARY KEY CHECK(id=1), codex INTEGER NOT NULL, claude INTEGER NOT NULL

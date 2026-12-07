@@ -163,16 +163,11 @@ impl Recovery {
             w.database
                 .connections
                 .iter()
-                .map(|item| {
-                    (
-                        item.clone(),
-                        w.database.protected_passwords.get(&item.id).cloned(),
-                    )
-                })
+                .map(|item| (item.clone(), w.database.passwords.get(&item.id).cloned()))
                 .collect::<Vec<_>>()
         };
         out.database.connections.clear();
-        out.database.protected_passwords.clear();
+        out.database.passwords.clear();
         for (connection, password) in merge.list(
             &connections(base),
             &connections(local),
@@ -181,7 +176,7 @@ impl Recovery {
         ) {
             if let Some(password) = password {
                 out.database
-                    .protected_passwords
+                    .passwords
                     .insert(connection.id.clone(), password);
             }
             out.database.connections.push(connection);

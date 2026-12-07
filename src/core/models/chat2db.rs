@@ -3,7 +3,7 @@ use crate::database::{DriverKind, catalog::ChatSchema, mongo_script};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 const SQL_INSTRUCTIONS: &str = concat!(
     "Draft read-only SQL in the specified dialect. Use the database metadata, including ",
@@ -167,7 +167,6 @@ fn answer(body: &Value, kind: DriverKind) -> Result<Answer> {
 
 pub async fn generate(
     model: &RemoteModel,
-    workspace: &Path,
     kind: DriverKind,
     schema: Option<&str>,
     metadata: &ChatSchema,
@@ -176,10 +175,14 @@ pub async fn generate(
 ) -> Result<Answer> {
     let endpoint = model.config.endpoint()?;
     let payload = request(model, kind, schema, metadata, history, question)?;
-    let key = model.connection_key(workspace)?;
-    let body = post_completion(endpoint, &key, &payload, Duration::from_secs(120))
-        .await
-        .context("生成查询失败")?;
+    let body = post_completion(
+        endpoint,
+        model.connection_key(),
+        &payload,
+        Duration::from_secs(120),
+    )
+    .await
+    .context("生成查询失败")?;
     answer(&body, kind)
 }
 
@@ -231,7 +234,7 @@ mod tests {
                 model: "fixture-model".into(),
                 ..Default::default()
             },
-            protected_key: None,
+            api_key: None,
         };
         let history = [Turn {
             question: "Show paid orders".into(),

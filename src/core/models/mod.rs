@@ -1,12 +1,10 @@
-use crate::workspace::protected::protect;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use reqwest::{Client, Url, header::HeaderValue};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    path::Path,
+    fmt,
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
@@ -20,13 +18,24 @@ pub struct ModelCatalog {
     pub local: local::Authorization,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct RemoteModel {
     pub id: String,
     pub name: String,
     pub registered_at: DateTime<Utc>,
     pub config: RemoteConfig,
-    pub(crate) protected_key: Option<String>,
+    pub(crate) api_key: Option<Zeroizing<String>>,
+}
+
+impl fmt::Debug for RemoteModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteModel")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("registered_at", &self.registered_at)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,27 +92,12 @@ fn valid_text(value: &str, max: usize) -> bool {
 
 impl RemoteModel {
     pub fn has_key(&self) -> bool {
-        self.protected_key.is_some()
+        self.api_key.is_some()
     }
 
-    pub fn connection_key(&self, workspace: &Path) -> Result<Zeroizing<Vec<u8>>> {
-        let Some(key) = &self.protected_key else {
-            return Ok(Zeroizing::new(Vec::new()));
-        };
-        let ciphertext = STANDARD.decode(key).context("模型 Key 密文格式无效")?;
-        protect(
-            workspace,
-            ciphertext,
-            &key_binding(&self.id, &self.config.base_url)?,
-            false,
-        )
-        .map(Zeroizing::new)
-        .context("读取模型 Key 失败")
+    pub fn connection_key(&self) -> &[u8] {
+        self.api_key.as_ref().map_or(&[], |key| key.as_bytes())
     }
-}
-
-fn key_binding(id: &str, base_url: &str) -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&("DevKit/model-key/v1", id, base_url))?)
 }
 
 pub struct RemoteEdit {
@@ -131,22 +125,18 @@ impl RemoteEdit {
         self.config.endpoint()
     }
 
-    fn effective_key(
-        &self,
-        old: Option<&RemoteModel>,
-        workspace: &Path,
-    ) -> Result<Zeroizing<Vec<u8>>> {
+    fn effective_key<'a>(&'a self, old: Option<&'a RemoteModel>) -> Result<&'a [u8]> {
         if !self.api_key.is_empty() || self.clear_key {
-            return Ok(Zeroizing::new(self.api_key.as_bytes().to_vec()));
+            return Ok(self.api_key.as_bytes());
         }
         if let Some(old) = old {
             ensure!(
                 !old.has_key() || old.config.base_url == self.config.base_url,
                 "更换地址时请重新输入或清除 API Key"
             );
-            return old.connection_key(workspace);
+            return Ok(old.connection_key());
         }
-        Ok(Zeroizing::new(Vec::new()))
+        Ok(&[])
     }
 
     fn test_binding(&self, old: Option<&RemoteModel>, key: &[u8]) -> Result<[u8; 32]> {
@@ -161,12 +151,12 @@ impl RemoteEdit {
         Ok(hash.finalize().into())
     }
 
-    pub async fn test(&self, old: Option<&RemoteModel>, workspace: &Path) -> Result<TestReceipt> {
+    pub async fn test(&self, old: Option<&RemoteModel>) -> Result<TestReceipt> {
         let endpoint = self.validate()?;
-        let key = self.effective_key(old, workspace)?;
-        let binding = self.test_binding(old, &key)?;
+        let key = self.effective_key(old)?;
+        let binding = self.test_binding(old, key)?;
         let started = Instant::now();
-        probe(endpoint, &self.config.model, &key).await?;
+        probe(endpoint, &self.config.model, key).await?;
         Ok(TestReceipt {
             at: Instant::now(),
             elapsed: started.elapsed(),
@@ -178,13 +168,12 @@ impl RemoteEdit {
     pub fn into_model(
         self,
         old: Option<&RemoteModel>,
-        workspace: &Path,
         receipt: Option<&TestReceipt>,
     ) -> Result<RemoteModel> {
         self.validate()?;
         if self.requires_test(old) {
-            let key = self.effective_key(old, workspace)?;
-            let binding = self.test_binding(old, &key)?;
+            let key = self.effective_key(old)?;
+            let binding = self.test_binding(old, key)?;
             let receipt = receipt
                 .filter(|test| test.binding == binding && test.valid())
                 .context("请先测试当前连接，并在通过后五分钟内保存")?;
@@ -194,22 +183,19 @@ impl RemoteEdit {
             || uuid::Uuid::new_v4().to_string(),
             |model| model.id.clone(),
         );
-        let protected_key = if !self.api_key.is_empty() {
-            let binding = key_binding(&id, &self.config.base_url)?;
-            let bytes = protect(workspace, self.api_key.as_bytes().to_vec(), &binding, true)
-                .context("无法加密保存模型 Key")?;
-            Some(STANDARD.encode(bytes))
+        let api_key = if !self.api_key.is_empty() {
+            Some(self.api_key)
         } else if self.clear_key {
             None
         } else {
-            old.and_then(|model| model.protected_key.clone())
+            old.and_then(|model| model.api_key.clone())
         };
         Ok(RemoteModel {
             id,
             name: self.name,
             registered_at: old.map_or_else(Utc::now, |model| model.registered_at),
             config: self.config,
-            protected_key,
+            api_key,
         })
     }
 }
@@ -371,8 +357,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::workspace::Store::at(directory.path().join("workspace.sqlite3"));
         let configured = || edit(&address, "synthetic-model-key");
-        assert!(configured().into_model(None, store.path(), None).is_err());
-        let receipt = configured().test(None, store.path()).await.unwrap();
+        assert!(configured().into_model(None, None).is_err());
+        let receipt = configured().test(None).await.unwrap();
         server.await.unwrap();
         let expired = TestReceipt {
             at: Instant::now() - Duration::from_secs(300),
@@ -380,59 +366,33 @@ mod tests {
             binding: receipt.binding,
             used: std::cell::Cell::new(false),
         };
-        assert!(
-            configured()
-                .into_model(None, store.path(), Some(&expired))
-                .is_err()
-        );
+        assert!(configured().into_model(None, Some(&expired)).is_err());
         let mut changed = configured();
         changed.config.output_tokens -= 1;
         assert!(changed.config.endpoint().is_ok());
-        assert!(
-            changed
-                .into_model(None, store.path(), Some(&receipt))
-                .is_err()
-        );
+        assert!(changed.into_model(None, Some(&receipt)).is_err());
         assert!(
             edit(&address, "different-key")
-                .into_model(None, store.path(), Some(&receipt))
+                .into_model(None, Some(&receipt))
                 .is_err()
         );
-        let model = configured()
-            .into_model(None, store.path(), Some(&receipt))
-            .unwrap();
-        assert!(
-            configured()
-                .into_model(None, store.path(), Some(&receipt))
-                .is_err()
-        );
+        let model = configured().into_model(None, Some(&receipt)).unwrap();
+        assert!(configured().into_model(None, Some(&receipt)).is_err());
         let mut workspace = crate::workspace::Workspace::default();
         workspace.models.remote.push(model);
         store.save(&workspace).unwrap();
-        let bytes = std::fs::read(store.path()).unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-model-key"));
-        let saved = store.load().unwrap();
+        let copy = directory.path().join("copied.sqlite3");
+        std::fs::copy(store.path(), &copy).unwrap();
+        let saved = crate::workspace::Store::at(copy).load().unwrap();
         let original = &saved.models.remote[0];
         assert_eq!(original.config.base_url, address);
-        assert_eq!(
-            &*original.connection_key(store.path()).unwrap(),
-            b"synthetic-model-key"
-        );
-        let mut moved = original.clone();
-        moved.config.base_url = "https://other.example.test/v1".into();
-        assert!(moved.connection_key(store.path()).is_err());
+        assert_eq!(original.connection_key(), b"synthetic-model-key");
+        assert!(!format!("{original:?}").contains("synthetic-model-key"));
         let mut moved = edit("https://other.example.test/v1", "");
-        assert!(moved.effective_key(Some(original), store.path()).is_err());
+        assert!(moved.effective_key(Some(original)).is_err());
         moved.clear_key = true;
-        assert!(
-            moved
-                .effective_key(Some(original), store.path())
-                .unwrap()
-                .is_empty()
-        );
-        let renamed = edit(&address, "")
-            .into_model(Some(original), store.path(), None)
-            .unwrap();
+        assert!(moved.effective_key(Some(original)).unwrap().is_empty());
+        let renamed = edit(&address, "").into_model(Some(original), None).unwrap();
         assert_eq!(renamed.registered_at, original.registered_at);
         assert!(renamed.has_key());
     }

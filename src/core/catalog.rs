@@ -99,9 +99,6 @@ impl Tool {
             Self::Diff | Self::Markdown => "文本",
         }
     }
-    pub fn sensitive(self) -> bool {
-        self == Self::Jwt
-    }
     pub fn language(self) -> &'static str {
         match self {
             Self::Json | Self::Jwt => "json",
