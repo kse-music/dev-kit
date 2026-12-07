@@ -208,7 +208,6 @@ pub struct Request {
     pub raw_headers: Option<String>,
     pub body: Body,
     pub assertions: Vec<assertions::Assertion>,
-    #[serde(default = "default_cookies")]
     pub cookies: bool,
 }
 impl Default for Request {
@@ -225,12 +224,9 @@ impl Default for Request {
             raw_headers: None,
             body: Body::default(),
             assertions: vec![],
-            cookies: default_cookies(),
+            cookies: true,
         }
     }
-}
-fn default_cookies() -> bool {
-    true
 }
 impl Request {
     pub fn uses_path_parameter(&self, name: &str) -> bool {

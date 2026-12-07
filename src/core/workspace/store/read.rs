@@ -18,11 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
 use std::{path::Path, sync::Arc};
 
-pub(super) fn each(
-    db: &Connection,
-    sql: &str,
-    mut visit: impl FnMut(&Row<'_>) -> Result<()>,
-) -> Result<()> {
+fn each(db: &Connection, sql: &str, mut visit: impl FnMut(&Row<'_>) -> Result<()>) -> Result<()> {
     let mut statement = db.prepare(sql)?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -35,7 +31,7 @@ fn one(db: &Connection, table: &str, visit: impl FnOnce(&Row<'_>) -> Result<()>)
     let mut rows = statement.query([])?;
     visit(rows.next()?.context("缺少工作区状态行")?)
 }
-pub(super) fn json<T: DeserializeOwned>(row: &Row<'_>, field: &str) -> Result<T> {
+fn json<T: DeserializeOwned>(row: &Row<'_>, field: &str) -> Result<T> {
     let value: String = row.get(field)?;
     serde_json::from_str(&value).map_err(|_| anyhow::anyhow!("工作区字段 {field} 格式无效"))
 }

@@ -481,7 +481,11 @@ impl Workbench {
             } else {
                 "注册模型"
             })))
-            .child(div().text_color(p.muted).child(tr("OpenAI 兼容 API")))
+            .child(
+                div()
+                    .text_color(p.muted)
+                    .child("OpenAI Chat Completions API"),
+            )
             .child(field("模型名称", "model-name", &form.name, testing))
             .child(field(
                 "Base URL（含服务要求的 /v1）",

@@ -56,7 +56,6 @@
 未设置 Key	No key configured
 注册时间	Registered at
 编辑模型	Edit model
-OpenAI 兼容 API	OpenAI-compatible API
 模型名称	Model name
 Base URL（含服务要求的 /v1）	Base URL (including /v1 if required)
 模型 ID	Model ID

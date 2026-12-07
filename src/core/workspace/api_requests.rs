@@ -8,10 +8,9 @@ use std::{
     path::PathBuf,
 };
 
-const LEGACY_JSON_PREFIX: &[u8] = b"DevKit/API/JSON/1\0";
-
-fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
-    serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("API 数据格式无效"))
+fn decode<T: DeserializeOwned>(data: Vec<u8>) -> Result<T> {
+    let bytes = zeroize::Zeroizing::new(data);
+    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("API 数据格式无效"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,7 +154,7 @@ pub(super) fn encode_request(request: &Request) -> Result<Vec<u8>> {
 }
 
 pub(super) fn decode_request(id: &str, data: Vec<u8>) -> Result<Request> {
-    decode::<RequestDefinition<Request>>(&zeroize::Zeroizing::new(data))?.into_request(id)
+    decode::<RequestDefinition<Request>>(data)?.into_request(id)
 }
 
 pub(super) fn encode_output(output: &RequestOutput) -> Result<Vec<u8>> {
@@ -166,7 +165,7 @@ pub(super) fn encode_output(output: &RequestOutput) -> Result<Vec<u8>> {
 }
 
 pub(super) fn decode_output(data: Vec<u8>) -> Result<RequestOutput> {
-    decode(&zeroize::Zeroizing::new(data))
+    decode(data)
 }
 
 pub(super) fn encode_history(request: &Request, output: &RequestOutput) -> Result<Vec<u8>> {
@@ -192,10 +191,6 @@ pub(super) fn encode_history(request: &Request, output: &RequestOutput) -> Resul
 }
 
 pub(super) fn decode_history(id: &str, data: Vec<u8>) -> Result<(Request, RequestOutput)> {
-    if data.starts_with(LEGACY_JSON_PREFIX) {
-        let (request, output) = decode_legacy_snapshot(id, data)?;
-        return Ok((request, output.context("执行历史快照缺少结果")?));
-    }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Snapshot {
@@ -203,38 +198,8 @@ pub(super) fn decode_history(id: &str, data: Vec<u8>) -> Result<(Request, Reques
         output: RequestOutput,
     }
 
-    let snapshot: Snapshot = decode(&zeroize::Zeroizing::new(data))?;
+    let snapshot: Snapshot = decode(data)?;
     Ok((snapshot.definition.into_request(id)?, snapshot.output))
-}
-
-pub(super) fn legacy_snapshot_json(data: &[u8]) -> Result<&[u8]> {
-    data.strip_prefix(LEGACY_JSON_PREFIX)
-        .context("API 快照格式前缀无效")
-}
-
-pub(super) fn decode_legacy_snapshot(
-    id: &str,
-    data: Vec<u8>,
-) -> Result<(Request, Option<RequestOutput>)> {
-    #[derive(Deserialize)]
-    struct LegacySnapshot {
-        request: Request,
-        raw_headers: Option<String>,
-        body_path: Option<PathBuf>,
-        binary_body: Option<BinaryBody>,
-        form_paths: Vec<(usize, PathBuf)>,
-        output: Option<RequestOutput>,
-    }
-    let bytes = zeroize::Zeroizing::new(data);
-    let snapshot: LegacySnapshot = decode(legacy_snapshot_json(&bytes)?)?;
-    let definition = RequestDefinition {
-        request: snapshot.request,
-        raw_headers: snapshot.raw_headers,
-        body_path: snapshot.body_path,
-        binary_body: snapshot.binary_body,
-        form_paths: snapshot.form_paths,
-    };
-    Ok((definition.into_request(id)?, snapshot.output))
 }
 
 #[cfg(test)]
