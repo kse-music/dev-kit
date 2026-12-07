@@ -234,7 +234,7 @@ fn handle_request(
                 "Review risky SQL" => "DELETE FROM t_user;",
                 _ => "SELECT total FROM orders ORDER BY id;",
             };
-            json!({"message": "SQL draft", "sql": sql}).to_string()
+            json!({"message": "SQL draft", "command": sql}).to_string()
         };
         (
             "200 OK",

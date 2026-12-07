@@ -1,7 +1,6 @@
 use super::{super::api_requests, Store, check_schema, connect, location::Location};
 use crate::api::History;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -19,18 +18,8 @@ const READ_BATCH: usize = PAGE_SIZE + 1;
 const SEARCH_BATCH: usize = 256;
 const DATE_PROBE_ROWS: usize = 256;
 const LABEL_CACHE_BYTES: usize = 16 * 1024 * 1024;
-const HISTORY_COLUMNS: &str = "id, position, timestamp, request, status, duration_ms, outcome";
-// Strip subsecond digits before SQLite parses the timestamp so values just
-// before midnight cannot round into the next date.
-const EXECUTION_SECOND: &str = "unixepoch(substr(timestamp, 1, 19) ||
-    CASE WHEN substr(timestamp, -1) = 'Z' THEN 'Z' ELSE substr(timestamp, -6) END)";
-
-pub(super) fn create_date_index(db: &Connection) -> Result<()> {
-    db.execute_batch(&format!(
-        "CREATE INDEX api_history_execution_second ON api_history ({EXECUTION_SECOND})"
-    ))
-    .context("创建历史日期索引失败")
-}
+const HISTORY_COLUMNS: &str =
+    "id, position, timestamp, request_id, summary, status, duration_ms, outcome";
 
 pub enum HistoryChange<'a> {
     /// Entries are supplied in execution order (oldest first).
@@ -62,15 +51,15 @@ impl HistoryRange {
 
 struct PreparedHistoryEntry<'a> {
     entry: &'a History,
-    index: String,
+    summary: String,
     snapshot: Vec<u8>,
 }
 
 impl<'a> PreparedHistoryEntry<'a> {
     fn encode(entry: &History) -> Result<(String, Vec<u8>)> {
-        let index = HistoryIndex::encode(entry)?;
-        let snapshot = api_requests::encode_snapshot(&entry.request, Some(&entry.output))?;
-        Ok((index, snapshot))
+        let summary = serde_json::to_string(&HistoryLabel::from(entry))?;
+        let snapshot = api_requests::encode_history(&entry.request, &entry.output)?;
+        Ok((summary, snapshot))
     }
 }
 
@@ -92,10 +81,10 @@ impl<'a> HistoryChange<'a> {
                 entries
                     .iter()
                     .map(|entry| {
-                        let (index, snapshot) = PreparedHistoryEntry::encode(entry)?;
+                        let (summary, snapshot) = PreparedHistoryEntry::encode(entry)?;
                         Ok(PreparedHistoryEntry {
                             entry,
-                            index,
+                            summary,
                             snapshot,
                         })
                     })
@@ -119,19 +108,19 @@ impl PreparedHistory<'_> {
                 )?;
                 for PreparedHistoryEntry {
                     entry,
-                    index,
+                    summary,
                     snapshot,
                 } in entries
                 {
                     position = position.checked_sub(1).context("历史排序位置超出范围")?;
                     db.execute(
-                        "INSERT INTO api_history (id, position, timestamp, request, status, duration_ms, outcome)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                        params![entry.id, position, entry.timestamp, index, entry.status,
+                        "INSERT INTO api_history (id, position, timestamp, request_id, summary, status, duration_ms, outcome)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![entry.id, position, entry.timestamp, entry.request.id, summary, entry.status,
                             i64::try_from(entry.duration_ms)?, entry.outcome],
                     )?;
                     db.execute(
-                        "INSERT INTO api_history_snapshots (history_id, ciphertext) VALUES (?1, ?2)",
+                        "INSERT INTO api_history_snapshots (history_id, snapshot) VALUES (?1, ?2)",
                         params![entry.id, snapshot],
                     )?;
                 }
@@ -147,16 +136,13 @@ impl PreparedHistory<'_> {
                 db.execute_batch("DELETE FROM api_history_snapshots; DELETE FROM api_history;")?
             }
             Self::ClearRange(range) => {
-                let predicate = format!("{EXECUTION_SECOND} >= ?1 AND {EXECUTION_SECOND} < ?2");
                 db.execute(
-                    &format!(
-                        "DELETE FROM api_history_snapshots WHERE history_id IN (
-                        SELECT id FROM api_history WHERE {predicate})"
-                    ),
+                    "DELETE FROM api_history_snapshots WHERE history_id IN (
+                        SELECT id FROM api_history WHERE execution_second >= ?1 AND execution_second < ?2)",
                     params![range.start, range.end],
                 )?;
                 db.execute(
-                    &format!("DELETE FROM api_history WHERE {predicate}"),
+                    "DELETE FROM api_history WHERE execution_second >= ?1 AND execution_second < ?2",
                     params![range.start, range.end],
                 )?;
             }
@@ -167,31 +153,6 @@ impl PreparedHistory<'_> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HistoryIndex {
-    id: String,
-    summary: String,
-}
-
-impl HistoryIndex {
-    fn encode(history: &History) -> Result<String> {
-        let label = HistoryLabel::from(history);
-        Ok(serde_json::to_string(&Self {
-            id: history.request.id.clone(),
-            summary: STANDARD.encode(api_requests::encode_json(&label)?),
-        })?)
-    }
-
-    fn label(&self) -> Result<HistoryLabel> {
-        let data = STANDARD.decode(&self.summary)?;
-        api_requests::decode_json(data)
-    }
-
-    fn read(index: &str) -> Result<Self> {
-        serde_json::from_str(index).map_err(|_| anyhow::anyhow!("执行历史索引格式无效"))
-    }
-}
-
-#[derive(Serialize, Deserialize)]
 struct HistoryLabel {
     name: String,
     method: String,
@@ -220,7 +181,6 @@ impl HistoryLabel {
 }
 
 struct SearchLabel {
-    request_id: String,
     label: HistoryLabel,
     terms: [String; 3],
 }
@@ -240,8 +200,8 @@ impl HistoryLabels {
         if let Some(entry) = self.entries.get(source) {
             return Ok(entry.clone());
         }
-        let index = HistoryIndex::read(source)?;
-        let label = index.label().context("读取执行历史摘要失败")?;
+        let label: HistoryLabel =
+            serde_json::from_str(source).map_err(|_| anyhow::anyhow!("读取执行历史摘要失败"))?;
         let terms = [
             label.name.to_lowercase(),
             label.request_url.to_lowercase(),
@@ -253,17 +213,12 @@ impl HistoryLabels {
         ];
         let cost = 256
             + source.len()
-            + index.id.len()
             + label.name.len()
             + label.method.len()
             + label.request_url.len()
             + label.response_url.as_ref().map_or(0, String::len)
             + terms.iter().map(String::len).sum::<usize>();
-        let entry = Arc::new(SearchLabel {
-            request_id: index.id,
-            label,
-            terms,
-        });
+        let entry = Arc::new(SearchLabel { label, terms });
         if cost <= LABEL_CACHE_BYTES {
             if self.bytes + cost > LABEL_CACHE_BYTES {
                 self.clear();
@@ -344,12 +299,12 @@ impl HistoryWriter {
     /// The serialized snapshot is sufficient once SQLite begins the write.
     pub fn append(&self, mut entry: History) -> Result<()> {
         self.check_location()?;
-        let (index, snapshot) =
+        let (summary, snapshot) =
             PreparedHistoryEntry::encode(&entry).context("准备执行历史写入失败")?;
         entry.output = Arc::default();
         self.commit(PreparedHistory::Append(vec![PreparedHistoryEntry {
             entry: &entry,
-            index,
+            summary,
             snapshot,
         }]))
     }
@@ -422,11 +377,13 @@ impl HistoryReader {
         } else {
             SEARCH_BATCH * 4
         };
-        let date_filter = range.map_or_else(String::new, |_| {
-            format!("AND {EXECUTION_SECOND} >= ?5 AND {EXECUTION_SECOND} < ?6")
-        });
-        let by_position =
-            format!("SELECT {HISTORY_COLUMNS} FROM api_history WHERE (position, id) > (?1, ?2)");
+        let date_filter = range.map_or(
+            "",
+            |_| "AND execution_second >= ?5 AND execution_second < ?6",
+        );
+        let by_position = format!(
+            "SELECT {HISTORY_COLUMNS}, execution_second FROM api_history WHERE (position, id) > (?1, ?2)"
+        );
         let mut statement = db.prepare(&format!(
             "{by_position} {date_filter} ORDER BY position, id LIMIT ?3 OFFSET ?4"
         ))?;
@@ -434,7 +391,7 @@ impl HistoryReader {
         let mut probe = if range.is_some() && sql_offset == 0 {
             Some(db.prepare(&format!(
                 "SELECT * FROM ({by_position} ORDER BY position, id LIMIT {date_probe_rows})
-                 WHERE {EXECUTION_SECOND} >= ?5 AND {EXECUTION_SECOND} < ?6
+                 WHERE execution_second >= ?5 AND execution_second < ?6
                  ORDER BY position, id LIMIT ?3 OFFSET ?4"
             ))?)
         } else {
@@ -478,7 +435,7 @@ impl HistoryReader {
                     .labels
                     .lock()
                     .expect("执行历史摘要缓存锁已中毒")
-                    .get(&row.index)?;
+                    .get(&row.summary)?;
                 if !query.is_empty() && !entry.terms.iter().any(|term| term.contains(&query)) {
                     continue;
                 }
@@ -497,7 +454,7 @@ impl HistoryReader {
                 selected_cursor = Some(HistoryCursor(row.position, row.id.clone()));
                 entries.push(HistorySummary {
                     id: row.id,
-                    request_id: entry.request_id.clone(),
+                    request_id: row.request_id,
                     name: label.name.clone(),
                     method: label.method.clone(),
                     address: label.address().to_owned(),
@@ -537,7 +494,8 @@ struct HistoryRow {
     id: String,
     position: i64,
     timestamp: String,
-    index: String,
+    request_id: String,
+    summary: String,
     status: Option<u16>,
     duration_ms: u64,
     outcome: String,
@@ -557,16 +515,17 @@ impl HistoryRow {
             id: row.get(0)?,
             position: row.get(1)?,
             timestamp: row.get(2)?,
-            index: row.get(3)?,
-            status: row.get(4)?,
-            duration_ms: u64::try_from(row.get::<_, i64>(5)?)?,
-            outcome: row.get(6)?,
+            request_id: row.get(3)?,
+            summary: row.get(4)?,
+            status: row.get(5)?,
+            duration_ms: u64::try_from(row.get::<_, i64>(6)?)?,
+            outcome: row.get(7)?,
         })
     }
 
     fn snapshot(&self, db: &Connection) -> Result<Vec<u8>> {
         db.query_row(
-            "SELECT ciphertext FROM api_history_snapshots WHERE history_id = ?1",
+            "SELECT snapshot FROM api_history_snapshots WHERE history_id = ?1",
             [&self.id],
             |row| row.get(0),
         )
@@ -575,14 +534,13 @@ impl HistoryRow {
     }
 
     fn open_snapshot(&self, bytes: Vec<u8>) -> Result<History> {
-        let index = HistoryIndex::read(&self.index)?;
-        let (request, output) =
-            api_requests::open(&index.id, bytes).context("恢复 API 执行历史失败")?;
+        let (request, output) = api_requests::decode_history(&self.request_id, bytes)
+            .context("恢复 API 执行历史失败")?;
         Ok(History {
             id: self.id.clone(),
             timestamp: self.timestamp.clone(),
             request,
-            output: Arc::new(output.context("执行历史快照缺少结果")?),
+            output: Arc::new(output),
             status: self.status,
             duration_ms: self.duration_ms,
             outcome: self.outcome.clone(),

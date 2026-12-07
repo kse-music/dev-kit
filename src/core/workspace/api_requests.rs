@@ -4,24 +4,14 @@ use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::ser::Formatter;
 use std::{
-    io::{self, Read, Write},
+    io::{self, Write},
     path::PathBuf,
 };
 
-pub(super) const PLAIN_JSON_PREFIX: &[u8] = b"DevKit/API/JSON/1\0";
+const LEGACY_JSON_PREFIX: &[u8] = b"DevKit/API/JSON/1\0";
 
-pub(super) fn encode_json(value: &impl Serialize) -> Result<Vec<u8>> {
-    let mut bytes = PLAIN_JSON_PREFIX.to_vec();
-    serde_json::to_writer(&mut bytes, value)?;
-    Ok(bytes)
-}
-
-pub(super) fn decode_json<T: DeserializeOwned>(data: Vec<u8>) -> Result<T> {
-    let bytes = zeroize::Zeroizing::new(data);
-    let json = bytes
-        .strip_prefix(PLAIN_JSON_PREFIX)
-        .context("API 快照格式前缀无效")?;
-    serde_json::from_slice(json).map_err(|_| anyhow::anyhow!("API 快照格式无效"))
+fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
+    serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("API 数据格式无效"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +57,7 @@ struct SnapshotResponse {
 }
 
 fn serialize_output<S: Serializer>(
-    output: &Option<RequestOutput>,
+    output: &RequestOutput,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
@@ -80,112 +70,171 @@ fn serialize_output<S: Serializer>(
         error: &'a Option<String>,
     }
 
-    output
-        .as_ref()
-        .map(|output| OutputRef {
-            response: output.response.as_ref().map(ResponseRef),
-            verdicts: &output.verdicts,
-            error: &output.error,
-        })
-        .serialize(serializer)
+    OutputRef {
+        response: output.response.as_ref().map(ResponseRef),
+        verdicts: &output.verdicts,
+        error: &output.error,
+    }
+    .serialize(serializer)
 }
 
 #[derive(Serialize, Deserialize)]
-struct RequestSnapshot {
-    request: Request,
+#[serde(deny_unknown_fields)]
+struct RequestDefinition<T> {
+    request: T,
     raw_headers: Option<String>,
     body_path: Option<PathBuf>,
     binary_body: Option<BinaryBody>,
     form_paths: Vec<(usize, PathBuf)>,
-    #[serde(serialize_with = "serialize_output")]
-    output: Option<RequestOutput>,
 }
 
-pub(super) fn encode_snapshot(
-    request: &Request,
-    output: Option<&RequestOutput>,
-) -> Result<Vec<u8>> {
-    let encoded_body_bytes = [
-        request.body.binary.as_ref().map_or(0, Vec::len),
-        output
-            .and_then(|output| output.response.as_ref())
-            .map_or(0, |response| response.body.len()),
-    ]
-    .into_iter()
-    .filter_map(|len| base64::encoded_len(len, true))
-    .sum::<usize>();
-    let snapshot = RequestSnapshot {
-        request: request.clone(),
-        raw_headers: request.raw_headers.clone(),
-        body_path: request.body.path.clone(),
-        binary_body: request.body.binary.clone().map(BinaryBody),
-        form_paths: request
-            .body
-            .fields
-            .iter()
-            .enumerate()
-            .filter_map(|(position, field)| Some((position, field.path.clone()?)))
-            .collect(),
-        output: output.cloned(),
-    };
+impl<'a> From<&'a Request> for RequestDefinition<&'a Request> {
+    fn from(request: &'a Request) -> Self {
+        Self {
+            request,
+            raw_headers: request.raw_headers.clone(),
+            body_path: request.body.path.clone(),
+            binary_body: request.body.binary.clone().map(BinaryBody),
+            form_paths: request
+                .body
+                .fields
+                .iter()
+                .enumerate()
+                .filter_map(|(position, field)| Some((position, field.path.clone()?)))
+                .collect(),
+        }
+    }
+}
+
+impl RequestDefinition<Request> {
+    fn into_request(self, id: &str) -> Result<Request> {
+        let mut request = self.request;
+        ensure!(request.id == id, "API 请求标识无效");
+        request.raw_headers = self.raw_headers;
+        request.body.path = self.body_path;
+        request.body.binary = self.binary_body.map(|binary| binary.0);
+        for (position, path) in self.form_paths {
+            request
+                .body
+                .fields
+                .get_mut(position)
+                .context("API 请求的表单字段不存在")?
+                .path = Some(path);
+        }
+        Ok(request)
+    }
+}
+
+fn encode(value: &impl Serialize, body_bytes: usize) -> Result<Vec<u8>> {
+    let encoded_body_bytes = base64::encoded_len(body_bytes, true).unwrap_or(0);
     let capacity = if encoded_body_bytes >= 256 * 1024 {
         encoded_body_bytes.saturating_add(4 * 1024)
     } else {
-        PLAIN_JSON_PREFIX.len()
+        0
     };
     let mut bytes = Vec::with_capacity(capacity);
-    bytes.extend_from_slice(PLAIN_JSON_PREFIX);
-    snapshot.serialize(&mut serde_json::Serializer::with_formatter(
+    value.serialize(&mut serde_json::Serializer::with_formatter(
         &mut bytes,
         SnapshotFormatter,
     ))?;
     Ok(bytes)
 }
 
-pub(super) fn open(id: &str, data: Vec<u8>) -> Result<(Request, Option<RequestOutput>)> {
-    let snapshot: RequestSnapshot = decode_json(data)?;
-    let mut request = snapshot.request;
-    ensure!(request.id == id, "请求快照标识无效");
-    request.raw_headers = snapshot.raw_headers;
-    request.body.path = snapshot.body_path;
-    request.body.binary = snapshot.binary_body.map(|binary| binary.0);
-    for (position, path) in snapshot.form_paths {
-        request
-            .body
-            .fields
-            .get_mut(position)
-            .context("请求快照的表单字段不存在")?
-            .path = Some(path);
-    }
-    Ok((request, snapshot.output))
+fn response_body_len(output: &RequestOutput) -> usize {
+    output
+        .response
+        .as_ref()
+        .map_or(0, |response| response.body.len())
 }
 
-pub(super) fn open_request(id: &str, mut blob: impl Read) -> Result<(Request, bool)> {
-    // The portable writer appends the output after the complete request definition.
-    const OUTPUT: &[u8] = b",\"output\":";
-    let mut bytes = zeroize::Zeroizing::new(Vec::new());
-    let mut offset = 0;
-    loop {
-        let read = blob.by_ref().take(8192).read_to_end(&mut bytes)?;
-        if let Some(index) = bytes[offset..]
-            .windows(OUTPUT.len() + 1)
-            .position(|part| part.starts_with(OUTPUT))
-        {
-            let boundary = offset + index + OUTPUT.len();
-            if bytes[boundary] == b'{' {
-                let mut definition = bytes[..boundary].to_vec();
-                definition.extend_from_slice(b"null}");
-                if let Ok((request, _)) = open(id, definition) {
-                    return Ok((request, true));
-                }
-            }
-        }
-        if read < 8192 {
-            let (request, output) = open(id, std::mem::take(&mut *bytes))?;
-            return Ok((request, output.is_some()));
-        }
-        offset = bytes.len().saturating_sub(OUTPUT.len());
+pub(super) fn encode_request(request: &Request) -> Result<Vec<u8>> {
+    encode(
+        &RequestDefinition::from(request),
+        request.body.binary.as_ref().map_or(0, Vec::len),
+    )
+}
+
+pub(super) fn decode_request(id: &str, data: Vec<u8>) -> Result<Request> {
+    decode::<RequestDefinition<Request>>(&zeroize::Zeroizing::new(data))?.into_request(id)
+}
+
+pub(super) fn encode_output(output: &RequestOutput) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct SavedOutput<'a>(#[serde(serialize_with = "serialize_output")] &'a RequestOutput);
+
+    encode(&SavedOutput(output), response_body_len(output))
+}
+
+pub(super) fn decode_output(data: Vec<u8>) -> Result<RequestOutput> {
+    decode(&zeroize::Zeroizing::new(data))
+}
+
+pub(super) fn encode_history(request: &Request, output: &RequestOutput) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Snapshot<'a> {
+        definition: RequestDefinition<&'a Request>,
+        #[serde(serialize_with = "serialize_output")]
+        output: &'a RequestOutput,
     }
+
+    encode(
+        &Snapshot {
+            definition: request.into(),
+            output,
+        },
+        request
+            .body
+            .binary
+            .as_ref()
+            .map_or(0, Vec::len)
+            .saturating_add(response_body_len(output)),
+    )
+}
+
+pub(super) fn decode_history(id: &str, data: Vec<u8>) -> Result<(Request, RequestOutput)> {
+    if data.starts_with(LEGACY_JSON_PREFIX) {
+        let (request, output) = decode_legacy_snapshot(id, data)?;
+        return Ok((request, output.context("执行历史快照缺少结果")?));
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Snapshot {
+        definition: RequestDefinition<Request>,
+        output: RequestOutput,
+    }
+
+    let snapshot: Snapshot = decode(&zeroize::Zeroizing::new(data))?;
+    Ok((snapshot.definition.into_request(id)?, snapshot.output))
+}
+
+pub(super) fn legacy_snapshot_json(data: &[u8]) -> Result<&[u8]> {
+    data.strip_prefix(LEGACY_JSON_PREFIX)
+        .context("API 快照格式前缀无效")
+}
+
+pub(super) fn decode_legacy_snapshot(
+    id: &str,
+    data: Vec<u8>,
+) -> Result<(Request, Option<RequestOutput>)> {
+    #[derive(Deserialize)]
+    struct LegacySnapshot {
+        request: Request,
+        raw_headers: Option<String>,
+        body_path: Option<PathBuf>,
+        binary_body: Option<BinaryBody>,
+        form_paths: Vec<(usize, PathBuf)>,
+        output: Option<RequestOutput>,
+    }
+    let bytes = zeroize::Zeroizing::new(data);
+    let snapshot: LegacySnapshot = decode(legacy_snapshot_json(&bytes)?)?;
+    let definition = RequestDefinition {
+        request: snapshot.request,
+        raw_headers: snapshot.raw_headers,
+        body_path: snapshot.body_path,
+        binary_body: snapshot.binary_body,
+        form_paths: snapshot.form_paths,
+    };
+    Ok((definition.into_request(id)?, snapshot.output))
 }
 
 #[cfg(test)]
@@ -210,14 +259,13 @@ mod tests {
             response: Some(response),
             ..Default::default()
         };
-        let bytes = encode_snapshot(&request, Some(&output)).unwrap();
-        let json: serde_json::Value =
-            serde_json::from_slice(bytes.strip_prefix(PLAIN_JSON_PREFIX).unwrap()).unwrap();
+        let bytes = encode_history(&request, &output).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         use base64::Engine;
-        assert_eq!(json["binary_body"], STANDARD.encode(sample));
+        assert_eq!(json["definition"]["binary_body"], STANDARD.encode(sample));
         assert_eq!(json["output"], serde_json::to_value(&output).unwrap());
-        let (restored, restored_output) = open(&request.id, bytes).unwrap();
+        let (restored, restored_output) = decode_history(&request.id, bytes).unwrap();
         assert_eq!(restored.body.binary, request.body.binary);
-        assert_eq!(restored_output.unwrap(), output);
+        assert_eq!(restored_output, output);
     }
 }

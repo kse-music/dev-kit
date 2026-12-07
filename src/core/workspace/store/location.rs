@@ -1,9 +1,8 @@
-use super::{DATABASE_FILE, SaveConflict, State, Store, check_schema, connect, revision};
-use anyhow::{Context, Result, ensure};
-use rusqlite::{
-    OpenFlags, TransactionBehavior,
-    backup::{Backup, StepResult},
+use super::{
+    DATABASE_FILE, SaveConflict, State, Store, backup_database, check_schema, connect, revision,
 };
+use anyhow::{Context, Result, ensure};
+use rusqlite::{OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -173,21 +172,7 @@ fn move_workspace(
 
     let stage = tempfile::tempdir_in(&directory).context("无法在目标目录创建暂存区")?;
     let staged_db = stage.path().join(DATABASE_FILE);
-    let reader = connect(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    {
-        let mut copy = connect(
-            &staged_db,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
-        let backup = Backup::new(&reader, &mut copy).context("无法开始复制工作区")?;
-        ensure!(
-            backup.step(-1).context("复制工作区数据库失败")? == StepResult::Done,
-            "无法读取一致的工作区副本"
-        );
-        drop(backup);
-        let journal: String = copy.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
-        ensure!(journal == "delete", "工作区副本仍在使用外部日志文件");
-    }
+    backup_database(source, &staged_db)?;
     #[cfg(unix)]
     let staged_key = stage_key(source, &staged_db)?;
 

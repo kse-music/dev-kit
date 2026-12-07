@@ -208,10 +208,7 @@ pub struct Request {
     pub raw_headers: Option<String>,
     pub body: Body,
     pub assertions: Vec<assertions::Assertion>,
-    #[serde(
-        default = "default_cookies",
-        skip_serializing_if = "cookie_jar_enabled"
-    )]
+    #[serde(default = "default_cookies")]
     pub cookies: bool,
 }
 impl Default for Request {
@@ -234,9 +231,6 @@ impl Default for Request {
 }
 fn default_cookies() -> bool {
     true
-}
-fn cookie_jar_enabled(enabled: &bool) -> bool {
-    *enabled
 }
 impl Request {
     pub fn uses_path_parameter(&self, name: &str) -> bool {
@@ -525,7 +519,7 @@ impl SavedApi {
         out.deferred_outputs.clear();
         let names = self.environment_names();
         for (original, saved) in self.requests.iter().zip(&mut out.requests) {
-            *saved = disk_request(original, &names);
+            *saved = redact_request(original, &names);
         }
         for env in &mut out.environments {
             for field in &mut env.variables {
@@ -756,10 +750,7 @@ impl SavedApi {
         Ok(())
     }
 }
-pub(crate) fn disk_request(
-    request: &Request,
-    names: &std::collections::BTreeSet<String>,
-) -> Request {
+fn redact_request(request: &Request, names: &std::collections::BTreeSet<String>) -> Request {
     let mut saved = request.disk_snapshot();
     preserve_references(request, &mut saved, names);
     saved

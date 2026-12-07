@@ -1,6 +1,158 @@
 use super::*;
 use std::fs;
 
+fn legacy_v9_workspace(path: &std::path::Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(include_str!("../../../tests/fixtures/workspace-v9.sql"))
+        .unwrap();
+}
+
+#[test]
+fn workspace_v9_upgrade_preserves_requests_outputs_history_and_saves() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite3");
+    legacy_v9_workspace(&path);
+    fs::write(
+        config.path().join("storage-location.json"),
+        serde_json::to_vec(&serde_json::json!({ "directory": directory.path() })).unwrap(),
+    )
+    .unwrap();
+    let store = Store::in_config_dir(config.path().to_owned());
+    assert_eq!(store.path(), path);
+    let mut workspace = store.load_for_workbench().unwrap();
+    assert_eq!(workspace.api.containers.len(), 2);
+    assert_eq!(workspace.api.open_tabs, ["saved", "columns"]);
+    assert_eq!(workspace.api.active_request.as_deref(), Some("saved"));
+    assert_eq!(workspace.api.active_environment.as_deref(), Some("env"));
+    assert!(workspace.database.sidebar_auto_hide);
+    let request = &workspace.api.requests[0];
+    assert_eq!(request.name, "Saved with output");
+    assert_eq!(request.parent.as_deref(), Some("service"));
+    assert_eq!(request.raw_headers.as_deref(), Some("X-Sample: synthetic"));
+    assert_eq!(
+        request.body.path.as_deref(),
+        Some(std::path::Path::new("synthetic.bin"))
+    );
+    assert_eq!(
+        request.body.binary.as_deref(),
+        Some([0, 255, 16].as_slice())
+    );
+    assert!(request.cookies);
+    assert_eq!(workspace.api.requests[1].name, "Legacy columns");
+    assert!(!workspace.api.requests[1].cookies);
+    assert!(workspace.api.request_outputs.is_empty());
+    assert_eq!(workspace.api.deferred_outputs.len(), 1);
+    let output = store.prepare_request_output()("saved").unwrap();
+    assert_eq!(
+        output.response.as_ref().unwrap().body.as_ref(),
+        b"saved-body"
+    );
+
+    let reader = store.history_reader().unwrap();
+    let range = HistoryRange::new(
+        "2026-12-02T16:00:00Z".parse().unwrap(),
+        "2026-12-03T16:00:00Z".parse().unwrap(),
+    )
+    .unwrap();
+    let page = reader
+        .page_after(
+            "Saved with output",
+            Some(&range),
+            0,
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].id, "history");
+    let entry = reader.entry("history").unwrap();
+    assert_eq!(&entry.request, request);
+    assert_eq!(entry.output.as_ref(), &output);
+    assert!(
+        reader
+            .entry("missing-detail")
+            .unwrap_err()
+            .to_string()
+            .contains("缺少快照")
+    );
+
+    workspace.api.containers.push(crate::api::Container {
+        id: "new-project".into(),
+        name: "New after upgrade".into(),
+        ..Default::default()
+    });
+    store.save(&workspace).unwrap();
+    let reopened = Store::in_config_dir(config.path().to_owned())
+        .load()
+        .unwrap();
+    assert_eq!(reopened.api.containers, workspace.api.containers);
+    assert_eq!(reopened.api.requests, workspace.api.requests);
+    assert_eq!(reopened.api.request_outputs["saved"].as_ref(), &output);
+
+    let backups: Vec<_> = fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("workspace.sqlite3-v9-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    let backup = rusqlite::Connection::open_with_flags(
+        &backups[0],
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        backup
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        9
+    );
+    assert_eq!(
+        backup
+            .query_row("SELECT count(*) FROM api_containers", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        backup
+            .query_row(
+                "SELECT hex(substr(ciphertext, 1, 18)) FROM api_request_snapshots",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "4465764B69742F4150492F4A534F4E2F3100"
+    );
+}
+
+#[test]
+fn workspace_v9_upgrade_rolls_back_when_a_definition_is_invalid() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite3");
+    legacy_v9_workspace(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE api_requests SET body = 'invalid' WHERE id = 'columns'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let original = fs::read(&path).unwrap();
+    let store = Store::at(path.clone());
+    let error = store.load_for_workbench().unwrap_err();
+    assert!(format!("{error:#}").contains("工作区字段 body 格式无效"));
+    assert!(store.unavailable());
+    assert!(store.save(&Workspace::default()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn independent_history_writes_filter_by_date_page_and_delete_atomically() {
     use crate::api::{History, Request};
@@ -730,7 +882,7 @@ fn deferred_api_outputs_respect_revision_checks_and_follow_disk_on_recovery() {
 }
 
 #[test]
-fn api_request_snapshot_is_portable_and_exports_redacted_definitions() {
+fn api_request_definition_and_output_are_independent_and_exports_are_redacted() {
     use crate::api::exchange::{CollectionFormat, export_projects};
     use crate::api::{Body, BodyKind, Container, Field, Request, RequestOutput, Response};
 
@@ -819,25 +971,45 @@ fn api_request_snapshot_is_portable_and_exports_redacted_definitions() {
         assert!(!export.contains(private));
     }
     let db = rusqlite::Connection::open(store.path()).unwrap();
-    let snapshot = || {
-        db.query_row("SELECT ciphertext FROM api_request_snapshots", [], |r| {
+    let definition = || {
+        db.query_row("SELECT definition FROM api_requests", [], |r| {
             r.get::<_, Vec<u8>>(0)
         })
         .unwrap()
     };
-    assert!(snapshot().starts_with(super::api_requests::PLAIN_JSON_PREFIX));
+    let json: serde_json::Value = serde_json::from_slice(&definition()).unwrap();
+    assert_eq!(json["request"]["cookies"], true);
+    assert!(json.get("output").is_none());
     let copy = tempfile::tempdir().unwrap();
     let copied_path = copy.path().join("workspace.sqlite3");
     fs::copy(store.path(), &copied_path).unwrap();
-    assert_eq!(Store::at(copied_path).load().unwrap().api, loaded.api);
+    let copied = Store::at(copied_path.clone());
+    assert_eq!(copied.load().unwrap().api, loaded.api);
+    let copy_db = rusqlite::Connection::open(copied_path).unwrap();
+    copy_db
+        .execute("UPDATE api_request_outputs SET output=x'00'", [])
+        .unwrap();
+    let mut deferred = copied.load_for_workbench().unwrap();
+    assert_eq!(deferred.api.requests, [request.clone()]);
+    assert!(deferred.api.deferred_outputs.contains(&request.id));
+    assert!(copied.prepare_request_output()(&request.id).is_err());
+    deferred.api.requests[0].name = "rename without loading output".into();
+    copied.save(&deferred).unwrap();
+    deferred.api.requests.clear();
+    deferred.api.deferred_outputs.clear();
+    copied.save(&deferred).unwrap();
+    let remaining: i64 = copy_db
+        .query_row("SELECT count(*) FROM api_request_outputs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0);
 
-    db.execute("UPDATE api_request_snapshots SET ciphertext=x'00'", [])
+    db.execute("UPDATE api_requests SET definition=x'00'", [])
         .unwrap();
     let error = store.load().unwrap_err();
-    assert!(format!("{error:#}").contains("API 快照格式前缀无效"));
+    assert!(format!("{error:#}").contains("API 数据格式无效"));
     assert!(store.unavailable());
     assert!(store.save(&workspace).is_err());
-    assert_eq!(snapshot(), [0]);
+    assert_eq!(definition(), [0]);
 }
 
 #[test]
@@ -864,11 +1036,8 @@ fn invalid_history_summary_reports_an_error_without_changing_the_snapshot() {
         )
         .unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute(
-        "UPDATE api_history SET request=json_set(request, '$.summary', 'AA==')",
-        [],
-    )
-    .unwrap();
+    db.execute("UPDATE api_history SET summary='invalid summary'", [])
+        .unwrap();
 
     let before = fs::read(&path).unwrap();
     let reader = store.history_reader().unwrap();
@@ -969,6 +1138,24 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
+        assert_eq!(version, 1);
+        let application: i64 = db
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .unwrap();
+        db.pragma_update(None, "application_id", 0).unwrap();
+        let original = fs::read(store.path()).unwrap();
+        assert_eq!(
+            store.save(&updated).unwrap_err().to_string(),
+            "工作区数据库标识无效"
+        );
+        assert_eq!(
+            store.load().unwrap_err().to_string(),
+            "工作区数据库标识无效"
+        );
+        assert_eq!(fs::read(store.path()).unwrap(), original);
+        db.pragma_update(None, "application_id", application)
+            .unwrap();
+        assert_eq!(store.load().unwrap(), workspace);
         for unsupported in [version - 1, version + 1] {
             db.pragma_update(None, "user_version", unsupported).unwrap();
             let original = fs::read(store.path()).unwrap();

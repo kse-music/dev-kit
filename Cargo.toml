@@ -21,7 +21,7 @@ lsp-types = "0.97"
 mysql = { version = "28.0", default-features = false, features = ["minimal-rust", "native-tls"] }
 mongodb = { version = "3.10", default-features = false, features = ["compat-3-0-0", "rustls-tls"] }
 redis = { version = "1.8", default-features = false, features = ["tokio-native-tls-comp", "cluster-async", "sentinel"] }
-rusqlite = { version = "0.38", features = ["backup", "blob", "bundled", "hooks"] }
+rusqlite = { version = "0.38", features = ["backup", "bundled", "hooks"] }
 sql-dialect-fmt-formatter = "1.29"
 native-tls = "0.2"
 postgres-native-tls = "0.5"

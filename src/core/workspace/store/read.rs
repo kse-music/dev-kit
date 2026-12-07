@@ -1,7 +1,7 @@
 use super::super::{Draft, ToolMemory, WindowSize, Workspace, api_requests, protected::protect};
 use super::JWT_DRAFT_BINDING;
 use crate::{
-    api::{Container, Environment, Request},
+    api::{Container, Environment},
     catalog::Tool,
     database::{
         ConnectionGroup, ConnectionProfile, DriverKind, ProtectedPassword, SqlDraft,
@@ -18,7 +18,11 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
 use std::{path::Path, sync::Arc};
 
-fn each(db: &Connection, sql: &str, mut visit: impl FnMut(&Row<'_>) -> Result<()>) -> Result<()> {
+pub(super) fn each(
+    db: &Connection,
+    sql: &str,
+    mut visit: impl FnMut(&Row<'_>) -> Result<()>,
+) -> Result<()> {
     let mut statement = db.prepare(sql)?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -31,7 +35,7 @@ fn one(db: &Connection, table: &str, visit: impl FnOnce(&Row<'_>) -> Result<()>)
     let mut rows = statement.query([])?;
     visit(rows.next()?.context("缺少工作区状态行")?)
 }
-fn json<T: DeserializeOwned>(row: &Row<'_>, field: &str) -> Result<T> {
+pub(super) fn json<T: DeserializeOwned>(row: &Row<'_>, field: &str) -> Result<T> {
     let value: String = row.get(field)?;
     serde_json::from_str(&value).map_err(|_| anyhow::anyhow!("工作区字段 {field} 格式无效"))
 }
@@ -252,51 +256,37 @@ fn api(db: &Connection, saved: &mut crate::api::SavedApi, defer_outputs: bool) -
         });
         Ok(())
     })?;
-    let snapshot_field = if defer_outputs {
-        "s.rowid"
+    let output_field = if defer_outputs {
+        "o.request_id IS NOT NULL"
     } else {
-        "s.ciphertext"
+        "o.output"
     };
     each(
         db,
-        &format!("SELECT r.*, {snapshot_field} AS snapshot
-                  FROM api_requests r LEFT JOIN api_request_snapshots s ON s.request_id=r.id ORDER BY r.position"),
+        &format!(
+            "SELECT r.id, r.parent, r.definition, {output_field}
+                  FROM api_requests r LEFT JOIN api_request_outputs o ON o.request_id=r.id
+                  ORDER BY r.position"
+        ),
         |r| {
-            let id: String = r.get("id")?;
+            let id: String = r.get(0)?;
+            let request = api_requests::decode_request(&id, r.get(2)?)
+                .context("恢复已保存的 API 请求定义失败")?;
+            let parent: String = r.get(1)?;
+            ensure!(
+                request.parent.as_deref() == Some(parent.as_str()),
+                "API 请求所属目录无效"
+            );
             if defer_outputs {
-                if let Some(row) = r.get::<_, Option<i64>>("snapshot")? {
-                    let blob = db.blob_open("main", "api_request_snapshots", "ciphertext", row, true)?;
-                    let (request, deferred) = api_requests::open_request(&id, blob)
-                        .context("恢复已保存的 API 请求定义失败")?;
-                    if deferred {
-                        saved.deferred_outputs.insert(id);
-                    }
-                    saved.requests.push(request);
-                    return Ok(());
+                if r.get(3)? {
+                    saved.deferred_outputs.insert(id);
                 }
-            } else if let Some(snapshot) = r.get("snapshot")? {
-                let (request, output) = api_requests::open(&id, snapshot)
-                    .context("恢复已保存的 API 请求快照失败")?;
-                if let Some(output) = output {
-                    saved.request_outputs.insert(id, Arc::new(output));
-                }
-                saved.requests.push(request);
-                return Ok(());
+            } else if let Some(data) = r.get(3)? {
+                let output =
+                    api_requests::decode_output(data).context("恢复已保存的 API 请求输出失败")?;
+                saved.request_outputs.insert(id, Arc::new(output));
             }
-            saved.requests.push(Request {
-                id,
-                name: r.get("name")?,
-                parent: r.get("parent")?,
-                method: r.get("method")?,
-                url: r.get("url")?,
-                path_params: vec![],
-                query: json(r, "query")?,
-                headers: json(r, "headers")?,
-                raw_headers: None,
-                body: json(r, "body")?,
-                assertions: json(r, "assertions")?,
-                cookies: r.get("cookies")?,
-            });
+            saved.requests.push(request);
             Ok(())
         },
     )?;
@@ -323,19 +313,10 @@ fn api(db: &Connection, saved: &mut crate::api::SavedApi, defer_outputs: bool) -
     saved.validate()
 }
 
-pub(super) fn request_snapshot(
-    db: &Connection,
-    id: &str,
-) -> Result<Option<(Request, Option<crate::api::RequestOutput>)>> {
-    request_snapshot_data(db, id)?
-        .map(|data| api_requests::open(id, data).context("恢复已保存的 API 请求快照失败"))
-        .transpose()
-}
-
-pub(super) fn request_snapshot_data(db: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
+pub(super) fn request_output_data(db: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
     Ok(db
         .query_row(
-            "SELECT ciphertext FROM api_request_snapshots WHERE request_id=?1",
+            "SELECT output FROM api_request_outputs WHERE request_id=?1",
             [id],
             |row| row.get(0),
         )

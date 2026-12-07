@@ -1,7 +1,10 @@
 use super::Workspace;
 use anyhow::{Context, Result, ensure};
 use changes::WorkspaceChanges;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{
+    Connection, OpenFlags, TransactionBehavior,
+    backup::{Backup, StepResult},
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -16,6 +19,7 @@ use std::{
 mod changes;
 mod history;
 mod location;
+mod migration;
 mod read;
 mod recovery;
 
@@ -25,8 +29,15 @@ pub use history::{
 pub use recovery::{Recovery, SaveConflict};
 
 const DATABASE_FILE: &str = "workspace.sqlite3";
-const SCHEMA_VERSION: i64 = 9;
+const APPLICATION_ID: i64 = 0x4445_564b; // DEVK
+const SCHEMA_VERSION: i64 = 1;
+const API_SCHEMA: &str = include_str!("api_schema.sql");
 const JWT_DRAFT_BINDING: &[u8] = b"DevKit/tool-draft/jwt";
+
+enum Schema {
+    V9,
+    Current,
+}
 
 enum State {
     Unloaded,
@@ -131,15 +142,22 @@ impl Store {
     fn read_snapshot_with_outputs(&self, defer_outputs: bool) -> Result<(i64, Workspace)> {
         let mut db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let tx = db.transaction()?;
-        check_schema(&tx)?;
-        ensure!(
-            !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
-            "工作区对象关联无效"
-        );
-        let revision = revision(&tx)?;
-        let workspace = read::workspace(&tx, &self.path, defer_outputs)?;
+        if matches!(schema(&tx)?, Schema::V9) {
+            drop(tx);
+            drop(db);
+            return self.upgrade_v9(defer_outputs).context("升级旧版工作区失败");
+        }
+        let snapshot = self.read_workspace(&tx, defer_outputs)?;
         tx.commit()?;
-        Ok((revision, workspace))
+        Ok(snapshot)
+    }
+
+    fn read_workspace(&self, db: &Connection, defer_outputs: bool) -> Result<(i64, Workspace)> {
+        check_links(db)?;
+        Ok((
+            revision(db)?,
+            read::workspace(db, &self.path, defer_outputs)?,
+        ))
     }
 
     pub fn save(&self, workspace: &Workspace) -> Result<()> {
@@ -190,11 +208,10 @@ impl Store {
                 }
                 *expected
             };
-            let data = read::request_snapshot_data(&tx, id)?.context("缺少 API 请求快照")?;
+            let data = read::request_output_data(&tx, id)?.context("缺少 API 请求输出")?;
             tx.commit()?;
-            let (_, output) =
-                super::api_requests::open(id, data).context("恢复已保存的 API 请求快照失败")?;
-            let output = output.context("缺少 API 请求输出")?;
+            let output = super::api_requests::decode_output(data)
+                .context("恢复已保存的 API 请求输出失败")?;
             if let State::Ready {
                 revision: Some(current),
                 workspace,
@@ -293,7 +310,8 @@ impl Store {
             }
         } else {
             tx.execute_batch(include_str!("schema.sql"))?;
-            history::create_date_index(&tx)?;
+            tx.execute_batch(API_SCHEMA)?;
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         changes.apply(&tx)?;
@@ -335,9 +353,47 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
     db.pragma_update(None, "foreign_keys", true)?;
     Ok(db)
 }
-fn check_schema(db: &Connection) -> Result<()> {
+fn schema(db: &Connection) -> Result<Schema> {
+    let application: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if application == 0 && version == 9 {
+        return Ok(Schema::V9);
+    }
+    ensure!(application == APPLICATION_ID, "工作区数据库标识无效");
     ensure!(version == SCHEMA_VERSION, "工作区数据库版本无效");
+    Ok(Schema::Current)
+}
+
+fn check_schema(db: &Connection) -> Result<()> {
+    ensure!(
+        matches!(schema(db)?, Schema::Current),
+        "工作区数据库需要升级"
+    );
+    Ok(())
+}
+
+fn check_links(db: &Connection) -> Result<()> {
+    ensure!(
+        !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "工作区对象关联无效"
+    );
+    Ok(())
+}
+
+fn backup_database(source: &Path, destination: &Path) -> Result<()> {
+    let reader = connect(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut copy = connect(
+        destination,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
+    let backup = Backup::new(&reader, &mut copy).context("无法开始复制工作区")?;
+    ensure!(
+        backup.step(-1).context("复制工作区数据库失败")? == StepResult::Done,
+        "无法读取一致的工作区副本"
+    );
+    drop(backup);
+    let journal: String = copy.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
+    ensure!(journal == "delete", "工作区副本仍在使用外部日志文件");
     Ok(())
 }
 fn revision(db: &Connection) -> Result<i64> {

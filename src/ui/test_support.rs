@@ -34,13 +34,17 @@ impl Harness {
     }
 
     pub(super) fn with_workspace(cx: &mut TestAppContext, workspace: Workspace) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::at(directory.path().join("workspace.sqlite3"));
+        store.save(&workspace).unwrap();
+        Self::with_directory(cx, directory)
+    }
+
+    pub(super) fn with_directory(cx: &mut TestAppContext, directory: tempfile::TempDir) -> Self {
         // The production workers perform real filesystem/rendering I/O on OS threads.
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
         cx.update(|cx| cx.set_reduce_motion(true));
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::at(directory.path().join("workspace.sqlite3"));
-        store.save(&workspace).unwrap();
         Self::open(cx, directory)
     }
 

@@ -120,7 +120,6 @@ impl Operation {
 #[derive(Default)]
 pub(super) struct WorkspaceChanges {
     operations: Vec<Operation>,
-    retained_outputs: Vec<crate::api::Request>,
 }
 
 impl WorkspaceChanges {
@@ -231,14 +230,11 @@ impl WorkspaceChanges {
         if !old_layout {
             next.validate()?;
         }
-        let names = next.environment_names();
-        let old_names = old.map(SavedApi::environment_names).unwrap_or_default();
         if old.is_some_and(|old| {
             old.requests == next.requests
                 && old.request_outputs == next.request_outputs
                 && old.deferred_outputs == next.deferred_outputs
-        }) && old_names == names
-        {
+        }) {
             return Ok(());
         }
         let mut previous: BTreeMap<_, _> = old
@@ -262,109 +258,65 @@ impl WorkspaceChanges {
                 .all(|id| current_ids.contains(id.as_str())),
             "请求输出缺少对应请求"
         );
-        let table = table!(api_request_snapshots, "request_id", "ciphertext");
+        let requests = table!(api_requests, "id", "position parent definition");
+        let outputs = table!(api_request_outputs, "request_id", "output");
         for (position, request) in next.requests.iter().enumerate() {
             let output = next.request_outputs.get(&request.id);
             let old = previous.remove(request.id.as_str());
-            let same_request = old.is_some_and(|(_, old, _, _)| old == request);
-            let same_public = same_request && old_names == names;
-            let same_position = old.is_some_and(|(pos, _, _, _)| pos == position);
             let deferred = next.deferred_outputs.contains(&request.id);
+            let was_deferred = old.is_some_and(|(_, _, _, deferred)| deferred);
+            let old_output = old.and_then(|(_, _, output, _)| output);
             ensure!(!deferred || output.is_none(), "API 请求输出重复");
-            let same_output = old.is_some_and(|(_, _, previous, was_deferred)| {
-                if deferred {
-                    was_deferred || previous.is_some()
-                } else {
-                    !was_deferred && previous == output
-                }
-            });
-            if same_public && same_position && same_output {
-                continue;
-            }
-            let public = crate::api::disk_request(request, &names);
-            let old_public = old.map(|(_, r, _, _)| {
-                if same_public {
-                    public.clone()
-                } else {
-                    crate::api::disk_request(r, &old_names)
-                }
-            });
-            if !same_position || old_public.as_ref() != Some(&public) {
-                if let Some(((pos, _, _, _), old_public)) = old.zip(old_public.as_ref()) {
-                    api_request(before, pos, old_public)?;
-                }
-                api_request(after, position, &public)?;
-            }
-            let needed = request != &public
-                || output.is_some()
-                || deferred
-                || !request.path_params.is_empty();
-            let existed =
-                old.zip(old_public.as_ref())
-                    .is_some_and(|((_, r, result, deferred), public)| {
-                        r != public || result.is_some() || deferred || !r.path_params.is_empty()
-                    });
-            if needed && !(existed && same_request && same_output) {
-                if deferred {
-                    ensure!(same_output, "缺少待保留的 API 请求输出");
-                    self.retained_outputs.push(request.clone());
-                } else {
-                    self.operations
-                        .push(snapshot_operation(request, output.map(AsRef::as_ref))?);
-                }
-            } else if !needed && existed {
+            if !old.is_some_and(|(old_position, old_request, _, _)| {
+                old_position == position && old_request == request
+            }) {
                 self.operations.push(Operation {
-                    table,
+                    table: requests,
                     key: vec![request.id.clone()],
-                    fields: None,
+                    fields: Some(vec![
+                        Value::Integer(i64::try_from(position)?),
+                        Value::from(request.parent.clone()),
+                        Value::Blob(api_requests::encode_request(request)?),
+                    ]),
+                });
+            }
+            if deferred {
+                ensure!(
+                    was_deferred || old_output.is_some(),
+                    "缺少待保留的 API 请求输出"
+                );
+            } else if was_deferred || old_output != output {
+                self.operations.push(Operation {
+                    table: outputs,
+                    key: vec![request.id.clone()],
+                    fields: output
+                        .map(|output| {
+                            api_requests::encode_output(output).map(|data| vec![Value::Blob(data)])
+                        })
+                        .transpose()?,
                 });
             }
         }
-        for (id, (position, request, _, _)) in previous {
-            api_request(
-                before,
-                position,
-                &crate::api::disk_request(request, &old_names),
-            )?;
-            self.operations.push(Operation {
-                table,
+        self.operations
+            .extend(previous.into_keys().map(|id| Operation {
+                table: requests,
                 key: vec![id.to_owned()],
                 fields: None,
-            });
-        }
+            }));
         Ok(())
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.operations.is_empty() && self.retained_outputs.is_empty()
+        self.operations.is_empty()
     }
 
     pub(super) fn apply(&self, db: &Connection) -> Result<()> {
-        for request in &self.retained_outputs {
-            let (_, output) = super::read::request_snapshot(db, &request.id)?
-                .context("缺少待保留的 API 请求快照")?;
-            let output = output.context("缺少待保留的 API 请求输出")?;
-            snapshot_operation(request, Some(&output))?.execute(db)?;
-        }
         for op in &self.operations {
             op.execute(db)
                 .with_context(|| format!("写入工作区表 {} 失败", op.table.name))?;
         }
         Ok(())
     }
-}
-
-fn snapshot_operation(
-    request: &crate::api::Request,
-    output: Option<&crate::api::RequestOutput>,
-) -> Result<Operation> {
-    Ok(Operation {
-        table: table!(api_request_snapshots, "request_id", "ciphertext"),
-        key: vec![request.id.clone()],
-        fields: Some(vec![Value::Blob(api_requests::encode_snapshot(
-            request, output,
-        )?)]),
-    })
 }
 
 fn json(value: &impl Serialize) -> Result<String> {
@@ -593,27 +545,4 @@ fn api_state(rows: &mut Rows, api: &SavedApi) -> Result<()> {
         )?;
     }
     Ok(())
-}
-
-fn api_request(rows: &mut Rows, position: usize, request: &crate::api::Request) -> Result<()> {
-    rows.add(
-        table!(
-            api_requests,
-            "id",
-            "position name parent method url query headers body assertions cookies"
-        ),
-        vec![request.id.clone()],
-        params![
-            i64::try_from(position)?,
-            request.name,
-            request.parent,
-            request.method,
-            request.url,
-            json(&request.query)?,
-            json(&request.headers)?,
-            json(&request.body)?,
-            json(&request.assertions)?,
-            request.cookies
-        ],
-    )
 }

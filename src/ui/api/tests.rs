@@ -548,6 +548,93 @@ fn new_requests_have_the_same_menu_and_only_changed_requests_prompt_on_leave(
 }
 
 #[gpui_kit::test]
+fn legacy_repository_opens_and_can_save_a_new_project(cx: &mut TestAppContext) {
+    use devkit::workspace::Module;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = rusqlite::Connection::open(directory.path().join("workspace.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../../../tests/fixtures/workspace-v9.sql"))
+        .unwrap();
+    drop(db);
+    let h = Harness::with_directory(cx, directory);
+    h.click(cx, ("module", Module::Http as usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.find("api-resource-project").visible());
+        assert!(window.find("api-resource-saved").visible());
+    });
+
+    choose_menu(&h, cx, "api-repository-more", "新建项目");
+    name_resource(&h, cx, "升级后新建项目");
+    h.click(cx, "api-resource-save");
+    let new_id = h.update(cx, |view, _, _| {
+        view.api
+            .saved
+            .containers
+            .iter()
+            .find(|container| container.name == "升级后新建项目")
+            .unwrap()
+            .id
+            .clone()
+    });
+
+    let h = h.reopen(cx);
+    h.click(cx, ("module", Module::Http as usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.find("api-resource-project").visible());
+        assert!(window.find(format!("api-resource-{new_id}")).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn repository_row_menus_align_with_the_repository_menu(cx: &mut TestAppContext) {
+    use devkit::api::{Container, ContainerKind, Request};
+    use devkit::workspace::{Module, Workspace};
+
+    let mut workspace = Workspace::default();
+    workspace.api.containers = vec![
+        Container {
+            id: "project".into(),
+            name: "Project".into(),
+            ..Container::default()
+        },
+        Container {
+            id: "service".into(),
+            name: "Longer service name".into(),
+            kind: ContainerKind::Service,
+            parent: Some("project".into()),
+            ..Container::default()
+        },
+    ];
+    workspace.api.requests = [
+        ("short", "GET", "LLM".into()),
+        (
+            "long",
+            "DELETE",
+            "A request name wider than the sidebar ".repeat(3),
+        ),
+    ]
+    .into_iter()
+    .map(|(id, method, name)| Request {
+        id: id.into(),
+        name,
+        method: method.into(),
+        parent: Some("service".into()),
+        ..Request::default()
+    })
+    .collect();
+    let h = Harness::with_workspace(cx, workspace);
+    h.click(cx, ("module", Module::Http as usize));
+    h.update(cx, |_, window, _| {
+        let right = window.find("api-repository-more").bounds().right();
+        for id in ["project", "service", "short", "long"] {
+            let menu = window.find(format!("api-resource-more-{id}"));
+            assert!(menu.visible());
+            assert_eq!(menu.bounds().right(), right, "menu alignment for {id}");
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn new_request_reveals_its_saved_row_in_the_repository(cx: &mut TestAppContext) {
     use devkit::api::{Container, ContainerKind, Request};
     use devkit::workspace::{Module, Workspace};

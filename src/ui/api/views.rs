@@ -1113,6 +1113,7 @@ impl Workbench {
         let mut item = div()
             .id(SharedString::from(format!("api-resource-{id}")))
             .test_support()
+            .w_full()
             .pl(px((8 + row.depth * 18) as f32))
             .pr_1()
             .h(px(36.))
