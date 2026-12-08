@@ -53,10 +53,15 @@ impl Workbench {
                     })),
             );
 
-        let scope = target.schema.as_ref().map_or_else(
-            || target.database.clone(),
-            |schema| format!("{}.{}", target.database, schema),
-        );
+        let elasticsearch = target.kind == DriverKind::Elasticsearch;
+        let scope = if elasticsearch {
+            connection.profile.name.clone()
+        } else {
+            target.schema.as_ref().map_or_else(
+                || target.database.clone(),
+                |schema| format!("{}.{}", target.database, schema),
+            )
+        };
         let context = div()
             .id("chat2db-scope")
             .test_support()
@@ -69,6 +74,8 @@ impl Workbench {
             .text_ellipsis()
             .child(if ready {
                 scope
+            } else if elasticsearch {
+                tr("请先打开 Elasticsearch 连接").to_owned()
             } else {
                 tr("请先连接并选择数据库").to_owned()
             });
@@ -287,7 +294,14 @@ impl Workbench {
             ));
 
         let target = target.clone();
-        let mongo = target.kind == DriverKind::Mongodb;
+        let (language, waiting, copy) = match target.kind {
+            DriverKind::Mongodb => ("MongoDB", "正在生成 MongoDB 命令…", "复制命令"),
+            DriverKind::Redis => ("Redis", "正在生成 Redis 命令…", "复制命令"),
+            DriverKind::Elasticsearch => {
+                ("Elasticsearch", "正在生成 Elasticsearch 请求…", "复制请求")
+            }
+            _ => ("SQL", "正在生成 SQL…", "复制 SQL"),
+        };
         let answer = div().flex().flex_col().flex_1().min_w_0().gap_1().child(
             div()
                 .flex()
@@ -319,11 +333,7 @@ impl Workbench {
                     .id(("chat2db-waiting", index))
                     .test_support()
                     .text_color(p.muted)
-                    .child(tr(if mongo {
-                        "正在生成 MongoDB 命令…"
-                    } else {
-                        "正在生成 SQL…"
-                    })),
+                    .child(tr(waiting)),
             ),
             Reply::Cancelled => {
                 answer.child(div().text_color(p.muted).child(tr("已取消 Chat2DB 请求")))
@@ -352,18 +362,8 @@ impl Workbench {
                                     .items_center()
                                     .px_2()
                                     .py_1()
-                                    .child(
-                                        div().font_weight(FontWeight::SEMIBOLD).child(if mongo {
-                                            "MongoDB"
-                                        } else {
-                                            "SQL"
-                                        }),
-                                    )
-                                    .child(chat_copy(
-                                        ("chat2db-copy-sql", index),
-                                        if mongo { "复制命令" } else { "复制 SQL" },
-                                        command,
-                                    )),
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(language))
+                                    .child(chat_copy(("chat2db-copy-sql", index), copy, command)),
                             )
                             .child(
                                 div()

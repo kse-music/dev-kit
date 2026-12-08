@@ -210,6 +210,15 @@ pub fn elasticsearch(socket: Socket, trace: Trace) {
             200,
             r#"{"hits":{"total":{"value":20,"relation":"eq"},"hits":[{"_id":"1","_source":{"name":"中文","amount":9223372036854775807},"_seq_no":1,"_primary_term":1}]},"aggregations":{"count":{"value":20}}}"#,
         )
+    } else if first.starts_with("GET /_mapping ") {
+        (
+            200,
+            r#"{"items":{"mappings":{"_meta":{"note":"private-mapping-note"},
+                "properties":{"name":{"type":"text","fields":{"raw":{"type":"keyword"}}},
+                "details":{"type":"nested","properties":{"active":{"type":"boolean"}}}},
+                "runtime":{"score":{"type":"long","script":{"source":"private-runtime-script"}}}}},
+                "empty":{"mappings":{}}}"#,
+        )
     } else if first.contains("/_mapping") {
         (
             200,

@@ -221,6 +221,19 @@ fn handle_request(
                 "command": r#"{"aggregate":"items","pipeline":[{"$merge":"archive"}],"cursor":{}}"#,
             })
             .to_string()
+        } else if question == "Search Elasticsearch items" {
+            json!({
+                "message": "Elasticsearch query",
+                "command": "POST /items/_search\n{\"query\":{\"match\":{\"name\":\"中文\"}}}",
+            })
+            .to_string()
+        } else if question == "Review Elasticsearch write" {
+            json!({"message": "Elasticsearch write", "command": "DELETE /items"}).to_string()
+        } else if question == "Read the Redis key absent" {
+            json!({"message": "Redis query", "command": r#"["GET","absent"]"#}).to_string()
+        } else if question == "Review Redis write" {
+            json!({"message": "Redis write", "command": r#"["SET","sample key","中文"]"#})
+                .to_string()
         } else {
             let sql = match question.as_str() {
                 "Add the order count" => "SELECT count(*) FROM orders;",

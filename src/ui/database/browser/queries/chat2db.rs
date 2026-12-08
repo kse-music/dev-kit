@@ -4,7 +4,10 @@ mod view;
 
 use super::super::*;
 use chrono::{DateTime, Utc};
-use devkit::database::mongo_script;
+use devkit::database::{
+    catalog::ChatSchema, is_simple_elasticsearch_read_query, is_simple_redis_read_query,
+    mongo_script,
+};
 use devkit::models::{
     RemoteModel,
     chat2db::{self, Answer, Turn},
@@ -149,7 +152,7 @@ impl Target {
     }
 
     fn ready(&self, connection: &DatabaseConnection) -> bool {
-        !self.database.is_empty()
+        (self.kind == DriverKind::Elasticsearch || !self.database.is_empty())
             && connection.main.connected
             && !connection.browse.changing_database(&self.database)
             && connection
@@ -311,17 +314,20 @@ impl Workbench {
                 _ => None,
             })
             .collect();
-        let metadata = connection
-            .browse
-            .session
-            .as_ref()
-            .context("数据库目录会话已关闭")
-            .and_then(|browser| {
-                browser.load(BrowseRequest::ChatSchema {
-                    database: target.database.clone(),
-                })
-            });
         let kind = target.kind;
+        let database = target.database.clone();
+        let catalog_reply = (kind != DriverKind::Redis).then(|| {
+            connection
+                .browse
+                .session
+                .as_ref()
+                .context("数据库目录会话已关闭")
+                .and_then(|browser| {
+                    browser.load(BrowseRequest::ChatSchema {
+                        database: database.clone(),
+                    })
+                })
+        });
         let schema = target.schema.clone();
         let (cancel, cancelled) = oneshot::channel();
         let ask = question.clone();
@@ -340,11 +346,18 @@ impl Workbench {
 
         let schema_error = tr("读取数据库结构失败");
         let generate = async move {
-            let schema_reply = async { metadata?.await.context("数据库目录会话已关闭")? }
-                .await
-                .context(schema_error)?;
-            let BrowseReply::ChatSchema(metadata) = schema_reply else {
-                anyhow::bail!("数据库目录返回了非预期的查询结构");
+            let metadata = if let Some(reply) = catalog_reply {
+                let reply = async { reply?.await.context("数据库目录会话已关闭")? }
+                    .await
+                    .context(schema_error)?;
+                let BrowseReply::ChatSchema(metadata) = reply else {
+                    anyhow::bail!("数据库目录返回了非预期的查询结构");
+                };
+                metadata
+            } else {
+                ChatSchema::Redis {
+                    database: database.parse().context("无效的 Redis 库号")?,
+                }
             };
             chat2db::generate(&model, kind, schema.as_deref(), &metadata, &history, &ask).await
         };
@@ -450,27 +463,36 @@ impl Workbench {
         let Some(command) = self.chat2db_command(target, turn).map(str::to_owned) else {
             return;
         };
-        let mongo = target.kind == DriverKind::Mongodb;
-        let read_only = if mongo {
-            mongo_script::is_simple_read_query(&command)
-        } else {
-            super::completion::is_simple_read_query(&command, target.kind)
+        let (read_only, title) = match target.kind {
+            DriverKind::Mongodb => (
+                mongo_script::is_simple_read_query(&command),
+                "执行生成的 MongoDB 命令？",
+            ),
+            DriverKind::Elasticsearch => (
+                is_simple_elasticsearch_read_query(&command),
+                "执行生成的 Elasticsearch 请求？",
+            ),
+            DriverKind::Redis => (
+                is_simple_redis_read_query(&command),
+                "执行生成的 Redis 命令？",
+            ),
+            kind => (
+                super::completion::is_simple_read_query(&command, kind),
+                "执行生成的 SQL？",
+            ),
         };
         if read_only {
             self.run_database_command(QueryAction::RunGenerated(command), window, cx);
             return;
         }
         let target = target.clone();
-        let (title, warning) = if mongo {
-            (
-                "执行生成的 MongoDB 命令？",
-                "此草稿可能修改数据库或执行管理操作，请核对后执行。",
-            )
+        let warning = if matches!(
+            target.kind,
+            DriverKind::Mongodb | DriverKind::Elasticsearch | DriverKind::Redis
+        ) {
+            "此草稿可能修改数据库或执行管理操作，请核对后执行。"
         } else {
-            (
-                "执行生成的 SQL？",
-                "此草稿可能修改数据库或包含多条语句，请核对后执行。",
-            )
+            "此草稿可能修改数据库或包含多条语句，请核对后执行。"
         };
         let confirmed = dialogs::confirm(
             tr(title),

@@ -22,9 +22,13 @@ pub use config::{
     ElasticsearchConfig, MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase,
     ServerConfig, SqlDraft, SqliteConfig, TableColumnWidths,
 };
+pub use elasticsearch::is_simple_read_query as is_simple_elasticsearch_read_query;
+pub(crate) use elasticsearch::validate_chat_request as validate_elasticsearch_chat_request;
 pub use mongodb::script as mongo_script;
 pub use mongodb::validate_mongo_document_edit;
 pub use password::SavedPassword;
+pub use redis::is_simple_read_query as is_simple_redis_read_query;
+pub(crate) use redis::validate_chat_command as validate_redis_chat_command;
 pub use redis::validate_redis_key_edit;
 use result::QueryPreview;
 pub use result::{Cell, Execution, ROW_LIMIT, ResultSet};

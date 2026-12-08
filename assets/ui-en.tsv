@@ -72,6 +72,7 @@ Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are 
 更改模型会开始新对话	Changing the model starts a new conversation
 选择已注册模型，然后输入查询问题。	Choose a registered model and enter a question.
 请先连接并选择数据库	Connect and select a database first
+请先打开 Elasticsearch 连接	Open the Elasticsearch connection first
 表结构	Table schema
 读取数据库结构失败	Could not read the database schema
 查询问题	Query question
@@ -79,16 +80,21 @@ Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are 
 请输入查询问题	Enter a query question
 正在生成 SQL…	Generating SQL…
 正在生成 MongoDB 命令…	Generating MongoDB command…
+正在生成 Redis 命令…	Generating Redis command…
+正在生成 Elasticsearch 请求…	Generating Elasticsearch request…
 你	You
 复制问题	Copy question
 复制 SQL	Copy SQL
 复制命令	Copy command
+复制请求	Copy request
 用时不到 1 秒	Took less than 1s
 用时 {seconds}秒	Took {seconds}s
 用时 {minutes}分钟 {seconds}秒	Took {minutes}m {seconds}s
 执行	Execute
 执行生成的 SQL？	Execute generated SQL?
 执行生成的 MongoDB 命令？	Execute generated MongoDB command?
+执行生成的 Redis 命令？	Execute generated Redis command?
+执行生成的 Elasticsearch 请求？	Execute generated Elasticsearch request?
 此草稿可能修改数据库或包含多条语句，请核对后执行。	This draft may change the database or contain multiple statements. Review it before executing.
 此草稿可能修改数据库或执行管理操作，请核对后执行。	This draft may change the database or perform an administrative operation. Review it before executing.
 Enter 发送 · Shift+Enter 换行	Enter to send · Shift+Enter for a new line

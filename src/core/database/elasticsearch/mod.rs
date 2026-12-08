@@ -2,8 +2,8 @@ mod edit;
 pub(super) mod find;
 
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ElasticsearchFind, ElasticsearchIndexOverview,
-    ElasticsearchIndexRequest, TABLE_PAGE_SIZE,
+    BrowseReply, BrowseRequest, CatalogEntry, ChatSchema, ElasticsearchFind,
+    ElasticsearchIndexOverview, ElasticsearchIndexRequest, TABLE_PAGE_SIZE,
 };
 use crate::database::nosql::editing::{WriteFailure, bounded_commit, write_failure};
 use crate::database::nosql::{
@@ -122,6 +122,32 @@ fn parse_request(text: &str) -> Result<(Method, &str, Option<&str>)> {
         (!body.trim().is_empty()).then_some(body.trim()),
     ))
 }
+
+pub(crate) fn validate_chat_request(text: &str) -> Result<()> {
+    let (_, _, body) = parse_request(text)?;
+    if let Some(body) = body {
+        let _: serde_json::Map<String, Value> =
+            serde_json::from_str(body).context("请求正文应为单个 JSON 对象")?;
+    }
+    Ok(())
+}
+
+pub fn is_simple_read_query(text: &str) -> bool {
+    let Ok((Method::GET | Method::POST, path, _)) = parse_request(text) else {
+        return false;
+    };
+    let path = path.split_once('?').map_or(path, |(path, _)| path);
+    let path = &path[1..];
+    match path.split_once('/') {
+        Some((index, endpoint)) => {
+            matches!(endpoint, "_search" | "_count")
+                && !index.contains('%')
+                && validate_index_name(index).is_ok()
+        }
+        None => matches!(path, "_search" | "_count"),
+    }
+}
+
 impl ElasticsearchDriver {
     async fn index_data(
         &self,
@@ -527,6 +553,10 @@ impl DatabaseDriver for ElasticsearchDriver {
                     }).collect();
                     Ok(BrowseReply::Tables(entries))
                 }
+                BrowseRequest::ChatSchema { .. } => {
+                    let mapping = self.request(Method::GET, "/_mapping", None).await?;
+                    Ok(BrowseReply::ChatSchema(ChatSchema::from_elasticsearch_mapping(&mapping)?))
+                }
                 BrowseRequest::Data { table, page } => {
                     self.index_data(&table.name, *page, &ElasticsearchFind::default()).await
                 }
@@ -555,5 +585,30 @@ mod tests {
         assert!(parse_request("GET https://example.com").is_err());
         assert!(parse_request("GET //example.com").is_err());
         assert_eq!(index_path("a/b", "_search"), "/a%2Fb/_search");
+    }
+
+    #[test]
+    fn only_simple_count_and_search_requests_bypass_chat2db_confirmation() {
+        for command in [
+            "GET /_search",
+            "POST /items/_count?pretty=true\n{}",
+            "POST /项目/_search\n{}",
+        ] {
+            assert!(is_simple_read_query(command), "{command}");
+            assert!(validate_chat_request(command).is_ok());
+        }
+        for command in [
+            "DELETE /items/_search",
+            "POST /items/_delete_by_query\n{}",
+            "GET /../_search",
+            "POST /items/../_search",
+            "GET /items%2f..%2fother/_search",
+            "GET //example.invalid/_search",
+        ] {
+            assert!(!is_simple_read_query(command), "{command}");
+        }
+        assert!(validate_chat_request("POST /items/_search\n{}\n{}").is_err());
+        assert!(validate_chat_request("POST /items/_search\n[]").is_err());
+        assert!(validate_chat_request("GET https://example.invalid/_search").is_err());
     }
 }

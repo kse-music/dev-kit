@@ -106,6 +106,69 @@ fn parse_command(text: &str) -> Result<Vec<String>> {
     );
     Ok(args)
 }
+
+fn editor_command(text: &str) -> Result<Vec<String>> {
+    let args = parse_command(text)?;
+    ensure!(
+        !matches!(
+            args[0].to_ascii_uppercase().as_str(),
+            "SUBSCRIBE" | "PSUBSCRIBE" | "SSUBSCRIBE" | "MONITOR" | "AUTH" | "HELLO"
+        ),
+        "该编辑器不支持订阅/监视或认证命令；认证请编辑连接配置"
+    );
+    Ok(args)
+}
+
+pub(crate) fn validate_chat_command(text: &str) -> Result<()> {
+    editor_command(text).map(drop)
+}
+
+pub fn is_simple_read_query(text: &str) -> bool {
+    let Ok(args) = parse_command(text) else {
+        return false;
+    };
+    matches!(
+        args[0].to_ascii_uppercase().as_str(),
+        "PING"
+            | "DBSIZE"
+            | "SCAN"
+            | "EXISTS"
+            | "TYPE"
+            | "TTL"
+            | "PTTL"
+            | "GET"
+            | "MGET"
+            | "GETRANGE"
+            | "STRLEN"
+            | "HGET"
+            | "HMGET"
+            | "HGETALL"
+            | "HEXISTS"
+            | "HKEYS"
+            | "HLEN"
+            | "HSCAN"
+            | "HVALS"
+            | "LINDEX"
+            | "LLEN"
+            | "LRANGE"
+            | "SCARD"
+            | "SISMEMBER"
+            | "SMISMEMBER"
+            | "SMEMBERS"
+            | "SSCAN"
+            | "ZCARD"
+            | "ZCOUNT"
+            | "ZRANGE"
+            | "ZREVRANGE"
+            | "ZRANGEBYSCORE"
+            | "ZSCAN"
+            | "ZSCORE"
+            | "XLEN"
+            | "XRANGE"
+            | "XREVRANGE"
+    )
+}
+
 fn value_cell(value: &RedisValue) -> Cell {
     match value {
         RedisValue::Nil => Cell::Null,
@@ -147,25 +210,10 @@ fn result(value: RedisValue) -> ResultSet {
 }
 impl DatabaseDriver for RedisDriver {
     fn execute(&mut self, text: &str, cancel: &AtomicBool) -> Execution {
-        let args = match parse_command(text) {
+        let args = match editor_command(text) {
             Ok(value) => value,
             Err(error) => return syntax_error(error),
         };
-        if [
-            "SUBSCRIBE",
-            "PSUBSCRIBE",
-            "SSUBSCRIBE",
-            "MONITOR",
-            "AUTH",
-            "HELLO",
-        ]
-        .iter()
-        .any(|name| args[0].eq_ignore_ascii_case(name))
-        {
-            return syntax_error(anyhow::anyhow!(
-                "该编辑器不支持订阅/监视或认证命令；认证请编辑连接配置"
-            ));
-        }
         let outcome = self.runtime.block_on(interruptible(cancel, async {
             let value: RedisValue = self
                 .connection
@@ -288,5 +336,35 @@ mod tests {
             Cell::Binary(vec![0xff])
         );
         assert_eq!(value_cell(&RedisValue::Nil), Cell::Null);
+    }
+
+    #[test]
+    fn chat2db_checks_redis_commands_with_the_editor_parser() {
+        for command in [
+            r#"["get","有空格的 键"]"#,
+            "SCAN 0 MATCH item:* COUNT 50",
+            "HGETALL profile",
+        ] {
+            assert!(is_simple_read_query(command), "{command}");
+            assert!(validate_chat_command(command).is_ok(), "{command}");
+        }
+        for command in [
+            "SET key value",
+            r#"["GETEX","key","PERSIST"]"#,
+            "SORT key STORE other",
+            "SELECT 2",
+            "EVAL script 0",
+        ] {
+            assert!(!is_simple_read_query(command), "{command}");
+        }
+        for command in [
+            "GET key\nDEL key",
+            r#"["SCAN",0]"#,
+            "AUTH placeholder",
+            r#"["SUBSCRIBE","channel"]"#,
+        ] {
+            assert!(!is_simple_read_query(command), "{command}");
+            assert!(validate_chat_command(command).is_err(), "{command}");
+        }
     }
 }

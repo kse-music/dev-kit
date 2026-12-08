@@ -1,6 +1,6 @@
 use super::quote_identifier;
 use crate::database::{Cell, DriverKind, ResultSet};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use mongodb::bson::{Bson, spec::ElementType};
 use serde::Serialize;
 use serde_json::Value;
@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum ChatSchema {
     Tables(Vec<ChatTable>),
     Collections(Vec<ChatCollection>),
+    Indices(Vec<ChatIndex>),
+    Redis { database: u32 },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -45,7 +47,38 @@ struct ChatField {
     types: Vec<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct ChatIndex {
+    index: String,
+    fields: Vec<ChatField>,
+}
+
 impl ChatSchema {
+    pub(crate) fn from_elasticsearch_mapping(value: &Value) -> Result<Self> {
+        let entries = value
+            .as_object()
+            .context("Elasticsearch 索引映射格式无效")?;
+        let mut indices = Vec::with_capacity(entries.len());
+        for (name, entry) in entries {
+            let mapping = entry["mappings"]
+                .as_object()
+                .context("Elasticsearch 索引映射格式无效")?;
+            let mut fields = Vec::new();
+            for key in ["properties", "runtime"] {
+                if let Some(properties) = mapping.get(key).and_then(Value::as_object) {
+                    collect_elasticsearch_fields(properties, &mut Vec::new(), &mut fields);
+                }
+            }
+            fields.sort_by(|a, b| a.path.cmp(&b.path));
+            indices.push(ChatIndex {
+                index: name.clone(),
+                fields,
+            });
+        }
+        indices.sort_by(|a, b| a.index.cmp(&b.index));
+        Ok(Self::Indices(indices))
+    }
+
     // Each driver projects namespace, table name, table comment, field name,
     // type, and field comment. The query orders the fields by their ordinal.
     pub(crate) fn from_rows(kind: DriverKind, result: ResultSet) -> Result<Self> {
@@ -91,6 +124,30 @@ impl ChatSchema {
                 })
                 .collect(),
         ))
+    }
+}
+
+fn collect_elasticsearch_fields(
+    properties: &serde_json::Map<String, Value>,
+    path: &mut Vec<String>,
+    fields: &mut Vec<ChatField>,
+) {
+    for (name, property) in properties {
+        let kind = property["type"]
+            .as_str()
+            .or_else(|| property["properties"].is_object().then_some("object"));
+        let Some(kind) = kind else { continue };
+        path.push(name.clone());
+        fields.push(ChatField {
+            path: path.clone(),
+            types: vec![kind.to_owned()],
+        });
+        for key in ["properties", "fields"] {
+            if let Some(children) = property[key].as_object() {
+                collect_elasticsearch_fields(children, path, fields);
+            }
+        }
+        path.pop();
     }
 }
 

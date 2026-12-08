@@ -484,22 +484,24 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
             );
             assert!(window.try_find("database-result-tabs").is_none());
         });
-        let supports_query_tools = matches!(
+        let supports_explain = matches!(
             kind,
             DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Mongodb
         );
+        let supports_chat2db =
+            supports_explain || matches!(kind, DriverKind::Elasticsearch | DriverKind::Redis);
         h.update(cx, |_, window, _| {
             assert_eq!(
                 window.try_find("query-toggle-chat2db").is_some(),
-                supports_query_tools
+                supports_chat2db
             );
             assert_eq!(
                 window.try_find("database-explain").is_some(),
-                supports_query_tools
+                supports_explain
             );
             assert!(window.try_find("query-chat2db").is_none());
         });
-        if supports_query_tools {
+        if supports_chat2db {
             h.click(cx, "query-toggle-chat2db");
             h.update(cx, |_, window, _| {
                 let editor = window.find("query-editor").bounds();

@@ -8,7 +8,10 @@ use crate::ui::{
     test_support::Harness,
 };
 use chrono::Timelike;
-use devkit::database::{ConnectionConfig, ConnectionProfile, MongoConfig, SqliteConfig};
+use devkit::database::{
+    Cell, ConnectionConfig, ConnectionProfile, ElasticsearchConfig, MongoConfig, RedisConfig,
+    RedisTopology, SqliteConfig,
+};
 use devkit::models::{RemoteConfig, RemoteEdit};
 use gpui_kit::{AppContext, Focusable, TestAppContext, point, px, size, test::TestWindowExt};
 use std::time::{Duration, Instant};
@@ -30,6 +33,27 @@ fn wait_for(h: &Harness, cx: &mut TestAppContext, check: impl Fn(&Workbench) -> 
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn send_question(h: &Harness, cx: &mut TestAppContext, query: usize, question: &str, turn: usize) {
+    h.update(cx, |view, window, cx| {
+        view.database.connections[0].query_tabs[&query]
+            .chat2db
+            .as_ref()
+            .unwrap()
+            .question
+            .update(cx, |input, cx| {
+                input.set_value(question.to_owned(), window, cx)
+            });
+    });
+    h.click(cx, "chat2db-send");
+    wait_for(h, cx, |view| {
+        let chat = view.database.connections[0].query_tabs[&query]
+            .chat2db
+            .as_ref()
+            .unwrap();
+        chat.turns.len() > turn && chat.pending.is_none()
+    });
 }
 
 fn register_fixture_model(
@@ -459,25 +483,7 @@ fn chat2db_mongo_uses_catalog_metadata_and_confirms_writes(cx: &mut TestAppConte
     h.settle(cx);
     h.click(cx, "query-toggle-chat2db");
 
-    let send = |cx: &mut TestAppContext, text, index| {
-        h.update(cx, |view, window, cx| {
-            view.database.connections[0].query_tabs[&query]
-                .chat2db
-                .as_ref()
-                .unwrap()
-                .question
-                .update(cx, |input, cx| input.set_value(text, window, cx));
-        });
-        h.click(cx, "chat2db-send");
-        wait_for(&h, cx, |view| {
-            let chat = view.database.connections[0].query_tabs[&query]
-                .chat2db
-                .as_ref()
-                .unwrap();
-            chat.turns.len() > index && chat.pending.is_none()
-        });
-    };
-    send(cx, "Find available Mongo items", 0);
+    send_question(&h, cx, query, "Find available Mongo items", 0);
     {
         let requests = server.requests.lock().unwrap();
         let raw = std::str::from_utf8(&requests[1]).unwrap();
@@ -567,7 +573,7 @@ fn chat2db_mongo_uses_catalog_metadata_and_confirms_writes(cx: &mut TestAppConte
         .iter()
         .filter(|name| name.as_str() == "listCollections")
         .count();
-    send(cx, "Review Mongo write", 1);
+    send_question(&h, cx, query, "Review Mongo write", 1);
     {
         let requests = server.requests.lock().unwrap();
         let system_message = |index: usize| {
@@ -602,6 +608,210 @@ fn chat2db_mongo_uses_catalog_metadata_and_confirms_writes(cx: &mut TestAppConte
     assert!(details.contains("\"$merge\": \"archive\""));
     h.click(cx, "confirm-cancel");
     assert!(!trace.lock().unwrap().iter().any(|name| name == "aggregate"));
+}
+
+#[gpui_kit::test]
+fn chat2db_elasticsearch_uses_index_mappings_and_confirms_writes(cx: &mut TestAppContext) {
+    let server = api_server::Server::new();
+    let es = nosql_server::Server::new(nosql_server::elasticsearch);
+    let h = Harness::with_workspace(cx, Workspace::default());
+    let model = register_fixture_model(&h, cx, &server);
+    let source = "GET /";
+    h.update(cx, |view, window, cx| {
+        view.workspace.chat2db_model_id = Some(model);
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "es-chat2db-test".into(),
+                name: "Synthetic indices".into(),
+                config: ConnectionConfig::Elasticsearch(ElasticsearchConfig {
+                    host: "127.0.0.1".into(),
+                    port: es.port,
+                    user: String::new(),
+                    tls: false,
+                }),
+                group: None,
+                command: String::new(),
+            },
+            window,
+            cx,
+        ));
+    });
+    cx.simulate_window_resize(h.window.into(), size(px(1180.), px(780.)));
+    h.click(cx, ("module", Module::Database as usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let query = h.update(cx, |view, window, cx| {
+        view.open_query_text("es-chat2db-test", "", None, source.into(), window, cx)
+            .unwrap()
+    });
+    h.settle(cx);
+    h.click(cx, "query-toggle-chat2db");
+
+    send_question(&h, cx, query, "Search Elasticsearch items", 0);
+    {
+        let requests = server.requests.lock().unwrap();
+        let raw = std::str::from_utf8(&requests[1]).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let (instructions, metadata) = payload["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .split_once("\nElasticsearch index metadata: ")
+            .unwrap();
+        assert!(instructions.contains("POST /<index>/_search"));
+        assert!(instructions.contains("using Query DSL"));
+        assert!(!raw.contains("private-mapping-note") && !raw.contains("private-runtime-script"));
+        assert_eq!(payload["store"], false);
+        let metadata: serde_json::Value = serde_json::from_str(metadata).unwrap();
+        assert_eq!(
+            metadata,
+            serde_json::json!([
+                {"index": "empty", "fields": []},
+                {"index": "items", "fields": [
+                    {"path": ["details"], "types": ["nested"]},
+                    {"path": ["details", "active"], "types": ["boolean"]},
+                    {"path": ["name"], "types": ["text"]},
+                    {"path": ["name", "raw"], "types": ["keyword"]},
+                    {"path": ["score"], "types": ["long"]}
+                ]}
+            ])
+        );
+    }
+    assert!(
+        !es.trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.contains("/_search"))
+    );
+    h.click(cx, ("chat2db-copy-sql", 0usize));
+    cx.update(|cx| {
+        let command = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert_eq!(
+            command,
+            "POST /items/_search\n{\"query\":{\"match\":{\"name\":\"中文\"}}}"
+        );
+    });
+    h.click(cx, ("chat2db-execute", 0usize));
+    assert!(h.confirmation(cx).is_none());
+    h.update(cx, |view, _, cx| {
+        let connection = &view.database.connections[0];
+        let pane = &connection.query_tabs[&query];
+        assert_eq!(pane.editor.read(cx).value(), source);
+        assert_eq!(connection.drafts[&query].command, source);
+        assert!(pane.execution.error.is_none(), "{:?}", pane.execution.error);
+        assert_eq!(pane.execution.results[1].row_count, 1);
+    });
+
+    send_question(&h, cx, query, "Review Elasticsearch write", 1);
+    h.click(cx, ("chat2db-execute", 1usize));
+    let (title, details) = h.confirmation(cx).unwrap();
+    assert_eq!(title, "执行生成的 Elasticsearch 请求？");
+    assert!(details.contains("DELETE /items"));
+    h.click(cx, "confirm-cancel");
+    assert!(
+        !es.trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.starts_with("DELETE"))
+    );
+}
+
+#[gpui_kit::test]
+fn chat2db_redis_uses_selected_database_and_confirms_writes(cx: &mut TestAppContext) {
+    let server = api_server::Server::new();
+    let redis = nosql_server::Server::new(nosql_server::redis);
+    let h = Harness::with_workspace(cx, Workspace::default());
+    let model = register_fixture_model(&h, cx, &server);
+    h.update(cx, |view, window, cx| {
+        view.workspace.chat2db_model_id = Some(model);
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "redis-chat2db-test".into(),
+                name: "Synthetic Redis".into(),
+                config: ConnectionConfig::Redis(RedisConfig {
+                    host: "127.0.0.1".into(),
+                    port: redis.port,
+                    user: String::new(),
+                    database: 0,
+                    topology: RedisTopology::Standalone,
+                    tls: false,
+                }),
+                group: None,
+                command: String::new(),
+            },
+            window,
+            cx,
+        ));
+    });
+    cx.simulate_window_resize(h.window.into(), size(px(1180.), px(780.)));
+    h.click(cx, ("module", Module::Database as usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let source = "PING";
+    let query = h.update(cx, |view, window, cx| {
+        view.open_query_text("redis-chat2db-test", "2", None, source.into(), window, cx)
+            .unwrap()
+    });
+    h.settle(cx);
+    h.click(cx, "query-toggle-chat2db");
+    let initial_commands = redis.trace.lock().unwrap().len();
+    send_question(&h, cx, query, "Read the Redis key absent", 0);
+    assert_eq!(redis.trace.lock().unwrap().len(), initial_commands);
+    {
+        let requests = server.requests.lock().unwrap();
+        let raw = std::str::from_utf8(&requests[1]).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let system = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("read-only Redis command"));
+        assert!(system.contains("JSON array of strings"));
+        assert!(system.ends_with("Selected Redis logical database: 2"));
+        assert_eq!(payload["store"], false);
+    }
+    h.click(cx, ("chat2db-copy-sql", 0usize));
+    cx.update(|cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            r#"["GET","absent"]"#
+        );
+    });
+    h.click(cx, ("chat2db-execute", 0usize));
+    assert!(h.confirmation(cx).is_none());
+    h.update(cx, |view, _, cx| {
+        let connection = &view.database.connections[0];
+        let pane = &connection.query_tabs[&query];
+        assert_eq!(connection.drafts[&query].database, "2");
+        assert_eq!(connection.drafts[&query].command, source);
+        assert_eq!(pane.editor.read(cx).value(), source);
+        assert!(pane.execution.error.is_none(), "{:?}", pane.execution.error);
+        assert_eq!(pane.execution.results[0].rows, vec![vec![Cell::Null]]);
+    });
+
+    send_question(&h, cx, query, "Review Redis write", 1);
+    h.click(cx, ("chat2db-execute", 1usize));
+    let (title, details) = h.confirmation(cx).unwrap();
+    assert_eq!(title, "执行生成的 Redis 命令？");
+    assert!(details.contains(r#"["SET","sample key","中文"]"#));
+    h.click(cx, "confirm-cancel");
+    assert!(
+        !redis
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| command.starts_with("SET|"))
+    );
+    h.click(cx, ("chat2db-execute", 1usize));
+    h.click(cx, "confirm-action");
+    let trace = redis.trace.lock().unwrap();
+    assert!(trace.iter().any(|command| command == "SELECT|2"));
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|command| command.as_str() == "SET|sample key|中文")
+            .count(),
+        1
+    );
 }
 
 fn request_tables(payload: &serde_json::Value) -> serde_json::Value {
