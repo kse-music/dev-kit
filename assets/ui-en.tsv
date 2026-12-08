@@ -25,7 +25,6 @@
 大	Large
 特大	Extra large
 超大	Largest
-工作区 SQLite 数据库	Workspace SQLite database
 数据与存储	Data and storage
 当前数据目录	Current data directory
 复制目录路径	Copy directory path
@@ -39,7 +38,6 @@
 更改数据目录失败	Could not change the data directory
 已切换数据目录，原目录的数据已保留。	Data directory changed. The data in the original directory was kept.
 所选目录已经在使用。	The selected directory is already in use.
-复制路径	Copy path
 远程模型	Remote Models
 本地 CLI	Local CLI
 搜索模型 ID、名称或连接地址	Search by model ID, name, or URL
@@ -444,7 +442,6 @@ JSON 格式错误	Invalid JSON
 首页	Home
 工具	Tools
 工作区	Workspace
-本地优先	Local first
 已运行 {duration}	Uptime {duration}
 本次运行	Current session
 运行时长	Elapsed time
@@ -487,6 +484,11 @@ JWT 解析	JWT Inspector
 修改后文本	Modified text
 查看错误详情	View error details
 工具错误	Tool error
+源码 · 可拖入文件	Source · Drop a file
+输入 · 可拖入文件	Input · Drop a file
+正在读取文件…	Reading file…
+请一次拖入一个文件。	Drop one file at a time.
+读取文件失败	Could not read file
 源码	Source
 输入	Input
 输出	Output
@@ -546,6 +548,16 @@ JWT 解析	JWT Inspector
 软件更新	Software updates
 检查更新	Check for updates
 检查中…	Checking…
+查看新版本	View new release
+下载并安装	Download and install
+安装更新	Install update
+正在下载并校验安装包，完成后将退出 DevKit 并打开安装向导。	Downloading and verifying the installer. DevKit will close and open setup when ready.
+下载或校验安装包失败。请重试，或从发布页手动下载并安装。	The installer could not be downloaded or verified. Retry or install it from the release page.
+安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装更新」。	Installer verified. Close the other DevKit windows, then select Install update.
+安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装更新」。	Installer verified. Resolve unsaved changes or wait for writes to finish, then select Install update.
+安装包已校验。工作区保存失败，处理后可重试安装。	Installer verified. Resolve the workspace save failure before retrying installation.
+无法打开安装向导。请重试，或从发布页手动下载并安装。	Setup could not open. Retry or install it from the release page.
+无法打开 DevKit 安装向导。请从发布页手动下载并安装。	DevKit Setup could not open. Download and run the installer from the release page.
 发布记录	Release history
 应用版本	Application version
 构建时间	Build time

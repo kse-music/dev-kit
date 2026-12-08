@@ -720,6 +720,62 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
 }
 
 #[gpui_kit::test]
+fn large_json_paste_keeps_the_full_input_editable_and_undoable(cx: &mut TestAppContext) {
+    let original = r#"{"keep":true}"#;
+    let h = Harness::new(cx, Tool::Json, original);
+    let long_value = "x".repeat(2048);
+    let rows = (0..19_998)
+        .map(|row| {
+            let suffix = if row == 0 { long_value.as_str() } else { "" };
+            format!(r#"  "row{row:05}": "{row:07}{suffix}""#)
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let expected = format!("{{\n{rows}\n}}");
+    let source = expected.replace(": ", ":");
+    assert_eq!(source.lines().count(), 20_000);
+    assert!((450_000..550_000).contains(&source.len()));
+
+    paste_tool_text(&h, cx, false, true, source.clone());
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        let input = tab.input.read(cx);
+        assert!(input.value() == source, "editor must keep the entire paste");
+        assert!(
+            tab.draft.input == source,
+            "draft must keep the entire paste"
+        );
+        assert!(!input.presentation().is_readonly());
+        assert!(input.language_name().is_empty());
+        assert_eq!(input.display_map().wrap_row_count(), 20_000);
+        assert!(tab.error.is_none(), "{:?}", tab.error);
+    });
+
+    h.settle_live(cx);
+    h.click(cx, "tool-copy");
+    h.update(cx, |view, window, cx| {
+        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == expected);
+        view.tabs[0]
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-z", cx);
+    })
+    .unwrap();
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.draft.input, original);
+        assert_eq!(tab.input.read(cx).language_name(), "json");
+        assert_eq!(tab.output_text(cx), "{\n  \"keep\": true\n}");
+    });
+}
+
+#[gpui_kit::test]
 fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppContext) {
     use super::{EDITOR_MAX_BYTES, EDITOR_MAX_LINE_BYTES, EDITOR_MAX_LINES, TOOLS};
 
@@ -729,7 +785,10 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
             Tool::Json,
             false,
             r#"{"ready":true}"#,
-            format!(r#"{{"body":"{}"}}"#, "x".repeat(EDITOR_MAX_BYTES * 12)),
+            format!(
+                "[\n{}null\n]",
+                format!("{}\n", " ".repeat(1023)).repeat(EDITOR_MAX_BYTES / 1024)
+            ),
         ),
         (
             Tool::Config,
@@ -1333,6 +1392,41 @@ fn swapping_oversized_base64_result_uses_the_complete_result(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn large_markdown_paste_keeps_source_editable_and_bounds_live_preview(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Markdown, "");
+    let source = format!(
+        "{}- End of Markdown sample",
+        "- **Markdown row** text.\n".repeat(19_999)
+    );
+    assert_eq!(source.lines().count(), 20_000);
+    assert!((450_000..550_000).contains(&source.len()));
+
+    paste_tool_text(&h, cx, false, false, source.clone());
+    h.settle_live(cx);
+    h.update(cx, |view, window, cx| {
+        let tab = &view.tabs[0];
+        let input = tab.input.read(cx);
+        assert!(input.text() == source.as_str());
+        assert!(!input.presentation().is_readonly());
+        assert!(input.language_name().is_empty());
+        assert_eq!(input.display_map().wrap_row_count(), 20_000);
+        let html = tab.full_output.as_deref().expect("full Markdown output");
+        assert!(html.contains("<li>End of Markdown sample</li>"));
+        assert!(window.try_find("markdown-document").is_none());
+        assert!(tab.error.is_none(), "{:?}", tab.error);
+    });
+
+    paste_tool_text(&h, cx, false, true, "# Small Markdown".into());
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.input.read(cx).language_name(), "markdown");
+        assert!(tab.full_output.is_none());
+        assert!(tab.output_text(cx).contains("<h1>Small Markdown</h1>"));
+    });
+}
+
+#[gpui_kit::test]
 fn oversized_markdown_output_keeps_pdf_export_available(cx: &mut TestAppContext) {
     use super::EDITOR_MAX_LINE_BYTES;
 
@@ -1351,15 +1445,17 @@ fn oversized_markdown_output_keeps_pdf_export_available(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn large_diff_retains_the_full_export_and_marks_the_last_change(cx: &mut TestAppContext) {
-    let common_lines = 800;
-    let common = "same\n".repeat(common_lines);
+    let common_lines = 19_999;
+    let common = "same line in both inputs\n".repeat(common_lines);
     let mut draft = Draft::new(Tool::Diff);
     draft.input = format!("{common}before");
     draft.secondary = format!("{common}after");
     let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
         let tab = &view.tabs[0];
-        assert!(tab.full_output.is_none());
+        assert!(tab.full_output.is_some());
+        assert!(!tab.input.read(cx).presentation().is_readonly());
+        assert!(!tab.secondary.read(cx).presentation().is_readonly());
         assert!(window.try_find("tool-result-header").is_none());
         assert_eq!(
             tab.diff_hunks[0].lines,
@@ -1368,10 +1464,164 @@ fn large_diff_retains_the_full_export_and_marks_the_last_change(cx: &mut TestApp
                 common_lines..common_lines + 1
             ]
         );
+        let expected = format!(
+            "{}- before\n+ after",
+            "  same line in both inputs\n".repeat(common_lines)
+        );
+        assert!(tab.output_text(cx) == expected);
+    });
+}
+
+fn drop_tool_files(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, paths: &[PathBuf]) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, PlatformInput};
+
+    let position = window.find("tool-primary-editor").bounds().center();
+    window.dispatch_event(
+        PlatformInput::FileDrop(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(paths.iter().cloned().collect()),
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn tool_file_drop_loads_json_and_markdown(cx: &mut TestAppContext) {
+    for (tool, name, old, source, expected) in [
+        (
+            Tool::Json,
+            "data.json",
+            r#"{"old":true}"#,
+            r#"{"例子":[1,2]}"#,
+            "{\n  \"例子\": [\n    1,\n    2\n  ]\n}",
+        ),
+        (
+            Tool::Markdown,
+            "readme.md",
+            "# Before",
+            "# 拖入文件\r\n\r\n**内容**\r\n",
+            "<h1>拖入文件</h1>",
+        ),
+    ] {
+        let h = Harness::new(cx, tool, old);
+        let path = h.directory.path().join(name);
+        fs::write(&path, format!("\u{feff}{source}")).unwrap();
+        cx.update_window(h.window.into(), |_, window, cx| {
+            drop_tool_files(window, cx, &[path]);
+        })
+        .unwrap();
+        h.settle_live(cx);
+        cx.executor().advance_clock(Duration::from_millis(250));
+        h.settle(cx);
+        h.update(cx, |view, _, cx| {
+            let tab = &view.tabs[0];
+            assert_eq!(tab.input.read(cx).value(), source);
+            assert_eq!(tab.draft.input, source);
+            assert!(!tab.input.read(cx).presentation().is_readonly());
+            assert!(tab.error.is_none() && tab.file_error.is_none());
+            let output = tab.output_text(cx);
+            if tool == Tool::Json {
+                assert_eq!(output, expected);
+            } else {
+                assert!(tab.preview_ready && output.contains(expected));
+                assert!(output.contains("<strong>内容</strong>"));
+            }
+            let saved = view.store.load().unwrap();
+            assert_eq!(saved.tool_draft(tool).unwrap().input, source);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn tool_file_drop_preserves_input_and_result_on_read_errors(cx: &mut TestAppContext) {
+    let source = r#"{"keep":true}"#;
+    let h = Harness::new(cx, Tool::Json, source);
+    let invalid = h.directory.path().join("invalid.json");
+    fs::write(&invalid, [0xFF]).unwrap();
+    let oversized = h.directory.path().join("oversized.json");
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    for (paths, expected) in [
+        (vec![invalid.clone(), oversized.clone()], "一次拖入一个文件"),
+        (vec![h.directory.path().to_owned()], "普通文件"),
+        (vec![oversized], "16 MiB"),
+        (vec![invalid], "UTF-8"),
+    ] {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            drop_tool_files(window, cx, &paths);
+        })
+        .unwrap();
+        h.settle_live(cx);
+        h.update(cx, |view, _, cx| {
+            let tab = &view.tabs[0];
+            assert_eq!(tab.input.read(cx).value(), source);
+            assert_eq!(tab.output_text(cx), "{\n  \"keep\": true\n}");
+        });
+        h.click(cx, "tool-error");
+        let (_, detail) = h.confirmation(cx).unwrap();
+        assert!(detail.contains(expected), "{detail}");
+        h.answer_confirmation(cx, "确定");
+        h.settle(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn tool_file_drop_formats_full_text_and_respects_later_input(cx: &mut TestAppContext) {
+    use super::{EDITOR_MAX_LINE_BYTES, editor_preview};
+
+    let h = Harness::new(cx, Tool::Json, "");
+    let path = h.directory.path().join("large.json");
+    let body = "x".repeat(EDITOR_MAX_LINE_BYTES);
+    let source = format!(r#"{{"body":"{body}","after":true}}"#);
+    fs::write(&path, &source).unwrap();
+    cx.update_window(h.window.into(), |_, window, cx| {
+        drop_tool_files(window, cx, std::slice::from_ref(&path));
+    })
+    .unwrap();
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.draft.input, source);
+        assert_eq!(tab.input.read(cx).value(), editor_preview(&source));
+        assert!(tab.input.read(cx).presentation().is_readonly());
         assert_eq!(
             tab.output_text(cx),
-            format!("{}- before\n+ after", "  same\n".repeat(common_lines))
+            format!("{{\n  \"body\": \"{body}\",\n  \"after\": true\n}}")
         );
+    });
+
+    let empty = h.directory.path().join("empty.json");
+    fs::write(&empty, "").unwrap();
+    cx.update_window(h.window.into(), |_, window, cx| {
+        drop_tool_files(window, cx, &[empty]);
+    })
+    .unwrap();
+    h.settle_live(cx);
+    let input = h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert!(tab.input.read(cx).value().is_empty());
+        assert!(!tab.input.read(cx).presentation().is_readonly());
+        assert!(tab.output_text(cx).is_empty());
+        tab.input.clone()
+    });
+
+    let edited = r#"{"edited":true}"#;
+    cx.update_window(h.window.into(), |_, window, cx| {
+        drop_tool_files(window, cx, &[path]);
+        input.update(cx, |state, cx| state.replace_all(edited, window, cx));
+    })
+    .unwrap();
+    h.settle_live(cx);
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tabs[0];
+        assert_eq!(tab.input.read(cx).value(), edited);
+        assert_eq!(tab.output_text(cx), "{\n  \"edited\": true\n}");
     });
 }
 

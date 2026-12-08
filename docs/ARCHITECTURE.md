@@ -7,6 +7,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/main.rs` 启动桌面程序。Cargo 从 `src/core/lib.rs` 加载 `devkit` 核心库，供桌面程序、集成测试和示例引用。
 - `src/ui/mod.rs`：GPUI Kit 工作台入口，负责模块切换、窗口生命周期和工作空间保存。`src/ui/tools/` 管理工具标签、编辑器、工具执行和文件操作。
 - `src/ui/image_http.rs` 为文档预览提供 GPUI 图片下载客户端。
+- `src/ui/about.rs` 检查 GitHub 正式版本，并在退出前保护工作区数据。`src/ui/about/update.rs` 为 Windows x64 下载与发布版本匹配的安装包，核对附件大小与 SHA-256。Windows 安装交接脚本等待原进程退出，启动安装向导，并在向导结束后清理临时安装包。
 - `src/core/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
 - `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。

@@ -18,7 +18,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 .\packaging\windows\build.ps1
 ```
 
-脚本读取 Cargo 版本，编译锁定依赖的 Release，并将 `DevKit-v<版本>-windows-x64-setup.exe` 和便携 ZIP 写入 `dist/`。
+脚本读取 Cargo 版本，编译锁定依赖的 Release，默认将 `DevKit-v<版本>-windows-x64-setup.exe`、`DevKit-v<版本>-windows-x64.zip` 和 `SHA256SUMS` 写入 `dist/`。手动发布 Windows x64 版时，将这三个文件一起上传为 Release 附件。校验清单只包含本次打包的两个文件。
 
 脚本在 `PATH` 和 NSIS 默认安装目录查找编译器。使用自定义安装位置时，通过 `-MakeNsis` 指定编译器路径。复用已编译的 Windows x64 程序时，通过 `-Binary` 指定 `devkit.exe`。 [NSIS 3 下载](https://nsis.sourceforge.io/Download)
 

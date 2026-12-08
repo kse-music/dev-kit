@@ -1,5 +1,12 @@
 use super::*;
-use std::{io::Write, path::Path};
+use anyhow::{Context as _, ensure};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::Path,
+};
+
+const MAX_DROPPED_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 enum FileAction {
     Save(String),
@@ -11,6 +18,50 @@ fn is_json_result_action(tool: Tool, action: &str) -> bool {
 }
 
 impl Workbench {
+    pub(super) fn drop_tool_file(
+        &mut self,
+        id: &str,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.draft.id == id) else {
+            return;
+        };
+        tab.file_load = None;
+        tab.file_error = None;
+        let [path] = paths.paths() else {
+            tab.file_error = Some(tr("请一次拖入一个文件。").into());
+            cx.notify();
+            return;
+        };
+        let path = path.clone();
+        let id = id.to_owned();
+        tab.file_load = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_spawn(async move { read_tool_file(&path) })
+                .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                let Some(index) = this.tabs.iter().position(|tab| tab.draft.id == id) else {
+                    return;
+                };
+                let tab = &mut this.tabs[index];
+                tab.file_load = None;
+                match result {
+                    Ok(text) => {
+                        tab.set_source(false, text, window, cx);
+                        this.refresh_tool_input(index, window, cx);
+                    }
+                    Err(error) => {
+                        tab.file_error = Some(format!("{}：{error:#}", tr("读取文件失败")));
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     fn set_option(
         &mut self,
         index: usize,
@@ -343,6 +394,8 @@ impl Workbench {
     pub(super) fn tool_input_changed(&mut self, index: usize, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[index];
         tab.live = None;
+        tab.file_load = None;
+        tab.file_error = None;
         tab.cancel.store(true, Ordering::Relaxed);
         tab.generation += 1;
         tab.busy = false;
@@ -462,6 +515,25 @@ impl Workbench {
             marks.set(decorations, cx);
         }
     }
+}
+
+fn read_tool_file(path: &Path) -> anyhow::Result<String> {
+    let metadata = fs::metadata(path)?;
+    ensure!(metadata.is_file(), "请拖入普通文件");
+    ensure!(
+        metadata.len() <= MAX_DROPPED_FILE_BYTES as u64,
+        "文件超过 16 MiB"
+    );
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_DROPPED_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= MAX_DROPPED_FILE_BYTES, "文件超过 16 MiB");
+    let mut text = String::from_utf8(bytes).context("文件须为 UTF-8 编码")?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    Ok(text)
 }
 
 fn write_result(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

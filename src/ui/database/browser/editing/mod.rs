@@ -324,12 +324,8 @@ impl Workbench {
         table.refresh_grid(cx);
         true
     }
-    pub(crate) fn guard_database_close(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.database.connections.iter().any(|connection| {
+    pub(in crate::ui) fn database_writes_pending(&self) -> bool {
+        self.database.connections.iter().any(|connection| {
             connection.browse.changing_table.is_some()
                 || connection
                     .browse
@@ -341,11 +337,9 @@ impl Workbench {
                     .tables
                     .iter()
                     .any(|table| table.submitting)
-        }) {
-            self.status = "数据库对象操作正在提交，请等待结果后退出".into();
-            cx.notify();
-            return false;
-        }
+        })
+    }
+    pub(in crate::ui) fn database_close_edits(&self, cx: &App) -> (bool, bool) {
         let table_edits = self
             .database
             .connections
@@ -357,6 +351,19 @@ impl Workbench {
                 .keys()
                 .any(|&query| connection.query_is_dirty(query, cx))
         });
+        (table_edits, query_edits)
+    }
+    pub(crate) fn guard_database_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.database_writes_pending() {
+            self.status = "数据库对象操作正在提交，请等待结果后退出".into();
+            cx.notify();
+            return false;
+        }
+        let (table_edits, query_edits) = self.database_close_edits(cx);
         if !table_edits && !query_edits {
             return true;
         }

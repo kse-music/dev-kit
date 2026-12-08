@@ -70,6 +70,10 @@ try {
     $baseName = "DevKit-v$version-windows-x64"
     $installer = Join-Path $output "$baseName-setup.exe"
     $zip = Join-Path $output "$baseName.zip"
+    $checksums = Join-Path $output 'SHA256SUMS'
+    if (Test-Path -LiteralPath $checksums -PathType Leaf) {
+        Remove-Item -LiteralPath $checksums
+    }
     $icon = Join-Path $root 'assets/devkit.ico'
     $script = Join-Path $PSScriptRoot 'devkit.nsi'
     & $MakeNsis /V2 /WX /INPUTCHARSET UTF8 "/DAPP_VERSION=$version" "/DFILE_VERSION=$fileVersion" `
@@ -79,7 +83,13 @@ try {
         throw 'NSIS did not produce a usable DevKit installer.'
     }
     Compress-Archive -LiteralPath $binaryInfo.FullName -DestinationPath $zip -Force
-    Get-Item -LiteralPath $installer, $zip
+
+    $checksumLines = foreach ($package in $zip, $installer) {
+        $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $([IO.Path]::GetFileName($package))"
+    }
+    [IO.File]::WriteAllText($checksums, ($checksumLines -join "`n") + "`n", [Text.Encoding]::ASCII)
+    Get-Item -LiteralPath $installer, $zip, $checksums
 } finally {
     Pop-Location
 }

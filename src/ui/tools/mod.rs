@@ -1,5 +1,6 @@
 use super::tab_menu::{TabClose, tab_close_menu};
 use super::*;
+use gpui_kit::base::input::RopeExt;
 
 mod actions;
 mod diff;
@@ -11,26 +12,62 @@ mod views;
 use actions::mermaid_template;
 use diff::{DiffHunk, DiffScroll};
 
-const EDITOR_MAX_BYTES: usize = 256 * 1024;
+const EDITOR_MAX_BYTES: usize = 1024 * 1024;
 const EDITOR_MAX_LINE_BYTES: usize = 64 * 1024;
-const EDITOR_MAX_LINES: usize = 4_000;
+const EDITOR_MAX_LINES: usize = 25_000;
+const PREVIEW_MAX_BYTES: usize = 256 * 1024;
+const PREVIEW_MAX_LINES: usize = 4_000;
 
-// Bound the work the editor does on the UI thread, including for minified text.
 fn editor_preview(text: &str) -> &str {
-    let mut line_start = 0;
-    let mut lines = 1;
-    for (offset, byte) in text.bytes().take(EDITOR_MAX_BYTES).enumerate() {
-        if byte == b'\n' {
-            if lines == EDITOR_MAX_LINES {
-                return &text[..offset];
-            }
-            lines += 1;
-            line_start = offset + 1;
-        } else if offset - line_start == EDITOR_MAX_LINE_BYTES {
-            return &text[..text.floor_char_boundary(offset)];
+    bounded_editor_text(text, PREVIEW_MAX_BYTES, PREVIEW_MAX_LINES)
+}
+
+fn editable_source(text: &str) -> &str {
+    bounded_editor_text(text, EDITOR_MAX_BYTES, EDITOR_MAX_LINES)
+}
+
+fn visible_source(text: &str) -> &str {
+    if editable_source(text).len() == text.len() {
+        text
+    } else {
+        editor_preview(text)
+    }
+}
+
+fn bounded_editor_text(text: &str, max_bytes: usize, max_lines: usize) -> &str {
+    let text = &text[..text.floor_char_boundary(text.len().min(max_bytes))];
+    let mut offset = 0;
+    for (line_index, line) in text.split_inclusive('\n').enumerate() {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        if content.len() > EDITOR_MAX_LINE_BYTES {
+            return &text[..text.floor_char_boundary(offset + EDITOR_MAX_LINE_BYTES)];
+        }
+        offset += line.len();
+        if line_index + 1 == max_lines && content.len() < line.len() {
+            return &text[..offset - 1];
         }
     }
-    &text[..text.floor_char_boundary(text.len().min(EDITOR_MAX_BYTES))]
+    text
+}
+
+fn update_source_editor_mode(
+    editor: &mut EditorState,
+    tool: Tool,
+    large: bool,
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) {
+    if tool == Tool::Diff {
+        return;
+    }
+    // An empty language disables highlighting in GPUI. Disable wrapping as
+    // well so a bulk edit does not synchronously measure every inserted line.
+    let language = if large { "" } else { tool.language() };
+    if editor.language_name() != language {
+        editor.set_highlighter(language, cx);
+        editor.set_folding(!large, window, cx);
+        editor.set_soft_wrap(!large, window, cx);
+    }
 }
 
 struct Control {
@@ -66,6 +103,8 @@ pub(super) struct Tab {
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) busy: bool,
     live: Option<Task<()>>,
+    pub(super) file_load: Option<Task<()>>,
+    file_error: Option<String>,
     error: Option<String>,
     details: Value,
     pub(super) image: Option<PathBuf>,
@@ -125,14 +164,22 @@ impl Tab {
     }
 
     fn set_source(&mut self, secondary: bool, text: String, window: &mut Window, cx: &mut App) {
+        let tool = self.draft.tool;
         let (editor, draft) = if secondary {
             (&self.secondary, &mut self.draft.secondary)
         } else {
             (&self.input, &mut self.draft.input)
         };
-        let preview = editor_preview(&text);
+        let preview = visible_source(&text);
+        let large = editor_preview(preview).len() < preview.len();
         editor.update(cx, |state, cx| {
+            if large {
+                update_source_editor_mode(state, tool, true, window, cx);
+            }
             state.set_value(preview.to_owned(), window, cx);
+            if !large {
+                update_source_editor_mode(state, tool, false, window, cx);
+            }
             state.set_readonly(preview.len() < text.len(), cx);
         });
         *draft = text;
@@ -146,8 +193,8 @@ impl Tab {
         ] {
             let state = editor.read(cx);
             if !state.presentation().is_readonly() {
-                let text = state.value();
-                if text.as_ref() != draft.as_str() {
+                let text = state.text();
+                if text != draft.as_str() {
                     *draft = text.to_string();
                     changed = true;
                 }
@@ -219,15 +266,21 @@ impl Workbench {
                 .or_insert(field.default.into());
         }
         let mut source_editor = |text: &str| {
-            let preview = editor_preview(text);
+            let preview = visible_source(text);
+            let large = editor_preview(preview).len() < preview.len();
             cx.new(|cx| {
                 let mut state = EditorState::new(window, cx)
-                    .language(draft.tool.language())
+                    .language(if large && !is_diff {
+                        ""
+                    } else {
+                        draft.tool.language()
+                    })
+                    .soft_wrap(!(large || is_diff))
+                    .folding(!(large || is_diff))
                     .scroll_beyond_last_line(Some(0))
                     .default_value(preview.to_owned());
                 if is_diff {
-                    state = state.soft_wrap(false).scroll_bounce(false);
-                    state.set_folding(false, window, cx);
+                    state = state.scroll_bounce(false);
                 }
                 state.set_readonly(preview.len() < text.len(), cx);
                 state
@@ -259,6 +312,7 @@ impl Workbench {
         }
         for (side, editor) in [&input, &secondary].into_iter().enumerate() {
             let id = draft.id.clone();
+            let tool = draft.tool;
             if is_diff {
                 let id = id.clone();
                 subscriptions.push(cx.observe_in(editor, window, move |this, _, _, cx| {
@@ -268,8 +322,14 @@ impl Workbench {
             subscriptions.push(cx.subscribe_in(
                 editor,
                 window,
-                move |this, _, event: &InputEvent, window, cx| {
+                move |this, editor, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
+                        editor.update(cx, |state, cx| {
+                            let text = state.text();
+                            let large = text.len() > PREVIEW_MAX_BYTES
+                                || text.lines_len() > PREVIEW_MAX_LINES;
+                            update_source_editor_mode(state, tool, large, window, cx);
+                        });
                         this.changed(&id, false, window, cx)
                     }
                 },
@@ -305,6 +365,8 @@ impl Workbench {
             cancel: Arc::new(AtomicBool::new(false)),
             busy: false,
             live: None,
+            file_load: None,
+            file_error: None,
             error: None,
             details: Value::Null,
             image: None,
@@ -364,6 +426,11 @@ impl Workbench {
         if !changed {
             return;
         }
+        self.refresh_tool_input(index, window, cx);
+    }
+
+    fn refresh_tool_input(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[index];
         let tool = tab.draft.tool;
         tab.draft.comparison_cleared = false;
         tab.error = None;
@@ -376,7 +443,7 @@ impl Workbench {
         self.tool_input_changed(index, cx);
         self.schedule_save(window, cx);
         if has_input {
-            let id = id.to_string();
+            let id = self.tabs[index].draft.id.clone();
             let action = tool.primary_action();
             let timer = cx
                 .background_executor()

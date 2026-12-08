@@ -441,7 +441,8 @@ impl Workbench {
         let state = state.clone();
         let view = cx.entity().downgrade();
         let id = tab.draft.id.clone();
-        editor.on_paste(move |clipboard, _, cx| {
+        let tool = tab.draft.tool;
+        editor.on_paste(move |clipboard, window, cx| {
             let clipboard_bytes: usize = clipboard
                 .entries()
                 .iter()
@@ -450,13 +451,24 @@ impl Workbench {
                     _ => None,
                 })
                 .sum();
-            let too_large = clipboard_bytes > EDITOR_MAX_BYTES
-                || clipboard.text().is_some_and(|text| {
+            let candidate = if clipboard_bytes <= EDITOR_MAX_BYTES {
+                clipboard.text().map(|text| {
                     let state = state.read(cx);
-                    let mut candidate = state.value().to_string();
-                    candidate.replace_range(state.selected_range(), &text);
-                    editor_preview(&candidate).len() < candidate.len()
-                });
+                    let selection = state.selected_range();
+                    if selection.len() == state.text().len() {
+                        return text;
+                    }
+                    let mut candidate = state.text().to_string();
+                    candidate.replace_range(selection, &text);
+                    candidate
+                })
+            } else {
+                None
+            };
+            let too_large = clipboard_bytes > EDITOR_MAX_BYTES
+                || candidate
+                    .as_ref()
+                    .is_some_and(|text| editable_source(text).len() < text.len());
             if too_large {
                 let _ = view.update(cx, |this, cx| {
                     if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.draft.id == id) {
@@ -468,6 +480,10 @@ impl Workbench {
                         ));
                         cx.notify();
                     }
+                });
+            } else if candidate.is_some_and(|text| editor_preview(&text).len() < text.len()) {
+                state.update(cx, |state, cx| {
+                    update_source_editor_mode(state, tool, true, window, cx);
                 });
             }
             too_large
@@ -520,6 +536,7 @@ impl Workbench {
             |editor: Editor| editor.appearance(false).bordered(false).h(relative(1.));
         let swap = self.tool_swap_button_builder(index, p, cx);
         let source_tool = matches!(tool, Tool::Markdown | Tool::Mermaid);
+        let supports_file_drop = matches!(tool, Tool::Json | Tool::Markdown);
         let input_limited = tab.input.read(cx).presentation().is_readonly();
         let secondary_limited = tab.secondary.read(cx).presentation().is_readonly();
         let output_limited = tab.full_output.is_some();
@@ -528,11 +545,15 @@ impl Workbench {
             Tool::Diff => "清空原始文本",
             _ => "清空输入",
         };
+        let input_error = match (&tab.file_error, &tab.error) {
+            (Some(file), Some(tool)) => Some(format!("{file}\n\n{tool}")),
+            (file, tool) => file.as_ref().or(tool.as_ref()).cloned(),
+        };
         let input_actions = div()
             .flex()
             .flex_none()
             .gap_1()
-            .when_some(tab.error.clone(), |bar, error| {
+            .when_some(input_error, |bar, error| {
                 let label = tr("查看错误详情");
                 bar.child(
                     Button::new("tool-error")
@@ -568,8 +589,16 @@ impl Workbench {
         let left = Self::editor_panel(
             Self::tool_panel_header(
                 "tool-input-header",
-                if input_limited {
+                if tab.file_load.is_some() {
+                    tr("正在读取文件…")
+                } else if input_limited {
                     "输入（部分预览）"
+                } else if supports_file_drop {
+                    if source_tool {
+                        tr("源码 · 可拖入文件")
+                    } else {
+                        tr("输入 · 可拖入文件")
+                    }
                 } else {
                     tr(tool.input_label())
                 },
@@ -582,6 +611,13 @@ impl Workbench {
                 .test_support()
                 .size_full()
                 .when(tool == Tool::Diff, |body| body.pr(DIFF_GUTTER_INSET))
+                .when(supports_file_drop, |body| {
+                    let id = tab.draft.id.clone();
+                    body.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.tint))
+                        .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                            this.drop_tool_file(&id, paths, window, cx);
+                        }))
+                })
                 .child(render_editor(self.source_editor(index, false, cx))),
             p,
         );

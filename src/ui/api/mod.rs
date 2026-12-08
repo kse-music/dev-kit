@@ -1028,7 +1028,7 @@ impl ApiState {
         let saved = self.saved.requests.iter().find(|r| r.id == id)?;
         Some(self.edited.get_or_insert_with(|| saved.clone()))
     }
-    fn request_changed(&self) -> bool {
+    pub(super) fn request_changed(&self) -> bool {
         let Some(edited) = &self.edited else {
             return false;
         };

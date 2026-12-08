@@ -21,7 +21,7 @@ fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn main_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
+fn all_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
     use std::time::Duration;
 
     let h = Harness::with_workspace(cx, Workspace::default());
@@ -31,6 +31,7 @@ fn main_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
         (Module::Tools, "已运行 1 分", "1 分 2 秒"),
         (Module::Database, "已运行 2 分", "2 分 4 秒"),
         (Module::Http, "已运行 3 分", "3 分 6 秒"),
+        (Module::Settings, "已运行 4 分", "4 分 8 秒"),
     ] {
         h.click(cx, ("module", module as usize));
         cx.update_window(h.window.into(), |_, window, cx| {
@@ -66,7 +67,7 @@ fn main_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
     cx.update_window(h.window.into(), |_, window, _| {
         assert_eq!(
             window.find("application-runtime").label(),
-            Some("已运行 4 分")
+            Some("已运行 5 分")
         );
         assert!(window.try_find("application-runtime-start").is_none());
     })
@@ -162,6 +163,9 @@ fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
     })
     .unwrap();
     h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.try_find("settings-copy-workspace-path").is_none());
+    });
     let choose = |cx: &mut TestAppContext| {
         h.click(cx, "settings-change-data-directory");
         assert!(cx.did_prompt_for_paths());
@@ -188,13 +192,6 @@ fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
             target.path().to_str()
-        );
-    });
-    h.click(cx, "settings-copy-workspace-path");
-    h.update(cx, |view, _, cx| {
-        assert_eq!(
-            cx.read_from_clipboard().unwrap().text().as_deref(),
-            view.store.path().to_str()
         );
     });
     let reopened = Store::in_config_dir(h.directory.path().to_owned());

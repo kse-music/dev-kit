@@ -765,7 +765,6 @@ impl Workbench {
 
     fn storage_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let directory = self.store.data_directory().display().to_string();
-        let database = self.store.path().display().to_string();
         settings_card(p)
             .id("settings-storage")
             .test_support()
@@ -809,25 +808,6 @@ impl Workbench {
                         .child(message.clone()),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .pt_4()
-                    .child(setting_row("工作区 SQLite 数据库", database.clone(), p))
-                    .child(
-                        Button::new("settings-copy-workspace-path")
-                            .self_start()
-                            .small()
-                            .label(tr("复制路径"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(database.clone()));
-                            }),
-                    ),
-            )
             .into_any_element()
     }
 

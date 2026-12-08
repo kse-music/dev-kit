@@ -113,6 +113,7 @@ pub struct Workbench {
     appearance_controls: settings::AppearanceControls,
     model_settings: model_settings::ModelSettings,
     release_check: about::ReleaseCheck,
+    release_install: about::ReleaseInstall,
     database_close_prompt: bool,
     worker: mpsc::Sender<Job>,
     document_worker: mpsc::Sender<DocumentJob>,
@@ -353,6 +354,7 @@ impl Workbench {
             appearance_controls,
             model_settings,
             release_check: about::ReleaseCheck::default(),
+            release_install: about::ReleaseInstall::default(),
             database_close_prompt: false,
             worker,
             document_worker,
@@ -424,12 +426,20 @@ impl Workbench {
         self.flush_before_close(window, cx)
     }
     fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.flush_before_close_with_prompt(window, cx, true)
+    }
+    fn flush_before_close_with_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        allow_discard: bool,
+    ) -> bool {
         if self.moving_storage || self.api.request_saving(cx) {
             return false;
         }
         self.autosave.take();
         if self.store.unavailable() {
-            return true;
+            return allow_discard;
         }
         let size = window.window_bounds().get_bounds().size;
         if size != self.initial_window_size
@@ -446,6 +456,10 @@ impl Workbench {
             self.status_error = true;
             if error.is::<SaveConflict>() {
                 self.offer_workspace_recovery(window, cx);
+                return false;
+            }
+            if !allow_discard {
+                cx.notify();
                 return false;
             }
             let answer = dialogs::confirm(
@@ -1268,11 +1282,7 @@ impl Render for Workbench {
                                 })),
                         )
                     })
-                    .when_else(
-                        self.workspace.module == Module::Settings,
-                        |bar| bar.child(tr("本地优先")),
-                        |bar| bar.child(self.runtime_status.clone()),
-                    ),
+                    .child(self.runtime_status.clone()),
             )
             .when_some(sidebar_bounds, |workbench, sidebar_bounds| {
                 // Normal views sit below this listener and deferred context menus sit above it.
