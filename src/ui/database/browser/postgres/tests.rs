@@ -116,6 +116,21 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
     h.update(cx, |_, window, _| {
         assert!(window.find("object-new-query").visible())
     });
+    h.update(cx, |view, _, cx| {
+        let browse = &mut view.database.connections[0].browse;
+        let folder = browse.selected.clone().unwrap();
+        Node::find_mut(&mut browse.nodes, &folder)
+            .unwrap()
+            .children
+            .clear();
+        cx.notify();
+    });
+    h.settle(cx);
+    super::super::test_support::press(&h, cx, "f5");
+    assert_eq!(object_list_row(&h, cx, "Schema query").1, 0);
+    h.update(cx, |view, _, _| {
+        assert!(view.database.connections[0].query_tabs.is_empty())
+    });
     h.click(cx, ("database-connection", 0usize));
     h.update(cx, |_, window, _| {
         assert!(window.try_find("object-new-query").is_none())

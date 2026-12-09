@@ -555,15 +555,36 @@ JWT 解析	JWT Inspector
 检查更新	Check for updates
 检查中…	Checking…
 查看新版本	View new release
-下载并安装	Download and install
-安装更新	Install update
-正在下载并校验安装包，完成后将退出 DevKit 并打开安装向导。	Downloading and verifying the installer. DevKit will close and open setup when ready.
+应用内安装更新仅支持 Windows x64 安装版。	In-app installation is available for the installed Windows x64 edition.
+自动检查更新	Automatically check for updates
+上次成功检查	Last successful check
+尚未检查	Not checked yet
+尚无公开的正式版本。	No stable release has been published yet.
+当前已是最新版本。	DevKit is up to date.
+检查更新失败	Could not check for updates
+无法读取更新设置。	Could not read update preferences.
+无法保存更新设置。	Could not save update preferences.
+发现新版本	New version available
+新版本	New version
+更新内容	What's new
+此版本未提供更新说明。	This release has no release notes.
+忽略此版本	Skip this version
+稍后	Later
+下载更新	Download update
+更新下载进度	Update download progress
+正在下载更新…	Downloading update…
+正在校验更新包…	Verifying update…
+已下载	Downloaded
+更新包已校验，可以安装并重启。	The update is verified and ready to install.
+安装并重启	Install and restart
+安装更新并重启？	Install the update and restart?
+DevKit 将保存工作区并退出。安装完成后会自动打开新版。	DevKit will save your workspace and close. The new version will open automatically after installation.
 下载或校验安装包失败。请重试，或从发布页手动下载并安装。	The installer could not be downloaded or verified. Retry or install it from the release page.
-安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装更新」。	Installer verified. Close the other DevKit windows, then select Install update.
-安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装更新」。	Installer verified. Resolve unsaved changes or wait for writes to finish, then select Install update.
+安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装并重启」。	Installer verified. Close the other DevKit windows, then select Install and restart.
+安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装并重启」。	Installer verified. Resolve unsaved changes or wait for writes to finish, then select Install and restart.
 安装包已校验。工作区保存失败，处理后可重试安装。	Installer verified. Resolve the workspace save failure before retrying installation.
 无法打开安装向导。请重试，或从发布页手动下载并安装。	Setup could not open. Retry or install it from the release page.
-无法打开 DevKit 安装向导。请从发布页手动下载并安装。	DevKit Setup could not open. Download and run the installer from the release page.
+DevKit 更新失败。请重新打开应用后重试，或从发布页手动下载并安装。	DevKit could not update. Reopen the app to try again, or install it from the release page.
 发布记录	Release history
 应用版本	Application version
 构建时间	Build time
@@ -703,7 +724,7 @@ MySQL · PostgreSQL · SQLite 等	MySQL · PostgreSQL · SQLite and more
 关闭弹层或取消当前编辑	Close the overlay or cancel the current edit
 保存当前数据库查询或设计	Save the current database query or design
 重命名选中的表、查询或连接分组	Rename the selected table, query or connection group
-刷新选中的连接分组	Refresh the selected connection group
+刷新当前数据库目录或数据列表	Refresh the current database catalog or data list
 删除选中的表、查询或连接分组	Delete the selected table, query or connection group
 暂存当前单元格并编辑下一格	Stage the current edit and edit the next cell
 暂存当前单元格并编辑上一格	Stage the current edit and edit the previous cell

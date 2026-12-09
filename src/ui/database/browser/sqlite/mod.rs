@@ -115,19 +115,8 @@ impl DatabaseConnection {
             Section::Triggers => item("新建触发器…", SqliteObjectKind::Trigger),
             _ => return menu,
         };
-        menu.item(create).item(
-            tree_menu_item(
-                view,
-                "刷新",
-                assets::IconName::RefreshCw,
-                move |this, w, cx| {
-                    if target.connection(this).is_some() {
-                        this.load_database_catalog(id.clone(), Some(folder.clone()), w, cx);
-                    }
-                },
-            )
-            .disabled(self.browse.working()),
-        )
+        menu.item(create)
+            .item(self.catalog_list_refresh_item(view, Some(folder)))
     }
 }
 
@@ -438,8 +427,6 @@ impl Workbench {
                 }
                 Object::Folder { section, .. } => {
                     if *section == Section::Views {
-                        let id = target.connection.clone();
-                        let folder = selection.clone();
                         return menu
                             .item(connection.catalog_create_item(
                                 &view,
@@ -447,19 +434,10 @@ impl Workbench {
                                 None,
                                 CatalogClass::View,
                             ))
-                            .item(tree_menu_item(
-                                &view,
-                                "刷新",
-                                assets::IconName::RefreshCw,
-                                move |wb, w, cx| {
-                                    wb.load_database_catalog(
-                                        id.clone(),
-                                        Some(folder.clone()),
-                                        w,
-                                        cx,
-                                    );
-                                },
-                            ));
+                            .item(
+                                connection
+                                    .catalog_list_refresh_item(&view, Some(selection.clone())),
+                            );
                     }
                     connection.sqlite_section_actions(&view, menu, section)
                 }

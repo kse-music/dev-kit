@@ -267,19 +267,7 @@ impl Workbench {
                 }
                 _ => {}
             }
-            let id = id.clone();
-            let object = object.clone();
-            menu.item(
-                tree_menu_item(
-                    &view,
-                    "刷新",
-                    assets::IconName::RefreshCw,
-                    move |this, window, cx| {
-                        this.load_database_catalog(id.clone(), Some(object.clone()), window, cx);
-                    },
-                )
-                .disabled(loading),
-            )
+            menu.item(connection.catalog_list_refresh_item(&view, Some(object.clone())))
         })
         .into_any_element()
     }

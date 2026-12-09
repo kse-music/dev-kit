@@ -987,7 +987,8 @@ fn elasticsearch_new_query_runs_in_its_own_tab_and_reopens_after_refresh(cx: &mu
         let nodes = &v.database.connections[0].browse.nodes;
         let indices = window.find(nodes[1].element_id());
         let queries = window.find(nodes[0].element_id());
-        assert!(!nodes[1].expanded && !nodes[1].loaded);
+        assert!(nodes[1].expanded && nodes[1].loaded);
+        assert_eq!(nodes[1].children[0].object.name(), "items");
         assert!(indices.visible() && queries.visible());
         assert_eq!(queries.label(), Some("查询"));
         assert!(queries.bounds().top() >= indices.bounds().bottom());
@@ -1911,7 +1912,7 @@ fn elasticsearch_index_details_width_tracks_drag_and_restores_after_reopen(
 
 #[gpui_kit::test]
 fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestAppContext) {
-    use super::{Cell, TableDelegate};
+    use super::{Cell, Object, TableDelegate};
     use serde_json::json;
 
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
@@ -1955,6 +1956,30 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
         assert_eq!(node.children[0].details, ["green", "1", "2kb", "open"]);
         assert!(window.try_find(node.children[0].element_id()).is_none());
     });
+    server
+        .documents
+        .lock()
+        .unwrap()
+        .insert("2".into(), (json!({"name":"extra"}), 1));
+    choose_tree_menu(&h, cx, "database-table-list-body", "刷新");
+    h.update(cx, |view, _, _| {
+        let browse = &view.database.connections[0].browse;
+        assert_eq!(
+            browse.selected.as_ref(),
+            Some(&Object::Database("indices".into()))
+        );
+        assert_eq!(browse.listed_nodes()[0].details[1], "2");
+    });
+    server.documents.lock().unwrap().remove("2");
+    h.click(cx, ("database-connection", 0usize));
+    press(&h, cx, "f5");
+    let indices = h.update(cx, |view, _, _| {
+        let node = &view.database.connections[0].browse.nodes[1];
+        assert!(node.loaded && node.expanded);
+        assert_eq!(node.children[0].details[1], "1");
+        node.element_id()
+    });
+    h.click(cx, indices);
     let row = ("database-object-list-row", 0usize);
     cx.update_window(h.window.into(), |_, window, cx| window.right_click(row, cx))
         .unwrap();

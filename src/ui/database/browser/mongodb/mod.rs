@@ -248,7 +248,7 @@ impl DatabaseConnection {
             .item(self.mongo_query_item(view, database.to_owned()))
             .separator()
             .item(self.mongo_create_collection_item(view, database))
-            .item(self.mongo_refresh_item(view, database))
+            .item(self.catalog_refresh_item(view, Some(database)))
     }
 
     fn mongo_create_database_item(
@@ -303,26 +303,6 @@ impl DatabaseConnection {
         )
         .disabled(!self.catalog_scope_ready(Some(database)))
     }
-
-    fn mongo_refresh_item(&self, view: &WeakEntity<Workbench>, database: &str) -> PopupMenuItem {
-        let target = TableTarget::new(self, &mongo_target(database, ""));
-        tree_menu_item(
-            view,
-            "刷新",
-            assets::IconName::RefreshCw,
-            move |this, window, cx| {
-                if target.connection(this).is_some_and(|c| !c.browse.working()) {
-                    this.refresh_mongo_database(
-                        &target.connection,
-                        &target.table.database,
-                        window,
-                        cx,
-                    );
-                }
-            },
-        )
-        .disabled(!self.catalog_scope_ready(Some(database)))
-    }
 }
 
 impl TableTarget {
@@ -336,7 +316,7 @@ impl TableTarget {
         connection
             .mongo_catalog_actions(view, menu.separator(), &object)
             .item(self.mongo_file_item(view, connection, false))
-            .item(connection.mongo_refresh_item(view, &self.table.database))
+            .item(connection.catalog_refresh_item(view, Some(&self.table.database)))
     }
 
     pub(super) fn mongo_regular_collection_menu(
@@ -361,7 +341,7 @@ impl TableTarget {
             "查看样本字段",
             I::TableProperties,
         );
-        let refresh = connection.mongo_refresh_item(view, &self.table.database);
+        let refresh = connection.catalog_refresh_item(view, Some(&self.table.database));
         let ready =
             connection.catalog_scope_ready(Some(&self.table.database)) && connection.can_manage(cx);
         let writable = self.can_change(connection);
@@ -644,22 +624,8 @@ impl Workbench {
             } else {
                 connection.mongo_create_collection_item(&view, &database)
             };
-            let refresh = if functions {
-                let id = target.connection.clone();
-                let folder = folder.clone();
-                tree_menu_item(
-                    &view,
-                    "刷新",
-                    assets::IconName::RefreshCw,
-                    move |wb, w, cx| {
-                        wb.load_database_catalog(id.clone(), Some(folder.clone()), w, cx);
-                    },
-                )
-                .disabled(!connection.main.connected)
-            } else {
-                connection.mongo_refresh_item(&view, &database)
-            };
-            menu.item(create).item(refresh)
+            menu.item(create)
+                .item(connection.catalog_list_refresh_item(&view, Some(folder.clone())))
         })
         .into_any_element()
     }

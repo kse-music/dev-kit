@@ -7,14 +7,21 @@ SetCompressor /SOLID lzma
 VIProductVersion "${FILE_VERSION}"
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DevKit"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 
+Var UpdateMode
+
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdatePage
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdatePage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdatePage
+!define MUI_FINISHPAGE_RUN "$INSTDIR\devkit.exe"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(CreateDesktopShortcutOption)"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
@@ -41,6 +48,23 @@ LangString DesktopShortcutExists ${LANG_ENGLISH} "A shortcut named DevKit alread
 LangString DesktopShortcutExists ${LANG_SIMPCHINESE} "桌面上已有名为 DevKit 的快捷方式。安装程序已保留该快捷方式。"
 LangString DesktopShortcutFailed ${LANG_ENGLISH} "Could not create the desktop shortcut. You can open DevKit from the Start menu."
 LangString DesktopShortcutFailed ${LANG_SIMPCHINESE} "无法创建桌面快捷方式。你可以从开始菜单打开 DevKit。"
+
+Function .onInit
+  StrCpy $UpdateMode 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  IfErrors done
+  StrCpy $UpdateMode 1
+  SetAutoClose true
+done:
+FunctionEnd
+
+Function SkipUpdatePage
+  StrCmp $UpdateMode 1 0 done
+  Abort
+done:
+FunctionEnd
 
 Function CreateDesktopShortcut
   IfFileExists "$DESKTOP\DevKit.lnk" 0 create_shortcut

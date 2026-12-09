@@ -753,6 +753,227 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn sqlite_catalog_refresh_reloads_each_object_list(cx: &mut TestAppContext) {
+    use super::super::test_support::press;
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("refresh-catalog.sqlite");
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture
+        .execute_batch("CREATE TABLE sample(id INTEGER PRIMARY KEY, label TEXT);")
+        .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "sqlite-catalog".into(),
+                name: "SQLite 目录刷新".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let database = Object::Database("main".into());
+    let node_id = |cx: &mut TestAppContext, object: &Object| {
+        h.update(cx, |view, _, _| {
+            Node::find(&view.database.connections[0].browse.nodes, object)
+                .unwrap()
+                .element_id()
+        })
+    };
+    let main = node_id(cx, &database);
+    h.click(cx, main.clone());
+    h.update(cx, |_, window, _| {
+        assert_eq!(
+            window.find("database-object-refresh").disabled(),
+            Some(true)
+        )
+    });
+    choose_tree_menu(&h, cx, main, "打开数据库");
+
+    for (section, name, sql) in [
+        (
+            Section::Tables,
+            "refresh_table",
+            "CREATE TABLE refresh_table(id INTEGER);",
+        ),
+        (
+            Section::Views,
+            "refresh_view",
+            "CREATE VIEW refresh_view AS SELECT id FROM sample;",
+        ),
+        (
+            Section::Indexes,
+            "refresh_index",
+            "CREATE INDEX refresh_index ON sample(label);",
+        ),
+        (
+            Section::Triggers,
+            "refresh_trigger",
+            "CREATE TRIGGER refresh_trigger AFTER INSERT ON sample BEGIN SELECT 1; END;",
+        ),
+    ] {
+        let folder = Object::Folder {
+            database: "main".into(),
+            section: section.clone(),
+        };
+        let folder_id = node_id(cx, &folder);
+        h.click(cx, folder_id.clone());
+        fixture.execute_batch(sql).unwrap();
+        match section {
+            Section::Views => h.click(cx, "database-object-refresh"),
+            Section::Triggers => choose_tree_menu(&h, cx, folder_id, "刷新"),
+            _ => press(&h, cx, "f5"),
+        }
+        h.update(cx, |view, _, _| {
+            let browse = &view.database.connections[0].browse;
+            assert_eq!(browse.selected.as_ref(), Some(&folder));
+            assert!(
+                browse
+                    .listed_nodes()
+                    .iter()
+                    .any(|node| node.object.name() == name)
+            );
+        });
+    }
+
+    let tables = node_id(
+        cx,
+        &Object::Folder {
+            database: "main".into(),
+            section: Section::Tables,
+        },
+    );
+    h.click(cx, tables);
+    let old_row = object_list_row(&h, cx, "refresh_table");
+    h.click(cx, old_row);
+    h.click(cx, "database-object-search");
+    cx.update_window(h.window.into(), |_, window, cx| window.input("refresh", cx))
+        .unwrap();
+    h.settle(cx);
+    fixture
+        .execute_batch("DROP TABLE refresh_table; CREATE TABLE refresh_again(id INTEGER);")
+        .unwrap();
+    press(&h, cx, "f5");
+    h.update(cx, |view, window, cx| {
+        let connection = &view.database.connections[0];
+        assert_eq!(
+            connection.object_search.read(cx).value().as_ref(),
+            "refresh"
+        );
+        assert!(connection.browse.list_selection.is_none());
+        assert!(
+            window
+                .try_find(("database-object-list-row", 1usize))
+                .is_none()
+        );
+    });
+    assert_eq!(object_list_row(&h, cx, "refresh_again").1, 0);
+}
+
+#[gpui_kit::test]
+fn f5_refreshes_the_visible_data_page_without_discarding_edits(cx: &mut TestAppContext) {
+    use super::super::test_support::{double_click, press};
+    use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("refresh-shortcut.sqlite");
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TABLE sample(id INTEGER PRIMARY KEY, label TEXT);
+             WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM ids WHERE id < 102)
+             INSERT INTO sample SELECT id, 'before' FROM ids;",
+        )
+        .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "refresh-shortcut".into(),
+                name: "快捷键刷新测试".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let main = h.update(cx, |view, _, _| {
+        Node::find(
+            &view.database.connections[0].browse.nodes,
+            &Object::Database("main".into()),
+        )
+        .unwrap()
+        .element_id()
+    });
+    choose_tree_menu(&h, cx, main, "打开数据库");
+    let row = object_list_row(&h, cx, "sample");
+    double_click(&h, cx, row);
+
+    let first_record = |cx: &mut TestAppContext| {
+        h.update(cx, |view, _, cx| {
+            let table = view.active_database_table_mut().unwrap();
+            let page = table.data.as_ref().unwrap().1;
+            let grid = &table.grid.read(cx).delegate().data;
+            (
+                page,
+                grid.rows[0][0].text().to_string(),
+                grid.rows[0][1].text().to_string(),
+            )
+        })
+    };
+    fixture
+        .execute("UPDATE sample SET label = 'first refresh' WHERE id = 1", [])
+        .unwrap();
+    press(&h, cx, "f5");
+    assert_eq!(first_record(cx), (0, "1".into(), "first refresh".into()));
+
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 0usize), "排序");
+    press(&h, cx, "down");
+    press(&h, cx, "enter");
+    assert_eq!(first_record(cx).1, "102");
+    h.click(cx, "database-table-next");
+    h.click(cx, ("mysql-grid-cell", 0usize));
+    fixture
+        .execute(
+            "UPDATE sample SET label = 'second refresh' WHERE id = 2",
+            [],
+        )
+        .unwrap();
+    press(&h, cx, "f5");
+    assert_eq!(first_record(cx), (1, "2".into(), "second refresh".into()));
+
+    h.click(cx, "database-objects-page");
+    let row = object_list_row(&h, cx, "sample");
+    double_click(&h, cx, row);
+    fixture
+        .execute("UPDATE sample SET label = 'reopened' WHERE id = 2", [])
+        .unwrap();
+    press(&h, cx, "f5");
+    assert_eq!(first_record(cx), (1, "2".into(), "reopened".into()));
+
+    h.click(cx, ("mysql-grid-cell", 0usize));
+    h.click(cx, "database-row-delete");
+    fixture
+        .execute("UPDATE sample SET label = 'outside edit' WHERE id = 2", [])
+        .unwrap();
+    press(&h, cx, "f5");
+    h.update(cx, |view, window, _| {
+        assert!(view.active_database_table_mut().unwrap().data_pending());
+        assert_eq!(window.find("database-table-refresh").disabled(), Some(true));
+    });
+    assert_eq!(first_record(cx), (1, "2".into(), "reopened".into()));
+}
+
+#[gpui_kit::test]
 fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext) {
     use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
     use gpui_kit::{ClipboardItem, point, px};

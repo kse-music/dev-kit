@@ -325,8 +325,11 @@ impl Workbench {
                 connection.offers_new_query(query_scope(&object).1),
                 |menu| menu.item(connection.query_new_item(&view, object.clone())),
             );
-            let refresh_id = id.clone();
-            let folder = object.clone();
+            let connection_list = !tree
+                && object == Object::connection_queries()
+                && connection.browse.selected.is_none();
+            let refresh = connection
+                .catalog_list_refresh_item(&view, (!connection_list).then(|| object.clone()));
             let id = id.clone();
             let parent = object.clone();
             menu.item(tree_menu_item(
@@ -335,22 +338,7 @@ impl Workbench {
                 assets::IconName::FolderOpen,
                 move |wb, w, cx| wb.import_query(&id, parent.clone(), w, cx),
             ))
-            .item(tree_menu_item(
-                &view,
-                "刷新",
-                assets::IconName::RefreshCw,
-                move |wb, _, cx| {
-                    let Some(index) = wb.database.connection_index(&refresh_id) else {
-                        return;
-                    };
-                    let c = &mut wb.database.connections[index];
-                    let children = c.saved_query_nodes(&folder);
-                    if let Some(node) = Node::find_mut(&mut c.browse.nodes, &folder) {
-                        node.children = children;
-                        cx.notify();
-                    }
-                },
-            ))
+            .item(refresh)
         })
         .into_any_element()
     }

@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $installer = $env:DEVKIT_UPDATE_INSTALLER
+$executable = $env:DEVKIT_UPDATE_EXECUTABLE
 $directory = [IO.Path]::GetDirectoryName($installer)
 
 try {
@@ -9,11 +10,20 @@ try {
     }
     $setupInfo = New-Object System.Diagnostics.ProcessStartInfo
     $setupInfo.FileName = $installer
+    # NSIS takes the entire remainder as the directory, including spaces.
+    $setupInfo.Arguments = '/UPDATE /D=' + [IO.Path]::GetDirectoryName($executable)
     $setupInfo.WorkingDirectory = $directory
     $setupInfo.UseShellExecute = $false
     $setup = [Diagnostics.Process]::Start($setupInfo)
     $setup.WaitForExit()
-    exit $setup.ExitCode
+    if ($setup.ExitCode -ne 0) {
+        throw "DevKit Setup exited with code $($setup.ExitCode)."
+    }
+    $appInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $appInfo.FileName = $executable
+    $appInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($executable)
+    $appInfo.UseShellExecute = $false
+    [void] [Diagnostics.Process]::Start($appInfo)
 } catch {
     Write-Error -ErrorRecord $_ -ErrorAction Continue
     Add-Type -AssemblyName System.Windows.Forms

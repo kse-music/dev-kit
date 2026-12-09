@@ -63,7 +63,7 @@ actions!(
         SwitchTheme,
         RenameDatabaseGroup,
         RenameDatabaseTable,
-        RefreshDatabaseGroup,
+        RefreshDatabase,
         DeleteDatabaseGroup,
         DeleteDatabaseTable,
         SaveDatabaseQuery,
@@ -114,6 +114,7 @@ pub struct Workbench {
     model_settings: model_settings::ModelSettings,
     release_check: about::ReleaseCheck,
     release_install: about::ReleaseInstall,
+    release_settings: about::ReleaseSettings,
     database_close_prompt: bool,
     worker: mpsc::Sender<Job>,
     document_worker: mpsc::Sender<DocumentJob>,
@@ -228,7 +229,10 @@ impl Workbench {
             |window, cx| {
                 window.set_window_title("DevKit");
                 cx.new(|cx| {
-                    Self::with_store(store, loaded, window, cx).expect("初始化工作空间失败")
+                    let mut view =
+                        Self::with_store(store, loaded, window, cx).expect("初始化工作空间失败");
+                    view.initialize_release_updates(window, cx);
+                    view
                 })
             },
         )
@@ -355,6 +359,7 @@ impl Workbench {
             model_settings,
             release_check: about::ReleaseCheck::default(),
             release_install: about::ReleaseInstall::default(),
+            release_settings: about::ReleaseSettings::default(),
             database_close_prompt: false,
             worker,
             document_worker,
@@ -1199,9 +1204,14 @@ impl Render for Workbench {
                 cx,
             )
         };
+        let in_database = self.workspace.module == Module::Database;
         div()
             .id("devkit-workbench")
-            .key_context("DevKit")
+            .key_context(if in_database {
+                "DevKit DatabaseWorkspace"
+            } else {
+                "DevKit"
+            })
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -1216,6 +1226,9 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::run_current))
             .on_action(cx.listener(Self::close_overlay))
             .on_action(cx.listener(Self::theme))
+            .when(in_database, |body| {
+                body.on_action(cx.listener(Self::refresh_database_list))
+            })
             .child(self.titlebar(window, cx))
             .child(
                 div()

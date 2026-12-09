@@ -135,6 +135,39 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
         assert_eq!(pane.execution.results[0].rows[0][0].text(), "1");
     });
     choose_tree_menu(&h, cx, db0.clone(), "打开数据库");
+    let keys = h.update(cx, |view, _, _| {
+        use super::{Node, Object, Section};
+        Node::find(
+            &view.database.connections[0].browse.nodes,
+            &Object::Folder {
+                database: "0".into(),
+                section: Section::Keys,
+            },
+        )
+        .unwrap()
+        .element_id()
+    });
+    h.click(cx, keys.clone());
+    let entry = fixture
+        .keys
+        .lock()
+        .unwrap()
+        .remove(b"greeting".as_slice())
+        .unwrap();
+    choose_tree_menu(&h, cx, keys, "刷新");
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find(db0.clone()).label(), Some("0，0 个键"))
+    });
+    fixture
+        .keys
+        .lock()
+        .unwrap()
+        .insert(b"greeting".to_vec(), entry);
+    h.click(cx, "database-object-refresh");
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find(db0.clone()).label(), Some("0，1 个键"))
+    });
+
     let query_folder = h.update(cx, |wb, _, _| {
         use super::{Node, Object, Section};
         Node::find(

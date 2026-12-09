@@ -83,11 +83,13 @@ impl Store {
     pub fn data_directory(&self) -> &Path {
         self.path.parent().unwrap_or_else(|| Path::new("."))
     }
-    pub fn local_tools_directory(&self) -> PathBuf {
+    pub fn config_directory(&self) -> &Path {
         self.location
             .as_ref()
             .map_or_else(|| self.data_directory(), location::Location::config_dir)
-            .join("local-model-tools")
+    }
+    pub fn local_tools_directory(&self) -> PathBuf {
+        self.config_directory().join("local-model-tools")
     }
     pub fn can_move(&self) -> bool {
         self.location.is_some() && !self.unavailable()

@@ -20,10 +20,17 @@ foreach ($path in @($defaultInstallDir, $installDir, $uninstallKey, $shortcut, $
     }
 }
 
-function Invoke-Setup([string] $executable, [int] $expectedExit = 0, [string] $installDirectory) {
-    $arguments = '/S'
+function Invoke-Setup([string] $executable, [int] $expectedExit = 0, [string] $installDirectory, [switch] $Update) {
+    $arguments = if ($Update) { '/UPDATE' } else { '/S' }
     if ($installDirectory) { $arguments += " /D=$installDirectory" }
-    $process = Start-Process -FilePath $executable -ArgumentList $arguments -Wait -PassThru
+    if ($Update) {
+        $process = Start-Process -FilePath $executable -ArgumentList $arguments -PassThru
+        if (-not $process.WaitForExit(60000)) {
+            throw 'The update installer did not finish without user interaction.'
+        }
+    } else {
+        $process = Start-Process -FilePath $executable -ArgumentList $arguments -Wait -PassThru
+    }
     if ($process.ExitCode -ne $expectedExit) {
         throw "$executable exited with $($process.ExitCode); expected $expectedExit."
     }
@@ -66,7 +73,7 @@ try {
 } finally {
     $lock.Dispose()
 }
-Invoke-Setup $Installer
+Invoke-Setup $Installer -Update
 if ((Get-FileHash -LiteralPath $installed).Hash -ne $expectedHash -or
     (Get-Content -LiteralPath $marker) -ne 'Unmanaged file' -or
     (Test-Path -LiteralPath $defaultInstallDir)) {
@@ -90,4 +97,4 @@ if (@(Get-ChildItem -LiteralPath $installDir -Force).Count -ne 0) {
     throw "Uninstaller left unexpected files in $installDir"
 }
 Remove-Item -LiteralPath $installDir
-Write-Output 'Verified custom directory, shortcuts, locked upgrade, replacement and uninstall.'
+Write-Output 'Verified custom directory, shortcuts, locked upgrade, passive upgrade and uninstall.'

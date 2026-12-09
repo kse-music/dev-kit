@@ -2,15 +2,18 @@ use super::*;
 use anyhow::{Context as _, Result};
 use reqwest::{Client, StatusCode, header::ACCEPT, redirect::Policy};
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 mod update;
+mod views;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_PAGE: &str = "https://github.com/kse-music/devkit-releases/releases";
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/kse-music/devkit-releases/releases/latest";
 const MAX_RELEASE_RESPONSE: usize = 1024 * 1024;
+const MAX_RELEASE_NOTES: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(super) enum ReleaseCheck {
@@ -30,6 +33,7 @@ pub(super) enum ReleaseStatus {
     Available {
         tag: String,
         version: Version,
+        notes: String,
         installer: Option<update::Installer>,
     },
 }
@@ -39,6 +43,7 @@ pub(super) enum ReleaseInstall {
     #[default]
     Idle,
     Downloading {
+        percent: u8,
         _task: Task<()>,
     },
     Ready {
@@ -48,27 +53,84 @@ pub(super) enum ReleaseInstall {
     Failed,
 }
 
+#[derive(Default)]
+pub(super) struct ReleaseSettings {
+    executable: Option<PathBuf>,
+    preferences: UpdatePreferences,
+    error: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct UpdatePreferences {
+    auto_check: bool,
+    last_checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    ignored_version: Option<String>,
+}
+
+impl Default for UpdatePreferences {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            last_checked_at: None,
+            ignored_version: None,
+        }
+    }
+}
+
+impl UpdatePreferences {
+    fn path(store: &Store) -> PathBuf {
+        store.config_directory().join("software-updates.json")
+    }
+
+    fn load(store: &Store) -> Result<Self> {
+        match std::fs::read(Self::path(store)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).context("更新设置格式无效"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).context("读取更新设置失败"),
+        }
+    }
+
+    fn save(&self, store: &Store) -> Result<()> {
+        let directory = store.config_directory();
+        std::fs::create_dir_all(directory)?;
+        let file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(file.as_file(), self)?;
+        file.as_file().sync_all()?;
+        file.persist(Self::path(store))
+            .map_err(|error| error.error)?;
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 struct GitHubRelease {
     tag_name: String,
+    body: Option<String>,
     #[serde(default)]
     assets: Vec<update::ReleaseAsset>,
 }
 
 fn release_status(response: &[u8], current: &Version) -> Result<ReleaseStatus> {
-    let GitHubRelease { tag_name, assets } =
-        serde_json::from_slice(response).context("GitHub 的发布信息格式无效")?;
+    let GitHubRelease {
+        tag_name,
+        body,
+        assets,
+    } = serde_json::from_slice(response).context("GitHub 的发布信息格式无效")?;
     let version = tag_name.strip_prefix('v').context("发布标签缺少 v 前缀")?;
     let version = Version::parse(version).context("发布标签不是有效的版本号")?;
-    Ok(if version.cmp_precedence(current).is_gt() {
-        ReleaseStatus::Available {
-            installer: update::Installer::for_windows(&tag_name, &assets),
-            tag: tag_name,
-            version,
-        }
-    } else {
-        ReleaseStatus::UpToDate
-    })
+    Ok(
+        if version.pre.is_empty() && version.cmp_precedence(current).is_gt() {
+            ReleaseStatus::Available {
+                installer: update::Installer::for_windows(&tag_name, &assets),
+                tag: tag_name,
+                version,
+                notes: views::release_notes_html(&body.unwrap_or_default()),
+            }
+        } else {
+            ReleaseStatus::UpToDate
+        },
+    )
 }
 
 async fn fetch_release(client: &Client, endpoint: &str) -> Result<ReleaseStatus> {
@@ -135,39 +197,68 @@ fn release_job<T: Send + 'static>(
     Ok((cancel, result))
 }
 
-fn build_time() -> Option<String> {
-    let timestamp = env!("DEVKIT_BUILD_TIMESTAMP").parse().ok()?;
-    let time = chrono::DateTime::from_timestamp(timestamp, 0)?;
-    let beijing = chrono::FixedOffset::east_opt(8 * 60 * 60)?;
-    Some(
-        time.with_timezone(&beijing)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string(),
-    )
-}
-
 impl Workbench {
-    fn check_for_release(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn initialize_release_updates(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.release_settings.executable = update::installed_executable();
+        if self.release_settings.executable.is_none() {
+            return;
+        }
+        match UpdatePreferences::load(&self.store) {
+            Ok(preferences) => self.release_settings.preferences = preferences,
+            Err(error) => {
+                log::warn!("读取 DevKit 更新设置失败: {error:#}");
+                self.release_settings.error = Some("无法读取更新设置。");
+                return;
+            }
+        }
+        if self.release_settings.preferences.auto_check {
+            let timer = cx.background_executor().timer(Duration::from_secs(3));
+            cx.spawn_in(window, async move |view, cx| {
+                timer.await;
+                let _ = view.update_in(cx, |this, window, cx| {
+                    if this.release_settings.preferences.auto_check
+                        && matches!(this.release_check, ReleaseCheck::Idle)
+                    {
+                        this.check_for_release(true, window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn save_update_preferences(&mut self, preferences: UpdatePreferences) -> bool {
+        match preferences.save(&self.store) {
+            Ok(()) => {
+                self.release_settings.preferences = preferences;
+                self.release_settings.error = None;
+                true
+            }
+            Err(error) => {
+                log::warn!("保存 DevKit 更新设置失败: {error:#}");
+                self.release_settings.error = Some("无法保存更新设置。");
+                false
+            }
+        }
+    }
+
+    fn check_for_release(&mut self, automatic: bool, window: &Window, cx: &mut Context<Self>) {
         if matches!(self.release_check, ReleaseCheck::Checking { .. })
-            || matches!(self.release_install, ReleaseInstall::Downloading { .. })
+            || matches!(
+                self.release_install,
+                ReleaseInstall::Downloading { .. } | ReleaseInstall::Ready { .. }
+            )
         {
             return;
         }
         self.release_install = ReleaseInstall::Idle;
         self.release_check = match release_job("devkit-release-check", latest_release()) {
             Ok((cancel, result)) => ReleaseCheck::Checking {
-                _task: cx.spawn(async move |view, cx| {
+                _task: cx.spawn_in(window, async move |view, cx| {
                     let _cancel_on_drop = cancel;
                     let result = result.await.context("更新检查线程意外退出").and_then(|r| r);
-                    let _ = view.update(cx, |this, cx| {
-                        this.release_check = match result {
-                            Ok(status) => ReleaseCheck::Finished(status),
-                            Err(error) => {
-                                log::warn!("检查 DevKit 更新失败: {error:#}");
-                                ReleaseCheck::Failed(error.to_string())
-                            }
-                        };
-                        cx.notify();
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        this.finish_release_check(result, automatic, window, cx);
                     });
                 }),
             },
@@ -179,11 +270,47 @@ impl Workbench {
         cx.notify();
     }
 
-    fn download_and_install_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.release_install {
-            ReleaseInstall::Ready { .. } => return self.launch_release_installer(window, cx),
-            ReleaseInstall::Downloading { .. } => return,
-            ReleaseInstall::Idle | ReleaseInstall::Failed => {}
+    fn finish_release_check(
+        &mut self,
+        result: Result<ReleaseStatus>,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut show_notice = false;
+        self.release_check = match result {
+            Ok(status) => {
+                if self.release_settings.executable.is_some()
+                    && self.release_settings.error.is_none()
+                {
+                    let mut preferences = self.release_settings.preferences.clone();
+                    preferences.last_checked_at = Some(chrono::Utc::now());
+                    self.save_update_preferences(preferences);
+                }
+                show_notice = automatic
+                    && matches!(&status, ReleaseStatus::Available { tag, installer: Some(_), .. }
+                    if self.release_settings.preferences.ignored_version.as_ref() != Some(tag));
+                ReleaseCheck::Finished(status)
+            }
+            Err(error) => {
+                log::warn!("检查 DevKit 更新失败: {error:#}");
+                ReleaseCheck::Failed(error.to_string())
+            }
+        };
+        if show_notice {
+            self.open_update_notice(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn download_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.release_settings.executable.is_none()
+            || !matches!(
+                self.release_install,
+                ReleaseInstall::Idle | ReleaseInstall::Failed
+            )
+        {
+            return;
         }
         let ReleaseCheck::Finished(ReleaseStatus::Available {
             tag,
@@ -194,31 +321,48 @@ impl Workbench {
             return;
         };
         let (tag, installer) = (tag.clone(), installer.clone());
+        let (progress, mut updates) = watch::channel(0u8);
         let job = release_job("devkit-release-download", async move {
-            installer.download(&tag).await
+            installer
+                .download(&tag, |percent| {
+                    progress.send_if_modified(|last| {
+                        let changed = *last != percent;
+                        *last = percent;
+                        changed
+                    });
+                })
+                .await
         });
         self.release_install = match job {
-            Ok((cancel, result)) => ReleaseInstall::Downloading {
+            Ok((cancel, mut result)) => ReleaseInstall::Downloading {
+                percent: 0,
                 _task: cx.spawn_in(window, async move |view, cx| {
                     let _cancel_on_drop = cancel;
-                    let result = result
-                        .await
-                        .context("更新下载线程意外退出")
-                        .and_then(|result| result);
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        match result {
-                            Ok(package) => {
-                                this.release_install = ReleaseInstall::Ready {
-                                    package,
-                                    feedback: "",
-                                };
-                                this.launch_release_installer(window, cx);
-                            }
-                            Err(error) => {
-                                log::warn!("下载 DevKit 更新失败: {error:#}");
-                                this.release_install = ReleaseInstall::Failed;
+                    let result = loop {
+                        tokio::select! {
+                            biased;
+                            result = &mut result => break result.context("更新下载线程意外退出").and_then(|result| result),
+                            Ok(()) = updates.changed() => {
+                                let latest = *updates.borrow_and_update();
+                                let _ = view.update_in(cx, |this, window, cx| {
+                                    if let ReleaseInstall::Downloading { percent, .. } = &mut this.release_install {
+                                        *percent = latest;
+                                        window.refresh();
+                                        cx.notify();
+                                    }
+                                });
                             }
                         }
+                    };
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        this.release_install = match result {
+                            Ok(package) => ReleaseInstall::Ready { package, feedback: "" },
+                            Err(error) => {
+                                log::warn!("下载 DevKit 更新失败: {error:#}");
+                                ReleaseInstall::Failed
+                            }
+                        };
+                        window.refresh();
                         cx.notify();
                     });
                 }),
@@ -228,12 +372,49 @@ impl Workbench {
                 ReleaseInstall::Failed
             }
         };
+        window.refresh();
         cx.notify();
     }
 
+    fn cancel_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.release_install, ReleaseInstall::Downloading { .. }) {
+            self.release_install = ReleaseInstall::Idle;
+        } else if matches!(self.release_check, ReleaseCheck::Checking { .. }) {
+            self.release_check = ReleaseCheck::Idle;
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    fn confirm_release_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.release_install, ReleaseInstall::Ready { .. }) {
+            return;
+        }
+        let answer = dialogs::confirm(
+            tr("安装更新并重启？"),
+            tr("DevKit 将保存工作区并退出。安装完成后会自动打开新版。"),
+            Some("取消"),
+            "安装并重启",
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |view, cx| {
+            if answer.await == Ok(true) {
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.launch_release_installer(window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn launch_release_installer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(executable) = &self.release_settings.executable else {
+            return;
+        };
+        let executable = executable.clone();
         let feedback = if cx.windows().len() > 1 {
-            "安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装更新」。"
+            "安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装并重启」。"
         } else if self.moving_storage
             || self.api.request_saving(cx)
             || self.api.request_changed()
@@ -242,12 +423,14 @@ impl Workbench {
             || self.database_writes_pending()
             || self.database_close_edits(cx) != (false, false)
         {
-            "安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装更新」。"
+            "安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装并重启」。"
         } else if !self.flush_before_close_with_prompt(window, cx, false) {
             "安装包已校验。工作区保存失败，处理后可重试安装。"
         } else if let ReleaseInstall::Ready { package, .. } = &mut self.release_install {
-            match package.launch(tr("无法打开 DevKit 安装向导。请从发布页手动下载并安装。"))
-            {
+            match package.launch(
+                &executable,
+                tr("DevKit 更新失败。请重新打开应用后重试，或从发布页手动下载并安装。"),
+            ) {
                 Ok(()) => {
                     window.remove_window();
                     return;
@@ -266,206 +449,9 @@ impl Workbench {
         {
             *message = feedback;
         }
+        window.refresh();
         cx.notify();
     }
-
-    pub(super) fn about_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        static LOGO: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Ico,
-                include_bytes!("../../assets/devkit.ico").to_vec(),
-            ))
-        });
-        let checking = matches!(self.release_check, ReleaseCheck::Checking { .. });
-        let downloading = matches!(self.release_install, ReleaseInstall::Downloading { .. });
-        let can_install = update::SUPPORTED
-            && matches!(
-                self.release_check,
-                ReleaseCheck::Finished(ReleaseStatus::Available {
-                    installer: Some(_),
-                    ..
-                })
-            );
-        let install_feedback = match &self.release_install {
-            ReleaseInstall::Idle => None,
-            ReleaseInstall::Downloading { .. } => Some((
-                tr("正在下载并校验安装包，完成后将退出 DevKit 并打开安装向导。").into(),
-                false,
-            )),
-            ReleaseInstall::Ready { feedback, .. } => Some((tr(feedback).into(), false)),
-            ReleaseInstall::Failed => Some((
-                tr("下载或校验安装包失败。请重试，或从发布页手动下载并安装。").into(),
-                true,
-            )),
-        };
-        let feedback = install_feedback.or_else(|| match &self.release_check {
-            ReleaseCheck::Idle | ReleaseCheck::Checking { .. } => None,
-            ReleaseCheck::Finished(ReleaseStatus::Unpublished) => {
-                Some(("尚无公开的正式版本。".into(), false))
-            }
-            ReleaseCheck::Finished(ReleaseStatus::UpToDate) => {
-                Some(("暂无可用更新。".into(), false))
-            }
-            ReleaseCheck::Finished(ReleaseStatus::Available { version, .. }) => {
-                Some((format!("发现新版本 v{version}"), false))
-            }
-            ReleaseCheck::Failed(message) => Some((format!("检查更新失败（{message}）"), true)),
-        });
-
-        settings_cards()
-            .child(
-                settings_card(p)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(img(LOGO.clone()).size(px(48.)).flex_none())
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        settings_card_title("DevKit"),
-                                    )
-                                    .child(
-                                        div().text_color(p.muted).child(
-                                            tr("本地优先的开发者桌面工作台，提供数据处理、文档预览、数据库管理和 API 调试。"),
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_x_6()
-                            .gap_y_2()
-                            .border_t_1()
-                            .border_color(p.border)
-                            .pt_3()
-                            .child(about_detail(
-                                "settings-about-version",
-                                "应用版本",
-                                format!("v{APP_VERSION}"),
-                                p,
-                            ))
-                            .when_some(build_time(), |row, time| {
-                                row.child(about_detail(
-                                    "settings-about-build-time",
-                                    "构建时间（北京时间）",
-                                    time,
-                                    p,
-                                ))
-                            }),
-                    ),
-            )
-            .child(
-                settings_card(p)
-                    .child(settings_card_title(tr("软件更新")))
-                    .when_some(feedback, |panel, (text, error)| {
-                        panel.child(
-                            div()
-                                .id("settings-about-update-status")
-                                .aria_label(text.clone())
-                                .test_support()
-                                .text_color(if error { Theme::global(cx).danger } else { p.muted })
-                                .child(text),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                Button::new("settings-about-check")
-                                    .small()
-                                    .when(!can_install, |button| button.primary())
-                                    .icon(Icon::new(assets::IconName::RefreshCw))
-                                    .label(tr(if checking { "检查中…" } else { "检查更新" }))
-                                    .disabled(checking || downloading)
-                                    .on_click(cx.listener(|this, _, _, cx| this.check_for_release(cx))),
-                            )
-                            .when(can_install && !downloading, |row| {
-                                row.child(
-                                    Button::new("settings-about-install")
-                                        .small()
-                                        .primary()
-                                        .icon(Icon::new(assets::IconName::Download))
-                                        .label(tr(if matches!(self.release_install, ReleaseInstall::Ready { .. }) {
-                                            "安装更新"
-                                        } else {
-                                            "下载并安装"
-                                        }))
-                                        .on_click(cx.listener(|this, _, window, cx| this.download_and_install_release(window, cx))),
-                                )
-                            })
-                            .when(checking || downloading, |row| {
-                                row.child(
-                                    Button::new(if checking { "settings-about-cancel-check" } else { "settings-about-cancel-download" })
-                                        .small()
-                                        .label(tr("取消"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if matches!(this.release_install, ReleaseInstall::Downloading { .. }) {
-                                                this.release_install = ReleaseInstall::Idle;
-                                            } else {
-                                                this.release_check = ReleaseCheck::Idle;
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(release_link("settings-about-releases", "发布记录", RELEASES_PAGE.into()))
-                            .when_some(
-                                match &self.release_check {
-                                    ReleaseCheck::Finished(ReleaseStatus::Available { tag, .. }) => {
-                                        Some(format!("{RELEASES_PAGE}/tag/{tag}"))
-                                    }
-                                    _ => None,
-                                },
-                                |row, release| {
-                                    row.child(release_link(
-                                        "settings-about-latest-release",
-                                        "查看新版本",
-                                        release,
-                                    ))
-                                },
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-}
-
-fn about_detail(id: &'static str, label: &'static str, value: String, p: Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_size(ui_px(12.))
-                .text_color(p.muted)
-                .child(tr(label)),
-        )
-        .child(
-            div()
-                .id(id)
-                .aria_label(value.clone())
-                .test_support()
-                .font_weight(FontWeight::MEDIUM)
-                .child(value),
-        )
-}
-
-fn release_link(id: &'static str, label: &'static str, url: String) -> Button {
-    Button::new(id)
-        .small()
-        .icon(Icon::new(assets::IconName::ArrowUpRight))
-        .label(tr(label))
-        .on_click(move |_, _, cx| cx.open_url(&url))
 }
 
 #[cfg(test)]
@@ -488,10 +474,11 @@ mod tests {
             ReleaseStatus::Available {
                 tag: "v1.10.0".into(),
                 version: Version::parse("1.10.0").unwrap(),
+                notes: String::new(),
                 installer: None,
             }
         );
-        for tag in ["v1.9.0+build.2", "v1.9.0-rc.1", "v1.8.9"] {
+        for tag in ["v1.9.0+build.2", "v1.10.0-rc.1", "v1.8.9"] {
             let body = serde_json::json!({ "tag_name": tag }).to_string();
             assert_eq!(
                 release_status(body.as_bytes(), &current).unwrap(),
@@ -501,6 +488,19 @@ mod tests {
         assert!(release_status(br#"{"tag_name":"1.10.0"}"#, &current).is_err());
         assert!(release_status(br#"{"tag_name":"devkit/nightly"}"#, &current).is_err());
         assert!(release_status(br#"{"tag":"v1.10.0"}"#, &current).is_err());
+    }
+
+    #[test]
+    fn release_notes_render_markdown_without_loading_remote_content() {
+        let html = super::views::release_notes_html(
+            "- **Updated**\n- [Details](https://example.test/notes)\n- ![Preview](https://example.test/image.png)\n- <img src=https://example.test/raw.png>\n- [Unsafe](file:///c:/settings.ini)",
+        );
+        assert!(html.contains("<strong>Updated</strong>"));
+        assert!(html.contains("href=\"https://example.test/notes\""));
+        assert!(html.contains("<li>Preview</li>"));
+        assert!(html.contains("&lt;img"));
+        assert!(!html.contains("<img "));
+        assert!(!html.contains("href=\"file:"));
     }
 
     #[tokio::test]

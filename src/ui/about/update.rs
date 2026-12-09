@@ -2,13 +2,36 @@ use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Response, redirect::Policy};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Write, time::Duration};
+use std::{fs::File, io::Write, path::PathBuf, time::Duration};
 use tempfile::TempDir;
 
 const MAX_INSTALLER_SIZE: u64 = 512 * 1024 * 1024;
 const MAX_CHECKSUM_SIZE: usize = 64 * 1024;
 const CHECKSUM_FILE: &str = "SHA256SUMS";
-pub(super) const SUPPORTED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn installed_executable() -> Option<PathBuf> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    if cfg!(debug_assertions) {
+        return None;
+    }
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DevKit")
+        .ok()?;
+    let directory = PathBuf::from(key.get_value::<String, _>("InstallLocation").ok()?);
+    if !directory.is_absolute() || !directory.join("uninstall.exe").is_file() {
+        return None;
+    }
+    let executable = directory.join("devkit.exe");
+    (executable.canonicalize().ok()? == std::env::current_exe().ok()?.canonicalize().ok()?)
+        .then_some(executable)
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+pub(super) fn installed_executable() -> Option<PathBuf> {
+    None
+}
 
 #[derive(Deserialize)]
 pub(super) struct ReleaseAsset {
@@ -50,7 +73,11 @@ impl Installer {
             })
     }
 
-    pub(super) async fn download(&self, tag: &str) -> Result<DownloadedInstaller> {
+    pub(super) async fn download(
+        &self,
+        tag: &str,
+        progress: impl FnMut(u8) + Send,
+    ) -> Result<DownloadedInstaller> {
         let client = Client::builder()
             .user_agent(concat!("DevKit/", env!("CARGO_PKG_VERSION")))
             .https_only(true)
@@ -80,11 +107,20 @@ impl Installer {
             }))
             .build()
             .context("创建更新下载客户端失败")?;
-        self.download_from(&client, &format!("{}/download/{tag}", super::RELEASES_PAGE))
-            .await
+        self.download_from(
+            &client,
+            &format!("{}/download/{tag}", super::RELEASES_PAGE),
+            progress,
+        )
+        .await
     }
 
-    async fn download_from(&self, client: &Client, release: &str) -> Result<DownloadedInstaller> {
+    async fn download_from(
+        &self,
+        client: &Client,
+        release: &str,
+        mut progress: impl FnMut(u8),
+    ) -> Result<DownloadedInstaller> {
         let expected = match self.digest {
             Some(digest) => digest,
             None => self.manifest_digest(client, release).await?,
@@ -107,6 +143,7 @@ impl Installer {
             ensure!(received <= self.size, "下载的安装包大小与发布信息不符");
             file.write_all(&chunk).context("写入临时安装包失败")?;
             digest.update(&chunk);
+            progress((received * 100 / self.size) as u8);
         }
         ensure!(received == self.size, "下载的安装包大小与发布信息不符");
         ensure!(digest.finalize()[..] == expected, "安装包 SHA-256 校验失败");
@@ -165,7 +202,11 @@ pub(in crate::ui) struct DownloadedInstaller {
 
 impl DownloadedInstaller {
     #[cfg(target_os = "windows")]
-    pub(super) fn launch(&mut self, error_message: &str) -> Result<()> {
+    pub(super) fn launch(
+        &mut self,
+        executable: &std::path::Path,
+        error_message: &str,
+    ) -> Result<()> {
         use std::{
             os::windows::process::CommandExt,
             path::PathBuf,
@@ -185,6 +226,7 @@ impl DownloadedInstaller {
                 include_str!("install_windows.ps1"),
             ])
             .env("DEVKIT_UPDATE_INSTALLER", &self.path)
+            .env("DEVKIT_UPDATE_EXECUTABLE", executable)
             .env("DEVKIT_UPDATE_PARENT_PID", std::process::id().to_string())
             .env("DEVKIT_UPDATE_LAUNCH_ERROR", error_message)
             .stdin(Stdio::null())
@@ -198,7 +240,7 @@ impl DownloadedInstaller {
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub(super) fn launch(&mut self, _: &str) -> Result<()> {
+    pub(super) fn launch(&mut self, _: &std::path::Path, _: &str) -> Result<()> {
         anyhow::bail!("此平台不支持运行 Windows 安装程序")
     }
 }
@@ -214,9 +256,17 @@ mod tests {
     const TAG: &str = "v999.0.0";
     const NAME: &str = "DevKit-v999.0.0-windows-x64-setup.exe";
 
+    fn candidate() -> super::super::ReleaseStatus {
+        let release = serde_json::json!({"tag_name": TAG, "body": "- **Improved**",
+            "assets": [{"name": NAME, "size": 1, "digest": format!("sha256:{}", "00".repeat(32))}]
+        });
+        let version = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        super::super::release_status(release.to_string().as_bytes(), &version).unwrap()
+    }
+
     #[tokio::test]
     async fn verified_download_requires_matching_size_and_checksum() {
-        let bytes = b"synthetic installer";
+        let bytes = b"synthetic installer!";
         let digest = Sha256::digest(bytes);
         let manifest = format!("{digest:x}  {NAME}\n");
         let installer = Installer::for_windows(
@@ -246,8 +296,9 @@ mod tests {
             (NAME, vec![0; bytes.len()]),
             (NAME, bytes[..5].to_vec()),
         ];
+        let (first_chunk, mut wait_for_progress) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
-            for (name, body) in routes {
+            for (index, (name, body)) in routes.into_iter().enumerate() {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut lines = BufReader::new(&mut stream).lines();
                 assert_eq!(
@@ -265,7 +316,14 @@ mod tests {
                     body.len()
                 );
                 stream.write_all(header.as_bytes()).await.unwrap();
-                stream.write_all(&body).await.unwrap();
+                if index == 1 {
+                    let (first, second) = body.split_at(body.len() / 2);
+                    stream.write_all(first).await.unwrap();
+                    (&mut wait_for_progress).await.unwrap();
+                    stream.write_all(second).await.unwrap();
+                } else {
+                    stream.write_all(&body).await.unwrap();
+                }
             }
         });
         let client = Client::builder()
@@ -273,7 +331,18 @@ mod tests {
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap();
-        let package = installer.download_from(&client, &base).await.unwrap();
+        let mut first_chunk = Some(first_chunk);
+        let mut progress = Vec::new();
+        let package = installer
+            .download_from(&client, &base, |percent| {
+                progress.push(percent);
+                if percent == 50 {
+                    first_chunk.take().unwrap().send(()).unwrap();
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(progress, [50, 100]);
         assert_eq!(std::fs::read(&package.path).unwrap(), bytes);
         let directory = package.directory.path().to_owned();
         drop(package);
@@ -285,18 +354,17 @@ mod tests {
         };
         for message in ["安装包 SHA-256 校验失败", "下载的安装包大小与发布信息不符"]
         {
-            let result = installer.download_from(&client, &base).await;
+            let result = installer.download_from(&client, &base, |_| {}).await;
             assert_eq!(result.err().unwrap().to_string(), message);
         }
         server.await.unwrap();
     }
 
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[gpui_kit::test]
     fn update_actions_allow_cancelling_and_wait_for_workspace_writes(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use super::super::{ReleaseCheck, ReleaseInstall, release_status};
+        use super::super::{ReleaseCheck, ReleaseInstall};
         use crate::ui::{Module, SettingsCategory, Workspace, test_support::Harness};
         use gpui_kit::test::TestWindowExt;
 
@@ -305,32 +373,34 @@ mod tests {
         h.click(cx, ("settings-category", SettingsCategory::About as usize));
         h.update(cx, |view, window, cx| {
             assert!(window.try_find("settings-about-install").is_none());
-            let version = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
-            let release = serde_json::json!({"tag_name": TAG, "assets": [{
-                "name": NAME, "size": 1, "digest": format!("sha256:{}", "00".repeat(32))
-            }]});
-            view.release_check = ReleaseCheck::Finished(
-                release_status(release.to_string().as_bytes(), &version).unwrap(),
-            );
+            view.release_check = ReleaseCheck::Finished(candidate());
+            view.release_settings.executable = Some(PathBuf::from("fixture/devkit.exe"));
             cx.notify();
         });
         h.settle(cx);
         h.update(cx, |view, window, cx| {
             assert_eq!(
                 window.find("settings-about-install").label(),
-                Some("下载并安装")
+                Some("下载更新")
             );
             view.release_install = ReleaseInstall::Downloading {
+                percent: 43,
                 _task: cx.spawn(async |_, _| std::future::pending().await),
             };
             cx.notify();
+        });
+        h.update(cx, |_, window, _| {
+            assert_eq!(
+                window.find("settings-about-percent").label(),
+                Some("已下载 43%")
+            );
         });
         h.click(cx, "settings-about-cancel-download");
         h.update(cx, |view, window, cx| {
             assert!(matches!(view.release_install, ReleaseInstall::Idle));
             assert_eq!(
                 window.find("settings-about-install").label(),
-                Some("下载并安装")
+                Some("下载更新")
             );
             let directory = tempfile::tempdir().unwrap();
             view.release_install = ReleaseInstall::Ready {
@@ -343,16 +413,82 @@ mod tests {
             view.moving_storage = true;
             cx.notify();
         });
-        h.click(cx, "settings-about-install");
         h.update(cx, |view, window, _| {
             assert_eq!(
                 window.find("settings-about-install").label(),
-                Some("安装更新")
+                Some("安装并重启")
+            );
+            assert!(matches!(
+                view.release_install,
+                ReleaseInstall::Ready { feedback: "", .. }
+            ));
+            assert!(window.try_find("confirm-action").is_none());
+        });
+        h.click(cx, "settings-about-install");
+        h.click(cx, "confirm-cancel");
+        h.update(cx, |view, _, _| {
+            assert!(matches!(
+                view.release_install,
+                ReleaseInstall::Ready { feedback: "", .. }
+            ));
+        });
+        h.click(cx, "settings-about-install");
+        h.click(cx, "confirm-action");
+        h.update(cx, |view, window, _| {
+            assert_eq!(
+                window.find("settings-about-install").label(),
+                Some("安装并重启")
             );
             let ReleaseInstall::Ready { feedback, .. } = view.release_install else {
                 panic!("the verified installer should remain available");
             };
             assert!(feedback.contains("后台写入"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn automatic_update_notice_tracks_progress_and_can_skip_the_version(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::{ReleaseCheck, ReleaseInstall, UpdatePreferences};
+        use crate::ui::{Workspace, test_support::Harness};
+        use gpui_kit::test::TestWindowExt;
+
+        let h = Harness::with_workspace(cx, Workspace::default());
+        h.update(cx, |view, window, cx| {
+            assert!(UpdatePreferences::load(&view.store).unwrap().auto_check);
+            view.release_settings.executable = Some(PathBuf::from("fixture/devkit.exe"));
+            view.finish_release_check(Ok(candidate()), true, window, cx);
+        });
+        h.update(cx, |view, window, cx| {
+            assert_eq!(
+                window.find("update-notice-action").label(),
+                Some("下载更新")
+            );
+            view.release_install = ReleaseInstall::Downloading {
+                percent: 67,
+                _task: cx.spawn(async |_, _| std::future::pending().await),
+            };
+            window.refresh();
+            cx.notify();
+        });
+        h.update(cx, |_, window, _| {
+            assert_eq!(
+                window.find("update-notice-percent").label(),
+                Some("已下载 67%")
+            );
+        });
+        h.click(cx, "update-notice-cancel");
+        h.click(cx, "update-notice-ignore");
+        h.update(cx, |view, window, cx| {
+            let settings = UpdatePreferences::load(&view.store).unwrap();
+            assert_eq!(settings.ignored_version.as_deref(), Some(TAG));
+            assert!(settings.last_checked_at.is_some());
+            view.finish_release_check(Ok(candidate()), true, window, cx);
+            assert!(matches!(view.release_check, ReleaseCheck::Finished(_)));
+        });
+        h.update(cx, |_, window, _| {
+            assert!(window.try_find("update-notice-action").is_none());
         });
     }
 }

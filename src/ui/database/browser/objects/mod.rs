@@ -258,19 +258,20 @@ impl Workbench {
                     | Section::Triggers
             )
         );
-        let folder_status = online.and_then(|c| {
-            let folder @ (Object::Folder { .. } | Object::PgFolder { .. } | Object::Schema { .. }) =
-                c.browse.selected.as_ref()?
-            else {
-                return None;
-            };
-            let node = Node::find(&c.browse.nodes, folder)?;
-            if node.loading {
+        let catalog_status = online.and_then(|c| {
+            let scope = c.browse.selected.as_ref();
+            let target = c.catalog_refresh_node(scope);
+            let (loading, error) = target
+                .map_or((c.browse.loading, c.browse.error.as_ref()), |node| {
+                    (node.loading, node.error.as_ref())
+                });
+            if loading {
                 Some(("正在加载目录…".to_owned(), palette.muted, None))
             } else {
-                node.error.as_ref().map(|error| {
-                    let retry = (!folder.can_expand_in_tree())
-                        .then(|| (c.profile.id.clone(), folder.clone(), node.id));
+                error.map(|error| {
+                    let retry = target
+                        .filter(|_| c.can_refresh_catalog(scope))
+                        .map(|node| node.id);
                     (error.clone(), rgb(0xd06470).into(), retry)
                 })
             }
@@ -568,6 +569,7 @@ impl Workbench {
             .and_then(|(connection, node)| self.catalog_list_toolbar(connection, &node.object, cx));
         let table_toolbar = connection
             .and_then(|c| self.table_list_toolbar(c, selected.map(|(_, scope)| scope), cx));
+        let view = cx.entity().downgrade();
         let list_body = match selected_node {
             None if selected.is_none()
                 && let Some(c) = online =>
@@ -615,6 +617,36 @@ impl Workbench {
             Some((c, node)) if c.profile.config.kind() == DriverKind::Mongodb => {
                 self.mongo_folder_menu(list_body, c, &node.object, cx)
             }
+            Some((c, node))
+                if matches!(
+                    node.object,
+                    Object::Folder {
+                        section: Section::Keys,
+                        ..
+                    }
+                ) =>
+            {
+                self.redis_keys_folder_menu(list_body, c, &node.object, cx)
+            }
+            Some((c, node)) => {
+                let id = c.profile.id.clone();
+                let scope = node.object.clone();
+                list_body
+                    .context_menu(move |menu, _, cx| {
+                        let Some(workbench) = view.upgrade() else {
+                            return menu;
+                        };
+                        let database = &workbench.read(cx).database;
+                        let Some(index) = database.connection_index(&id) else {
+                            return menu;
+                        };
+                        menu.item(
+                            database.connections[index]
+                                .catalog_list_refresh_item(&view, Some(scope.clone())),
+                        )
+                    })
+                    .into_any_element()
+            }
             _ => list_body.into_any_element(),
         };
         let index_details = online.and_then(|c| self.index_details_panel(c, palette, cx));
@@ -658,6 +690,24 @@ impl Workbench {
                         .children(catalog_toolbar)
                         .children(table_toolbar)
                         .child(
+                            table_icon_button(
+                                "database-object-refresh",
+                                assets::IconName::RefreshCw,
+                                "刷新",
+                                connection.can_refresh_catalog(connection.browse.selected.as_ref()),
+                            )
+                            .tooltip(format!(
+                                "{} ({})",
+                                tr("刷新"),
+                                self.shortcut_label(Shortcut::Refresh)
+                            ))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.refresh_current_catalog(window, cx);
+                                },
+                            )),
+                        )
+                        .child(
                             div().ml_auto().w(px(220.)).max_w_full().child(
                                 Input::new(&connection.object_search)
                                     .id("database-object-search")
@@ -671,7 +721,7 @@ impl Workbench {
                         ),
                 )
             })
-            .when_some(folder_status, |body, (message, color, retry)| {
+            .when_some(catalog_status, |body, (message, color, retry)| {
                 body.child(
                     div()
                         .flex()
@@ -682,7 +732,7 @@ impl Workbench {
                         .text_size(ui_px(12.))
                         .text_color(color)
                         .child(message)
-                        .when_some(retry, |status, (id, object, node_id)| {
+                        .when_some(retry, |status, node_id| {
                             status.child(
                                 Button::new(SharedString::from(format!(
                                     "database-retry-{node_id}"
@@ -690,14 +740,7 @@ impl Workbench {
                                 .label(tr("重试"))
                                 .small()
                                 .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.load_database_catalog(
-                                            id.clone(),
-                                            Some(object.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    },
+                                    |this, _, window, cx| this.refresh_current_catalog(window, cx),
                                 )),
                             )
                         }),

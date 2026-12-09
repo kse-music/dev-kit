@@ -191,8 +191,7 @@ impl TableTarget {
                         section: Section::Tables,
                     },
                 };
-                let target = self.clone();
-                let refresh_folder = folder.clone();
+                let refresh = connection.catalog_list_refresh_item(&view, Some(folder.clone()));
                 menu = menu
                     .item(DatabaseConnection::new_table_item(
                         &view,
@@ -200,24 +199,7 @@ impl TableTarget {
                         self.generation,
                         folder,
                     ))
-                    .item(
-                        tree_menu_item(
-                            &view,
-                            "刷新",
-                            assets::IconName::RefreshCw,
-                            move |this, window, cx| {
-                                if target.connection(this).is_some() {
-                                    this.load_database_catalog(
-                                        target.connection.clone(),
-                                        Some(refresh_folder.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )
-                        .disabled(connection.browse.working()),
-                    );
+                    .item(refresh);
             }
             if sql || mongo {
                 let copy_view = view.clone();

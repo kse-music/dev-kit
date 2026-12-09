@@ -608,9 +608,23 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
         schema: None,
         name: "fixture_view".into(),
     });
+    h.update(cx, |wb, _, cx| {
+        let nodes = &mut wb.database.connections[0].browse.nodes;
+        Node::find_mut(nodes, &folder(Section::Views))
+            .unwrap()
+            .children
+            .clear();
+        cx.notify();
+    });
+    h.settle(cx);
+    super::super::test_support::press(&h, cx, "f5");
     h.update(cx, |wb, _, _| {
         let node = Node::find(&wb.database.connections[0].browse.nodes, &view).unwrap();
         assert_eq!(node.details, ["view".to_owned(), source.clone()]);
+        assert_eq!(
+            wb.database.connections[0].browse.selected.as_ref(),
+            Some(&folder(Section::Views))
+        );
     });
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计视图");
     enter_catalog_definition(&h, cx, r#"[{"$limit":1}]"#);
@@ -638,6 +652,16 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
         procedure: false,
         name: "fixture_function".into(),
     };
+    h.update(cx, |wb, _, cx| {
+        let nodes = &mut wb.database.connections[0].browse.nodes;
+        Node::find_mut(nodes, &folder(Section::Functions))
+            .unwrap()
+            .children
+            .clear();
+        cx.notify();
+    });
+    h.settle(cx);
+    h.click(cx, "database-object-refresh");
     let function_row = object_list_row(&h, cx, function.name());
     double_click(&h, cx, function_row);
     h.update(cx, |_, w, _| {

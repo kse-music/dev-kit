@@ -89,7 +89,6 @@ impl DatabaseConnection {
         view: &WeakEntity<Workbench>,
         database: &str,
         menu: PopupMenu,
-        open: bool,
         loading: bool,
     ) -> PopupMenu {
         let target = TableTarget::new(
@@ -101,7 +100,6 @@ impl DatabaseConnection {
             },
         );
         let open_keys = target.clone();
-        let refresh = target.clone();
         menu.separator()
             .item(
                 tree_menu_item(
@@ -115,24 +113,7 @@ impl DatabaseConnection {
                 .disabled(loading),
             )
             .item(self.new_query_item(view, database))
-            .item(
-                tree_menu_item(
-                    view,
-                    "刷新",
-                    assets::IconName::RefreshCw,
-                    move |this, window, cx| {
-                        if refresh.connection(this).is_some() {
-                            this.load_database_catalog(
-                                refresh.connection.clone(),
-                                Some(Object::Database(refresh.table.database.clone())),
-                                window,
-                                cx,
-                            );
-                        }
-                    },
-                )
-                .disabled(open || loading),
-            )
+            .item(self.catalog_refresh_item(view, Some(database)))
     }
 }
 
@@ -210,16 +191,24 @@ impl Workbench {
             },
         );
         let view = cx.entity().downgrade();
-        row.context_menu(move |menu, _, _| {
-            let target = target.clone();
+        let scope = object.clone();
+        row.context_menu(move |menu, _, cx| {
+            let Some(workbench) = view.upgrade() else {
+                return menu;
+            };
+            let Some(connection) = target.connection(workbench.read(cx)) else {
+                return menu;
+            };
+            let open = target.clone();
             menu.item(tree_menu_item(
                 &view,
                 "打开键列表",
                 assets::IconName::KeyRound,
                 move |this, window, cx| {
-                    this.open_redis_keys(&target, window, cx);
+                    this.open_redis_keys(&open, window, cx);
                 },
             ))
+            .item(connection.catalog_list_refresh_item(&view, Some(scope.clone())))
         })
         .into_any_element()
     }

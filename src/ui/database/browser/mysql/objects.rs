@@ -21,19 +21,11 @@ pub(super) fn mysql_folder_actions(
             CatalogClass::Procedure,
         ));
     }
-    let id = connection.profile.id.clone();
     let folder = Object::Folder {
         database: database.to_owned(),
         section: section.clone(),
     };
-    menu.item(tree_menu_item(
-        view,
-        "刷新",
-        assets::IconName::RefreshCw,
-        move |wb, w, cx| {
-            wb.load_database_catalog(id.clone(), Some(folder.clone()), w, cx);
-        },
-    ))
+    menu.item(connection.catalog_list_refresh_item(view, Some(folder)))
 }
 
 fn mysql_object_labels(kind: DefinitionKind) -> (&'static str, &'static str, &'static str) {

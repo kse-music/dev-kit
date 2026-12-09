@@ -25,6 +25,7 @@ mod objects;
 mod postgres;
 mod queries;
 mod redis;
+mod refresh;
 #[cfg(test)]
 mod result_preview_tests;
 mod row_clipboard;
@@ -176,7 +177,7 @@ fn tree_menu(view: &WeakEntity<Workbench>, group: Option<String>, menu: PopupMen
             .menu_with_icon(
                 "刷新",
                 action_icon(assets::IconName::RefreshCw, true),
-                Box::new(RefreshDatabaseGroup),
+                Box::new(RefreshDatabase),
             );
     }
     menu.separator().item(tree_menu_item(
@@ -597,36 +598,6 @@ impl DatabaseConnection {
             })
     }
 
-    fn catalog_refresh_item(
-        &self,
-        view: &WeakEntity<Workbench>,
-        database: Option<&str>,
-    ) -> PopupMenuItem {
-        let id = self.profile.id.clone();
-        let generation = self.generation;
-        let enabled = self.catalog_scope_ready(database);
-        let database = database.map(str::to_owned);
-        tree_menu_item(
-            view,
-            "刷新",
-            assets::IconName::RefreshCw,
-            move |this, window, cx| {
-                if let Some(index) = this.database.connection_index(&id) {
-                    let c = &this.database.connections[index];
-                    if c.generation == generation && c.catalog_scope_ready(database.as_deref()) {
-                        this.load_database_catalog(
-                            id.clone(),
-                            database.clone().map(Object::Database),
-                            window,
-                            cx,
-                        );
-                    }
-                }
-            },
-        )
-        .disabled(!enabled)
-    }
-
     fn sql_script_item(
         &self,
         view: &WeakEntity<Workbench>,
@@ -966,6 +937,24 @@ impl ConnectionBrowser {
         self.list_selection = None;
         self.index_panel = None;
         self.rename = None;
+    }
+    fn retain_catalog_selection(&mut self) {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|object| Node::find(&self.nodes, object).is_none())
+        {
+            self.clear_selection();
+        } else if self.list_selection.as_ref().is_some_and(|object| {
+            !self
+                .listed_nodes()
+                .iter()
+                .any(|node| &node.object == object)
+        }) {
+            self.list_selection = None;
+            self.index_panel = None;
+            self.rename = None;
+        }
     }
     pub(super) fn pending(&self, cx: &App) -> bool {
         self.tables.iter().any(TablePage::pending)
@@ -1313,51 +1302,23 @@ impl Workbench {
                     {
                         node.loading = false;
                         match nodes {
-                            Ok(children) => {
-                                let mut children = children;
-                                if connection.profile.config.kind() == DriverKind::Postgres {
-                                    for old in std::mem::take(&mut node.children) {
-                                        if let Some(child) = children
-                                            .iter_mut()
-                                            .find(|child| child.object == old.object)
-                                        {
-                                            if matches!(
-                                                old.object,
-                                                Object::Schema { .. }
-                                                    | Object::PgFolder {
-                                                        section: Section::Views
-                                                            | Section::MaterializedViews
-                                                            | Section::Functions,
-                                                        ..
-                                                    }
-                                            ) {
-                                                *child = old;
-                                            }
-                                        }
-                                    }
-                                } else if connection.profile.config.kind() == DriverKind::Mongodb {
-                                    for child in &mut children {
-                                        if let Some(i) = node
-                                            .children
-                                            .iter()
-                                            .position(|previous| previous.object == child.object)
-                                        {
-                                            let previous = &mut node.children[i];
-                                            if matches!(
-                                                child.object,
-                                                Object::Folder {
-                                                    section: Section::Functions,
-                                                    ..
-                                                }
-                                            ) {
-                                                std::mem::swap(child, previous);
-                                            }
-                                        }
+                            Ok(mut children) => {
+                                // This reply does not contain the contents of lazily loaded children.
+                                for child in children.iter_mut().filter(|child| {
+                                    !child.loaded && child.object.is_navigation_item()
+                                }) {
+                                    if let Some(previous) = node
+                                        .children
+                                        .iter_mut()
+                                        .find(|old| old.object == child.object)
+                                    {
+                                        std::mem::swap(child, previous);
                                     }
                                 }
                                 node.children = children;
                                 node.loaded = true;
                                 node.error = None;
+                                connection.browse.retain_catalog_selection();
                             }
                             Err(error) => node.error = Some(error),
                         }
@@ -1386,18 +1347,8 @@ impl Workbench {
                                 }
                             }
                             nodes.insert(0, queries);
-                            for selection in [
-                                &mut connection.browse.selected,
-                                &mut connection.browse.list_selection,
-                            ] {
-                                if selection
-                                    .as_ref()
-                                    .is_some_and(|object| Node::find(&nodes, object).is_none())
-                                {
-                                    *selection = None;
-                                }
-                            }
                             connection.browse.nodes = nodes;
+                            connection.browse.retain_catalog_selection();
                             connection.refresh_database_pickers(window, cx);
                             connection.browse.error = None;
                         }
@@ -1424,6 +1375,7 @@ impl Workbench {
             self.connect_database(&id, window, cx);
         } else {
             connection.browse.expanded = !connection.browse.expanded;
+            self.database.tree_focus.focus(window, cx);
         }
         self.persist(cx);
         cx.notify();
@@ -1522,6 +1474,10 @@ impl Workbench {
         };
         if connection.browse.changing_object(&object) {
             return;
+        }
+        if mode == TableMode::Data && self.database.active.as_deref() == Some(id.as_str()) {
+            // Opening data can replace the focused object list before the grid is ready.
+            self.focus.focus(window, cx);
         }
         if let Some(index) = connection
             .browse
@@ -2417,19 +2373,18 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<_> = self
+        let connections: Vec<_> = self
             .database
             .connections
             .iter()
-            .filter(|connection| {
-                connection.main.connected
-                    && !connection.browse.working()
-                    && group.is_none_or(|id| connection.profile.group.as_deref() == Some(id))
+            .enumerate()
+            .filter(|(_, connection)| {
+                group.is_none_or(|id| connection.profile.group.as_deref() == Some(id))
             })
-            .map(|connection| connection.profile.id.clone())
+            .map(|(index, _)| index)
             .collect();
-        for id in ids {
-            self.load_database_catalog(id, None, window, cx);
+        for index in connections {
+            self.refresh_catalog(index, None, window, cx);
         }
         cx.notify();
     }
@@ -2532,6 +2487,7 @@ impl Workbench {
                                         move |this, event: &ClickEvent, window, cx| {
                                             cx.stop_propagation();
                                             if event.click_count() == 1 {
+                                                this.database.tree_focus.focus(window, cx);
                                                 this.select_database_object(
                                                     id.clone(),
                                                     object.clone(),
@@ -2729,8 +2685,9 @@ impl Workbench {
                                 DriverKind::Mongodb => {
                                     connection.mongo_database_menu(&view, &database, menu)
                                 }
-                                DriverKind::Redis => connection
-                                    .redis_database_menu(&view, &database, menu, open, loading),
+                                DriverKind::Redis => {
+                                    connection.redis_database_menu(&view, &database, menu, loading)
+                                }
                                 DriverKind::Postgres => {
                                     connection.pg_database_menu(&view, menu, &database, cx)
                                 }
@@ -2899,7 +2856,7 @@ impl Workbench {
                         this.toggle_database_connection(id.clone(), window, cx);
                     } else {
                         this.database.select_connection(&id);
-                        this.database.focus(window, cx);
+                        this.database.tree_focus.focus(window, cx);
                         this.persist(cx);
                         cx.notify();
                     }
@@ -3169,11 +3126,9 @@ impl Workbench {
                     this.open_database_group(Some(rename.clone()), window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(move |this, _: &RefreshDatabaseGroup, window, cx| {
-                    this.refresh_database_tree(Some(&refresh), window, cx)
-                }),
-            )
+            .on_action(cx.listener(move |this, _: &RefreshDatabase, window, cx| {
+                this.refresh_database_tree(Some(&refresh), window, cx)
+            }))
             .on_action(
                 cx.listener(move |this, _: &DeleteDatabaseGroup, window, cx| {
                     this.remove_database_group(&delete, window, cx)
@@ -4024,6 +3979,13 @@ impl Workbench {
                 && connection.main.connected
                 && !(table.mode == TableMode::Data && table.data_pending()),
         )
+        .when(table.mode == TableMode::Data, |button| {
+            button.tooltip(format!(
+                "{} ({})",
+                tr("刷新"),
+                self.shortcut_label(Shortcut::Refresh)
+            ))
+        })
         .on_click(cx.listener(|this, _, window, cx| {
             this.refresh_database_table(0, window, cx);
         }))

@@ -36,7 +36,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 | 目标 | 附件 |
 | --- | --- |
-| Windows x64 | `-setup.exe` 安装器和便携 ZIP。安装器使用与本地相同的 NSIS 脚本，在 CI 检查安装、覆盖升级和卸载 |
+| Windows x64 | `-setup.exe` 安装器和便携 ZIP。安装器使用与本地相同的 NSIS 脚本，在 CI 检查安装、无需交互的覆盖升级和卸载 |
 | Linux x64 | `.deb`、AppImage、`tar.gz`。构建基线为 Ubuntu 24.04，运行需要桌面环境和 Vulkan 驱动。用 `sudo apt install ./DevKit-v<版本>-linux-x64.deb` 安装 DEB |
 | macOS Intel 和 Apple Silicon | 每种架构各有一份 DMG 和应用 ZIP。打开 DMG 后将 `DevKit.app` 拖到「应用程序」。应用包使用 ad hoc 签名，未经过 Apple 公证 |
 

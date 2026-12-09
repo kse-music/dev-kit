@@ -107,28 +107,23 @@ impl Workbench {
         let view = cx.entity().downgrade();
         let id = connection.profile.id.clone();
         let generation = connection.generation;
-        let mysql = connection.profile.config.kind() == DriverKind::Mysql;
-        row.context_menu(move |menu, _, _| {
+        row.context_menu(move |menu, _, cx| {
             let menu = menu.item(DatabaseConnection::new_table_item(
                 &view,
                 id.clone(),
                 generation,
                 folder.clone(),
             ));
-            if mysql {
-                let id = id.clone();
-                let folder = folder.clone();
-                menu.item(tree_menu_item(
-                    &view,
-                    "刷新",
-                    assets::IconName::RefreshCw,
-                    move |this, window, cx| {
-                        this.load_database_catalog(id.clone(), Some(folder.clone()), window, cx)
-                    },
-                ))
-            } else {
-                menu
-            }
+            let Some(workbench) = view.upgrade() else {
+                return menu;
+            };
+            let database = &workbench.read(cx).database;
+            let Some(index) = database.connection_index(&id) else {
+                return menu;
+            };
+            menu.item(
+                database.connections[index].catalog_list_refresh_item(&view, Some(folder.clone())),
+            )
         })
         .into_any_element()
     }
