@@ -907,6 +907,8 @@ pub(super) struct ConnectionBrowser {
     index_alias_write: bool,
     tables: Vec<TablePage>,
     designs: BTreeMap<usize, NewTableDesign>,
+    design_column_widths: BTreeMap<(usize, usize), f32>,
+    design_column_resize_origin: Option<Pixels>,
     new_collections: BTreeMap<usize, mongodb::NewCollectionDraft>,
     next_design: usize,
     catalog_editors: BTreeMap<usize, CatalogEditor>,

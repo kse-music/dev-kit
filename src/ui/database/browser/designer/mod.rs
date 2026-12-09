@@ -11,7 +11,12 @@ use devkit::database::catalog::{
         SQLITE_FIELD_TYPES, SQLITE_STRICT_FIELD_TYPES, TableDefinition, TableOptions,
     },
 };
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::base::InteractiveElementExt;
+use gpui_kit::component::{
+    checkbox::Checkbox,
+    resizable::{HandleEdge, resize_handle},
+    scroll::ScrollableElement,
+};
 
 mod object_editor;
 use object_editor::{ItemCell, OptionCell};
@@ -29,7 +34,7 @@ const PARTS: [&str; 9] = [
     "SQL 预览",
     "唯一键",
 ];
-const HEADERS: [(&str, f32); 8] = [
+const FIELD_HEADERS: [(&str, f32); 9] = [
     ("名称", 245.),
     ("类型", 144.),
     ("长度", 64.),
@@ -38,7 +43,16 @@ const HEADERS: [(&str, f32); 8] = [
     ("虚拟", 55.),
     ("键", 58.),
     ("注释", 290.),
+    ("排序规则", 110.),
 ];
+const MIN_DESIGN_COLUMN_WIDTH: f32 = 48.;
+
+struct DesignColumnDrag {
+    connection: String,
+    part: usize,
+    column: usize,
+    width: f32,
+}
 
 pub(super) fn designer_toolbar(p: Palette) -> impl ParentElement + IntoElement {
     div()
@@ -92,7 +106,7 @@ pub(super) fn designer_header(
     label: &'static str,
     width: f32,
     selected: bool,
-) -> impl IntoElement {
+) -> impl IntoElement + ParentElement + Styled {
     div()
         .id(("design-heading", column))
         .aria_label(label)
@@ -110,6 +124,8 @@ pub(super) fn designer_header(
             div()
                 .id(("design-heading-text", column))
                 .test_support()
+                .min_w_0()
+                .text_ellipsis()
                 .line_height(px(18.))
                 .child(label),
         )
@@ -221,6 +237,7 @@ pub(super) struct TableDesigner {
     selected: Option<usize>,
     pub(super) part: usize,
     item_selection: [Option<usize>; ItemGroup::ALL.len()],
+    field_scroll: ScrollHandle,
     cell: Option<InlineCell>,
     picker_id: Option<EntityId>,
 }
@@ -293,6 +310,7 @@ impl TableDesigner {
             draft,
             catalog,
             part: 0,
+            field_scroll: ScrollHandle::new(),
             cell: None,
             picker_id: None,
         }
@@ -326,6 +344,93 @@ enum EditAction {
 }
 
 impl Workbench {
+    fn design_column_width(&self, part: usize, column: usize, default: f32) -> f32 {
+        let browse = &self.database.connections[self.database.index().unwrap()].browse;
+        browse
+            .design_column_widths
+            .get(&(part, column))
+            .copied()
+            .unwrap_or(default)
+    }
+
+    fn resizable_design_header(
+        &self,
+        part: usize,
+        column: usize,
+        label: &'static str,
+        width: f32,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let connection = &self.database.connections[self.database.index().unwrap()];
+        designer_header(
+            Palette::new(self.workspace.dark),
+            column,
+            label,
+            width,
+            selected,
+        )
+        .relative()
+        .border_r_0()
+        .child(
+            resize_handle(("design-column-resize", column), Axis::Horizontal)
+                .inside(HandleEdge::Trailing)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        if let Some(index) = this.database.index() {
+                            this.database.connections[index]
+                                .browse
+                                .design_column_resize_origin = Some(event.position.x);
+                        }
+                    }),
+                )
+                .on_drag(
+                    DesignColumnDrag {
+                        connection: connection.profile.id.clone(),
+                        part,
+                        column,
+                        width,
+                    },
+                    |_, _, _, cx| cx.new(|_| Empty),
+                ),
+        )
+    }
+
+    fn resize_design_column(
+        &mut self,
+        part: usize,
+        event: &DragMoveEvent<DesignColumnDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.database.index() else {
+            return;
+        };
+        let drag = event.drag(cx);
+        let connection = &mut self.database.connections[index];
+        if drag.part != part || drag.connection != connection.profile.id {
+            return;
+        }
+        let browse = &mut connection.browse;
+        let Some(origin) = browse.design_column_resize_origin else {
+            return;
+        };
+        let width = (drag.width + (event.event.position.x - origin).as_f32())
+            .round()
+            .max(MIN_DESIGN_COLUMN_WIDTH);
+        let key = (part, drag.column);
+        if browse
+            .design_column_widths
+            .get(&key)
+            .copied()
+            .unwrap_or(drag.width)
+            != width
+        {
+            browse.design_column_widths.insert(key, width);
+            cx.notify();
+        }
+    }
+
     fn active_sheet(&mut self) -> Option<&mut TableDesigner> {
         let i = self.database.index()?;
         let b = &mut self.database.connections[i].browse;
@@ -719,13 +824,15 @@ impl Workbench {
     ) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let sqlite = kind == DriverKind::Sqlite;
-        let headers = HEADERS
+        let part = s.part;
+        let widths: [f32; FIELD_HEADERS.len()] = std::array::from_fn(|column| {
+            self.design_column_width(part, column, FIELD_HEADERS[column].1)
+        });
+        let headers = FIELD_HEADERS
             .iter()
             .enumerate()
-            .filter(|(i, _)| !sqlite || !matches!(i, 2 | 3 | 7));
-        let width = headers.clone().map(|(_, h)| h.1).sum::<f32>()
-            + 14.
-            + if sqlite { HEADERS[7].1 + 110. } else { 0. };
+            .filter(|(i, _)| if sqlite { !matches!(i, 2 | 3) } else { *i != 8 });
+        let width = headers.clone().map(|(j, _)| widths[j]).sum::<f32>() + 14.;
         let selected_column = match s.cell.as_ref().map(|cell| cell.kind) {
             Some(CellKind::Type) => 1,
             Some(CellKind::Length) => 2,
@@ -742,42 +849,26 @@ impl Workbench {
             .border_b_1()
             .border_color(p.border)
             .child(div().w(px(14.)).border_r_1().border_color(p.border))
-            .children(headers.map(|(j, (label, w))| {
-                let label = if j == 5 && kind != DriverKind::Mysql {
-                    "生成"
-                } else {
-                    label
+            .children(headers.map(|(j, (label, _))| {
+                let label = match j {
+                    5 if kind != DriverKind::Mysql => "生成",
+                    7 if sqlite => "默认值",
+                    _ => label,
                 };
-                designer_header(
-                    p,
+                self.resizable_design_header(
+                    part,
                     j,
                     label,
-                    *w,
+                    widths[j],
                     s.selected.is_some() && selected_column == j,
+                    cx,
                 )
-            }))
-            .when(sqlite, |header| {
-                header
-                    .child(designer_header(
-                        p,
-                        7,
-                        "默认值",
-                        HEADERS[7].1,
-                        selected_column == 7,
-                    ))
-                    .child(designer_header(
-                        p,
-                        8,
-                        "排序规则",
-                        110.,
-                        selected_column == 8,
-                    ))
-            });
+            }));
         let rows = s.draft.fields.iter().enumerate().map(|(i, f)| {
             let selected = s.selected == Some(i);
             let checkbox = |j: usize, checked: bool, disabled: bool| {
                 div()
-                    .w(px(HEADERS[j].1))
+                    .w(px(widths[j]))
                     .h_full()
                     .flex_none()
                     .flex()
@@ -843,7 +934,7 @@ impl Workbench {
                     i,
                     CellKind::Name,
                     ("new-column-name", i),
-                    HEADERS[0].1,
+                    widths[0],
                     busy,
                     cx,
                 ))
@@ -852,7 +943,7 @@ impl Workbench {
                     i,
                     CellKind::Type,
                     ("field-type", i),
-                    HEADERS[1].1,
+                    widths[1],
                     busy,
                     cx,
                 ))
@@ -862,7 +953,7 @@ impl Workbench {
                         i,
                         CellKind::Length,
                         ("field-length", i),
-                        HEADERS[2].1,
+                        widths[2],
                         busy,
                         cx,
                     ))
@@ -871,7 +962,7 @@ impl Workbench {
                         i,
                         CellKind::Scale,
                         ("field-scale", i),
-                        HEADERS[3].1,
+                        widths[3],
                         busy,
                         cx,
                     ))
@@ -891,7 +982,8 @@ impl Workbench {
                         .id(("new-column-primary", i))
                         .test_support()
                         .h_full()
-                        .w(px(HEADERS[6].1))
+                        .w(px(widths[6]))
+                        .flex_none()
                         .flex()
                         .items_center()
                         .px_1()
@@ -920,7 +1012,7 @@ impl Workbench {
                         i,
                         CellKind::Comment,
                         ("field-comment", i),
-                        HEADERS[7].1,
+                        widths[7],
                         busy,
                         cx,
                     ))
@@ -931,7 +1023,7 @@ impl Workbench {
                         i,
                         CellKind::DefaultValue,
                         ("sqlite-field-default", i),
-                        HEADERS[7].1,
+                        widths[7],
                         busy || f.generated.is_some(),
                         cx,
                     ))
@@ -940,7 +1032,7 @@ impl Workbench {
                         i,
                         CellKind::SqliteCollation,
                         ("sqlite-field-collation", i),
-                        110.,
+                        widths[8],
                         busy,
                         cx,
                     ))
@@ -948,8 +1040,13 @@ impl Workbench {
         });
         div()
             .id("designer-grid-scroll")
-            .overflow_x_scroll()
             .size_full()
+            .overflow_x_scroll()
+            .lock_scroll_axis()
+            .track_scroll(&s.field_scroll)
+            .on_drag_move(
+                cx.listener(move |this, event, _, cx| this.resize_design_column(part, event, cx)),
+            )
             .child(
                 div()
                     .w(px(width))
@@ -964,9 +1061,11 @@ impl Workbench {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .lock_scroll_axis()
                             .children(rows),
                     ),
             )
+            .horizontal_scrollbar(&s.field_scroll)
             .into_any_element()
     }
 

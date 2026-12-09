@@ -9,7 +9,7 @@ use devkit::database::Session;
 use devkit::database::catalog::TableRef;
 use devkit::database::catalog::{BrowseReply, BrowseRequest, Browser, design::ItemGroup};
 use futures::executor::block_on;
-use gpui_kit::{TestAppContext, test::TestWindowExt};
+use gpui_kit::{AppContext, ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
 
 fn select_steps(
     h: &Harness,
@@ -80,6 +80,36 @@ fn check_headers(h: &Harness, cx: &mut TestAppContext, labels: &[&str]) {
     });
 }
 
+fn resize_column(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    column: usize,
+    cell: &'static str,
+    delta: f32,
+) {
+    let before = cx
+        .update_window(h.window.into(), |_, window, cx| {
+            let bounds = window.find(("design-heading", column)).bounds();
+            let handle = window.find(("design-column-resize", column));
+            assert!(handle.visible());
+            let start = handle.bounds().center();
+            window.drag(start, start + point(px(delta), px(0.)), cx);
+            bounds.size.width
+        })
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let header = window.find(("design-heading", column)).bounds();
+        let data = window.find((cell, 0usize)).bounds();
+        assert_eq!(header.size.width, (before + px(delta)).max(px(48.)));
+        assert_eq!(data.size.width, header.size.width);
+        assert_eq!(data.left(), header.left());
+        if let Some(next) = window.try_find(("design-heading", column + 1)) {
+            assert_eq!(next.bounds().left(), header.right());
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext) {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
@@ -126,6 +156,15 @@ fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext
     for (part, labels) in labels.iter().enumerate() {
         h.click(cx, ("database-structure-part", part));
         check_headers(&h, cx, labels);
+        let (column, cell, delta) = if part == 0 {
+            (1, "field-type", 265.)
+        } else {
+            (0, "design-object-name", 90.)
+        };
+        resize_column(&h, cx, column, cell, delta);
+        h.update(cx, |v, _, cx| {
+            assert!(!v.database.connections[0].browse.designs[&0].edited(cx));
+        });
         if part > 0 {
             h.click(cx, ("design-object-name", 0usize));
             h.update(cx, |v, _, cx| {
@@ -135,6 +174,27 @@ fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext
     }
     enter_name(&h, cx, "new-table-name", "samples");
     h.click(cx, ("database-structure-part", 0usize));
+    h.update(cx, |_, w, _| {
+        assert_eq!(
+            w.find(("design-heading", 1usize)).bounds().size.width,
+            px(409.)
+        );
+    });
+    let before_scroll = cx
+        .update_window(h.window.into(), |_, window, cx| {
+            let column = ("design-heading", 1usize);
+            let left = window.find(column).bounds().left();
+            window.scroll(column, ScrollDelta::Pixels(point(px(-64.), px(0.))), cx);
+            left
+        })
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let left = window.find(("design-heading", 1usize)).bounds().left();
+        assert!(left < before_scroll);
+        assert_eq!(window.find(("field-type", 0usize)).bounds().left(), left);
+    });
+    resize_column(&h, cx, 1, "field-type", -370.);
     enter_name(&h, cx, ("new-column-name", 0usize), "code");
     h.click(cx, ("database-structure-part", 1usize));
     enter_name(&h, cx, ("design-object-name", 0usize), "ix_code");

@@ -405,7 +405,14 @@ impl Workbench {
     ) -> AnyElement {
         use ItemCell::*;
         let p = Palette::new(self.workspace.dark);
-        let cols = columns(g, driver);
+        let part = s.part;
+        let cols: Vec<_> = columns(g, driver)
+            .iter()
+            .enumerate()
+            .map(|(j, &(attr, label, width))| {
+                (attr, label, self.design_column_width(part, j, width))
+            })
+            .collect();
         let items = s.draft.objects.items(g);
         let selected = s.item_selection[g as usize].unwrap_or(0);
         let active = s
@@ -421,23 +428,22 @@ impl Workbench {
             .database
             .index()
             .is_some_and(|i| supports_not_enforced(&self.database.connections[i].description));
-        let head =
-            div()
-                .h(px(26.))
-                .flex()
-                .bg(p.background)
-                .border_b_1()
-                .border_color(p.border)
-                .child(
-                    div()
-                        .w(px(14.))
-                        .flex_none()
-                        .border_r_1()
-                        .border_color(p.border),
-                )
-                .children(cols.iter().enumerate().map(|(j, (attr, label, w))| {
-                    designer_header(p, j, label, *w, active == *attr)
-                }));
+        let head = div()
+            .h(px(26.))
+            .flex()
+            .bg(p.background)
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .w(px(14.))
+                    .flex_none()
+                    .border_r_1()
+                    .border_color(p.border),
+            )
+            .children(cols.iter().enumerate().map(|(j, (attr, label, w))| {
+                self.resizable_design_header(part, j, label, *w, active == *attr, cx)
+            }));
         let rows = (0..items.len().max(1)).map(|i| {
             let item = items.get(i);
             let busy = busy
@@ -555,8 +561,11 @@ impl Workbench {
                     .id("design-object-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_scroll()
-                    .child(div().w(px(width)).child(head).children(rows)),
+                    .on_drag_move(cx.listener(move |this, event, _, cx| {
+                        this.resize_design_column(part, event, cx)
+                    }))
+                    .child(div().w(px(width)).child(head).children(rows))
+                    .overflow_scrollbar(),
             );
         if g == ItemGroup::Check && driver != DriverKind::Sqlite && !check_supported {
             grid = grid.child(
