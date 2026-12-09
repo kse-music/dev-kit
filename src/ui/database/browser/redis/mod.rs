@@ -270,7 +270,7 @@ impl Workbench {
                                         table.object.clone(),
                                         TableMode::Data,
                                         0,
-                                        Some(TableFind::Redis(filter)),
+                                        TableLoad::Filter(TableFind::Redis(filter)),
                                         window,
                                         cx,
                                     );

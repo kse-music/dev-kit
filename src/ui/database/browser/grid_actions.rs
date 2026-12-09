@@ -168,18 +168,14 @@ impl Workbench {
                         "撤销删除"
                     } else if kind == DriverKind::Redis {
                         "删除键"
-                    } else if kind == DriverKind::Mongodb {
+                    } else if matches!(kind, DriverKind::Mongodb | DriverKind::Elasticsearch) {
                         "删除文档"
                     } else {
                         "删除记录"
                     },
                     assets::IconName::Trash,
                     move |this, window, cx| {
-                        if kind == DriverKind::Mongodb {
-                            this.confirm_mongo_document_delete(token, row, window, cx);
-                        } else if this.active_data_page(token).is_some() {
-                            this.toggle_database_row_delete(row, cx);
-                        }
+                        this.confirm_database_row_delete(token, row, window, cx);
                     },
                 )
                 .disabled(!can_delete),

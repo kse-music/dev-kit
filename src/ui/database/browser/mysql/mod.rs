@@ -41,7 +41,7 @@ impl Workbench {
                 object,
                 TableMode::Data,
                 0,
-                Some(TableFind::Mysql(find)),
+                TableLoad::Filter(TableFind::Mysql(find)),
                 window,
                 cx,
             );

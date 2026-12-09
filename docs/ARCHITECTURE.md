@@ -47,7 +47,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/database/browser/designer/new_table.rs` 管理连接下的新表设计页签。表名、模式与各项设计在保存前保存在内存中，由独立浏览会话执行建表及关联的对象定义。
 - `src/ui/database/browser/objects/editor.rs` 管理视图与 MongoDB 函数的编辑页签，首次显式保存时命名。`src/core/database/catalog/view_editor.rs` 为 SQL 预览、数据预览和保存生成各驱动的 SQL。MongoDB 视图通过独立浏览会话读取源定义并执行聚合预览。
 - `src/core/database/catalog/edit.rs` 定义行编辑能力、主键元数据、改动校验和提交结果。各驱动的 `edit.rs` 根据这些信息执行原行冲突检查和写入。
-- `src/ui/database/browser/editing/mod.rs`：表标签暂存、单元格编辑、新增/删除/恢复、提交/撤销及退出保护。
+- `src/ui/database/browser/editing/mod.rs` 管理表标签暂存、单元格编辑、提交和退出保护。新增、编辑和确认删除共用单条提交链路，成功后重新读取当前页并按原记录标识恢复其他暂存，保留原来的并发校验依据。显式表事务中的改动通过事务提交。
 - `src/core/engine.rs`：Rust 实现的编码、JWT 解析和工具执行分发。
 - `src/core/native/` 实现 JSON 格式化、配置转换和文本比较。JSON 格式化在解析后的值树上一次完成 IEEE-754 数值转换和数字键排序，再直接生成两空格缩进的输出。
 - `src/core/documents.rs`：Rust Mermaid → SVG，resvg 图片栅格化、svg2pdf 矢量 PDF、pulldown-cmark / ironpress Markdown PDF；无需外部浏览器渲染进程。字体使用本机字体库，支持中文。

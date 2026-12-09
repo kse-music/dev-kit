@@ -9,7 +9,7 @@ use devkit::database::{ConnectionConfig, ConnectionProfile, ResultSet, ServerCon
 use futures::executor::block_on;
 use gpui_kit::{AppContext, SharedString, TestAppContext, test::TestWindowExt};
 #[gpui_kit::test]
-fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut TestAppContext) {
+fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut TestAppContext) {
     use devkit::database::DriverKind;
     use nosql_crud_server::*;
     let mongo = MongoFixture::new();
@@ -99,10 +99,10 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
                 value.to_string()
             }
         });
-        let (stage, cancel) = if kind == DriverKind::Mongodb {
+        let (save, cancel) = if kind == DriverKind::Mongodb {
             ("mongo-document-apply", "mongo-document-cancel")
         } else {
-            ("database-record-stage", "database-record-cancel")
+            ("database-record-save", "database-record-cancel")
         };
         match kind {
             DriverKind::Mongodb => double_click_grid_cell(&h, cx, 0, 1),
@@ -114,7 +114,7 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
         }
         if kind == DriverKind::Elasticsearch {
             type_inline(&h, cx, "[]", None);
-            h.click(cx, stage);
+            h.click(cx, save);
             h.update(cx, |view, window, _| {
                 assert!(
                     window
@@ -128,32 +128,26 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             h.click(cx, "database-document-source");
         }
         type_inline(&h, cx, &replacement, None);
-        h.click(cx, stage);
+        h.update(cx, |_, window, _| {
+            assert_eq!(window.find(save).label(), Some("保存"))
+        });
+        h.click(cx, save);
         match kind {
             DriverKind::Mongodb => assert_eq!(
                 mongo.documents.lock().unwrap()[0].get_str("name").unwrap(),
-                "hello"
+                "GUI暂存"
             ),
             DriverKind::Redis => assert_eq!(
                 redis.keys.lock().unwrap()[b"greeting".as_slice()].value,
-                redis::Value::BulkString(b"hello".to_vec())
+                redis::Value::BulkString("GUI暂存".as_bytes().to_vec())
             ),
-            _ => assert_eq!(es.documents.lock().unwrap()["1"].0["name"], "hello"),
+            _ => assert_eq!(es.documents.lock().unwrap()["1"].0["name"], "GUI暂存"),
         }
-        h.click(cx, ("module", 0usize));
-        h.click(cx, ("module", 1usize));
         h.update(cx, |view, window, cx| {
-            assert!(view.active_database_table_mut().unwrap().pending());
-            assert!(!view.guard_database_close(window, cx));
-        });
-        assert!(h.confirmation(cx).is_some());
-        h.answer_confirmation(cx, "继续编辑");
-        h.settle(cx);
-        h.click(cx, "database-table-submit");
-        h.update(cx, |view, _, cx| {
             let page = view.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
             assert!(!page.pending());
+            assert!(window.try_find(save).is_none());
             if kind == DriverKind::Elasticsearch {
                 assert_eq!(
                     page.grid.read(cx).delegate().data.rows[0][1].text(),
@@ -168,6 +162,9 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             assert!(!view.active_database_table_mut().unwrap().pending())
         });
         h.click(cx, "database-row-add");
+        h.update(cx, |_, window, _| {
+            assert_eq!(window.find(save).label(), Some("保存"))
+        });
         match kind {
             DriverKind::Redis => {
                 type_inline(&h, cx, "gui-added", None);
@@ -185,11 +182,21 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
                 type_inline(&h, cx, r#"{"name":"GUI新增"}"#, None);
             }
         }
-        h.click(cx, stage);
-        if kind == DriverKind::Elasticsearch {
-            assert!(!es.documents.lock().unwrap().contains_key("gui-added"));
+        h.click(cx, save);
+        match kind {
+            DriverKind::Mongodb => assert_eq!(
+                mongo.documents.lock().unwrap()[1].get_str("name").unwrap(),
+                "GUI新增"
+            ),
+            DriverKind::Redis => assert_eq!(
+                redis.keys.lock().unwrap()[b"gui-added".as_slice()].value,
+                redis::Value::BulkString("GUI新增".as_bytes().to_vec())
+            ),
+            _ => assert_eq!(
+                es.documents.lock().unwrap()["gui-added"].0["name"],
+                "GUI新增"
+            ),
         }
-        h.click(cx, "database-table-submit");
         h.update(cx, |view, _, cx| {
             let page = view.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
@@ -204,15 +211,23 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
         });
         h.settle(cx);
         h.click(cx, "database-row-delete");
-        h.click_with_button(
-            cx,
-            ("database-table-page", 0usize),
-            gpui_kit::MouseButton::Middle,
-        );
+        assert_eq!(h.confirmation(cx).unwrap().0, "确认删除");
         h.update(cx, |view, _, _| {
-            assert!(view.active_database_table_mut().unwrap().pending())
+            assert!(!view.active_database_table_mut().unwrap().pending())
         });
-        h.click(cx, "database-table-submit");
+        h.answer_confirmation(cx, "删除");
+        h.settle(cx);
+        match kind {
+            DriverKind::Mongodb => assert_eq!(mongo.documents.lock().unwrap().len(), 1),
+            DriverKind::Redis => assert!(
+                !redis
+                    .keys
+                    .lock()
+                    .unwrap()
+                    .contains_key(b"gui-added".as_slice())
+            ),
+            _ => assert!(!es.documents.lock().unwrap().contains_key("gui-added")),
+        }
         h.update(cx, |view, _, cx| {
             let page = view.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
@@ -235,7 +250,8 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
         });
         h.settle(cx);
         h.click(cx, "database-row-delete");
-        h.click(cx, "database-table-submit");
+        h.answer_confirmation(cx, "删除");
+        h.settle(cx);
         h.update(cx, |view, _, cx| {
             let page = view.active_database_table_mut().unwrap();
             assert!(page.grid.read(cx).delegate().data.rows.is_empty());
@@ -244,8 +260,7 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
         if kind == DriverKind::Redis {
             type_inline(&h, cx, "empty-recreated", None);
         }
-        h.click(cx, stage);
-        h.click(cx, "database-table-submit");
+        h.click(cx, save);
         h.update(cx, |view, _, cx| {
             let page = view.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
@@ -257,7 +272,7 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             h.click(cx, ("database-redis-type", 2usize));
             h.click(cx, "database-redis-value");
             type_inline(&h, cx, "[]", None);
-            h.click(cx, stage);
+            h.click(cx, save);
             h.update(cx, |view, window, _| {
                 assert!(
                     window
@@ -275,20 +290,22 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             h.click(cx, ("database-redis-value-format", 1usize));
             h.click(cx, "database-redis-value");
             type_inline(&h, cx, "00ff", None);
-            h.click(cx, stage);
-            h.click(cx, "database-table-submit");
+            h.click(cx, save);
             assert_eq!(
                 redis.keys.lock().unwrap()[b"binary-ui".as_slice()].value,
                 redis::Value::BulkString(vec![0, 255])
             );
         }
         if kind == DriverKind::Mongodb {
-            for body in [r#"{"name":"partial-ok"}"#, r#"{"name":"REJECT"}"#] {
-                h.click(cx, "database-row-add");
-                h.click(cx, "mongo-document-editor");
-                type_inline(&h, cx, body, None);
-                h.click(cx, stage);
-            }
+            h.click(cx, "database-row-add");
+            h.click(cx, "mongo-document-editor");
+            type_inline(&h, cx, r#"{"name":"concurrent"}"#, None);
+            h.click(cx, save);
+            h.update(cx, |view, _, cx| {
+                view.stage_database_row_delete(0, cx);
+                view.stage_database_row_delete(1, cx);
+            });
+            mongo.documents.lock().unwrap()[1].insert("name", "external change");
             h.click(cx, "database-table-submit");
             let before = mongo.server.trace.lock().unwrap().len();
             h.update(cx, |view, window, cx| {
@@ -304,7 +321,7 @@ fn nosql_buttons_stage_create_edit_delete_and_protect_partial_results(cx: &mut T
             h.update(cx, |view, _, cx| {
                 let page = view.active_database_table_mut().unwrap();
                 assert!(!page.uncertain);
-                assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 2);
+                assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 1);
             });
         }
         h.update(cx, |view, _, cx| view.persist(cx));
@@ -355,7 +372,7 @@ fn staging_distinguishes_defaults_null_empty_and_reverts_to_clean() {
 }
 
 #[gpui_kit::test]
-fn sqlite_record_form_and_json_share_a_lossless_local_draft(cx: &mut TestAppContext) {
+fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestAppContext) {
     use devkit::database::SqliteConfig;
 
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
@@ -365,7 +382,7 @@ fn sqlite_record_form_and_json_share_a_lossless_local_draft(cx: &mut TestAppCont
         .execute_batch(
             "CREATE TABLE sample (
             id INTEGER PRIMARY KEY, note TEXT DEFAULT 'db default',
-            payload BLOB, flag TEXT, computed TEXT GENERATED ALWAYS AS (note || '!') STORED
+            payload BLOB, flag TEXT CHECK(flag <> 'reject'), computed TEXT GENERATED ALWAYS AS (note || '!') STORED
          );
          INSERT INTO sample VALUES (1, 'old', X'0010', 'keep');",
         )
@@ -422,6 +439,13 @@ fn sqlite_record_form_and_json_share_a_lossless_local_draft(cx: &mut TestAppCont
     let json_mode = "database-record-json-mode";
     let form_mode = "database-record-form-mode";
     let stage = "database-record-stage";
+    let save = "database-record-save";
+    fixture
+        .execute("INSERT INTO sample(id, note) VALUES (9, 'other')", [])
+        .unwrap();
+    h.click(cx, "database-table-refresh");
+    double_click_grid_cell(&h, cx, 1, 1);
+    type_inline(&h, cx, "另一条待提交", Some("enter"));
     choose_tree_menu(&h, cx, ("mysql-grid-cell", 1usize), "编辑记录…");
     h.update(cx, |_, window, _| {
         assert_eq!(window.find(form_mode).checked(), Some(true));
@@ -443,13 +467,42 @@ fn sqlite_record_form_and_json_share_a_lossless_local_draft(cx: &mut TestAppCont
                 .unwrap()
                 .contains("只读")
         );
-        assert!(!view.active_database_table_mut().unwrap().pending());
+        assert_eq!(
+            view.active_database_table_mut()
+                .unwrap()
+                .draft
+                .as_ref()
+                .unwrap()
+                .changes()
+                .len(),
+            1
+        );
     });
+    h.click(cx, "database-record-json");
+    type_inline(&h, cx, r#"{"flag":"reject"}"#, None);
+    h.click(cx, save);
+    h.update(cx, |_, window, _| {
+        assert!(window.find(save).visible());
+        assert!(
+            window
+                .find("database-record-error")
+                .label()
+                .unwrap()
+                .contains("CHECK")
+        );
+    });
+    assert_eq!(read_row(), ("old".into(), vec![0, 16], Some("keep".into())));
+    fixture
+        .execute(
+            "UPDATE sample SET note = 'external change' WHERE id = 9",
+            [],
+        )
+        .unwrap();
     h.click(cx, "database-record-json");
     type_inline(
         &h,
         cx,
-        r#"{"payload":{"$binary":"00ff"},"flag":null}"#,
+        r#"{"note":"","payload":{"$binary":"00ff"},"flag":null}"#,
         None,
     );
     h.click(cx, form_mode);
@@ -457,10 +510,12 @@ fn sqlite_record_form_and_json_share_a_lossless_local_draft(cx: &mut TestAppCont
         assert_eq!(window.find(form_mode).checked(), Some(true))
     });
     h.click(cx, json_mode);
-    h.click(cx, stage);
-    assert_eq!(read_row(), ("old".into(), vec![0, 16], Some("keep".into())));
+    h.click(cx, save);
+    assert_eq!(read_row(), (String::new(), vec![0, 255], None));
     h.update(cx, |view, _, cx| {
-        let grid = view.active_database_table_mut().unwrap().grid.read(cx);
+        let page = view.active_database_table_mut().unwrap();
+        assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
+        let grid = page.grid.read(cx);
         assert_eq!(
             &grid.delegate().data.rows[0][1..4],
             &[
@@ -469,26 +524,64 @@ fn sqlite_record_form_and_json_share_a_lossless_local_draft(cx: &mut TestAppCont
                 Cell::Null
             ],
         );
+        assert_eq!(grid.delegate().data.rows[1][1].text(), "另一条待提交");
     });
+    let read_other = || {
+        fixture
+            .query_row("SELECT note FROM sample WHERE id = 9", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(read_other(), "external change");
     h.click(cx, "database-table-submit");
-    assert_eq!(read_row(), (String::new(), vec![0, 255], None));
+    h.update(cx, |view, _, _| {
+        let page = view.active_database_table_mut().unwrap();
+        assert!(page.data_pending());
+        assert!(
+            page.error
+                .as_ref()
+                .is_some_and(|error| error.contains("回滚"))
+        );
+    });
+    assert_eq!(read_other(), "external change");
+    h.click(cx, "database-table-revert");
 
+    double_click_grid_cell(&h, cx, 1, 1);
+    type_inline(&h, cx, "新增时也要保留的暂存", Some("enter"));
     h.click(cx, "database-row-add");
     h.click(cx, json_mode);
-    type_inline(&h, cx, r#"{"flag":"","payload":{"$binary":"00"}}"#, None);
-    h.click(cx, form_mode);
-    h.click(cx, stage);
+    type_inline(
+        &h,
+        cx,
+        r#"{"id":"9","flag":"","payload":{"$binary":"00"}}"#,
+        None,
+    );
+    h.click(cx, save);
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find(save).label(), Some("保存"));
+        assert!(
+            window
+                .find("database-record-error")
+                .label()
+                .unwrap()
+                .contains("UNIQUE")
+        );
+    });
     assert_eq!(
         fixture
             .query_row("SELECT count(*) FROM sample", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
-    h.click(cx, "database-table-submit");
+    h.click(cx, "database-record-json");
+    type_inline(&h, cx, r#"{"flag":"","payload":{"$binary":"00"}}"#, None);
+    h.click(cx, form_mode);
+    h.click(cx, save);
     let inserted = fixture
         .query_row(
-            "SELECT note, payload, flag FROM sample WHERE id = 2",
+            "SELECT note, payload, flag FROM sample WHERE id = 10",
             [],
             |row| {
                 Ok((
@@ -500,6 +593,48 @@ fn sqlite_record_form_and_json_share_a_lossless_local_draft(cx: &mut TestAppCont
         )
         .unwrap();
     assert_eq!(inserted, ("db default".into(), vec![0], String::new()));
+    assert_eq!(read_other(), "external change");
+    h.update(cx, |view, window, cx| {
+        let page = view.active_database_table_mut().unwrap();
+        assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
+        assert_eq!(
+            page.grid.read(cx).delegate().data.rows[1][1].text(),
+            "新增时也要保留的暂存"
+        );
+        assert!(window.try_find("database-record-editor").is_none());
+    });
+    h.click(cx, "database-table-revert");
+
+    double_click_grid_cell(&h, cx, 0, 1);
+    type_inline(&h, cx, "稍后要撤销的暂存", Some("enter"));
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 1usize), "编辑记录…");
+    type_inline(&h, cx, "", None);
+    h.click(cx, save);
+    h.update(cx, |view, _, _| {
+        assert!(!view.active_database_table_mut().unwrap().data_pending())
+    });
+
+    h.click(cx, "database-table-transaction-start");
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 1usize), "编辑记录…");
+    h.update(cx, |_, window, _| {
+        assert_eq!(window.find(stage).label(), Some("暂存"))
+    });
+    type_inline(&h, cx, "事务内编辑", None);
+    h.click(cx, stage);
+    assert_eq!(read_row().0, "");
+    h.click(cx, "database-row-add");
+    h.click(cx, stage);
+    let record_count = || {
+        fixture
+            .query_row("SELECT count(*) FROM sample", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(record_count(), 3);
+    h.click(cx, "database-table-transaction-commit");
+    assert_eq!(read_row().0, "事务内编辑");
+    assert_eq!(record_count(), 4);
 }
 
 #[gpui_kit::test]
@@ -569,6 +704,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
         assert_eq!(table.grid.read(cx).selected_cell(), Some((1, 1)));
     });
     h.click(cx, "database-table-revert");
+    h.click(cx, "database-table-transaction-start");
     h.update(cx, |view, _, cx| {
         let table = view.active_database_table_mut().unwrap();
         table.hidden_columns.insert("extra".into());
@@ -920,6 +1056,16 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
             view.open_database_table("editing".into(), table.clone(), window, cx)
         });
         h.settle(cx);
+        let stage_default_row = |cx: &mut TestAppContext| {
+            use super::super::row_clipboard::RowClipboard;
+            cx.update(|cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string_with_json_metadata(
+                    String::new(),
+                    RowClipboard::new(vec!["id".into()], vec![EditValue::Default]),
+                ));
+            });
+            choose_tree_menu(&h, cx, ("database-grid-row-menu", 0usize), "粘贴为新记录");
+        };
         double_click_grid_cell(&h, cx, 0, 1);
         type_inline(&h, cx, "UI暂存'\n中文", Some("enter"));
         assert_eq!(
@@ -936,9 +1082,9 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
                 .grid
                 .update(cx, |grid, cx| grid.set_selected_cell(1, 0, cx))
         });
-        h.click(cx, "database-row-delete");
-        h.click(cx, "database-row-add");
-        h.click(cx, "database-record-stage");
+        h.update(cx, |view, _, cx| view.stage_database_row_delete(1, cx));
+        h.settle(cx);
+        stage_default_row(cx);
         double_click_grid_cell(&h, cx, 2, 0);
         type_inline(&h, cx, "3", Some("enter"));
         double_click_grid_cell(&h, cx, 2, 1);
@@ -995,8 +1141,7 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1][0].text(), "3");
         assert_eq!(rows[1][1].text(), "new");
-        h.click(cx, "database-row-add");
-        h.click(cx, "database-record-stage");
+        stage_default_row(cx);
         double_click_grid_cell(&h, cx, 2, 0);
         type_inline(&h, cx, "1", None);
         // Submit also stages unfinished cell input before sending the batch.

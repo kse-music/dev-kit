@@ -745,6 +745,11 @@ enum TableFind {
     Redis(RedisFilter),
     Elasticsearch(ElasticsearchFind),
 }
+enum TableLoad {
+    Current,
+    Filter(TableFind),
+    AfterRecordWrite,
+}
 impl TablePage {
     fn tab_title(&self, profile: &ConnectionProfile) -> String {
         let object = &self.object;
@@ -1618,7 +1623,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_database_table_with_find(id, object, mode, page, None, window, cx);
+        self.load_database_table_with_find(id, object, mode, page, TableLoad::Current, window, cx);
     }
 
     fn load_database_table_with_find(
@@ -1627,10 +1632,16 @@ impl Workbench {
         object: TableRef,
         mode: TableMode,
         page: u64,
-        applied: Option<TableFind>,
+        load: TableLoad,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let preserve_pending = matches!(load, TableLoad::AfterRecordWrite);
+        let applied = if let TableLoad::Filter(find) = load {
+            Some(find)
+        } else {
+            None
+        };
         let Some(connection) = self
             .database
             .connections
@@ -1650,7 +1661,10 @@ impl Workbench {
         else {
             return;
         };
-        if table.busy || table.design_dirty() || (mode == TableMode::Data && table.data_pending()) {
+        if table.busy
+            || table.design_dirty()
+            || (mode == TableMode::Data && table.data_pending() && !preserve_pending)
+        {
             return;
         }
         let Some(session) = &connection.browse.session else {
@@ -1866,10 +1880,17 @@ impl Workbench {
                             }
                             None => {}
                         }
-                        table.draft = Some(
-                            TableDraft::new(&result, editing)
-                                .with_kind(connection.profile.config.kind()),
-                        );
+                        let mut draft = TableDraft::new(&result, editing)
+                            .with_kind(connection.profile.config.kind());
+                        if preserve_pending
+                            && let Some(previous) = &table.draft
+                            && let Err(error) = draft.restore_pending(previous)
+                        {
+                            table.error = Some(error.to_string());
+                            cx.notify();
+                            return;
+                        }
+                        table.draft = Some(draft);
                         table.data = Some((result, page, has_more));
                         table.page_cursors = page_cursors;
                     }

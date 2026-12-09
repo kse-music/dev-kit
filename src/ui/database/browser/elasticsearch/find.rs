@@ -142,7 +142,7 @@ impl Workbench {
             target.table,
             TableMode::Data,
             0,
-            Some(TableFind::Elasticsearch(find)),
+            TableLoad::Filter(TableFind::Elasticsearch(find)),
             window,
             cx,
         );

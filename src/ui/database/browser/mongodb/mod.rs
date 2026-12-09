@@ -1311,7 +1311,7 @@ impl Workbench {
                 target.table.clone(),
                 TableMode::Data,
                 0,
-                Some(TableFind::Mongo(find)),
+                TableLoad::Filter(TableFind::Mongo(find)),
                 window,
                 cx,
             );

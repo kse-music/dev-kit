@@ -22,7 +22,7 @@ fn enter(h: &Harness, cx: &mut TestAppContext, field: impl Into<gpui_kit::Elemen
 }
 
 #[gpui_kit::test]
-fn mongo_data_menu_validates_stages_and_commits_document_changes(cx: &mut TestAppContext) {
+fn mongo_data_menu_saves_one_document_and_preserves_staged_deletions(cx: &mut TestAppContext) {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     let server = nosql_crud_server::MongoFixture::new();
     h.update(cx, |view, window, cx| {
@@ -63,6 +63,8 @@ fn mongo_data_menu_validates_stages_and_commits_document_changes(cx: &mut TestAp
         assert!(!view.active_database_table_mut().unwrap().data_pending());
     });
     h.click(cx, "mongo-document-cancel");
+    h.update(cx, |view, _, cx| view.stage_database_row_delete(0, cx));
+    h.settle(cx);
     choose_tree_menu(&h, cx, cell, "添加文档…");
     enter(&h, cx, editor, "[]");
     h.click(cx, "mongo-document-apply");
@@ -80,15 +82,23 @@ fn mongo_data_menu_validates_stages_and_commits_document_changes(cx: &mut TestAp
         r#"{"name":"added","counter":{"$numberLong":"7"}}"#,
     );
     h.click(cx, "mongo-document-apply");
-    assert_eq!(server.documents.lock().unwrap().len(), 1);
+    {
+        let documents = server.documents.lock().unwrap();
+        assert_eq!(documents.len(), 2);
+        assert_eq!(documents[0].get_str("name").unwrap(), "hello");
+        assert_eq!(documents[1].get_i64("counter").unwrap(), 7);
+        assert!(documents[1].get_object_id("_id").is_ok());
+    }
     h.update(cx, |view, window, cx| {
         assert!(window.try_find(editor).is_none());
         let page = view.active_database_table_mut().unwrap();
+        assert!(page.data_pending());
         assert_eq!(
             page.grid.read(cx).delegate().data.rows[1][1].text(),
             "added"
         );
     });
+    h.click(cx, "database-table-revert");
 
     choose_tree_menu(&h, cx, row, "编辑文档…");
     h.click(cx, "mongo-document-validate");
@@ -107,13 +117,9 @@ fn mongo_data_menu_validates_stages_and_commits_document_changes(cx: &mut TestAp
         r#"{"_id":1,"name":"edited","counter":{"$numberLong":"1"},"nested":{"enabled":true}}"#,
     );
     h.click(cx, "mongo-document-apply");
-    assert_eq!(
-        server.documents.lock().unwrap()[0].get_str("name").unwrap(),
-        "hello"
-    );
-    h.click(cx, "database-table-submit");
     {
         let documents = server.documents.lock().unwrap();
+        assert_eq!(documents.len(), 2);
         assert_eq!(documents[0].get_str("name").unwrap(), "edited");
         assert_eq!(documents[0].get_i64("counter").unwrap(), 1);
         assert_eq!(documents[1].get_i64("counter").unwrap(), 7);
@@ -123,24 +129,16 @@ fn mongo_data_menu_validates_stages_and_commits_document_changes(cx: &mut TestAp
     h.click(cx, "mongo-json-grid");
     let cell = ("database-grid-cell", 0usize);
     choose_tree_menu(&h, cx, cell, "删除文档");
-    assert_eq!(h.confirmation(cx).unwrap().0, "删除文档");
+    assert_eq!(h.confirmation(cx).unwrap().0, "确认删除");
     h.answer_confirmation(cx, "取消");
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(!view.active_database_table_mut().unwrap().data_pending());
     });
     choose_tree_menu(&h, cx, cell, "删除文档");
-    h.answer_confirmation(cx, "删除");
-    h.settle(cx);
     assert_eq!(server.documents.lock().unwrap().len(), 2);
-    choose_tree_menu(&h, cx, cell, "撤销删除");
-    h.update(cx, |view, _, _| {
-        assert!(!view.active_database_table_mut().unwrap().data_pending());
-    });
-    choose_tree_menu(&h, cx, cell, "删除文档");
     h.answer_confirmation(cx, "删除");
     h.settle(cx);
-    h.click(cx, "database-table-submit");
     let documents = server.documents.lock().unwrap();
     assert_eq!(documents.len(), 1);
     assert_eq!(documents[0].get_str("name").unwrap(), "added");

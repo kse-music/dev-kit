@@ -960,8 +960,8 @@ fn f5_refreshes_the_visible_data_page_without_discarding_edits(cx: &mut TestAppC
     press(&h, cx, "f5");
     assert_eq!(first_record(cx), (1, "2".into(), "reopened".into()));
 
-    h.click(cx, ("mysql-grid-cell", 0usize));
-    h.click(cx, "database-row-delete");
+    h.update(cx, |view, _, cx| view.stage_database_row_delete(0, cx));
+    h.settle(cx);
     fixture
         .execute("UPDATE sample SET label = 'outside edit' WHERE id = 2", [])
         .unwrap();
@@ -975,6 +975,7 @@ fn f5_refreshes_the_visible_data_page_without_discarding_edits(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext) {
+    use super::super::test_support::press;
     use super::{ConnectionProfile, DatabaseConnection, SqliteConfig};
     use gpui_kit::{ClipboardItem, point, px};
 
@@ -1042,7 +1043,12 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
         assert_ne!(w.find("database-row-delete").disabled(), Some(true));
         assert!(w.try_find("database-table-copy-cell").is_none());
     });
+    h.click(cx, "database-table-transaction-start");
     h.click(cx, "database-row-delete");
+    let prompt = h.confirmation(cx).unwrap();
+    assert!(prompt.1.contains("提交事务"));
+    h.answer_confirmation(cx, "删除");
+    h.settle(cx);
     h.click(cx, ("mysql-grid-cell", 4usize));
     h.update(cx, |_, w, _| {
         assert_eq!(w.find("database-row-delete").label(), Some("恢复行"));
@@ -1055,6 +1061,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
         assert_eq!(w.find("database-table-submit").disabled(), Some(true));
         assert_ne!(w.find("database-table-refresh").disabled(), Some(true));
     });
+    h.click(cx, "database-table-transaction-rollback");
     h.click(cx, "database-table-find");
     h.update(cx, |_, w, _| assert!(w.find("mysql-add-filter").visible()));
     choose_tree_menu(&h, cx, ("mysql-grid-cell", 4usize), "显示/隐藏筛选及排序");
@@ -1135,6 +1142,9 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     );
 
     choose_tree_menu(&h, cx, ("database-grid-row-menu", 1usize), "删除记录");
+    assert!(h.confirmation(cx).unwrap().1.contains("删除后无法撤销"));
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
     h.update(cx, |wb, _, _| {
         let draft = wb
             .active_database_table_mut()
@@ -1142,7 +1152,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
             .draft
             .as_ref()
             .unwrap();
-        assert_eq!(draft.marks(), [0, 3]);
+        assert_eq!(draft.marks(), [0, 0]);
     });
     assert_eq!(
         fixture
@@ -1151,7 +1161,6 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
             .unwrap(),
         2
     );
-    h.click(cx, "database-table-revert");
     h.click(cx, "database-table-columns");
     h.update(cx, |_, w, _| {
         assert_eq!(
@@ -1297,6 +1306,45 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     h.click(cx, ("database-close-table", 0usize));
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
     assert_eq!(width(cx), saved_width);
+
+    choose_tree_menu(&h, cx, ("mysql-grid-cell", 1usize), "设置为空字符串");
+    choose_tree_menu(&h, cx, ("database-grid-row-menu", 1usize), "删除记录");
+    assert_eq!(h.confirmation(cx).unwrap().0, "确认删除");
+    press(&h, cx, "enter");
+    assert!(h.confirmation(cx).is_some());
+    h.answer_confirmation(cx, "删除");
+    h.settle(cx);
+    let labels = || {
+        let mut stmt = fixture
+            .prepare("SELECT label FROM sample ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(), ["first", "more\tdata"]);
+    h.update(cx, |view, _, cx| {
+        let page = view.active_database_table_mut().unwrap();
+        assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
+        assert_eq!(page.grid.read(cx).delegate().data.rows[0][1].text(), "");
+    });
+
+    choose_tree_menu(&h, cx, ("database-grid-row-menu", 1usize), "删除记录");
+    fixture
+        .execute(
+            "UPDATE sample SET label = 'changed elsewhere' WHERE id = 3",
+            [],
+        )
+        .unwrap();
+    h.answer_confirmation(cx, "删除");
+    h.settle(cx);
+    assert_eq!(labels(), ["first", "changed elsewhere"]);
+    h.update(cx, |view, _, _| {
+        let page = view.active_database_table_mut().unwrap();
+        assert!(page.error.as_ref().unwrap().contains("删除失败"));
+        assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
+    });
 }
 
 #[gpui_kit::test]

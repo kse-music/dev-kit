@@ -160,9 +160,8 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
         );
     });
     h.settle(cx);
-    h.click(cx, "database-row-add");
-    h.click(cx, "database-record-stage");
     let token = h.update(cx, |view, _, cx| {
+        view.stage_database_row_delete(0, cx);
         for connection in &mut view.database.connections[..2] {
             connection.browse.nodes.clear();
         }
@@ -191,7 +190,7 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
         let table = &view.database.connections[1].browse.tables[0];
         assert_eq!(table.token, token);
         assert!(table.pending());
-        assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 2);
+        assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 1);
         assert!(!view.database.connections[2].main.connected);
         assert!(view.database.connections[2].main.session.is_none());
     });

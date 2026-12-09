@@ -21,6 +21,22 @@ impl DraftRow {
                 )
             })
     }
+
+    fn change(&self) -> Option<RowChange> {
+        match &self.original {
+            Some(original) if self.deleted => Some(RowChange::Delete {
+                original: original.clone(),
+            }),
+            Some(original) if self.modified() => Some(RowChange::Update {
+                original: original.clone(),
+                values: self.values.clone(),
+            }),
+            None => Some(RowChange::Insert {
+                values: self.values.clone(),
+            }),
+            _ => None,
+        }
+    }
 }
 pub(super) struct TableDraft {
     pub(super) metadata: EditMetadata,
@@ -48,22 +64,68 @@ impl TableDraft {
         self
     }
     pub(super) fn changes(&self) -> Vec<RowChange> {
-        self.rows
-            .iter()
-            .filter_map(|row| match &row.original {
-                Some(original) if row.deleted => Some(RowChange::Delete {
-                    original: original.clone(),
-                }),
-                Some(original) if row.modified() => Some(RowChange::Update {
-                    original: original.clone(),
-                    values: row.values.clone(),
-                }),
-                None => Some(RowChange::Insert {
-                    values: row.values.clone(),
-                }),
-                _ => None,
-            })
-            .collect()
+        self.rows.iter().filter_map(DraftRow::change).collect()
+    }
+
+    pub(super) fn restore_pending(&mut self, previous: &Self) -> anyhow::Result<()> {
+        if !previous.pending() {
+            return Ok(());
+        }
+        let keys = &self.metadata.primary_key;
+        anyhow::ensure!(
+            keys == &previous.metadata.primary_key
+                && self
+                    .metadata
+                    .columns
+                    .iter()
+                    .map(|col| &col.name)
+                    .eq(previous.metadata.columns.iter().map(|col| &col.name)),
+            "数据结构已变化，暂存改动仍保留在当前页"
+        );
+        #[derive(serde::Deserialize)]
+        struct MongoId {
+            #[serde(rename = "_id")]
+            id: Value,
+        }
+        let mongo_id = |row: &[Cell]| {
+            let Cell::Text(document) = row.first()? else {
+                return None;
+            };
+            Some(
+                serde_json::from_str::<MongoId>(document)
+                    .ok()?
+                    .id
+                    .to_string(),
+            )
+        };
+        let mongo_indices: std::collections::HashMap<_, _> = if self.kind == DriverKind::Mongodb {
+            self.rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| Some((mongo_id(row.original.as_deref()?)?, index)))
+                .collect()
+        } else {
+            Default::default()
+        };
+        for draft in previous.rows.iter().filter(|row| row.modified()) {
+            let existing = draft.original.as_ref().and_then(|original| {
+                if self.kind == DriverKind::Mongodb {
+                    mongo_indices.get(&mongo_id(original)?).copied()
+                } else {
+                    self.rows.iter().position(|row| {
+                        row.original.as_ref().is_some_and(|loaded| {
+                            keys.iter().all(|&key| loaded[key] == original[key])
+                        })
+                    })
+                }
+            });
+            if let Some(index) = existing {
+                self.rows[index] = draft.clone();
+            } else {
+                self.rows.push(draft.clone());
+            }
+        }
+        Ok(())
     }
     pub(super) fn pending(&self) -> bool {
         self.rows.iter().any(DraftRow::modified)
@@ -279,6 +341,18 @@ fn editor_value(draft: &TableDraft, row: usize, column: usize) -> (ValueMode, St
     }
 }
 impl TablePage {
+    fn remove_committed_row(&mut self, row: usize) {
+        if let Some(original) = self
+            .draft
+            .as_mut()
+            .and_then(|draft| draft.rows.remove(row).original)
+            && let Some((data, _, _)) = &mut self.data
+        {
+            data.rows.retain(|row| row != &original);
+            data.row_count = data.rows.len() as u64;
+        }
+    }
+
     pub(super) fn finish_inline_cell(&mut self, cx: &mut Context<Workbench>) -> bool {
         let Some(editor) = &self.editor else {
             return true;
@@ -310,6 +384,21 @@ impl TablePage {
         cx.notify();
         true
     }
+}
+
+struct RecordCommitError {
+    message: String,
+    uncertain: bool,
+}
+
+enum RecordCommit {
+    Save {
+        row: Option<usize>,
+        answer: oneshot::Sender<Result<FocusHandle, RecordCommitError>>,
+    },
+    Delete {
+        row: usize,
+    },
 }
 
 impl Workbench {
@@ -623,18 +712,102 @@ impl Workbench {
         }
     }
 
-    fn delete_database_row(&mut self, cx: &mut Context<Self>) {
-        let row = self.active_database_table_mut().and_then(|table| {
+    fn delete_database_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.active_database_table_mut().and_then(|table| {
             let grid = table.grid.read(cx);
             grid.selected_row()
                 .or_else(|| grid.selected_cell().map(|(row, _)| row))
+                .map(|row| (table.token, row))
         });
-        if let Some(row) = row {
-            self.toggle_database_row_delete(row, cx);
+        if let Some((token, row)) = target {
+            self.confirm_database_row_delete(token, row, window, cx);
         }
     }
 
-    pub(super) fn toggle_database_row_delete(&mut self, row: usize, cx: &mut Context<Self>) {
+    fn deletable_database_row(&self, token: u64, row: usize) -> Option<(&TablePage, &DraftRow)> {
+        let (connection, page) = self.active_data_page(token)?;
+        let draft = page.draft.as_ref()?;
+        if page.busy
+            || page.uncertain
+            || page.editor.is_some()
+            || connection.browse.changing_object(&page.object)
+            || !draft.can_delete(row)
+            || (draft.kind == DriverKind::Mongodb
+                && (self.mongo_document_draft(token).is_none()
+                    || draft.mongo_document(row).is_none()))
+        {
+            return None;
+        }
+        Some((page, &draft.rows[row]))
+    }
+
+    pub(super) fn confirm_database_row_delete(
+        &mut self,
+        token: u64,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((page, selected)) = self.deletable_database_row(token, row) else {
+            return;
+        };
+        if selected.deleted {
+            self.stage_database_row_delete(row, cx);
+            return;
+        }
+        let in_transaction = page.transaction.is_some();
+        let message = if selected.original.is_none() {
+            "确定要移除这条尚未保存的记录吗？"
+        } else if in_transaction {
+            "确定要删除这条记录吗？删除将在提交事务时生效。"
+        } else {
+            "确定要删除这条记录吗？删除后无法撤销。"
+        };
+        let selected = selected.clone();
+        let answer = dialogs::confirm(
+            tr("确认删除"),
+            tr(message),
+            Some("取消"),
+            "删除",
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |view, cx| {
+            if answer.await != Ok(true) {
+                return;
+            }
+            let _ = view.update_in(cx, |this, window, cx| {
+                let Some((page, current)) = this.deletable_database_row(token, row) else {
+                    return;
+                };
+                if current != &selected || page.transaction.is_some() != in_transaction {
+                    if let Some(page) = this.active_database_table_mut() {
+                        page.error = Some(tr("记录已变化，请重新选择后删除。").into());
+                    }
+                    cx.notify();
+                    return;
+                }
+                let Some(original) = selected.original.filter(|_| !in_transaction) else {
+                    this.stage_database_row_delete(row, cx);
+                    return;
+                };
+                if let Err(error) = this.submit_database_changes(
+                    vec![RowChange::Delete { original }],
+                    Some(RecordCommit::Delete { row }),
+                    window,
+                    cx,
+                ) {
+                    if let Some(page) = this.active_database_table_mut() {
+                        page.error = Some(format!("{}：{error:#}", tr("删除失败")));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn stage_database_row_delete(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(table) = self.active_database_table_mut() else {
             return;
         };
@@ -695,11 +868,11 @@ impl Workbench {
         let Some(index) = self.database.index() else {
             return;
         };
-        let connection = &mut self.database.connections[index];
+        let connection = &self.database.connections[index];
         let Some(table) = connection
             .browse
             .active_table()
-            .and_then(|index| connection.browse.tables.get_mut(index))
+            .and_then(|index| connection.browse.tables.get(index))
         else {
             return;
         };
@@ -711,14 +884,36 @@ impl Workbench {
         if changes.is_empty() {
             return;
         }
+        if let Err(error) = self.submit_database_changes(changes, None, window, cx) {
+            if let Some(table) = self.active_database_table_mut() {
+                table.error = Some(format!("尚未发送提交：{error:#}"));
+            }
+            cx.notify();
+        }
+    }
+
+    fn submit_database_changes(
+        &mut self,
+        changes: Vec<RowChange>,
+        record: Option<RecordCommit>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let index = self.database.index().context("数据库连接已关闭")?;
+        let connection = &mut self.database.connections[index];
+        let index = connection.browse.active_table().context("数据页已关闭")?;
+        let table = &mut connection.browse.tables[index];
+        let draft = table.draft.as_ref().context("数据页当前不可编辑")?;
         let refresh_redis_count = draft.kind == DriverKind::Redis
             && changes.iter().any(|change| {
                 matches!(change, RowChange::Insert { .. } | RowChange::Delete { .. })
             });
-        let Some(session) = &connection.browse.session else {
-            return;
-        };
-        let response = match session.load(BrowseRequest::Commit {
+        let session = connection
+            .browse
+            .session
+            .as_ref()
+            .context("数据库连接已关闭")?;
+        let response = session.load(BrowseRequest::Commit {
             table: table.object.clone(),
             columns: draft
                 .metadata
@@ -727,14 +922,7 @@ impl Workbench {
                 .map(|column| column.name.clone())
                 .collect(),
             changes,
-        }) {
-            Ok(response) => response,
-            Err(error) => {
-                table.error = Some(format!("尚未发送提交：{error:#}"));
-                cx.notify();
-                return;
-            }
-        };
+        })?;
         table.busy = true;
         table.submitting = true;
         table.error = None;
@@ -769,36 +957,72 @@ impl Workbench {
                 };
                 table.busy = false;
                 table.submitting = false;
-                match outcome {
+                let message = match outcome {
                     CommitOutcome::Committed { rows } => {
                         let page = table.data.as_ref().map(|(_, page, _)| *page).unwrap_or(0);
-                        table.draft = None;
-                        table.data = None;
-                        table.notice = Some(format!("已提交 {rows} 行改动"));
+                        let load = if let Some(record) = record {
+                            let (row, notice) = match record {
+                                RecordCommit::Save { row, answer } => {
+                                    let _ = answer.send(Ok(table.grid.read(cx).focus_handle(cx)));
+                                    (row, "记录已保存")
+                                }
+                                RecordCommit::Delete { row } => {
+                                    table.grid.update(cx, |grid, cx| grid.clear_selection(cx));
+                                    (Some(row), "记录已删除")
+                                }
+                            };
+                            if let Some(row) = row {
+                                table.remove_committed_row(row);
+                            }
+                            table.notice = Some(tr(notice).into());
+                            TableLoad::AfterRecordWrite
+                        } else {
+                            table.draft = None;
+                            table.data = None;
+                            table.notice = Some(format!("已提交 {rows} 行改动"));
+                            TableLoad::Current
+                        };
                         table.refresh_grid(cx);
                         if refresh_redis_count {
                             this.refresh_redis_database_key_count(&id, &object.database, window, cx);
                         }
-                        this.load_database_table(id, object, TableMode::Data, page, window, cx);
+                        this.load_database_table_with_find(id, object, TableMode::Data, page, load, window, cx);
+                        cx.notify();
+                        return;
                     }
-                    CommitOutcome::Rejected { message } => {
-                        table.error = Some(if connection.profile.config.kind().language() == "sql" { format!("未写入（事务已回滚或尚未开始）：{message}。暂存改动已保留") } else { format!("本次未写入：{message}。暂存改动已保留") });
+                    CommitOutcome::Rejected { message } if matches!(record, Some(RecordCommit::Delete { .. })) => {
+                        format!("{}：{message}", tr("删除失败"))
                     }
+                    CommitOutcome::Rejected { message } if record.is_some() => {
+                        format!("{}：{message}", tr("保存失败"))
+                    }
+                    CommitOutcome::Rejected { message } => if connection.profile.config.kind().language() == "sql" {
+                        format!("未写入（事务已回滚或尚未开始）：{message}。暂存改动已保留")
+                    } else {
+                        format!("本次未写入：{message}。暂存改动已保留")
+                    },
                     CommitOutcome::Partial { rows, message } => {
                         table.uncertain = true;
-                        table.error = Some(format!("已有 {rows} 项写入成功；{message}。禁止整批重复提交，请核对后清除暂存并刷新"));
+                        format!("已有 {rows} 项写入成功；{message}。禁止整批重复提交，请核对后清除暂存并刷新")
                     }
                     CommitOutcome::Unknown { message } => {
                         table.uncertain = true;
-                        table.error =
-                            Some(format!("{message}。自动重试已停用；核对后可清除暂存并刷新"));
+                        format!("{message}。自动重试已停用；核对后可清除暂存并刷新")
                     }
+                };
+                table.error = Some(message.clone());
+                if let Some(RecordCommit::Save { answer, .. }) = record {
+                    let _ = answer.send(Err(RecordCommitError {
+                        message,
+                        uncertain: table.uncertain,
+                    }));
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+        Ok(())
     }
     pub(super) fn database_edit_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connection = &self.database.connections[self.database.index().unwrap()];
@@ -853,7 +1077,7 @@ impl Workbench {
                     format!("{row_action}{item}"),
                     !disabled && can_modify && table.editor.is_none(),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.delete_database_row(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.delete_database_row(window, cx))),
             )
             .child(
                 table_icon_button(

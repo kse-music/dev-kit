@@ -1,4 +1,4 @@
-use super::{ConnectionProfile, DatabaseConnection, Module, RowChange, Tool};
+use super::{ConnectionProfile, DatabaseConnection, Module, Tool};
 use crate::ui::database::test_support::nosql_crud_server::RedisFixture;
 use crate::ui::database::test_support::{choose_connection_menu, choose_tree_menu};
 use crate::ui::test_support::Harness;
@@ -58,7 +58,9 @@ fn redis_data_tabs_show_the_database_and_connection_name(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mut TestAppContext) {
+fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
+    cx: &mut TestAppContext,
+) {
     let fixture = RedisFixture::new();
     let h = Harness::new(cx, Tool::Base64, "");
     h.update(cx, |view, window, cx| {
@@ -276,10 +278,7 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
     choose_tree_menu(&h, cx, ("redis-grid-cell", 0usize), "删除键");
     h.update(cx, |view, window, _| {
         let table = &view.database.connections[0].browse.tables[0];
-        assert!(matches!(
-            table.draft.as_ref().unwrap().changes().as_slice(),
-            [RowChange::Delete { .. }]
-        ));
+        assert!(table.draft.as_ref().unwrap().changes().is_empty());
         assert!(
             fixture
                 .keys
@@ -291,7 +290,8 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
     });
 
     let external = fixture.keys.lock().unwrap()[b"greeting".as_slice()].clone();
-    h.click(cx, "database-table-submit");
+    h.answer_confirmation(cx, "删除");
+    h.settle(cx);
     h.update(cx, |view, window, cx| {
         let table = &view.database.connections[0].browse.tables[0];
         assert!(table.error.is_none(), "{:?}", table.error);
@@ -320,8 +320,7 @@ fn redis_menus_filter_keys_stage_delete_and_open_database_scoped_queries(cx: &mu
     h.update(cx, |_, window, _| {
         assert_eq!(window.find(db0.clone()).label(), Some("0，0 个键"));
     });
-    h.click(cx, "database-record-stage");
-    h.click(cx, "database-table-submit");
+    h.click(cx, "database-record-save");
     h.update(cx, |view, window, cx| {
         let table = &view.database.connections[0].browse.tables[0];
         assert!(table.error.is_none(), "{:?}", table.error);

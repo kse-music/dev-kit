@@ -403,8 +403,13 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 记录已变化，请重新打开编辑器	The record changed. Reopen the editor.
 只读字段不能修改	Read-only field
 请输入完整的十六进制字节	Enter complete hexadecimal bytes
-暂存后，点击数据页的「提交」写入数据库。	Stage changes here, then click Commit on the data tab to write them.
-使用 Extended JSON。暂存后，点击数据页的「提交」写入数据库。	Use Extended JSON. Stage changes here, then click Commit on the data tab to write them.
+使用 Extended JSON。	Use Extended JSON.
+保存仅写入当前记录。	Save writes this record only.
+事务中的暂存改动由「提交事务」写入。	Select Commit transaction to write staged changes.
+保存中…	Saving…
+保存失败	Could not save
+记录已保存	Record saved
+无法确认记录是否保存，请刷新核对。	Could not confirm the write. Refresh to check the record.
 JSON 格式错误	Invalid JSON
 文档必须是 JSON 对象	The document must be a JSON object
 记录 JSON	Record JSON
@@ -422,7 +427,13 @@ JSON 格式错误	Invalid JSON
 验证文档	Validate
 添加	Add
 更新	Update
-确认后将暂存删除，点击工具栏的「提交」后写入数据库。	Confirm to stage the deletion, then select Commit in the toolbar to write it to the database.
+确认删除	Confirm deletion
+确定要删除这条记录吗？删除后无法撤销。	Delete this record? This action cannot be undone.
+确定要删除这条记录吗？删除将在提交事务时生效。	Delete this record? The deletion takes effect when you commit the transaction.
+确定要移除这条尚未保存的记录吗？	Remove this unsaved record?
+记录已删除	Record deleted
+记录已变化，请重新选择后删除。	The record changed. Select it again to delete it.
+删除失败	Could not delete
 哨兵认证	Sentinel authentication
 连接密码	Connection password
 连接模式	Connection mode
