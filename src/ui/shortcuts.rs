@@ -50,6 +50,11 @@ pub(super) fn bind_keys(shortcuts: &Shortcuts, cx: &mut App) {
     );
     bind(Shortcut::Rename, &RenameDatabaseGroup, &["DatabaseFolder"]);
     bind(Shortcut::Delete, &DeleteDatabaseGroup, &["DatabaseFolder"]);
+    bind(
+        Shortcut::Delete,
+        &DeleteDatabaseConnection,
+        &["DatabaseConnection"],
+    );
     bind(Shortcut::Refresh, &RefreshDatabase, &["DatabaseWorkspace"]);
     bind(
         Shortcut::SaveQuery,

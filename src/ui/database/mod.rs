@@ -7,7 +7,7 @@ use devkit::database::{
 };
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{InputContentType, Textarea, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::select::SearchableVec;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
@@ -580,6 +580,7 @@ pub(super) struct DatabaseState {
     selected_group: Option<String>,
     objects_focus: FocusHandle,
     tree_focus: FocusHandle,
+    connection_focus: FocusHandle,
     group_editor: Option<browser::GroupEditor>,
     group_focus: FocusHandle,
     tree_scroll: ScrollHandle,
@@ -652,6 +653,7 @@ impl DatabaseState {
             selected_group: None,
             objects_focus: cx.focus_handle(),
             tree_focus: cx.focus_handle(),
+            connection_focus: cx.focus_handle(),
             group_editor: None,
             group_focus: cx.focus_handle(),
             tree_scroll: ScrollHandle::new(),
@@ -1169,6 +1171,15 @@ impl Workbench {
                 )
             }),
         );
+        subscriptions.push(cx.subscribe_in(
+            &password,
+            window,
+            |_, password, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) && password.read(cx).text().len() == 0 {
+                    password.update(cx, |state, cx| state.set_masked(true, window, cx));
+                }
+            },
+        ));
         subscriptions.extend(
             [
                 &name,
@@ -1898,6 +1909,35 @@ impl Workbench {
         connection.browse = browser::ConnectionBrowser::default();
         cx.notify();
     }
+    fn confirm_remove_database(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+
+        let Some(index) = self.database.connection_index(id) else {
+            return;
+        };
+        let connection = &self.database.connections[index];
+        if window.has_active_dialog(cx) || !connection.can_manage(cx) {
+            return;
+        }
+        let answer = dialogs::confirm(
+            format!("{} · {}", tr("删除连接"), connection.profile.name),
+            tr(
+                "将关闭此连接，并移除本地连接配置、密码、已保存的查询和草稿。服务器数据和本地数据库文件会保留。",
+            ),
+            Some("取消"),
+            "删除连接",
+            window,
+            cx,
+        );
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |view, cx| {
+            if answer.await == Ok(true) {
+                let _ =
+                    view.update_in(cx, |this, window, cx| this.remove_database(&id, window, cx));
+            }
+        })
+        .detach();
+    }
     fn remove_database(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -2011,7 +2051,7 @@ impl Workbench {
                 .text_color(palette.muted)
                 .child(tr(label))
         };
-        let field = |label, id: &'static str, input: &Entity<InputState>| {
+        let input_field = |label, id: &'static str, input: Input| {
             div()
                 .min_w_0()
                 .flex()
@@ -2022,9 +2062,11 @@ impl Workbench {
                     div()
                         .id(id)
                         .test_support()
-                        .child(Input::new(input).disabled(form.testing)),
+                        .child(input.disabled(form.testing)),
                 )
         };
+        let field =
+            |label, id, state: &Entity<InputState>| input_field(label, id, Input::new(state));
         let select = |label, id: &'static str, state: &Entity<ChoiceState>| {
             div()
                 .id(id)
@@ -2185,6 +2227,9 @@ impl Workbench {
                 },
             )
             .when(with_password, |body| {
+                let password = Input::new(&form.password)
+                    .content_type(InputContentType::Password)
+                    .when(form.password.read(cx).text().len() > 0, Input::mask_toggle);
                 body.child(
                     div()
                         .flex()
@@ -2192,7 +2237,7 @@ impl Workbench {
                         .when(with_user, |row| {
                             row.child(field("用户名", "database-form-user", &form.user).flex_1())
                         })
-                        .child(field("密码", "database-form-password", &form.password).flex_1()),
+                        .child(input_field("密码", "database-form-password", password).flex_1()),
                 )
             })
             .when(kind == DriverKind::Mongodb && with_user, |body| {

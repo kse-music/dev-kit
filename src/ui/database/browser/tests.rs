@@ -2360,6 +2360,9 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
     })
     .unwrap();
     choose_connection_menu(&h, cx, 1, "删除连接");
+    assert!(h.confirmation(cx).unwrap().0.contains("other"));
+    h.answer_confirmation(cx, "删除连接");
+    h.settle(cx);
     let saved = super::super::Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
         .unwrap();
@@ -2386,6 +2389,66 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
             profiles[1].profile.config.endpoint()
         );
         assert!(!profiles[1].main.connected);
+    });
+}
+
+#[gpui_kit::test]
+fn delete_key_removes_only_the_focused_connection_after_confirmation(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "keep");
+    add_connection(&h, cx, "target");
+    h.click(cx, ("module", 1usize));
+    let child = h.update(cx, |view, _, cx| {
+        let c = &mut view.database.connections[1];
+        c.main.connected = true;
+        c.browse.expanded = true;
+        let mut node = super::Node::new(super::Object::Database("catalog".into()));
+        node.loaded = true;
+        let child = node.element_id();
+        c.browse.nodes.push(node);
+        cx.notify();
+        child
+    });
+    h.settle(cx);
+    h.click(cx, child);
+    press(&h, cx, "delete");
+    assert!(h.confirmation(cx).is_none());
+
+    let search = "database-connection-search";
+    enter_name(&h, cx, search, "target");
+    press(&h, cx, "ctrl-a");
+    press(&h, cx, "delete");
+    assert!(h.confirmation(cx).is_none());
+    h.update(cx, |view, _, cx| {
+        assert!(view.database.search.read(cx).value().is_empty())
+    });
+
+    h.click(cx, ("database-connection", 1usize));
+    press(&h, cx, "delete");
+    assert!(h.confirmation(cx).unwrap().0.contains("target"));
+    h.answer_confirmation(cx, "取消");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.connections.len(), 2)
+    });
+    press(&h, cx, "delete");
+    h.update(cx, |view, _, _| {
+        view.database.connections[1].main.busy = true
+    });
+    h.answer_confirmation(cx, "删除连接");
+    cx.run_until_parked();
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.database.connections.len(), 2);
+        view.database.connections[1].main.busy = false;
+    });
+    press(&h, cx, "delete");
+    h.answer_confirmation(cx, "删除连接");
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        let saved = view.store.load().unwrap().database;
+        assert_eq!(saved.connections.len(), 1);
+        assert_eq!(saved.connections[0].id, "keep");
+        assert_eq!(saved.active_connection.as_deref(), Some("keep"));
     });
 }
 
@@ -3068,7 +3131,8 @@ fn group_delete_rechecks_members_and_running_operations_before_removing_anything
     h.click(cx, ("database-connection", 0usize));
     press(&h, cx, "f2");
     press(&h, cx, "delete");
-    assert!(!h.confirmation(cx).is_some());
+    assert!(h.confirmation(cx).unwrap().0.contains("moving"));
+    h.answer_confirmation(cx, "取消");
     h.update(cx, |view, _, _| {
         assert!(view.database.group_editor.is_none())
     });

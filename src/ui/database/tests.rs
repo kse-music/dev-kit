@@ -114,6 +114,57 @@ fn form_focus_keeps_the_normal_field_border_in_both_themes(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn connection_form_password_toggle_follows_the_value(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, ("database-form-driver", ConnectionType::Mysql as usize));
+    let check = |cx: &mut TestAppContext, expected: &str, masked: bool| {
+        h.update(cx, |view, window, cx| {
+            let password = view.database.form.as_ref().unwrap().password.read(cx);
+            assert_eq!(password.value(), expected);
+            assert_eq!(password.presentation().is_masked(), masked);
+            let toggle = window.try_find("toggle-mask");
+            if expected.is_empty() {
+                assert!(toggle.is_none());
+            } else {
+                let toggle = toggle.expect("密码框应显示查看按钮");
+                assert!(toggle.visible());
+                let field = window.find("database-form-password").bounds();
+                assert!(toggle.bounds().is_contained_within(&field));
+                assert!(toggle.bounds().left() > field.center().x);
+            }
+        });
+    };
+    check(cx, "", true);
+    h.click(cx, "database-form-password");
+    cx.update_window(h.window.into(), |_, window, cx| window.input("x", cx))
+        .unwrap();
+    h.settle(cx);
+    check(cx, "x", true);
+    h.click(cx, "toggle-mask");
+    check(cx, "x", false);
+    h.click(cx, "toggle-mask");
+    check(cx, "x", true);
+    h.click(cx, "toggle-mask");
+    h.click(cx, "database-form-save");
+    choose_connection_menu(&h, cx, 0, "编辑连接");
+    check(cx, "x", true);
+    h.click(cx, "toggle-mask");
+    h.click(cx, "database-form-password");
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window.press("backspace", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    check(cx, "", true);
+    cx.update_window(h.window.into(), |_, window, cx| window.input("y", cx))
+        .unwrap();
+    h.settle(cx);
+    check(cx, "y", true);
+}
+
+#[gpui_kit::test]
 fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &mut TestAppContext) {
     use super::{ConnectionConfig, DriverKind};
     let h = Harness::new(cx, Tool::Base64, "");

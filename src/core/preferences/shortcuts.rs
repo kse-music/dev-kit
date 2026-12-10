@@ -55,7 +55,7 @@ impl Shortcut {
             Self::SaveQuery => "保存当前数据库查询或设计",
             Self::Rename => "重命名选中的表、查询或连接分组",
             Self::Refresh => "刷新当前数据库目录或数据列表",
-            Self::Delete => "删除选中的表、查询或连接分组",
+            Self::Delete => "删除选中的表、查询、连接或连接分组",
             Self::NextCell => "暂存当前单元格并编辑下一格",
             Self::PreviousCell => "暂存当前单元格并编辑上一格",
         }

@@ -238,11 +238,14 @@ fn connection_menu(
                 }
             },
         ))
-        .item(item(
-            "删除连接",
-            assets::IconName::Trash,
-            Workbench::remove_database,
-        ))
+        .item(
+            item(
+                "删除连接",
+                assets::IconName::Trash,
+                Workbench::confirm_remove_database,
+            )
+            .action(Box::new(DeleteDatabaseConnection)),
+        )
         .item(item(
             "复制连接…",
             assets::IconName::Copy,
@@ -1382,7 +1385,7 @@ impl Workbench {
             self.connect_database(&id, window, cx);
         } else {
             connection.browse.expanded = !connection.browse.expanded;
-            self.database.tree_focus.focus(window, cx);
+            self.database.connection_focus.focus(window, cx);
         }
         self.persist(cx);
         cx.notify();
@@ -2788,6 +2791,10 @@ impl Workbench {
         let toggle_id = id.clone();
         let select_id = id.clone();
         let menu_id = id.clone();
+        let delete_id = id.clone();
+        let selected = self.database.selected_group.is_none()
+            && self.database.active.as_ref() == Some(&id)
+            && connection.browse.selected.is_none();
         let view = cx.entity().downgrade();
         let payload = ConnectionDrag {
             id: id.clone(),
@@ -2797,6 +2804,15 @@ impl Workbench {
             div()
                 .id(("database-connection", index))
                 .test_support()
+                .when(selected, |row| {
+                    row.track_focus(&self.database.connection_focus)
+                        .key_context("DatabaseConnection")
+                        .on_action(cx.listener(
+                            move |this, _: &DeleteDatabaseConnection, window, cx| {
+                                this.confirm_remove_database(&delete_id, window, cx);
+                            },
+                        ))
+                })
                 .flex()
                 .items_center()
                 .gap_1()
@@ -2804,16 +2820,11 @@ impl Workbench {
                 .min_h(TREE_ROW_HEIGHT)
                 .rounded_md()
                 .cursor_pointer()
-                .bg(
-                    if self.database.selected_group.is_none()
-                        && self.database.active.as_ref() == Some(&id)
-                        && connection.browse.selected.is_none()
-                    {
-                        palette.tint
-                    } else {
-                        palette.background
-                    },
-                )
+                .bg(if selected {
+                    palette.tint
+                } else {
+                    palette.background
+                })
                 .when(connection.main.connected, |row| {
                     row.child(
                         Button::new(("database-expand-connection", index))
@@ -2869,7 +2880,7 @@ impl Workbench {
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| {
                         this.database.select_connection(&select_id);
-                        this.database.focus(window, cx);
+                        this.database.connection_focus.focus(window, cx);
                         this.persist(cx);
                         cx.notify();
                     }),
@@ -2879,7 +2890,7 @@ impl Workbench {
                         this.toggle_database_connection(id.clone(), window, cx);
                     } else {
                         this.database.select_connection(&id);
-                        this.database.tree_focus.focus(window, cx);
+                        this.database.connection_focus.focus(window, cx);
                         this.persist(cx);
                         cx.notify();
                     }
@@ -2893,6 +2904,7 @@ impl Workbench {
                         return menu;
                     };
                     let c = &db.connections[index];
+                    let menu = menu.action_context(db.connection_focus.clone());
                     let menu =
                         connection_menu(&view, c, menu, cx).item(c.console_item(&view, None));
                     let group = c.profile.group.clone();

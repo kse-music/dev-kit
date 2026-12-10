@@ -64,6 +64,7 @@ actions!(
         RenameDatabaseGroup,
         RenameDatabaseTable,
         RefreshDatabase,
+        DeleteDatabaseConnection,
         DeleteDatabaseGroup,
         DeleteDatabaseTable,
         SaveDatabaseQuery,

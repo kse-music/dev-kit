@@ -736,7 +736,9 @@ MySQL · PostgreSQL · SQLite 等	MySQL · PostgreSQL · SQLite and more
 保存当前数据库查询或设计	Save the current database query or design
 重命名选中的表、查询或连接分组	Rename the selected table, query or connection group
 刷新当前数据库目录或数据列表	Refresh the current database catalog or data list
-删除选中的表、查询或连接分组	Delete the selected table, query or connection group
+删除选中的表、查询、连接或连接分组	Delete the selected table, query, connection or connection group
+删除连接	Delete connection
+将关闭此连接，并移除本地连接配置、密码、已保存的查询和草稿。服务器数据和本地数据库文件会保留。	This closes the connection and removes its local settings, password, saved queries and drafts. Server data and local database files are kept.
 暂存当前单元格并编辑下一格	Stage the current edit and edit the next cell
 暂存当前单元格并编辑上一格	Stage the current edit and edit the previous cell
 点击按键后按下新组合，修改会自动保存。再次点击可取消录入。	Click a shortcut and press its new keys to save it. Click again to cancel.

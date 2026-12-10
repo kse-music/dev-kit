@@ -116,7 +116,10 @@ impl Workbench {
             return;
         };
         let browse = &self.database.connections[index].browse;
-        if self.database.tree_focus.is_focused(window) || browse.page == DatabasePage::Objects {
+        if self.database.tree_focus.is_focused(window)
+            || self.database.connection_focus.is_focused(window)
+            || browse.page == DatabasePage::Objects
+        {
             self.refresh_current_catalog(window, cx);
         } else if browse
             .active_table()

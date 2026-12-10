@@ -1,6 +1,6 @@
 [package]
 name = "devkit"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 description = "Local-first developer workspace built with Rust and GPUI Kit"
 
