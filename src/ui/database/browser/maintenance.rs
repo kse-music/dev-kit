@@ -113,6 +113,42 @@ impl TableTarget {
                                 false,
                             ));
                     }
+                    DriverKind::Dameng => {
+                        menu = menu
+                            .item(item(
+                                "重建普通索引…",
+                                target.table.dameng_index_maintenance(true),
+                                true,
+                            ))
+                            .item(item(
+                                "整理普通索引…",
+                                target.table.dameng_index_maintenance(false),
+                                true,
+                            ));
+                        let owner = target.table.database.replace('\'', "''");
+                        let object = target.table.name.replace('\'', "''");
+                        if table {
+                            menu = menu
+                                .item(item(
+                                    "分析表…",
+                                    format!(
+                                        "CALL DBMS_STATS.GATHER_TABLE_STATS('{owner}','{object}')"
+                                    ),
+                                    true,
+                                ))
+                                .item(item(
+                                    "获取行的总数",
+                                    format!("SELECT COUNT(*) AS total FROM {qualified}"),
+                                    false,
+                                ));
+                        } else {
+                            menu = menu.item(item(
+                                "分析模式…",
+                                format!("CALL DBMS_STATS.GATHER_SCHEMA_STATS('{owner}')"),
+                                true,
+                            ));
+                        }
+                    }
                     DriverKind::Postgres => {
                         let scope = if table {
                             format!(" {qualified}")
@@ -213,7 +249,9 @@ impl TableTarget {
                 && c.can_manage(cx)
                 && (!table
                     || Node::find(&c.browse.nodes, &Object::Table(self.table.clone())).is_some())
-                && (!changes || self.can_change(c))
+                && (!changes
+                    || (self.can_change(c)
+                        && !(c.profile.config.kind() == DriverKind::Dameng && db == "SYS")))
         })
     }
 }

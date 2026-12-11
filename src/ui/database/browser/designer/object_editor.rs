@@ -90,6 +90,11 @@ fn columns(group: ItemGroup, driver: DriverKind) -> &'static [(ItemCell, &'stati
             (Qualifier, "索引类型", 125.),
             (IndexCondition, "WHERE 条件", 300.),
         ],
+        ItemGroup::Index if driver == DriverKind::Dameng => &[
+            (Name, "名称", 150.),
+            (Definition, "字段", 300.),
+            (Qualifier, "索引类型", 150.),
+        ],
         ItemGroup::Index => &[
             (Name, "名称", 150.),
             (Definition, "字段", 300.),
@@ -115,7 +120,7 @@ fn columns(group: ItemGroup, driver: DriverKind) -> &'static [(ItemCell, &'stati
             (UpdateAction, "更新时", 95.),
         ],
         ItemGroup::Unique => &[(Name, "名称", 155.), (Definition, "字段", 460.)],
-        ItemGroup::Check if driver == DriverKind::Sqlite => {
+        ItemGroup::Check if matches!(driver, DriverKind::Sqlite | DriverKind::Dameng) => {
             &[(Name, "名称", 155.), (Definition, "检查表达式", 540.)]
         }
         ItemGroup::Check => &[
@@ -204,6 +209,7 @@ pub(super) fn choices(kind: CellKind, driver: DriverKind) -> Option<&'static [&'
         CellKind::Type => Some(FIELD_TYPES),
         CellKind::Object(ItemGroup::Index, ItemCell::Qualifier) => Some(match driver {
             DriverKind::Sqlite => &["INDEX", "UNIQUE"],
+            DriverKind::Dameng => &["INDEX", "UNIQUE", "UNIQUE CONSTRAINT"],
             DriverKind::Mysql => &["INDEX", "UNIQUE", "FULLTEXT", "SPATIAL"],
             _ => &["INDEX", "UNIQUE", "UNIQUE CONSTRAINT", "EXCLUDE CONSTRAINT"],
         }),
@@ -513,7 +519,10 @@ impl Workbench {
                                                 Event(event) => rows[i].set_trigger_event(
                                                     event,
                                                     *value,
-                                                    driver == DriverKind::Postgres,
+                                                    matches!(
+                                                        driver,
+                                                        DriverKind::Postgres | DriverKind::Dameng
+                                                    ),
                                                 ),
                                                 _ => unreachable!(),
                                             }

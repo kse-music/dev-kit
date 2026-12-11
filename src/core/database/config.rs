@@ -13,20 +13,23 @@ pub enum DriverKind {
     Redis,
     Elasticsearch,
     Sqlite,
+    Dameng,
 }
 impl DriverKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Mysql,
         Self::Postgres,
         Self::Mongodb,
         Self::Redis,
         Self::Elasticsearch,
         Self::Sqlite,
+        Self::Dameng,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Mysql => "MySQL / MariaDB",
             Self::Postgres => "PostgreSQL",
+            Self::Dameng => "达梦 DM8",
             Self::Mongodb => "MongoDB",
             Self::Redis => "Redis",
             Self::Elasticsearch => "Elasticsearch",
@@ -37,6 +40,7 @@ impl DriverKind {
         match self {
             Self::Mysql => 3306,
             Self::Postgres => 5432,
+            Self::Dameng => 5236,
             Self::Mongodb => 27017,
             Self::Redis => 6379,
             Self::Elasticsearch => 9200,
@@ -44,27 +48,33 @@ impl DriverKind {
         }
     }
     pub fn has_table_designer(self) -> bool {
-        matches!(self, Self::Mysql | Self::Postgres | Self::Sqlite)
+        matches!(
+            self,
+            Self::Mysql | Self::Postgres | Self::Dameng | Self::Sqlite
+        )
     }
     pub fn has_cell_filters(self) -> bool {
-        matches!(self, Self::Mysql | Self::Postgres | Self::Sqlite)
+        matches!(
+            self,
+            Self::Mysql | Self::Postgres | Self::Dameng | Self::Sqlite
+        )
     }
     pub fn supports_explain(self) -> bool {
         matches!(
             self,
-            Self::Mysql | Self::Postgres | Self::Sqlite | Self::Mongodb
+            Self::Mysql | Self::Postgres | Self::Dameng | Self::Sqlite | Self::Mongodb
         )
     }
     pub fn language(self) -> &'static str {
         match self {
-            Self::Mysql | Self::Postgres | Self::Sqlite => "sql",
+            Self::Mysql | Self::Postgres | Self::Sqlite | Self::Dameng => "sql",
             Self::Mongodb => "json",
             Self::Redis | Self::Elasticsearch => "plaintext",
         }
     }
     pub fn command_label(self) -> &'static str {
         match self {
-            Self::Mysql | Self::Postgres | Self::Sqlite => "SQL 查询",
+            Self::Mysql | Self::Postgres | Self::Sqlite | Self::Dameng => "SQL 查询",
             Self::Mongodb => "JSON 命令",
             Self::Redis => "Redis 命令",
             Self::Elasticsearch => "HTTP 请求",
@@ -72,7 +82,7 @@ impl DriverKind {
     }
     pub fn command_hint(self) -> &'static str {
         match self {
-            Self::Mysql | Self::Sqlite => "执行选中的 SQL，无选区时执行全部内容",
+            Self::Mysql | Self::Sqlite | Self::Dameng => "执行选中的 SQL，无选区时执行全部内容",
             Self::Postgres => "执行编辑器全部内容 · 更改按 SQL 和事务生效",
             Self::Mongodb => "MongoDB 脚本或 Extended JSON 命令，例如 db.users.find({})",
             Self::Redis => "单条命令，例如 GET key 或 SET key \"hello world\"",
@@ -83,6 +93,7 @@ impl DriverKind {
         match self {
             Self::Mysql => "root",
             Self::Postgres => "postgres",
+            Self::Dameng => "SYSDBA",
             _ => "",
         }
     }
@@ -103,6 +114,7 @@ pub enum ConnectionType {
     Mysql,
     Mariadb,
     Postgres,
+    Dameng,
     Sqlite,
     Mongodb,
     Redis,
@@ -110,10 +122,11 @@ pub enum ConnectionType {
 }
 
 impl ConnectionType {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Mysql,
         Self::Mariadb,
         Self::Postgres,
+        Self::Dameng,
         Self::Sqlite,
         Self::Mongodb,
         Self::Redis,
@@ -124,6 +137,7 @@ impl ConnectionType {
         match self {
             Self::Mysql | Self::Mariadb => DriverKind::Mysql,
             Self::Postgres => DriverKind::Postgres,
+            Self::Dameng => DriverKind::Dameng,
             Self::Mongodb => DriverKind::Mongodb,
             Self::Redis => DriverKind::Redis,
             Self::Elasticsearch => DriverKind::Elasticsearch,
@@ -145,6 +159,7 @@ impl From<DriverKind> for ConnectionType {
         match driver {
             DriverKind::Mysql => Self::Mysql,
             DriverKind::Postgres => Self::Postgres,
+            DriverKind::Dameng => Self::Dameng,
             DriverKind::Mongodb => Self::Mongodb,
             DriverKind::Redis => Self::Redis,
             DriverKind::Elasticsearch => Self::Elasticsearch,
@@ -277,6 +292,7 @@ pub enum ConnectionConfig {
     Mysql(ServerConfig),
     Mariadb(ServerConfig),
     Postgres(ServerConfig),
+    Dameng(ServerConfig),
     Mongodb(MongoConfig),
     Redis(RedisConfig),
     Elasticsearch(ElasticsearchConfig),
@@ -291,6 +307,7 @@ impl ConnectionConfig {
             Self::Mysql(_) => ConnectionType::Mysql,
             Self::Mariadb(_) => ConnectionType::Mariadb,
             Self::Postgres(_) => ConnectionType::Postgres,
+            Self::Dameng(_) => ConnectionType::Dameng,
             Self::Mongodb(_) => ConnectionType::Mongodb,
             Self::Redis(_) => ConnectionType::Redis,
             Self::Elasticsearch(_) => ConnectionType::Elasticsearch,
@@ -299,7 +316,7 @@ impl ConnectionConfig {
     }
     pub fn endpoint(&self) -> (&str, u16, &str, bool) {
         match self {
-            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) => {
+            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) | Self::Dameng(s) => {
                 (&s.host, s.port, &s.user, s.tls)
             }
             Self::Mongodb(s) => (&s.host, s.port, &s.user, s.tls),
@@ -310,7 +327,9 @@ impl ConnectionConfig {
     }
     pub fn database(&self) -> String {
         match self {
-            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) => s.database.clone(),
+            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) | Self::Dameng(s) => {
+                s.database.clone()
+            }
             Self::Mongodb(s) => s.database.clone(),
             Self::Redis(s) => s.database.to_string(),
             Self::Elasticsearch(_) => String::new(),
@@ -330,7 +349,7 @@ impl ConnectionConfig {
             "主机只能填写主机名或 IP 地址"
         );
         match self {
-            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) => {
+            Self::Mysql(s) | Self::Mariadb(s) | Self::Postgres(s) | Self::Dameng(s) => {
                 ensure!(!s.user.trim().is_empty(), "用户名不能为空");
                 if self.kind() == DriverKind::Postgres {
                     ensure!(!s.database.trim().is_empty(), "PostgreSQL 数据库名不能为空");

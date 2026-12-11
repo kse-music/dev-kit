@@ -41,7 +41,7 @@ impl SqlView {
     pub fn create_sql(&self, kind: DriverKind, table: &TableRef, replace: bool) -> Result<String> {
         validate_name(kind, &table.name)?;
         ensure!(
-            !self.materialized || kind == DriverKind::Postgres,
+            !self.materialized || matches!(kind, DriverKind::Postgres | DriverKind::Dameng),
             "此驱动不支持物化视图"
         );
         ensure!(
@@ -76,7 +76,10 @@ impl SqlView {
             name.push_str(" WITH (security_barrier = true)");
         }
         let check = match self.options.check.filter(|_| {
-            matches!(kind, DriverKind::Mysql | DriverKind::Postgres) && !self.materialized
+            matches!(
+                kind,
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+            ) && !self.materialized
         }) {
             Some(ViewCheck::Local) => "WITH LOCAL CHECK OPTION\n",
             Some(ViewCheck::Cascaded) => "WITH CASCADED CHECK OPTION\n",

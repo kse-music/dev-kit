@@ -5,6 +5,19 @@ use sql_dialect_fmt_formatter::{Dialect, FormatOptions};
 
 fn snippets(kind: DriverKind) -> &'static [(&'static str, &'static str)] {
     match kind {
+        DriverKind::Dameng => &[
+            ("SELECT · 测试连接", "SELECT 1 AS N FROM DUAL;"),
+            ("SELECT · 读取记录", "SELECT *\nFROM table_name\nLIMIT 100;"),
+            ("COUNT · 统计行数", "SELECT COUNT(*)\nFROM table_name;"),
+            (
+                "WHERE · 条件查询",
+                "SELECT *\nFROM table_name\nWHERE id = 1;",
+            ),
+            (
+                "USER_TABLES · 我的表",
+                "SELECT TABLE_NAME\nFROM USER_TABLES\nORDER BY TABLE_NAME;",
+            ),
+        ],
         DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite => &[
             ("SELECT · 常量", "SELECT 1 AS value;"),
             ("SELECT · 读取记录", "SELECT *\nFROM table_name\nLIMIT 100;"),
@@ -50,6 +63,7 @@ fn sql_dialect(kind: DriverKind) -> Option<Dialect> {
         DriverKind::Mysql => Some(Dialect::MySql),
         DriverKind::Postgres => Some(Dialect::PostgreSql),
         DriverKind::Sqlite => Some(Dialect::Sqlite),
+        DriverKind::Dameng => Some(Dialect::PlSql),
         DriverKind::Mongodb | DriverKind::Redis | DriverKind::Elasticsearch => None,
     }
 }
@@ -415,6 +429,14 @@ impl Workbench {
                 let scope = match (kind, draft.and_then(|d| d.schema.as_deref())) {
                     (DriverKind::Redis, _) => format!("库 {database}"),
                     (DriverKind::Sqlite, _) => "main".into(),
+                    (DriverKind::Dameng, _) if database.is_empty() => {
+                        let initial = config.database();
+                        if initial.is_empty() {
+                            "默认模式".into()
+                        } else {
+                            initial
+                        }
+                    }
                     (_, Some(schema)) => format!("{database}.{schema}"),
                     _ if database.is_empty() => "未指定数据库".into(),
                     _ => database,
@@ -422,6 +444,8 @@ impl Workbench {
                 if let Some(picker) = &pane.database_picker {
                     let placeholder = if kind == DriverKind::Redis {
                         "选择逻辑库"
+                    } else if kind == DriverKind::Dameng {
+                        "选择模式"
                     } else {
                         "选择数据库"
                     };

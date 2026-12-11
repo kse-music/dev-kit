@@ -1920,6 +1920,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "des"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
 name = "devkit"
 version = "0.8.1"
 dependencies = [
@@ -1931,6 +1940,7 @@ dependencies = [
  "chrono",
  "csv",
  "directories",
+ "dm-rust",
  "embed-resource",
  "encoding_rs",
  "env_logger",
@@ -2090,6 +2100,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "dm-rust"
+version = "0.1.1"
+dependencies = [
+ "aes",
+ "bytes",
+ "chrono",
+ "cipher",
+ "crc32fast",
+ "des",
+ "encoding_rs",
+ "flate2",
+ "md-5 0.10.6",
+ "num-bigint",
+ "num-traits",
+ "rand 0.8.8",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pemfile",
+ "snap",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
 ]
 
 [[package]]
@@ -8581,6 +8617,12 @@ checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
 dependencies = [
  "serde_core",
 ]
+
+[[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "socket2"

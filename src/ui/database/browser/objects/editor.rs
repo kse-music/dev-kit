@@ -573,7 +573,10 @@ impl Workbench {
         let function = editor.class == CatalogClass::Function;
         let mongo = editor.driver == DriverKind::Mongodb;
         let advanced = editor.class == CatalogClass::View
-            && matches!(editor.driver, DriverKind::Mysql | DriverKind::Postgres);
+            && matches!(
+                editor.driver,
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+            );
         let bar = |id: &'static str, icon, label: &'static str| {
             Button::new(id)
                 .small()
@@ -830,6 +833,8 @@ impl Workbench {
                         }),
                     )
                 })))
+        } else if editor.driver == DriverKind::Dameng {
+            options
         } else {
             options.child(row("安全屏障").children([false, true].map(|barrier| {
                 let (id, label) = if barrier {

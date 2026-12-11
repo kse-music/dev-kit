@@ -828,7 +828,24 @@ fn trigger_sql(
             .as_ref()
             .and_then(|n| edit.before.as_ref()?.trigger_context.get(n))
     });
-    if mysql {
+    if kind == DriverKind::Dameng {
+        let events = fragment(ty, false, kind)?;
+        ensure!(
+            matches!(item.trigger_timing(), "BEFORE" | "AFTER" | "INSTEAD OF")
+                && !item.trigger_events().is_empty(),
+            "请选择触发时机与事件"
+        );
+        check_trigger_body(def, None)?;
+        let rules = if item.rules.is_empty() {
+            ""
+        } else {
+            fragment(&item.rules, false, kind)?
+        };
+        trigger_creates.push(format!(
+            "CREATE TRIGGER {} {events} ON {table} {rules} {def}",
+            scoped(&item.name)
+        ));
+    } else if mysql {
         let event = ty.to_ascii_uppercase();
         ensure!(
             matches!(
@@ -907,7 +924,7 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
     let mysql = kind == DriverKind::Mysql;
     let q = |s: &str| quote_identifier(kind, s);
     let table = t.qualified_name(kind)?;
-    let namespace = if mysql {
+    let namespace = if mysql || kind == DriverKind::Dameng {
         &t.database
     } else {
         t.schema.as_ref().context("缺少模式")?
@@ -980,7 +997,7 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
                         && new.iter().any(|n| {
                             n.original.as_ref() == Some(&item.name) && n.name == item.name
                         }) => {}
-                ItemGroup::Trigger => trigger_drops.push(if mysql {
+                ItemGroup::Trigger => trigger_drops.push(if mysql || kind == DriverKind::Dameng {
                     format!("DROP TRIGGER {}", scoped(&item.name))
                 } else {
                     format!("DROP TRIGGER {name} ON {table}")
@@ -1034,6 +1051,9 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
                     let ddl = match group {
                         ItemGroup::Index if !item.qualifier.ends_with(" CONSTRAINT") => {
                             format!("ALTER INDEX {} RENAME TO {name}", scoped(&previous.name))
+                        }
+                        ItemGroup::Trigger if kind == DriverKind::Dameng => {
+                            format!("ALTER TRIGGER {} RENAME TO {name}", scoped(&previous.name))
                         }
                         ItemGroup::Trigger => {
                             format!("ALTER TRIGGER {old_name} ON {table} RENAME TO {name}")

@@ -137,7 +137,9 @@ impl Target {
             } else {
                 draft.database.clone()
             },
-            schema: if kind == DriverKind::Postgres {
+            schema: if kind == DriverKind::Dameng {
+                Some(draft.database.clone())
+            } else if kind == DriverKind::Postgres {
                 draft.schema.clone()
             } else {
                 None

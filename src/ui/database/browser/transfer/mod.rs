@@ -127,18 +127,20 @@ impl TableTarget {
                     },
                 )
                 .is_some(),
-                DriverKind::Postgres => [Section::Views, Section::MaterializedViews]
-                    .into_iter()
-                    .any(|section| {
-                        Node::find(
-                            nodes,
-                            &Object::PgRelation {
-                                table: self.table.clone(),
-                                section,
-                            },
-                        )
-                        .is_some()
-                    }),
+                DriverKind::Postgres | DriverKind::Dameng => {
+                    [Section::Views, Section::MaterializedViews]
+                        .into_iter()
+                        .any(|section| {
+                            Node::find(
+                                nodes,
+                                &Object::PgRelation {
+                                    table: self.table.clone(),
+                                    section,
+                                },
+                            )
+                            .is_some()
+                        })
+                }
                 DriverKind::Sqlite => Node::find(
                     nodes,
                     &Object::CatalogItem {
@@ -154,7 +156,7 @@ impl TableTarget {
         anyhow::ensure!(
             matches!(
                 kind,
-                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng | DriverKind::Sqlite
             ) && (Node::find(nodes, &table).is_some() || export_view),
             "请刷新并重新选择目标对象"
         );
@@ -181,7 +183,7 @@ impl Workbench {
         let kind = connection.profile.config.kind();
         let sql_transfer = matches!(
             kind,
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng | DriverKind::Sqlite
         );
         let mongo = kind == DriverKind::Mongodb;
         let busy = !connection.main.connected
@@ -192,6 +194,7 @@ impl Workbench {
             && target.can_change(connection)
             && ((sql_transfer
                 && !table.sql_view
+                && !(kind == DriverKind::Dameng && table.object.database == "SYS")
                 && (kind != DriverKind::Sqlite
                     || table
                         .draft
@@ -293,7 +296,7 @@ impl Workbench {
                 let result = match path {
                     Ok(Some(path)) => this.run_transfer_request(
                         target.clone(),
-                        if kind == DriverKind::Postgres {
+                        if matches!(kind, DriverKind::Postgres | DriverKind::Dameng) {
                             BrowseRequest::PgDump {
                                 table: target.table,
                                 path,
@@ -414,7 +417,9 @@ impl Workbench {
         let table = target.table.clone();
         let request = match connection.profile.config.kind() {
             DriverKind::Mysql => BrowseRequest::MysqlTransfer { table, transfer },
-            DriverKind::Postgres => BrowseRequest::PgTransfer { table, transfer },
+            DriverKind::Postgres | DriverKind::Dameng => {
+                BrowseRequest::PgTransfer { table, transfer }
+            }
             DriverKind::Sqlite => BrowseRequest::SqliteTransfer { table, transfer },
             _ => anyhow::bail!("此连接不支持整表传输"),
         };

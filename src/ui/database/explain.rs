@@ -84,7 +84,7 @@ impl ExplainPlan {
             DriverKind::Postgres | DriverKind::Mongodb => {
                 Some(Ok(native_grid.rows.first()?.first()?.text()))
             }
-            DriverKind::Sqlite => None,
+            DriverKind::Sqlite | DriverKind::Dameng => None,
             _ => return None,
         };
         let decoded = match raw {
@@ -102,7 +102,7 @@ impl ExplainPlan {
         let truncated = nodes.len() > devkit::database::ROW_LIMIT || native_grid.truncated();
         nodes.truncate(devkit::database::ROW_LIMIT);
         let grid = match kind {
-            DriverKind::Mysql | DriverKind::Sqlite => native_grid.clone(),
+            DriverKind::Mysql | DriverKind::Sqlite | DriverKind::Dameng => native_grid.clone(),
             _ => nodes_grid(&nodes),
         };
         let (json, json_error) = match decoded.and_then(|value| {
@@ -320,6 +320,8 @@ fn grid_nodes(kind: DriverKind, grid: &ResultSet) -> Vec<PlanNode> {
     };
     let (operation, object, index, rows) = if kind == DriverKind::Sqlite {
         (column("detail"), None, None, None)
+    } else if kind == DriverKind::Dameng {
+        (Some(0), None, None, None)
     } else {
         (
             column("type"),

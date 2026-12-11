@@ -27,6 +27,61 @@ fn icon_menu_item(
     menu_item(view, label, action).icon(display::action_icon(icon, true))
 }
 
+fn environment_menu_item(
+    env: &api::Environment,
+    view: &WeakEntity<Workbench>,
+    cx: &Context<PopupMenu>,
+) -> PopupMenuItem {
+    let id = env.id.clone();
+    let name = SharedString::from(env.name.clone());
+    let delete_label = tr("删除环境“{name}”").replace("{name}", &name);
+    let delete = {
+        let view = view.clone();
+        let id = id.clone();
+        Rc::new(cx.listener(move |_, _, window, cx| {
+            cx.stop_propagation();
+            cx.emit(DismissEvent);
+            let _ = view.update(cx, |this, cx| {
+                this.api_confirm_delete_environment(&id, window, cx)
+            });
+        }))
+    };
+    let select_id = SharedString::from(format!("api-environment-select-{id}"));
+    let delete_id = SharedString::from(format!("api-environment-delete-{id}"));
+    let view = view.clone();
+    PopupMenuItem::element(move |_, _| {
+        let delete = delete.clone();
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id(select_id.clone())
+                    .test_support()
+                    .aria_label(name.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(name.clone()),
+            )
+            .child(
+                api_button(delete_id.clone())
+                    .size(px(24.))
+                    .ghost()
+                    .icon(display::action_icon(assets::IconName::Trash, true))
+                    .accessibility_label(delete_label.clone())
+                    .tooltip(tr("删除环境"))
+                    .on_click(move |event, window, cx| delete(event, window, cx)),
+            )
+    })
+    .on_click(move |_, _, cx| {
+        let _ = view.update(cx, |this, cx| this.api_select_environment(&id, cx));
+    })
+}
+
 fn panel() -> Div {
     div().flex().flex_col().gap_3().p_4().min_w_0()
 }
@@ -1570,27 +1625,7 @@ impl Workbench {
                 };
                 let mut menu = menu.min_w(px(196.)).scrollable(true);
                 for env in &owner.read(cx).api.saved.environments {
-                    let view = view.clone();
-                    let id = env.id.clone();
-                    menu = menu.item(PopupMenuItem::new(env.name.clone()).on_click(
-                        move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                if this
-                                    .api
-                                    .saved
-                                    .current_environment()
-                                    .is_some_and(|env| env.id != id)
-                                {
-                                    let previous = this.api.saved.environment_variables().to_vec();
-                                    this.api.saved.active_environment = Some(id.clone());
-                                    this.api.cancel();
-                                    this.api_assertion_environment_changed(&previous, cx);
-                                    this.persist(cx);
-                                    cx.notify();
-                                }
-                            });
-                        },
-                    ));
+                    menu = menu.item(environment_menu_item(env, &view, cx));
                 }
                 menu.separator().item(
                     menu_item(&view, "添加环境", Workbench::api_new_environment)
@@ -3996,7 +4031,6 @@ impl Workbench {
             return div().into_any_element();
         };
         let p = Palette::new(self.workspace.dark);
-        let id = e.id.clone();
         div()
             .id("api-environment-detail")
             .test_support()
@@ -4026,28 +4060,6 @@ impl Workbench {
                 dialogs::footer(cx)
                     .id("api-environment-footer")
                     .test_support()
-                    .child(
-                        dialogs::button("api-env-delete")
-                            .label(tr("删除"))
-                            .small()
-                            .danger()
-                            .disabled(!self.api.saved.environments.iter().any(|e| e.id == id))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let previous = this.api.saved.environment_variables().to_vec();
-                                this.api.saved.environments.retain(|e| e.id != id);
-                                this.api.saved.active_environment = this
-                                    .api
-                                    .saved
-                                    .current_environment()
-                                    .map(|env| env.id.clone());
-                                this.api_close_overlay();
-                                this.api.cancel();
-                                this.api_assertion_environment_changed(&previous, cx);
-                                this.persist(cx);
-                                this.api.focus(window, cx);
-                                cx.notify();
-                            })),
-                    )
                     .child(
                         dialogs::button("api-env-save")
                             .label(tr("保存"))

@@ -56,19 +56,21 @@ impl DatabaseConnection {
     }
 
     pub(super) fn is_pg_relation(&self, table: &TableRef) -> bool {
-        self.profile.config.kind() == DriverKind::Postgres
-            && [Section::Views, Section::MaterializedViews]
-                .into_iter()
-                .any(|section| {
-                    Node::find(
-                        &self.browse.nodes,
-                        &Object::PgRelation {
-                            table: table.clone(),
-                            section,
-                        },
-                    )
-                    .is_some()
-                })
+        matches!(
+            self.profile.config.kind(),
+            DriverKind::Postgres | DriverKind::Dameng
+        ) && [Section::Views, Section::MaterializedViews]
+            .into_iter()
+            .any(|section| {
+                Node::find(
+                    &self.browse.nodes,
+                    &Object::PgRelation {
+                        table: table.clone(),
+                        section,
+                    },
+                )
+                .is_some()
+            })
     }
 }
 
@@ -240,7 +242,11 @@ impl Workbench {
                 } => {
                     return menu.item(connection.pg_query_item(&view, database, schema));
                 }
-                Object::PgFolder {
+                Object::Folder {
+                    section: Section::Tables,
+                    ..
+                }
+                | Object::PgFolder {
                     section: Section::Tables,
                     ..
                 } => {
@@ -250,6 +256,12 @@ impl Workbench {
                         generation,
                         object.clone(),
                     ));
+                }
+                Object::Folder { database, section } => {
+                    if let Some(class) = CatalogClass::from_section(section) {
+                        menu =
+                            menu.item(connection.catalog_create_item(&view, database, None, class));
+                    }
                 }
                 Object::PgFolder {
                     database,
@@ -444,11 +456,12 @@ impl DatabaseConnection {
             generation: self.generation,
             database: database.map(str::to_owned),
         };
-        let (create, rename, drop) = if database.is_some() {
-            ("新建模式…", "重命名模式…", "删除模式")
-        } else {
-            ("新建数据库…", "重命名数据库…", "删除数据库")
-        };
+        let (create, rename, drop) =
+            if database.is_some() || self.profile.config.kind() == DriverKind::Dameng {
+                ("新建模式…", "重命名模式…", "删除模式")
+            } else {
+                ("新建数据库…", "重命名数据库…", "删除数据库")
+            };
         let create_target = target.clone();
         let mut menu = menu.separator().item(
             tree_menu_item(
@@ -466,11 +479,12 @@ impl DatabaseConnection {
         );
         if let Some(name) = name {
             let disabled = !target.can_change(self, Some(name), cx);
+            let can_rename = self.profile.config.kind() != DriverKind::Dameng;
             let rename_target = target.clone();
             let old = name.to_owned();
             let name = name.to_owned();
-            menu = menu
-                .item(
+            if can_rename {
+                menu = menu.item(
                     tree_menu_item(
                         view,
                         rename,
@@ -486,18 +500,19 @@ impl DatabaseConnection {
                         },
                     )
                     .disabled(disabled),
-                )
-                .item(
-                    tree_menu_item(
-                        view,
-                        drop,
-                        assets::IconName::Trash,
-                        move |this, window, cx| {
-                            this.confirm_pg_drop(target.clone(), name.clone(), drop, window, cx);
-                        },
-                    )
-                    .disabled(disabled),
                 );
+            }
+            menu = menu.item(
+                tree_menu_item(
+                    view,
+                    drop,
+                    assets::IconName::Trash,
+                    move |this, window, cx| {
+                        this.confirm_pg_drop(target.clone(), name.clone(), drop, window, cx);
+                    },
+                )
+                .disabled(disabled),
+            );
         }
         menu
     }
@@ -534,7 +549,7 @@ struct PgCatalogTarget {
 impl PgCatalogTarget {
     fn can_change(&self, connection: &DatabaseConnection, name: Option<&str>, cx: &App) -> bool {
         connection.main.connected
-            && connection.profile.config.kind() == DriverKind::Postgres
+            && matches!(connection.profile.config.kind(),DriverKind::Postgres | DriverKind::Dameng)
             && connection.generation == self.generation
             && connection.can_manage(cx)
             && name.is_none_or(|name| {
@@ -542,7 +557,7 @@ impl PgCatalogTarget {
                     Some(db) => database == db && schema == Some(name),
                     None => database == name,
                 };
-                (self.database.is_some() || connection.profile.config.database() != name)
+                (connection.profile.config.kind()!=DriverKind::Dameng || (name!="SYS" && !matches!(&connection.profile.config, ConnectionConfig::Dameng(server) if name.eq_ignore_ascii_case(&server.user)))) && (self.database.is_some() || connection.profile.config.database() != name)
                     && !connection.browse.tables.iter().any(|table| {
                         matches(&table.object.database, table.object.schema.as_deref())
                     })
@@ -571,6 +586,16 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let max_bytes = if self
+            .database
+            .connection_index(&target.connection)
+            .is_some_and(|i| {
+                self.database.connections[i].profile.config.kind() == DriverKind::Dameng
+            }) {
+            128
+        } else {
+            63
+        };
         let initial = old.clone().unwrap_or_default();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -620,8 +645,9 @@ impl Workbench {
                 .when(!message.is_empty(), |dialog| dialog.child(message))
                 .on_ok(move |_, window, cx| {
                     let name = input_state.read(cx).value().to_string();
-                    if name.trim().is_empty() || name.len() > 63 || name.contains('\0') {
-                        *validation.borrow_mut() = "请输入有效名称，最多 63 个 UTF-8 字节".into();
+                    if name.trim().is_empty() || name.len() > max_bytes || name.contains('\0') {
+                        *validation.borrow_mut() =
+                            format!("请输入有效名称，最多 {max_bytes} 个 UTF-8 字节");
                         window.refresh();
                         return false;
                     }
@@ -659,7 +685,9 @@ impl Workbench {
             return;
         }
         let connection_name = &connection.profile.name;
-        let detail = if let Some(database) = &target.database {
+        let detail = if connection.profile.config.kind() == DriverKind::Dameng {
+            format!("{connection_name} · {name}\n只可删除空模式。")
+        } else if let Some(database) = &target.database {
             format!("{connection_name} · {database} · {name}\n模式有依赖对象时，服务器将拒绝删除。")
         } else {
             format!("{connection_name} · {name}\n将永久删除该数据库及其中的所有对象和记录。")

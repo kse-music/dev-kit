@@ -79,7 +79,11 @@ impl TransferWizard {
     fn has_all_rows(&self) -> bool {
         matches!(
             self.kind,
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Mongodb
+            DriverKind::Mysql
+                | DriverKind::Postgres
+                | DriverKind::Dameng
+                | DriverKind::Sqlite
+                | DriverKind::Mongodb
         )
     }
 
@@ -660,7 +664,11 @@ impl Workbench {
             });
         let current_page = !matches!(
             kind,
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Mongodb
+            DriverKind::Mysql
+                | DriverKind::Postgres
+                | DriverKind::Dameng
+                | DriverKind::Sqlite
+                | DriverKind::Mongodb
         );
         let owner = cx.entity().downgrade();
         let dark = self.workspace.dark;

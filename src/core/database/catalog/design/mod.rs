@@ -500,6 +500,15 @@ impl DesignEdit {
                                 DriverKind::Mysql,
                                 "datetime" | "tinyint" | "double" | "blob"
                             ) | (
+                                DriverKind::Dameng,
+                                "varchar2"
+                                    | "number"
+                                    | "clob"
+                                    | "blob"
+                                    | "varbinary"
+                                    | "datetime"
+                                    | "bit"
+                            ) | (
                                 DriverKind::Postgres,
                                 "uuid" | "jsonb" | "bytea" | "character varying" | "character"
                             )
@@ -514,6 +523,12 @@ impl DesignEdit {
                         .all(|c| c.is_ascii_digit())
                         && (!f.length.is_empty() || f.scale.is_empty()),
                     "长度和小数点必须是有效的数字"
+                );
+            }
+            if kind == DriverKind::Dameng {
+                ensure!(
+                    f.generated.is_none() || f.key.is_none(),
+                    "达梦虚拟列不能设为主键"
                 );
             }
             if kind != DriverKind::Sqlite {
@@ -549,7 +564,11 @@ impl DesignEdit {
                 return sqlite::column_sql(f, sqlite_auto);
             }
             let mut d = format!("{} {}", q(&f.name), f.sql_type());
-            if let Some(expr) = &f.generated {
+            if let Some(expr) = &f.generated
+                && kind == DriverKind::Dameng
+            {
+                d.push_str(&format!(" AS ({expr})"));
+            } else if let Some(expr) = &f.generated {
                 d.push_str(&format!(
                     " GENERATED ALWAYS AS ({expr}) {}",
                     if kind == DriverKind::Mysql {
@@ -613,7 +632,7 @@ impl DesignEdit {
                 } else {
                     ensure!(
                         i == order.len() && old.is_none(),
-                        "PostgreSQL 已有表仅支持在末尾添加字段"
+                        "已有表仅支持在末尾添加字段"
                     );
                     String::new()
                 };
@@ -669,9 +688,23 @@ impl DesignEdit {
                         ));
                     }
                     if o.sql_type() != f.sql_type() {
-                        alter.push(format!("ALTER COLUMN {} TYPE {}", q(&f.name), f.sql_type()));
+                        if kind == DriverKind::Dameng {
+                            alter.push(format!("MODIFY {} {}", q(&f.name), f.sql_type()));
+                        } else {
+                            alter.push(format!(
+                                "ALTER COLUMN {} TYPE {}",
+                                q(&f.name),
+                                f.sql_type()
+                            ));
+                        }
                     }
-                    if o.not_null != f.not_null {
+                    if o.not_null != f.not_null && kind == DriverKind::Dameng {
+                        alter.push(format!(
+                            "MODIFY {} {}",
+                            q(&f.name),
+                            if f.not_null { "NOT NULL" } else { "NULL" }
+                        ));
+                    } else if o.not_null != f.not_null {
                         alter.push(format!(
                             "ALTER COLUMN {} {} NOT NULL",
                             q(&f.name),
@@ -690,7 +723,15 @@ impl DesignEdit {
             }
             if !alter.is_empty() {
                 table_statement = Some(statements.len());
-                statements.push(format!("ALTER TABLE {name}\n  {}", alter.join(",\n  ")));
+                if kind == DriverKind::Dameng {
+                    statements.extend(
+                        alter
+                            .into_iter()
+                            .map(|clause| format!("ALTER TABLE {name} {clause}")),
+                    );
+                } else {
+                    statements.push(format!("ALTER TABLE {name}\n  {}", alter.join(",\n  ")));
+                }
             }
         } else {
             let mut columns: Vec<_> = self.after.fields.iter().map(column).collect();
@@ -723,7 +764,7 @@ impl DesignEdit {
                 }
             ));
         }
-        if kind == DriverKind::Postgres {
+        if matches!(kind, DriverKind::Postgres | DriverKind::Dameng) {
             for f in &self.after.fields {
                 let old = f
                     .source

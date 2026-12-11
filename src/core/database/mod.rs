@@ -6,6 +6,7 @@ use std::{
 
 pub mod catalog;
 mod config;
+mod dameng;
 mod elasticsearch;
 mod mongodb;
 mod mysql;
@@ -76,6 +77,7 @@ fn connect_driver(
             mysql::connect(config, password)
         }
         ConnectionConfig::Postgres(config) => postgres::connect(config, password),
+        ConnectionConfig::Dameng(config) => dameng::connect(config, password),
         ConnectionConfig::Mongodb(config) => mongodb::connect(config, password),
         ConnectionConfig::Redis(config) => redis::connect(config, password),
         ConnectionConfig::Elasticsearch(config) => elasticsearch::connect(config, password),

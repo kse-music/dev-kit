@@ -22,7 +22,9 @@ fn tokens_for(kind: DriverKind) -> &'static Regex {
             r"{STANDARD_QUOTES} | {BACKTICK} | \[[^\]]*(?:\]|\z)"
         ))
     });
+    static DM: LazyLock<Regex> = LazyLock::new(|| pattern(STANDARD_QUOTES));
     match kind {
+        DriverKind::Dameng => &DM,
         DriverKind::Mysql => &MYSQL,
         DriverKind::Postgres => &POSTGRES,
         _ => &SQLITE,
@@ -173,7 +175,7 @@ pub(super) fn bare_identifier(name: &str) -> bool {
 fn identifier_quote(token: &str, kind: DriverKind) -> Option<char> {
     match token.chars().next()? {
         '"' if kind != DriverKind::Mysql => Some('"'),
-        '\x60' if kind != DriverKind::Postgres => Some('\x60'),
+        '\x60' if matches!(kind, DriverKind::Mysql | DriverKind::Sqlite) => Some('\x60'),
         '[' if kind == DriverKind::Sqlite => Some(']'),
         _ => None,
     }
@@ -194,6 +196,8 @@ pub(super) fn identifier(token: &str, kind: DriverKind) -> Option<String> {
     bare_identifier(token).then(|| {
         if kind == DriverKind::Postgres {
             token.to_ascii_lowercase()
+        } else if kind == DriverKind::Dameng {
+            token.to_ascii_uppercase()
         } else {
             token.into()
         }

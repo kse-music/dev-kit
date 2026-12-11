@@ -63,7 +63,11 @@ pub(super) fn with_keys(editor: Stateful<Div>, state: &Entity<EditorState>) -> S
 pub(super) fn supports(kind: DriverKind) -> bool {
     matches!(
         kind,
-        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Mongodb
+        DriverKind::Mysql
+            | DriverKind::Postgres
+            | DriverKind::Dameng
+            | DriverKind::Sqlite
+            | DriverKind::Mongodb
     )
 }
 
@@ -285,6 +289,7 @@ fn items(
                 && (context.quoted
                     || !context::bare_identifier(name)
                     || (driver == DriverKind::Postgres && name.chars().any(char::is_uppercase))
+                    || (driver == DriverKind::Dameng && name.chars().any(char::is_lowercase))
                     || KEYWORDS
                         .split_ascii_whitespace()
                         .any(|word| word.eq_ignore_ascii_case(name)));
@@ -324,6 +329,10 @@ fn static_candidates(kind: DriverKind, context: &SqlContext) -> Vec<Suggestion> 
     let functions = "ABS AVG COALESCE COUNT DENSE_RANK FIRST_VALUE LAG LAST_VALUE LEAD LENGTH
         LOWER MAX MIN NULLIF RANK REPLACE ROUND ROW_NUMBER SUBSTR SUM TRIM UPPER";
     let (keywords, dialect) = match kind {
+        DriverKind::Dameng => (
+            "EXPLAIN MATERIALIZED ROWNUM SCHEMA TRUNCATE",
+            "DECODE INSTR LISTAGG NVL SYSDATE SYS_CONTEXT TO_CHAR TO_DATE",
+        ),
         DriverKind::Mysql => (
             "ANALYZE DESCRIBE EXPLAIN KEY OPTIMIZE RECURSIVE REPLACE SHOW TRUNCATE USE",
             "CONCAT CONCAT_WS CURDATE DATE_ADD DATE_FORMAT DATEDIFF GROUP_CONCAT IF IFNULL

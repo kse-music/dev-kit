@@ -507,6 +507,15 @@ impl Workbench {
                 let extra: &[&str] = match driver {
                     DriverKind::Mysql => &["datetime", "tinyint", "double", "blob"],
                     DriverKind::Postgres => &["uuid", "jsonb", "bytea"],
+                    DriverKind::Dameng => &[
+                        "varchar2",
+                        "number",
+                        "clob",
+                        "blob",
+                        "varbinary",
+                        "datetime",
+                        "bit",
+                    ],
                     _ => &[],
                 };
                 types.extend(extra.iter().copied().map(SharedString::from));
@@ -1210,6 +1219,8 @@ impl Workbench {
         }
         let parts: &[usize] = if kind == DriverKind::Sqlite {
             &[0, 1, 8, 2, 3, 4, 5, 7]
+        } else if kind == DriverKind::Dameng {
+            &[0, 1, 2, 3, 4, 6, 7]
         } else {
             &[0, 1, 2, 3, 4, 5, 6, 7]
         };

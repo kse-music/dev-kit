@@ -2452,6 +2452,67 @@ impl Workbench {
         };
         self.api_changed(change, window, cx);
     }
+    fn api_select_environment(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self
+            .api
+            .saved
+            .current_environment()
+            .is_some_and(|env| env.id != id)
+        {
+            let previous = self.api.saved.environment_variables().to_vec();
+            self.api.saved.active_environment = Some(id.to_owned());
+            self.api.cancel();
+            self.api_assertion_environment_changed(&previous, cx);
+            self.persist(cx);
+            cx.notify();
+        }
+    }
+    fn api_confirm_delete_environment(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(env) = self.api.saved.environments.iter().find(|env| env.id == id) else {
+            return;
+        };
+        let answer = dialogs::confirm(
+            tr("删除环境"),
+            tr("确认删除环境“{name}”及其变量？").replace("{name}", &env.name),
+            Some("取消"),
+            "删除",
+            window,
+            cx,
+        );
+        let id = id.to_owned();
+        cx.spawn(async move |view, cx| {
+            if answer.await == Ok(true) {
+                let _ = view.update(cx, |this, cx| {
+                    let result = this.api_delete_environment(&id, cx);
+                    this.api.result(result);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    fn api_delete_environment(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        let mut saved = self.api.snapshot();
+        let was_active = saved.current_environment().is_some_and(|env| env.id == id);
+        saved.environments.retain(|env| env.id != id);
+        saved.active_environment = saved.current_environment().map(|env| env.id.clone());
+        self.save_workspace_data(self.database.snapshot(), saved)
+            .context(tr("删除环境失败"))?;
+        let previous = self.api.saved.environment_variables().to_vec();
+        self.api.saved = self.workspace.api.clone();
+        if was_active {
+            self.api.cancel();
+            self.api_assertion_environment_changed(&previous, cx);
+        }
+        self.api.message = tr("环境已删除").into();
+        self.api.error = false;
+        Ok(())
+    }
     fn api_new_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let env = api::Environment {
             id: api::id(),

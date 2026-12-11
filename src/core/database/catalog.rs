@@ -59,7 +59,7 @@ impl TableRef {
     }
     pub fn qualified_name(&self, kind: DriverKind) -> Result<String> {
         let namespace = match kind {
-            DriverKind::Mysql | DriverKind::Sqlite => &self.database,
+            DriverKind::Mysql | DriverKind::Sqlite | DriverKind::Dameng => &self.database,
             DriverKind::Postgres => self
                 .schema
                 .as_ref()
@@ -382,7 +382,7 @@ impl DriverKind {
         match self {
             Self::Sqlite => &["名称", "有索引", "有触发器", "根页面"],
             Self::Mysql => &["名称", "行", "数据长度", "引擎", "修改日期", "注释"],
-            Self::Postgres => &["名称", "模式", "类型", "注释"],
+            Self::Postgres | Self::Dameng => &["名称", "模式", "类型", "注释"],
             Self::Mongodb => &[
                 "名称",
                 "类型",
@@ -400,6 +400,10 @@ impl DriverKind {
 }
 #[derive(Clone, Debug)]
 pub enum BrowseReply {
+    DamengSchemas {
+        current: String,
+        names: Vec<String>,
+    },
     ElasticsearchIndexOverview(ElasticsearchIndexOverview),
     ElasticsearchIndexJson(serde_json::Value),
     ElasticsearchAliasAdded,
@@ -477,7 +481,7 @@ impl Browser {
                         continue;
                     }
                     let target = if config.kind() == DriverKind::Postgres
-                        || (config.kind() == DriverKind::Mysql
+                        || (matches!(config.kind(), DriverKind::Mysql | DriverKind::Dameng)
                             && matches!(
                                 &job.request,
                                 BrowseRequest::CreateSqlView { .. }
@@ -505,6 +509,7 @@ impl Browser {
                         {
                             let mut selected = config.clone();
                             if let ConnectionConfig::Postgres(server)
+                            | ConnectionConfig::Dameng(server)
                             | ConnectionConfig::Mysql(server)
                             | ConnectionConfig::Mariadb(server) = &mut selected
                             {
@@ -544,6 +549,11 @@ impl Browser {
                             })
                     })();
                     if result.is_err()
+                        || (config.kind() == DriverKind::Dameng
+                            && matches!(
+                                job.request,
+                                BrowseRequest::PreviewSqlView { .. } | BrowseRequest::PgDump { .. }
+                            ))
                         || matches!(
                             job.request,
                             BrowseRequest::Commit { .. }

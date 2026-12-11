@@ -40,6 +40,11 @@ pub(super) fn query_config(
         ConnectionConfig::Sqlite(_) => {
             anyhow::ensure!(matches!(database, "" | "main"), "无效的 SQLite 查询目标")
         }
+        ConnectionConfig::Dameng(server) => {
+            if !database.is_empty() {
+                server.database = database.to_owned();
+            }
+        }
         ConnectionConfig::Elasticsearch(_) => {
             anyhow::ensure!(database.is_empty(), "无效的 Elasticsearch 查询目标")
         }
@@ -64,6 +69,7 @@ impl DatabaseSwitch {
                 Ok(Self::InSession(session.execute(command)?))
             }
             ConnectionConfig::Postgres(_)
+            | ConnectionConfig::Dameng(_)
             | ConnectionConfig::Mongodb(_)
             | ConnectionConfig::Redis(_) => {
                 let (session, ready) =
@@ -184,7 +190,9 @@ impl Workbench {
         }
         let query = connection.insert_query(SqlDraft {
             database: database.into(),
-            schema: schema.map(str::to_owned),
+            schema: schema
+                .filter(|_| connection.profile.config.kind() != DriverKind::Dameng)
+                .map(str::to_owned),
             command,
             ..SqlDraft::default()
         });
@@ -238,7 +246,11 @@ impl Workbench {
         if pane.database_picker.is_none()
             && matches!(
                 connection.profile.config.kind(),
-                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Mongodb | DriverKind::Redis
+                DriverKind::Mysql
+                    | DriverKind::Postgres
+                    | DriverKind::Dameng
+                    | DriverKind::Mongodb
+                    | DriverKind::Redis
             )
         {
             let picker = cx.new(|cx| {
@@ -323,8 +335,10 @@ impl Workbench {
         }
         let id = c.profile.id.clone();
         let generation = c.generation;
-        if matches!(kind, DriverKind::Postgres | DriverKind::Redis)
-            && pane.show_output
+        if matches!(
+            kind,
+            DriverKind::Postgres | DriverKind::Dameng | DriverKind::Redis
+        ) && pane.show_output
             && !confirmed
         {
             let editor = pane.editor.entity_id();

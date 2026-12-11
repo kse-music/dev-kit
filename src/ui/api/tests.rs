@@ -402,6 +402,11 @@ fn click_menu_item(h: &Harness, cx: &mut TestAppContext, label: &str) {
     h.settle(cx);
 }
 
+fn request_environment_deletion(h: &Harness, cx: &mut TestAppContext, id: &str) {
+    open_menu(h, cx, "api-environment-switch");
+    h.click(cx, format!("api-environment-delete-{id}"));
+}
+
 fn select_import_format(h: &Harness, cx: &mut TestAppContext, format: CollectionFormat) {
     h.click(cx, "api-import-type");
     click_menu_item(h, cx, format.label());
@@ -1896,7 +1901,7 @@ fn environment_creation_requires_save_and_closing_discards_the_draft(cx: &mut Te
     });
     cx.update_window(h.window.into(), |_, window, _| {
         assert!(window.try_find("api-env-copy").is_none());
-        assert_eq!(window.find("api-env-delete").disabled(), Some(true));
+        assert!(window.try_find("api-env-delete").is_none());
     })
     .unwrap();
     h.click(cx, "api-modal-close");
@@ -1965,10 +1970,16 @@ fn environment_creation_requires_save_and_closing_discards_the_draft(cx: &mut Te
         let menu = window.within("popup-menu");
         assert!(menu.try_find_by_label("环境列表").is_none());
         assert!(menu.try_find_by_label("无环境").is_none());
-        let items = menu.find_all_by_role(gpui_kit::Role::MenuItem);
-        let labels: Vec<_> = items.iter().filter_map(|item| item.label()).collect();
-        assert_eq!(labels, ["开发环境", "新建环境", "添加环境"]);
-        assert_eq!(menu.find_by_label("开发环境").checked(), None);
+        let mut names = Vec::new();
+        for name in ["开发环境", "新建环境"] {
+            let label = menu.find_by_label(name).bounds();
+            let delete = menu.find_by_label(&format!("删除环境“{name}”")).bounds();
+            assert!(label.right() <= delete.left());
+            assert!(delete.top() <= label.center().y && label.center().y <= delete.bottom());
+            names.push(label);
+        }
+        assert!(names[0].bottom() <= names[1].top());
+        assert!(names[1].bottom() <= menu.find_by_label("添加环境").bounds().top());
         window.press("escape", cx);
     })
     .unwrap();
@@ -1983,8 +1994,11 @@ fn environment_creation_requires_save_and_closing_discards_the_draft(cx: &mut Te
         );
     })
     .unwrap();
-    h.click(cx, "api-environment-manage");
-    h.click(cx, "api-env-delete");
+    let id = h.update(cx, |view, _, _| {
+        view.api.saved.active_environment.clone().unwrap()
+    });
+    request_environment_deletion(&h, cx, &id);
+    h.click(cx, "confirm-action");
     h.update(cx, |view, _, _| {
         assert!(!view.api_modal_open());
         let saved = view.store.load().unwrap().api;
@@ -1994,6 +2008,51 @@ fn environment_creation_requires_save_and_closing_discards_the_draft(cx: &mut Te
             Some(&saved.environments[0].id)
         );
         assert_eq!(view.api.saved.environment_variables()[0].name, "baseUrl");
+    });
+}
+
+#[gpui_kit::test]
+fn environment_menu_deletes_only_the_confirmed_row(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Json, "");
+    h.click(cx, ("module", 2usize));
+    let generation = h.update(cx, |view, _, cx| {
+        for (id, name) in [("keep", "开发环境"), ("remove", "测试环境")] {
+            view.api.saved.environments.push(devkit::api::Environment {
+                id: id.into(),
+                name: name.into(),
+                variables: vec![],
+            });
+        }
+        view.api.saved.active_environment = Some("keep".into());
+        view.persist(cx);
+        view.api.generation
+    });
+    request_environment_deletion(&h, cx, "remove");
+    h.update(cx, |view, window, _| {
+        assert!(window.try_find("popup-menu").is_none());
+        assert_eq!(
+            window.find("confirm-detail").label(),
+            Some("确认删除环境“测试环境”及其变量？")
+        );
+        assert_eq!(view.api.saved.active_environment.as_deref(), Some("keep"));
+    });
+    h.click(cx, "confirm-cancel");
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.saved.environments.len(), 2);
+        assert_eq!(view.store.load().unwrap().api.environments.len(), 2);
+    });
+    request_environment_deletion(&h, cx, "remove");
+    h.click(cx, "confirm-action");
+    h.update(cx, |view, window, _| {
+        assert_eq!(view.api.generation, generation);
+        assert_eq!(
+            window.find("api-environment-switch").label(),
+            Some("开发环境")
+        );
+        let saved = view.store.load().unwrap().api;
+        assert_eq!(saved.environments.len(), 1);
+        assert_eq!(saved.environments[0].id, "keep");
+        assert_eq!(saved.active_environment.as_deref(), Some("keep"));
     });
 }
 
@@ -2083,7 +2142,9 @@ fn environment_edits_save_atomically_and_deleting_the_last_restores_the_add_butt
             "修改后"
         );
     });
-    h.click(cx, "api-env-delete");
+    h.click(cx, "api-modal-close");
+    request_environment_deletion(&h, cx, "edit-env");
+    h.click(cx, "confirm-action");
     h.update(cx, |view, _, _| {
         assert!(!view.api_modal_open());
         assert!(view.api.saved.environments.is_empty());
@@ -4045,12 +4106,7 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
             for (index, controls, height) in [
                 (
                     2,
-                    vec![
-                        "api-env-name",
-                        "api-env-save",
-                        "api-env-delete",
-                        "api-add-environment",
-                    ],
+                    vec!["api-env-name", "api-env-save", "api-add-environment"],
                     400.,
                 ),
                 (
@@ -4173,7 +4229,7 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                         let detail = window.find("api-environment-detail").bounds();
                         let footer = window.find("api-environment-footer").bounds();
                         let rows = window.find("api-rows-environment").bounds();
-                        let delete = window.find("api-env-delete").bounds();
+                        assert!(window.try_find("api-env-delete").is_none());
                         let save = window.find("api-env-save").bounds();
                         assert!(window.try_find("api-environment-list").is_none());
                         assert!(window.try_find("api-env-new").is_none());
@@ -4184,9 +4240,7 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
                         assert!(window.try_find("api-env-copy").is_none());
                         assert!(footer.top() >= rows.bottom());
                         assert_eq!(footer.bottom(), detail.bottom());
-                        assert_eq!(delete.top(), save.top());
-                        assert!(delete.left() < save.left());
-                        assert!(delete.top() >= footer.top() && save.bottom() <= footer.bottom());
+                        assert!(save.top() >= footer.top() && save.bottom() <= footer.bottom());
                     })
                     .unwrap();
                 }

@@ -207,6 +207,11 @@ HAR 导出保存的请求定义，不包含响应和耗时。	HAR exports saved 
 更多操作	More actions
 正文类型	Body type
 添加环境	Add an environment
+删除环境	Delete environment
+删除环境“{name}”	Delete environment “{name}”
+确认删除环境“{name}”及其变量？	Delete environment “{name}” and its variables?
+删除环境失败	Could not delete the environment
+环境已删除	Environment deleted
 新建环境	New environment
 环境名称	Environment name
 确认导入	Confirm import
@@ -814,5 +819,7 @@ SEARCH · 查询文档	SEARCH · Find documents
 本地 CLI 路径无法显示	The local CLI path cannot be displayed
 无法启动本地 CLI	Could not start the local CLI
 检测本地 CLI 登录超时	Local CLI sign-in check timed out
-
-
+重建普通索引…	Rebuild indexes…
+整理普通索引…	Reorganize indexes…
+分析模式…	Analyze schema…
+选择模式	Select schema

@@ -95,7 +95,9 @@ impl Workbench {
         let c = &mut self.database.connections[index];
         let folder = if c.profile.config.kind() == DriverKind::Mongodb {
             Object::Database(db.into())
-        } else if let Some(schema) = schema {
+        } else if let Some(schema) =
+            schema.filter(|_| c.profile.config.kind() != DriverKind::Dameng)
+        {
             Object::PgFolder {
                 database: db.into(),
                 schema: schema.into(),
@@ -157,14 +159,9 @@ impl Workbench {
         let (table, folder, label, request) = match &object {
             Object::PgRelation { table, section } => {
                 let materialized = *section == Section::MaterializedViews;
-                let Some(schema) = &table.schema else { return };
                 (
                     table.clone(),
-                    Object::PgFolder {
-                        database: table.database.clone(),
-                        schema: schema.clone(),
-                        section: section.clone(),
-                    },
+                    Object::sql_folder(&table.database, table.schema.as_deref(), section.clone()),
                     if materialized {
                         "删除物化视图"
                     } else {
@@ -186,11 +183,11 @@ impl Workbench {
                     schema: Some(schema.clone()),
                     name: signature.clone(),
                 },
-                Object::PgFolder {
-                    database: database.clone(),
-                    schema: schema.clone(),
-                    section: Section::Functions,
-                },
+                Object::sql_folder(
+                    database,
+                    (c.profile.config.kind() == DriverKind::Postgres).then_some(schema.as_str()),
+                    Section::Functions,
+                ),
                 "删除函数",
                 BrowseRequest::PgDropFunction {
                     database: database.clone(),
@@ -433,7 +430,12 @@ impl Workbench {
                     anyhow::ensure!(size <= max, "名称超过数据库允许的长度");
                 }
                 let name = quote_identifier(kind, name);
-                let qualified = schema.as_ref().map_or(name.clone(), |schema| {
+                let namespace = if kind == DriverKind::Dameng {
+                    Some(&db)
+                } else {
+                    schema.as_ref()
+                };
+                let qualified = namespace.map_or(name.clone(), |schema| {
                     format!("{}.{name}", quote_identifier(kind, schema))
                 });
                 let sql = match class {
@@ -442,7 +444,11 @@ impl Workbench {
                         let params = values[1].trim();
                         let returns = values[2].trim();
                         anyhow::ensure!(!returns.is_empty(), "请填写返回类型");
-                        if kind == DriverKind::Postgres {
+                        if kind == DriverKind::Dameng {
+                            format!(
+                                "CREATE OR REPLACE FUNCTION {qualified}({params}) RETURN {returns} AS\nBEGIN\n    RETURN 1;\nEND;"
+                            )
+                        } else if kind == DriverKind::Postgres {
                             format!(
                                 "CREATE FUNCTION {qualified}({params}) RETURNS {returns}\nLANGUAGE SQL AS $$\n    SELECT 1;\n$$;"
                             )
@@ -486,9 +492,14 @@ impl Workbench {
             Object::PgRelation { table, section } => {
                 let materialized = section == Section::MaterializedViews;
                 let prefix = if materialized && design {
-                    match table.qualified_name(DriverKind::Postgres) {
+                    let kind = self.database.connections
+                        [self.database.connection_index(id).unwrap()]
+                    .profile
+                    .config
+                    .kind();
+                    match table.qualified_name(kind) {
                         Ok(name) => format!(
-                            "-- PostgreSQL 修改物化视图定义时需要重建。核对依赖后按需取消删除语句的注释。\n-- DROP MATERIALIZED VIEW {name};\n"
+                            "-- 修改物化视图定义时需要重建。核对依赖后按需取消删除语句的注释。\n-- DROP MATERIALIZED VIEW {name};\n"
                         ),
                         Err(_) => return,
                     }
@@ -676,7 +687,7 @@ impl Workbench {
             }
         } else if matches!(
             kind,
-            DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Mongodb
+            DriverKind::Postgres | DriverKind::Dameng | DriverKind::Sqlite | DriverKind::Mongodb
         ) {
             let (drop_id, item) = (id.clone(), selected.clone());
             row = row.child(
@@ -692,7 +703,9 @@ impl Workbench {
                     }
                 })),
             );
-            if class == CatalogClass::Function && kind == DriverKind::Postgres {
+            if class == CatalogClass::Function
+                && matches!(kind, DriverKind::Postgres | DriverKind::Dameng)
+            {
                 row = row.child(
                     object_button(
                         "object-run-routine",

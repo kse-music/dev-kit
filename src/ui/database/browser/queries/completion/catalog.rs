@@ -62,13 +62,14 @@ impl Catalog {
         let Some(response) = response else {
             return futures::future::ready(Rc::default()).boxed_local().shared();
         };
-        let pg_functions = matches!(
-            request,
-            BrowseRequest::PgObjects {
-                kind: PgObjectKind::Function,
-                ..
-            }
-        );
+        let pg_functions = provider.kind == DriverKind::Postgres
+            && matches!(
+                request,
+                BrowseRequest::PgObjects {
+                    kind: PgObjectKind::Function,
+                    ..
+                }
+            );
         let names = async move {
             let names = match response {
                 Ok(reply) => reply
@@ -78,7 +79,7 @@ impl Catalog {
                 Err(error) => Err(error),
             };
             Rc::new(match names {
-                Ok(BrowseReply::Names(names)) => names,
+                Ok(BrowseReply::Names(names) | BrowseReply::DamengSchemas { names, .. }) => names,
                 Ok(BrowseReply::Tables(tables)) => tables
                     .into_iter()
                     .filter_map(|entry| {
@@ -154,7 +155,8 @@ impl Catalog {
         } else if let [name] = context.qualifiers.as_slice()
             && context.alias.is_none()
             && (name == namespace
-                || (driver == DriverKind::Mysql && databases.contains(name))
+                || (matches!(driver, DriverKind::Mysql | DriverKind::Dameng)
+                    && databases.contains(name))
                 || schemas.contains(name))
         {
             namespace = name;
@@ -212,7 +214,9 @@ fn relation(kind: DriverKind, scope: &Scope, path: &[String]) -> Option<TableRef
         [namespace, name] if kind == DriverKind::Postgres => {
             (database, Some(namespace.as_str()), name)
         }
-        [namespace, name] if kind == DriverKind::Mysql || namespace == "main" => {
+        [namespace, name]
+            if matches!(kind, DriverKind::Mysql | DriverKind::Dameng) || namespace == "main" =>
+        {
             (namespace.as_str(), None, name)
         }
         [db, schema, name] if kind == DriverKind::Postgres && db == database => {
@@ -259,8 +263,8 @@ fn objects(
                 },
             ),
         ]),
-        DriverKind::Postgres => {
-            let schema = schema.expect("PostgreSQL completion scope has a schema");
+        DriverKind::Postgres | DriverKind::Dameng => {
+            let schema = schema.unwrap_or(database);
             requests.extend(
                 [
                     (Item::INTERFACE, "视图", PgObjectKind::View),

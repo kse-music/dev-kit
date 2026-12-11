@@ -77,6 +77,7 @@ pub fn supports(kind: DriverKind) -> bool {
     matches!(
         kind,
         DriverKind::Mysql
+            | DriverKind::Dameng
             | DriverKind::Postgres
             | DriverKind::Sqlite
             | DriverKind::Mongodb
@@ -110,12 +111,13 @@ fn request(
             let dialect = match kind {
                 DriverKind::Mysql => "MySQL / MariaDB",
                 DriverKind::Postgres => "PostgreSQL",
+                DriverKind::Dameng => "Dameng DM8",
                 DriverKind::Sqlite => "SQLite",
                 _ => anyhow::bail!("数据库目录返回了非预期的查询结构"),
             };
             let current_schema = match schema {
                 Some(schema) => format!(
-                    "\nCurrent PostgreSQL schema: {}",
+                    "\nCurrent {dialect} schema: {}",
                     serde_json::to_string(schema)?
                 ),
                 None => String::new(),
@@ -290,6 +292,21 @@ mod tests {
                 command: Some("SELECT paid_at FROM sales.orders;".into()),
             },
         }];
+        let dm = request(
+            &model,
+            DriverKind::Dameng,
+            Some("sales"),
+            &tables,
+            &[],
+            "Count orders",
+        )
+        .unwrap();
+        assert!(
+            dm["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(r#"Current Dameng DM8 schema: "sales""#)
+        );
         let payload = request(
             &model,
             DriverKind::Postgres,

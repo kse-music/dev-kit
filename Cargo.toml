@@ -19,6 +19,7 @@ hex = "0.4"
 log = "0.4"
 lsp-types = "0.97"
 mysql = { version = "28.0", default-features = false, features = ["minimal-rust", "native-tls"] }
+dm-rust = "=0.1.1"
 mongodb = { version = "3.10", default-features = false, features = ["compat-3-0-0", "rustls-tls"] }
 redis = { version = "1.8", default-features = false, features = ["tokio-native-tls-comp", "cluster-async", "sentinel"] }
 rusqlite = { version = "0.38", features = ["backup", "bundled", "hooks"] }
@@ -70,6 +71,8 @@ winreg = "0.56"
 embed-resource = "3.0"
 
 [patch.crates-io]
+# Single-attempt execution and required TLS for DM8 sessions.
+dm-rust = { path = "vendor/dm-rust" }
 # Return UIA_E_ELEMENTNOTAVAILABLE for late accessibility queries after HWND destruction.
 accesskit_windows = { path = "vendor/accesskit_windows" }
 # Release HWND-bound resources before native destruction, exactly once.

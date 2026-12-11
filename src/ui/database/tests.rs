@@ -256,7 +256,7 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 }
                 assert_eq!(
                     !window.find_all("database-form-database").is_empty(),
-                    kind == DriverKind::Postgres
+                    matches!(kind, DriverKind::Postgres | DriverKind::Dameng)
                 );
                 assert_eq!(
                     !window.find_all("database-form-redis-mode").is_empty(),
@@ -267,7 +267,10 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                     !window.find_all("database-form-password").is_empty(),
                     matches!(
                         kind,
-                        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Elasticsearch
+                        DriverKind::Mysql
+                            | DriverKind::Postgres
+                            | DriverKind::Dameng
+                            | DriverKind::Elasticsearch
                     )
                 );
             })
@@ -401,6 +404,63 @@ fn connection_form_saves_tls_and_cancel_keeps_the_saved_setting(cx: &mut TestApp
             .endpoint()
             .3
     );
+}
+
+#[gpui_kit::test]
+fn dameng_form_restores_custom_endpoint_schema_and_protected_password(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::Dameng as usize),
+    );
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.port.read(cx).value(), "5236");
+        for (field, value) in [
+            (&form.port, "15236"),
+            (&form.user, "test_user"),
+            (&form.database, "Test Schema"),
+            (&form.password, "SYNTHETIC_DM_PASSWORD"),
+        ] {
+            field.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+    });
+    h.click(cx, "database-form-tls");
+    h.click(cx, "database-form-save");
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap()
+        .database;
+    let profile = &saved.connections[0];
+    let ConnectionConfig::Dameng(server) = &profile.config else {
+        panic!("expected a DM8 profile")
+    };
+    assert_eq!(
+        (
+            server.port,
+            server.user.as_str(),
+            server.database.as_str(),
+            server.tls
+        ),
+        (15236, "test_user", "Test Schema", true)
+    );
+    assert!(
+        !serde_json::to_string(&profile.config)
+            .unwrap()
+            .contains("SYNTHETIC_DM_PASSWORD")
+    );
+    assert_eq!(
+        saved.passwords[&profile.id].as_str(),
+        "SYNTHETIC_DM_PASSWORD"
+    );
+    h.update(cx, |view, window, cx| {
+        view.open_database_form(Some(&profile.id), None, window, cx);
+        let (edited, secret) = view.database.form.as_ref().unwrap().values(cx).unwrap();
+        assert_eq!(edited.config, profile.config);
+        assert_eq!(secret, "SYNTHETIC_DM_PASSWORD");
+    });
 }
 
 #[gpui_kit::test]

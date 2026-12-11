@@ -353,7 +353,9 @@ impl DesignPicker {
             let _ = weak.update(cx, |picker, cx| {
                 picker.choices = Some(result.and_then(|reply| {
                     let mut names = match reply {
-                        BrowseReply::Names(names) => names,
+                        BrowseReply::Names(names) | BrowseReply::DamengSchemas { names, .. } => {
+                            names
+                        }
                         BrowseReply::Tables(rows) => {
                             rows.into_iter().map(|r| r.table.name).collect()
                         }

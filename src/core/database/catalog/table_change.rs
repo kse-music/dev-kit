@@ -64,7 +64,10 @@ impl TableChange {
                 ensure!(
                     matches!(
                         kind,
-                        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+                        DriverKind::Mysql
+                            | DriverKind::Postgres
+                            | DriverKind::Dameng
+                            | DriverKind::Sqlite
                     ),
                     "该驱动不支持复制表结构"
                 );
@@ -74,7 +77,10 @@ impl TableChange {
                 ensure!(
                     matches!(
                         kind,
-                        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+                        DriverKind::Mysql
+                            | DriverKind::Postgres
+                            | DriverKind::Dameng
+                            | DriverKind::Sqlite
                     ),
                     "该驱动不支持清空表"
                 );
@@ -145,6 +151,8 @@ pub(in crate::database) fn validate_name(kind: DriverKind, name: &str) -> Result
     );
     if kind == DriverKind::Postgres {
         ensure!(name.len() <= 63, "名称不能超过 63 个 UTF-8 字节");
+    } else if kind == DriverKind::Dameng {
+        ensure!(name.len() <= 128, "达梦标识符不能超过 128 个字节");
     } else if kind != DriverKind::Sqlite {
         ensure!(name.chars().count() <= 64, "名称不能超过 64 个字符");
     }

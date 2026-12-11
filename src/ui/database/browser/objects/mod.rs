@@ -14,7 +14,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 
 pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
     match kind {
-        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite => assets::IconName::Table,
+        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Dameng => {
+            assets::IconName::Table
+        }
         DriverKind::Mongodb => assets::IconName::Files,
         DriverKind::Redis => assets::IconName::KeyRound,
         DriverKind::Elasticsearch => assets::IconName::Layers,
@@ -280,10 +282,12 @@ impl Workbench {
             &["名称", "修改日期", "类型", "具有确定性", "注释"][..]
         } else if kind == Some(DriverKind::Mysql) && section == Some(&Section::Views) {
             &["名称", "可更新"][..]
-        } else if kind == Some(DriverKind::Postgres)
+        } else if matches!(kind, Some(DriverKind::Postgres | DriverKind::Dameng))
             && matches!(section, Some(Section::Views | Section::MaterializedViews))
         {
             &["名称", "所有者", "注释"][..]
+        } else if kind == Some(DriverKind::Dameng) && section == Some(&Section::Functions) {
+            &["名称", "模式", "返回类型", "状态"][..]
         } else if kind == Some(DriverKind::Postgres) && section == Some(&Section::Functions) {
             &[
                 "名称",
@@ -517,6 +521,12 @@ impl Workbench {
                                     {
                                         this.mongo_function_menu(row, connection, &node.object, cx)
                                     }
+                                    Object::Folder { .. }
+                                        if connection.profile.config.kind()
+                                            == DriverKind::Dameng =>
+                                    {
+                                        this.pg_object_menu(row, connection, node, false, cx)
+                                    }
                                     Object::Schema { .. }
                                     | Object::CatalogItem { .. }
                                     | Object::PgFolder { .. }
@@ -572,7 +582,8 @@ impl Workbench {
         let view = cx.entity().downgrade();
         let list_body = match selected_node {
             None if selected.is_none()
-                && let Some(c) = online =>
+                && let Some(c) =
+                    online.filter(|c| c.profile.config.kind() != DriverKind::Dameng) =>
             {
                 self.query_object_menu(list_body, c, &Object::connection_queries(), false, cx)
             }
@@ -596,7 +607,11 @@ impl Workbench {
             {
                 self.sqlite_object_menu(list_body, c, node, false, cx)
             }
-            Some((c, node)) if matches!(node.object, Object::PgFolder { .. }) => {
+            Some((c, node))
+                if matches!(node.object, Object::PgFolder { .. })
+                    || (c.profile.config.kind() == DriverKind::Dameng
+                        && matches!(node.object, Object::Folder { .. })) =>
+            {
                 self.pg_object_menu(list_body, c, node, false, cx)
             }
             Some((c, node))

@@ -255,6 +255,261 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
 }
 
 #[gpui_kit::test]
+fn dameng_schema_arrow_only_appears_after_opening(cx: &mut TestAppContext) {
+    use super::{Module, Node, Object};
+
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let (row, arrow) = h.update(cx, |view, window, cx| {
+        let mut connection = DatabaseConnection::new(
+            ConnectionProfile {
+                id: "dm".into(),
+                name: "DM".into(),
+                config: ConnectionConfig::Dameng(ServerConfig {
+                    host: "localhost".into(),
+                    port: 5236,
+                    user: "fixture".into(),
+                    database: String::new(),
+                    tls: false,
+                }),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        );
+        let schema = Node::new(Object::Database("APP".into()));
+        let row = schema.element_id();
+        let arrow = SharedString::from(format!("database-disclosure-{}", schema.id));
+        connection.main.connected = true;
+        connection.browse.expanded = true;
+        connection.browse.nodes.push(schema);
+        view.database.connections.push(connection);
+        (row, arrow)
+    });
+    h.click(cx, ("module", Module::Database as usize));
+    h.update(cx, |_, window, _| {
+        assert!(window.find(row.clone()).visible());
+        assert!(window.try_find(arrow.clone()).is_none());
+    });
+    double_click(&h, cx, row.clone());
+    let tables = h.update(cx, |view, window, cx| {
+        let connection = &mut view.database.connections[0];
+        let children = connection.sql_sections("APP", Vec::new());
+        let tables = children[0].element_id();
+        let schema = &mut connection.browse.nodes[0];
+        assert!(schema.expanded);
+        assert!(window.try_find(arrow.clone()).is_none());
+        schema.loaded = true;
+        schema.children = children;
+        cx.notify();
+        tables
+    });
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        assert!(window.find(tables.clone()).visible())
+    });
+    h.click(cx, arrow.clone());
+    h.update(cx, |_, window, _| {
+        assert!(window.find(arrow.clone()).visible());
+        assert!(window.try_find(tables).is_none());
+    });
+    choose_tree_menu(&h, cx, row, "关闭模式");
+    h.update(cx, |_, window, _| assert!(window.try_find(arrow).is_none()));
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable DM8 instance with read access to the SYS catalog"]
+fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
+    use super::{Node, Object, Section};
+    use devkit::database::catalog::TABLE_PAGE_SIZE;
+    let setting = |key| std::env::var(format!("DEVKIT_TEST_DAMENG_{key}")).unwrap();
+    let initial_schema = std::env::var("DEVKIT_TEST_DAMENG_SCHEMA").unwrap_or_default();
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    h.update(cx, |view, window, cx| {
+        let profile = ConnectionProfile {
+            id: "dm-test".into(),
+            name: "DM8".into(),
+            group: None,
+            command: String::new(),
+            config: ConnectionConfig::Dameng(ServerConfig {
+                host: setting("HOST"),
+                port: setting("PORT").parse().unwrap(),
+                user: setting("USER"),
+                database: initial_schema.clone(),
+                tls: std::env::var("DEVKIT_TEST_DAMENG_TLS")
+                    .is_ok_and(|v| v.parse::<bool>().unwrap()),
+            }),
+        };
+        let mut connection = DatabaseConnection::new(profile, window, cx);
+        let legacy = SqlDraft {
+            id: 90,
+            name: Some("已保存的 SQL".into()),
+            command: "SELECT 1 FROM DUAL".into(),
+            ..Default::default()
+        };
+        connection.saved_queries.insert(legacy.id, legacy.clone());
+        connection.drafts.insert(legacy.id, legacy);
+        connection.password = setting("PASSWORD");
+        view.database.connections.push(connection);
+        cx.notify();
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let schema = Object::Database("SYS".into());
+    let schema_row = h.update(cx, |view, window, _| {
+        let connection = &view.database.connections[0];
+        let old = &connection.saved_queries[&90];
+        assert!(!old.database.is_empty());
+        assert_eq!(old.command, "SELECT 1 FROM DUAL");
+        assert_eq!(old.database, connection.drafts[&90].database);
+        let browse = &view.database.connections[0].browse;
+        assert!(browse.error.is_none(), "{:?}", browse.error);
+        if !initial_schema.is_empty() {
+            assert!(Node::find(&browse.nodes, &Object::Database(initial_schema)).is_some());
+        }
+        let count = browse
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.object, Object::Database(_)))
+            .count();
+        assert!(count > 0);
+        assert!(Node::find(&browse.nodes, &Object::connection_queries()).is_none());
+        let row = Node::find(&browse.nodes, &schema)
+            .expect("schema missing from connection tree")
+            .element_id();
+        assert!(window.find(row.clone()).visible());
+        row
+    });
+    double_click(&h, cx, schema_row);
+    for (index, section, object) in [
+        (0, Section::Tables, "SYSOBJECTS"),
+        (1, Section::Views, "ALL_TABLES"),
+    ] {
+        let folder = h.update(cx, |v, _, _| {
+            let browse = &v.database.connections[0].browse;
+            let schema = Node::find(&browse.nodes, &schema).unwrap();
+            assert!(schema.error.is_none(), "{:?}", schema.error);
+            for expected in [
+                Section::Tables,
+                Section::Views,
+                Section::MaterializedViews,
+                Section::Functions,
+                Section::Queries,
+            ] {
+                assert!(
+                    Node::find(
+                        &schema.children,
+                        &Object::Folder {
+                            database: "SYS".into(),
+                            section: expected
+                        }
+                    )
+                    .is_some()
+                );
+            }
+            Node::find(
+                &schema.children,
+                &Object::Folder {
+                    database: "SYS".into(),
+                    section,
+                },
+            )
+            .unwrap()
+            .element_id()
+        });
+        h.click(cx, folder.clone());
+        h.update(cx, |v, window, cx| {
+            let c = &v.database.connections[0];
+            let node = Node::find(&c.browse.nodes, c.browse.selected.as_ref().unwrap()).unwrap();
+            assert!(node.error.is_none(), "{:?}", node.error);
+            assert!(
+                c.browse
+                    .listed_nodes()
+                    .iter()
+                    .any(|n| n.object.name() == object)
+            );
+            c.object_search
+                .update(cx, |s, cx| s.set_value(object, window, cx));
+        });
+        h.settle(cx);
+        let row = h.update(cx, |v, _, _| {
+            v.database.connections[0]
+                .browse
+                .listed_nodes()
+                .iter()
+                .filter(|node| node.object.name().contains(object))
+                .position(|node| node.object.name() == object)
+                .unwrap()
+        });
+        double_click(&h, cx, ("database-object-list-row", row));
+        h.update(cx, |v, _, cx| {
+            let table = &v.database.connections[0].browse.tables[index];
+            assert_eq!(table.object.name, object);
+            assert_eq!(table.sql_view, index == 1);
+            assert!(table.error.is_none(), "{:?}", table.error);
+            let data = &table.grid.read(cx).delegate().data;
+            assert!(!data.columns.is_empty() && !data.rows.is_empty());
+            assert!(
+                table
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .read_only_reason
+                    .is_some()
+            );
+        });
+        if index == 0 {
+            h.click(cx, "database-table-next");
+            h.update(cx, |v, _, _| {
+                let table = &v.database.connections[0].browse.tables[0];
+                let (result, page, _) = table.data.as_ref().unwrap();
+                assert_eq!(*page, 1);
+                assert_eq!(result.rows.len(), TABLE_PAGE_SIZE);
+            });
+            h.click(cx, folder);
+            choose_tree_menu(&h, cx, ("database-object-list-row", row), "查看结构");
+            h.update(cx, |v, _, _| {
+                let table = &v.database.connections[0].browse.tables[0];
+                assert!(table.error.is_none(), "{:?}", table.error);
+                let (columns, _) = table.structure.as_ref().unwrap();
+                assert!(columns.rows.iter().any(|row| row[0].text() == "NAME"));
+            });
+        }
+    }
+    choose_connection_menu(&h, cx, 0, "刷新");
+    let schema_row = h.update(cx, |v, _, _| {
+        let c = &v.database.connections[0];
+        assert!(c.browse.error.is_none());
+        let node = Node::find(&c.browse.nodes, &schema).unwrap();
+        assert!(node.expanded && node.loaded);
+        node.element_id()
+    });
+    choose_tree_menu(&h, cx, schema_row, "新建查询");
+    h.click(cx, "query-toggle-chat2db");
+    h.update(cx, |_, window, _| {
+        assert!(window.find("query-chat2db").visible())
+    });
+    h.update(cx, |v, window, cx| {
+        let pane = &v.database.connections[0].query_tabs[&0];
+        assert!(pane.connected, "{}", pane.message);
+        pane.editor.update(cx, |s, cx| {
+            s.set_value(
+                "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL",
+                window,
+                cx,
+            )
+        });
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |v, _, _| {
+        let result = &v.database.connections[0].query_tabs[&0].execution;
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(result.results[0].rows[0][0].text(), "SYS");
+    });
+}
+
+#[gpui_kit::test]
 fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppContext) {
     use super::super::{
         DriverKind, ElasticsearchConfig, MongoConfig, RedisConfig, RedisTopology, SqliteConfig,
@@ -274,6 +529,7 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
             let config = match kind {
                 DriverKind::Mysql => ConnectionConfig::Mysql(server),
                 DriverKind::Postgres => ConnectionConfig::Postgres(server),
+                DriverKind::Dameng => ConnectionConfig::Dameng(server),
                 DriverKind::Mongodb => ConnectionConfig::Mongodb(MongoConfig {
                     host: server.host,
                     port: server.port,
@@ -390,7 +646,13 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
                 ) {
                     unavailable.push("新建数据库…");
                 }
-                if kind.language() == "sql" {
+                if matches!(
+                    kind,
+                    DriverKind::Mysql
+                        | DriverKind::Postgres
+                        | DriverKind::Dameng
+                        | DriverKind::Sqlite
+                ) {
                     unavailable.push("运行 SQL 文件…");
                 }
                 if kind == DriverKind::Elasticsearch {
@@ -485,7 +747,11 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
         });
         let supports_explain = matches!(
             kind,
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Mongodb
+            DriverKind::Mysql
+                | DriverKind::Postgres
+                | DriverKind::Dameng
+                | DriverKind::Sqlite
+                | DriverKind::Mongodb
         );
         let supports_chat2db =
             supports_explain || matches!(kind, DriverKind::Elasticsearch | DriverKind::Redis);
@@ -524,6 +790,7 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
             assert_eq!(
                 connection.drafts[&0].command,
                 match kind {
+                    DriverKind::Dameng => "SELECT 1 AS N FROM DUAL;",
                     DriverKind::Mongodb => r#"{"ping": 1}"#,
                     DriverKind::Redis => "PING",
                     DriverKind::Elasticsearch => "GET /",

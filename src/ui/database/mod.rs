@@ -826,6 +826,13 @@ struct ConnectionForm {
     _subscriptions: Vec<Subscription>,
 }
 impl ConnectionForm {
+    fn database_placeholder(kind: DriverKind) -> &'static str {
+        if kind == DriverKind::Dameng {
+            "留空使用登录用户的默认模式"
+        } else {
+            "数据库名"
+        }
+    }
     fn credential_fields(&self, kind: DriverKind, cx: &App) -> (bool, bool) {
         match kind {
             DriverKind::Mongodb => {
@@ -896,7 +903,7 @@ impl ConnectionForm {
             } else {
                 String::new()
             },
-            database: if kind == DriverKind::Postgres {
+            database: if matches!(kind, DriverKind::Postgres | DriverKind::Dameng) {
                 self.database.read(cx).value().trim().into()
             } else {
                 kind.default_database().into()
@@ -912,6 +919,7 @@ impl ConnectionForm {
             }
             DriverKind::Mysql => ConnectionConfig::Mysql(server),
             DriverKind::Postgres => ConnectionConfig::Postgres(server),
+            DriverKind::Dameng => ConnectionConfig::Dameng(server),
             DriverKind::Mongodb => ConnectionConfig::Mongodb(MongoConfig {
                 host: server.host,
                 port: server.port,
@@ -1135,7 +1143,12 @@ impl Workbench {
                 .placeholder(tr("连接密码"))
                 .masked(true)
         });
-        let database = input(server.database, "数据库名", window, cx);
+        let database = input(
+            server.database,
+            ConnectionForm::database_placeholder(kind),
+            window,
+            cx,
+        );
         let redis_nodes = input(nodes, "主机:端口，多个节点用逗号分隔", window, cx);
         let sentinel_service = input(service.into(), "例如：mymaster", window, cx);
         let redis_mode = cx.new(|cx| {
@@ -1258,6 +1271,7 @@ impl Workbench {
             });
         }
         form.database.update(cx, |state, cx| {
+            state.set_placeholder(ConnectionForm::database_placeholder(kind), window, cx);
             state.set_value(kind.default_database(), window, cx)
         });
         form.message.clear();
@@ -1577,8 +1591,10 @@ impl Workbench {
             },
         );
         let profile = connection.profile.name.clone();
-        let run_selection = matches!(kind, DriverKind::Mysql | DriverKind::Sqlite)
-            || (explain && kind == DriverKind::Postgres);
+        let run_selection = matches!(
+            kind,
+            DriverKind::Mysql | DriverKind::Sqlite | DriverKind::Dameng
+        ) || (explain && kind == DriverKind::Postgres);
         let Some(pane) = connection.pane_mut(query) else {
             return;
         };
@@ -1991,6 +2007,7 @@ impl Workbench {
                 ConnectionType::Mysql => ("My", 0x315eb8, 0x9abaff),
                 ConnectionType::Mariadb => ("Ma", 0x875a38, 0xe7c0a1),
                 ConnectionType::Postgres => ("Pg", 0x2a5c9e, 0xabc9ff),
+                ConnectionType::Dameng => ("DM", 0x866210, 0xf0cb77),
                 ConnectionType::Sqlite => ("Sq", 0x1f6074, 0xa9d8ec),
                 ConnectionType::Mongodb => ("Mg", 0x2f6948, 0xa3d8b1),
                 ConnectionType::Redis => ("Re", 0x9b4045, 0xffb4b6),
@@ -2208,13 +2225,20 @@ impl Workbench {
                         ),
                 )
             })
-            .when(kind == DriverKind::Postgres, |body| {
-                body.child(field(
-                    "初始数据库",
-                    "database-form-database",
-                    &form.database,
-                ))
-            })
+            .when(
+                matches!(kind, DriverKind::Postgres | DriverKind::Dameng),
+                |body| {
+                    body.child(field(
+                        if kind == DriverKind::Dameng {
+                            "初始模式（可选）"
+                        } else {
+                            "初始数据库"
+                        },
+                        "database-form-database",
+                        &form.database,
+                    ))
+                },
+            )
             .when(
                 matches!(kind, DriverKind::Mongodb | DriverKind::Redis),
                 |body| {

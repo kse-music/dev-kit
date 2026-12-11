@@ -107,13 +107,16 @@ SQLite 文件和界面验收随常规测试运行，使用临时目录中新建�
 | --- | --- |
 | `DEVKIT_TEST_MYSQL_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
 | `DEVKIT_TEST_POSTGRES_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
+| `DEVKIT_TEST_DAMENG_` | `HOST`、`PORT`、`USER`、`PASSWORD`，可选 `SCHEMA` 和 `TLS`（`true` 或 `false`） |
 | `DEVKIT_TEST_MONGODB_` | `HOST`、`PORT`、`USER`、`DATABASE`、`AUTH_DATABASE`、`PASSWORD`、`TLS` |
 | `DEVKIT_TEST_REDIS_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`TLS`；Redis 集成测试可设置 `MODE` 为 `standalone`（默认）、`cluster` 或 `sentinel`，哨兵模式还需填写 `SERVICE` 主服务名。单机或哨兵可另设 `OTHER_DATABASE`，用第二个独立可丢弃的库验证同名键的读写隔离 |
 | `DEVKIT_TEST_ES_` | `HOST`、`PORT`、`USER`、`PASSWORD`、`TLS` |
 
-例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前真实驱动测试配置使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。MySQL 的库管理验收还需测试账号能创建和删除临时数据库。用 `cargo test --locked --bin devkit mysql_menus_ -- --ignored` 运行 MySQL 右键菜单、视图、筛选及 SQL 选区执行的界面验收。
+例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前 MySQL 和 PostgreSQL 的实库测试使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。MySQL 的库管理验收还需测试账号能创建和删除临时数据库。用 `cargo test --locked --bin devkit mysql_menus_ -- --ignored` 运行 MySQL 右键菜单、视图、筛选及 SQL 选区执行的界面验收。
 
-准备好两种驱动的环境变量和临时数据库后执行：
+达梦实库验收使用独立的测试实例。设置测试进程的达梦环境变量后，执行 `cargo test --locked --test dameng_connection dameng_login_and_read_only_query -- --ignored --exact` 验证登录、中文、NULL 与空结果集的列名。执行 `cargo test --locked --bin devkit dameng_opens_schemas_and_browses_catalog_rows -- --ignored` 验证打开连接后显示模式，展开 SYS 后可浏览系统表、视图、分页数据及列结构。该项需要对 SYS 目录有读取权限。可用 `dameng_catalog_features` 验证系统目录、Chat2DB 元数据和执行计划。仅在已授权创建和清理测试模式时运行 `cargo test --locked --test dameng_connection dameng_disposable_objects -- --ignored --exact`。该用例新建唯一模式，验证表设计、事务、文件传输及对象管理，并检查清理结果。
+
+准备好 MySQL 和 PostgreSQL 的环境变量和临时数据库后执行：
 
 ```powershell
 cargo test --test database_integration --locked -- --ignored

@@ -78,7 +78,7 @@ impl TableTarget {
                 return menu;
             };
             let kind = connection.profile.config.kind();
-            let sql = kind.language() == "sql";
+            let sql = connection.table_designer_available(&self.table);
             let ready = connection.catalog_scope_ready(Some(&self.table.database))
                 && connection.can_manage(cx);
             let writable = self.can_change(connection);
@@ -144,8 +144,11 @@ impl TableTarget {
                         assets::IconName::Eraser,
                     ),
                     (
-                        matches!(kind, DriverKind::Mysql | DriverKind::Postgres)
-                            .then_some(TableChange::Truncate),
+                        matches!(
+                            kind,
+                            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+                        )
+                        .then_some(TableChange::Truncate),
                         assets::IconName::Eraser,
                     ),
                     (Some(TableChange::Drop), assets::IconName::Trash),
@@ -288,7 +291,12 @@ fn action_label(kind: DriverKind, change: &TableChange) -> &'static str {
         TableChange::Design(_) => "保存设计",
         TableChange::Create(_) => "新建表",
         TableChange::DeleteRows => "清空表",
-        TableChange::Truncate if matches!(kind, DriverKind::Mysql | DriverKind::Postgres) => {
+        TableChange::Truncate
+            if matches!(
+                kind,
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+            ) =>
+        {
             "截断表"
         }
         TableChange::Truncate => "清空表",
@@ -324,7 +332,7 @@ impl Workbench {
         let Object::Table(table) = &Node::find(&connection.browse.nodes, selected)?.object else {
             return None;
         };
-        if connection.profile.config.kind().language() != "sql"
+        if !connection.profile.config.kind().has_table_designer()
             && !connection.mongo_collection_can_change(table)
         {
             return None;
@@ -354,7 +362,7 @@ impl Workbench {
             return;
         };
         let object = Object::Table(target.table.clone());
-        if (connection.profile.config.kind().language() != "sql"
+        if (!connection.profile.config.kind().has_table_designer()
             && !connection.mongo_collection_can_change(&target.table))
             || !target.can_change(connection)
             || Node::find(&connection.browse.nodes, &object).is_none()
