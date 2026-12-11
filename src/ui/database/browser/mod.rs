@@ -2,8 +2,9 @@ use super::*;
 use devkit::database::catalog::design::ItemGroup;
 use devkit::database::catalog::edit::{CommitOutcome, EditMetadata, EditValue, RowChange};
 use devkit::database::catalog::{
-    BrowseReply, BrowseRequest, Browser, ElasticsearchFind, ElasticsearchIndexRequest,
-    PgObjectKind, SqlObjectKind, SqliteObjectKind, TABLE_PAGE_SIZE, TableRef,
+    BrowseReply, BrowseRequest, Browser, CatalogNamespace, ElasticsearchFind,
+    ElasticsearchIndexRequest, PgObjectKind, SqlObjectKind, SqliteObjectKind, TABLE_PAGE_SIZE,
+    TableRef,
 };
 use gpui_kit::base::Selectable;
 use gpui_kit::component::Size as ComponentSize;
@@ -47,9 +48,9 @@ use devkit::database::catalog::mysql_catalog::{
 use editing::{CellEditor, TableDraft};
 use elasticsearch::ElasticsearchFindControls;
 use objects::{CatalogClass, CatalogEditor, object_form, object_icon};
-pub(super) use queries::Chat2dbSidebar;
 use queries::query_object;
 pub(in crate::ui) use queries::sql_completion_bindings;
+pub(super) use queries::{Chat2dbSidebar, QuerySchemaPicker};
 use redis::{RedisFilter, RedisFilterControls};
 use table_actions::{TableRename, TableTarget};
 
@@ -269,6 +270,36 @@ fn connection_menu(
                 }
             },
         ));
+    let menu = if let Some(show) = connection.profile.config.system_objects_visibility() {
+        let id = connection.profile.id.clone();
+        menu.check_side(gpui_kit::component::Side::Right)
+            .separator()
+            .item(
+                tree_menu_item(
+                    view,
+                    "显示系统对象",
+                    if show {
+                        assets::IconName::Eye
+                    } else {
+                        assets::IconName::EyeOff
+                    },
+                    move |wb, w, cx| {
+                        let Some(index) = wb.database.connection_index(&id) else {
+                            return;
+                        };
+                        let c = &mut wb.database.connections[index];
+                        c.profile.config.set_system_objects_visibility(!show);
+                        c.refresh_database_pickers(w, cx);
+                        c.refresh_schema_visibility(w, cx);
+                        wb.persist(cx);
+                        cx.notify();
+                    },
+                )
+                .checked(show),
+            )
+    } else {
+        menu
+    };
     match connection.profile.config.kind() {
         DriverKind::Mysql => connection.mysql_menu(view, menu, None, cx),
         DriverKind::Mongodb => connection.mongo_connection_menu(view, menu),
@@ -285,6 +316,13 @@ fn connection_menu(
             .pg_catalog_menu(view, menu, None, None, cx)
             .separator()
             .item(connection.sql_script_item(view, None))
+            .item(connection.catalog_refresh_item(view, None)),
+        DriverKind::Oracle => menu
+            .separator()
+            .item(connection.sql_script_item(view, None))
+            .item(connection.catalog_refresh_item(view, None)),
+        DriverKind::SqlServer => menu
+            .separator()
             .item(connection.catalog_refresh_item(view, None)),
         DriverKind::Elasticsearch => menu
             .separator()
@@ -411,9 +449,14 @@ impl Object {
     }
     fn request(&self, kind: DriverKind) -> Option<BrowseRequest> {
         match self {
-            Self::Database(database) if kind == DriverKind::Postgres => {
-                Some(BrowseRequest::Schemas {
-                    database: database.clone(),
+            Self::Database(database)
+                if matches!(
+                    kind,
+                    DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
+                ) =>
+            {
+                Some(BrowseRequest::Namespaces {
+                    database: Some(database.clone()),
                 })
             }
             Self::Database(database) => Some(BrowseRequest::Tables {
@@ -507,6 +550,8 @@ impl Object {
 }
 struct Node {
     id: u64,
+    system: bool,
+    can_open: bool,
     object: Object,
     expanded: bool,
     loaded: bool,
@@ -532,6 +577,8 @@ impl Node {
     fn new(object: Object) -> Self {
         Self {
             id: rand::random(),
+            system: false,
+            can_open: true,
             object,
             expanded: false,
             loaded: false,
@@ -591,6 +638,14 @@ impl Node {
     }
 }
 impl DatabaseConnection {
+    pub(super) fn shows_system_objects(&self) -> bool {
+        self.profile.config.system_objects_visibility() == Some(true)
+    }
+
+    fn visible_node(&self, node: &Node) -> bool {
+        !node.system || self.shows_system_objects()
+    }
+
     fn matches_search(&self, query: &str) -> bool {
         if query.is_empty() || self.profile.name.to_lowercase().contains(query) {
             return true;
@@ -692,6 +747,17 @@ impl DatabaseConnection {
     }
 
     fn table_designer_available(&self, table: &TableRef) -> bool {
+        if self.profile.config.kind() == DriverKind::Oracle {
+            let Some(schema) = &table.schema else {
+                return false;
+            };
+            let owner = Object::Schema {
+                database: table.database.clone(),
+                name: schema.clone(),
+            };
+            return !self.is_pg_relation(table)
+                && !Node::find(&self.browse.nodes, &owner).is_some_and(|node| node.system);
+        }
         self.profile.config.kind().has_table_designer()
             && !(self.profile.config.kind() == DriverKind::Dameng
                 && (table.database == "SYS" || self.is_pg_relation(table)))
@@ -806,10 +872,13 @@ impl TablePage {
     fn tab_title(&self, profile: &ConnectionProfile) -> String {
         let object = &self.object;
         let connection = match &profile.config {
-            ConnectionConfig::Mysql(server)
-            | ConnectionConfig::Mariadb(server)
-            | ConnectionConfig::Postgres(server)
-            | ConnectionConfig::Dameng(server) => {
+            ConnectionConfig::Mysql { server, .. }
+            | ConnectionConfig::Mariadb { server, .. }
+            | ConnectionConfig::Postgres { server, .. }
+            | ConnectionConfig::Kingbase { server, .. }
+            | ConnectionConfig::Dameng { server, .. }
+            | ConnectionConfig::SqlServer { server, .. }
+            | ConnectionConfig::Oracle { server, .. } => {
                 format!("{} {}", server.host, server.port)
             }
             ConnectionConfig::Sqlite(_) => profile.name.clone(),
@@ -1113,10 +1182,13 @@ impl Workbench {
         connection.main.tab_order = None;
         connection.browse = ConnectionBrowser {
             expanded: true,
-            nodes: (connection.profile.config.kind() != DriverKind::Dameng)
-                .then(|| connection.connection_queries())
-                .into_iter()
-                .collect(),
+            nodes: (!matches!(
+                connection.profile.config.kind(),
+                DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Oracle
+            ))
+            .then(|| connection.connection_queries())
+            .into_iter()
+            .collect(),
             ..Default::default()
         };
         match Browser::new(
@@ -1160,10 +1232,13 @@ impl Workbench {
                 }
                 connection.browse.loading = true;
                 connection.browse.error = None;
-                let request = if connection.profile.config.kind() == DriverKind::Redis {
-                    BrowseRequest::RedisDatabases { only: None }
-                } else {
-                    BrowseRequest::Databases
+                let request = match connection.profile.config.kind() {
+                    DriverKind::Redis => BrowseRequest::RedisDatabases { only: None },
+                    DriverKind::Mysql
+                    | DriverKind::Postgres
+                    | DriverKind::SqlServer
+                    | DriverKind::Oracle => BrowseRequest::Namespaces { database: None },
+                    _ => BrowseRequest::Databases,
                 };
                 (request, None)
             }
@@ -1174,7 +1249,7 @@ impl Workbench {
                 let Some(node) = Node::find_mut(&mut connection.browse.nodes, object) else {
                     return;
                 };
-                if node.loading {
+                if node.loading || !node.can_open {
                     return;
                 }
                 node.loading = true;
@@ -1211,7 +1286,44 @@ impl Workbench {
                     return;
                 };
                 let nodes = match reply {
-                    Ok(BrowseReply::DamengSchemas { current, names }) => {
+                    Ok(BrowseReply::OracleService {
+                        service,
+                        current_schema,
+                    }) => {
+                        for draft in connection
+                            .saved_queries
+                            .values_mut()
+                            .chain(connection.drafts.values_mut())
+                        {
+                            if draft.schema.is_none()
+                                && (draft.database.is_empty() || draft.database == service)
+                            {
+                                draft.database.clone_from(&service);
+                                draft.schema = Some(current_schema.clone());
+                            }
+                        }
+                        Ok(vec![Node::new(Object::Database(service))])
+                    }
+                    Ok(BrowseReply::Namespaces(entries)) => {
+                        let nodes: Vec<_> = entries
+                            .into_iter()
+                            .map(|entry| {
+                                let object = match &object {
+                                    Some(Object::Database(database)) => Object::Schema {
+                                        database: database.clone(),
+                                        name: entry.name,
+                                    },
+                                    _ => Object::Database(entry.name),
+                                };
+                                let mut node = Node::new(object);
+                                node.system = entry.system;
+                                node.can_open = entry.can_open;
+                                node
+                            })
+                            .collect();
+                        Ok(nodes)
+                    }
+                    Ok(BrowseReply::DamengSchemas { current, schemas }) => {
                         for draft in connection
                             .saved_queries
                             .values_mut()
@@ -1221,9 +1333,13 @@ impl Workbench {
                                 draft.database.clone_from(&current);
                             }
                         }
-                        Ok(names
+                        Ok(schemas
                             .into_iter()
-                            .map(|name| Node::new(Object::Database(name)))
+                            .map(|s| {
+                                let mut node = Node::new(Object::Database(s.name));
+                                node.system = s.system;
+                                node
+                            })
                             .collect())
                     }
                     Ok(BrowseReply::Names(names)) => Ok(match &request {
@@ -1392,6 +1508,7 @@ impl Workbench {
                                         .iter_mut()
                                         .find(|old| old.object == child.object)
                                     {
+                                        previous.system = child.system;
                                         std::mem::swap(child, previous);
                                     }
                                 }
@@ -1399,6 +1516,12 @@ impl Workbench {
                                 node.loaded = true;
                                 node.error = None;
                                 connection.browse.retain_catalog_selection();
+                                if let BrowseRequest::Namespaces {
+                                    database: Some(database),
+                                } = &request
+                                {
+                                    connection.sync_schema_pickers(database, window, cx);
+                                }
                             }
                             Err(error) => node.error = Some(error),
                         }
@@ -1408,16 +1531,17 @@ impl Workbench {
                     match nodes {
                         Ok(mut nodes) => {
                             let mut previous = std::mem::take(&mut connection.browse.nodes);
-                            let queries = (connection.profile.config.kind() != DriverKind::Dameng)
-                                .then(|| {
-                                    previous
-                                        .iter()
-                                        .position(|node| {
-                                            node.object == Object::connection_queries()
-                                        })
-                                        .map(|index| previous.remove(index))
-                                        .unwrap_or_else(|| connection.connection_queries())
-                                });
+                            let queries = (!matches!(
+                                connection.profile.config.kind(),
+                                DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Oracle
+                            ))
+                            .then(|| {
+                                previous
+                                    .iter()
+                                    .position(|node| node.object == Object::connection_queries())
+                                    .map(|index| previous.remove(index))
+                                    .unwrap_or_else(|| connection.connection_queries())
+                            });
                             if connection.profile.config.kind() != DriverKind::Elasticsearch {
                                 let mut previous: BTreeMap<_, _> = previous
                                     .into_iter()
@@ -1425,8 +1549,11 @@ impl Workbench {
                                     .map(|node| (node.object.name().to_owned(), node))
                                     .collect();
                                 for node in &mut nodes {
-                                    if let Some(mut old) = previous.remove(node.object.name()) {
+                                    if let Some(mut old) = previous.remove(node.object.name())
+                                        && node.can_open == old.can_open
+                                    {
                                         old.redis_key_count = node.redis_key_count;
+                                        old.system = node.system;
                                         *node = old;
                                     }
                                 }
@@ -1585,7 +1712,10 @@ impl Workbench {
         let token = rand::random();
         let kind = connection.profile.config.kind();
         let sql_view = match kind {
-            DriverKind::Dameng | DriverKind::Postgres => connection.is_pg_relation(&object),
+            DriverKind::SqlServer
+            | DriverKind::Oracle
+            | DriverKind::Dameng
+            | DriverKind::Postgres => connection.is_pg_relation(&object),
             DriverKind::Mysql | DriverKind::Sqlite => Node::find(
                 &connection.browse.nodes,
                 &Object::CatalogItem {
@@ -1757,12 +1887,14 @@ impl Workbench {
                 page,
                 find: find.clone(),
             },
-            DriverKind::Postgres | DriverKind::Dameng => BrowseRequest::PgFind {
-                table: object.clone(),
-                page,
-                find: find.clone(),
-                view: table.sql_view,
-            },
+            DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle => {
+                BrowseRequest::PgFind {
+                    table: object.clone(),
+                    page,
+                    find: find.clone(),
+                    view: table.sql_view,
+                }
+            }
             _ => BrowseRequest::Mysql(MysqlRequest::Find {
                 table: object.clone(),
                 page,
@@ -1837,7 +1969,7 @@ impl Workbench {
                             filter_request(&table.mysql_find)
                         } else if matches!(
                             connection.profile.config.kind(),
-                            DriverKind::Postgres | DriverKind::Dameng
+                            DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle
                         ) && table.sql_view
                         {
                             BrowseRequest::PgRelation {
@@ -2537,7 +2669,7 @@ impl Workbench {
             && node
                 .children
                 .iter()
-                .any(|child| child.object.is_navigation_item());
+                .any(|child| child.object.is_navigation_item() && connection.visible_node(child));
         let selected = self.database.selected_group.is_none()
             && self.database.active.as_ref() == Some(&id)
             && connection.browse.selected.as_ref() == Some(&object);
@@ -2555,7 +2687,7 @@ impl Workbench {
                 .min_h(TREE_ROW_HEIGHT)
                 .pl(px(4. + depth as f32 * 14.))
                 .pr_1()
-                .cursor_pointer()
+                .when(node.can_open, |row| row.cursor_pointer())
                 .rounded_md()
                 .bg(if selected {
                     palette.tint
@@ -2631,17 +2763,27 @@ impl Workbench {
                             ),
                     )
                 })
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.database.tree_focus.focus(window, cx);
-                    this.select_database_object(
-                        id.clone(),
-                        object.clone(),
-                        event.click_count() == 2,
-                        window,
-                        cx,
-                    );
-                }))
                 .map(|row| {
+                    if !node.can_open {
+                        return row
+                            .text_color(palette.muted)
+                            .tooltip(|w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr("此数据库禁止连接"))
+                                    .build(w, cx)
+                            })
+                            .into_any_element();
+                    }
+                    let row =
+                        row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.database.tree_focus.focus(window, cx);
+                            this.select_database_object(
+                                id.clone(),
+                                object.clone(),
+                                event.click_count() == 2,
+                                window,
+                                cx,
+                            );
+                        }));
                     if matches!(
                         node.object,
                         Object::Folder {
@@ -2810,6 +2952,11 @@ impl Workbench {
                                     .item(connection.sql_script_item(&view, Some(&database)))
                                     .item(connection.new_query_item(&view, &database))
                                     .item(connection.catalog_refresh_item(&view, Some(&database))),
+                                DriverKind::Oracle => menu
+                                    .item(connection.sql_script_item(&view, Some(&database)))
+                                    .item(connection.catalog_refresh_item(&view, Some(&database))),
+                                DriverKind::SqlServer => menu
+                                    .item(connection.catalog_refresh_item(&view, Some(&database))),
                                 DriverKind::Elasticsearch => menu
                                     .separator()
                                     .item(connection.catalog_refresh_item(&view, Some(&database))),
@@ -2952,6 +3099,8 @@ impl Workbench {
                         DriverKind::Mysql => 0x169c66,
                         DriverKind::Postgres => 0x477db4,
                         DriverKind::Dameng => 0xbb922d,
+                        DriverKind::Oracle => 0xb74737,
+                        DriverKind::SqlServer => 0xa7424c,
                         DriverKind::Mongodb => 0x239657,
                         DriverKind::Redis => 0xd9554c,
                         DriverKind::Elasticsearch => 0x159b9b,
@@ -3121,6 +3270,7 @@ impl Workbench {
             });
             let catalogs = nodes.iter().rev().filter(|node| {
                 node.object.is_navigation_item()
+                    && connection.visible_node(node)
                     && node.object != connection_queries
                     && (kind != DriverKind::Mongodb
                         || connection.browse.mongo_show_system
@@ -3138,7 +3288,9 @@ impl Workbench {
                         node.children
                             .iter()
                             .rev()
-                            .filter(|child| child.object.is_navigation_item())
+                            .filter(|child| {
+                                child.object.is_navigation_item() && connection.visible_node(child)
+                            })
                             .map(|child| (child, depth + 1)),
                     );
                 }

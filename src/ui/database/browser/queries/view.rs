@@ -5,6 +5,22 @@ use sql_dialect_fmt_formatter::{Dialect, FormatOptions};
 
 fn snippets(kind: DriverKind) -> &'static [(&'static str, &'static str)] {
     match kind {
+        DriverKind::SqlServer => &[
+            ("SELECT · 测试连接", "SELECT DB_NAME() AS database_name;"),
+            (
+                "SELECT · 读取记录",
+                "SELECT TOP (100) * FROM dbo.table_name;",
+            ),
+        ],
+        DriverKind::Oracle => &[
+            ("SELECT · 测试连接", "SELECT 1 AS N FROM DUAL;"),
+            (
+                "SELECT · 读取记录",
+                "SELECT * FROM table_name WHERE ROWNUM <= 100;",
+            ),
+            ("COUNT · 统计行数", "SELECT COUNT(*) FROM table_name;"),
+            ("WHERE · 条件查询", "SELECT * FROM table_name WHERE id = 1;"),
+        ],
         DriverKind::Dameng => &[
             ("SELECT · 测试连接", "SELECT 1 AS N FROM DUAL;"),
             ("SELECT · 读取记录", "SELECT *\nFROM table_name\nLIMIT 100;"),
@@ -63,7 +79,8 @@ fn sql_dialect(kind: DriverKind) -> Option<Dialect> {
         DriverKind::Mysql => Some(Dialect::MySql),
         DriverKind::Postgres => Some(Dialect::PostgreSql),
         DriverKind::Sqlite => Some(Dialect::Sqlite),
-        DriverKind::Dameng => Some(Dialect::PlSql),
+        DriverKind::SqlServer => Some(Dialect::TransactSql),
+        DriverKind::Oracle | DriverKind::Dameng => Some(Dialect::PlSql),
         DriverKind::Mongodb | DriverKind::Redis | DriverKind::Elasticsearch => None,
     }
 }
@@ -461,23 +478,60 @@ impl Workbench {
                                         .menu_width(px(240.))
                                         .small()
                                         .h(px(24.))
-                                        .placeholder(placeholder)
-                                        .search_placeholder(tr("搜索数据库"))
+                                        .placeholder(
+                                            if config.system_objects_visibility().is_some() {
+                                                draft
+                                                    .map(|d| d.database.as_str())
+                                                    .filter(|db| !db.is_empty())
+                                                    .unwrap_or(placeholder)
+                                                    .to_owned()
+                                            } else {
+                                                placeholder.to_owned()
+                                            },
+                                        )
+                                        .search_placeholder(tr(if kind == DriverKind::Dameng {
+                                            "搜索模式"
+                                        } else {
+                                            "搜索数据库"
+                                        }))
                                         .disabled(
                                             pane.working()
                                                 || (!pane.connected && !waiting_for_database),
                                         ),
                                 ),
                         )
-                        .when_some(draft.and_then(|d| d.schema.clone()), |row, schema| {
-                            row.child(context_field(
-                                "query-schema",
-                                assets::IconName::Database,
-                                schema.clone(),
-                                schema,
-                                p,
-                            ))
+                        .map(|row| {
+                            let schema = draft.and_then(|d| d.schema.as_deref());
+                            if let (Some(picker), Some(query)) = (&pane.schema_picker, query) {
+                                return row.child(picker.control(query, schema, can_run, kind, cx));
+                            }
+                            row.when_some(schema, |row, schema| {
+                                row.child(context_field(
+                                    "query-schema",
+                                    assets::IconName::Database,
+                                    schema.to_owned(),
+                                    schema.to_owned(),
+                                    p,
+                                ))
+                            })
                         });
+                }
+                if let (Some(picker), Some(query)) = (&pane.schema_picker, query) {
+                    return row
+                        .child(context_field(
+                            "query-database",
+                            assets::IconName::Database,
+                            config.database(),
+                            config.database(),
+                            p,
+                        ))
+                        .child(picker.control(
+                            query,
+                            draft.and_then(|d| d.schema.as_deref()),
+                            can_run,
+                            kind,
+                            cx,
+                        ));
                 }
                 row.child(context_field(
                     "query-database",

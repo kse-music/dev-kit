@@ -202,8 +202,8 @@ impl Workbench {
                     .collect(),
             )
         };
-        let pg = driver == DriverKind::Postgres;
-        let ref_database = if pg {
+        let scoped = matches!(driver, DriverKind::Postgres | DriverKind::Oracle);
+        let ref_database = if scoped {
             table.database.clone()
         } else {
             schema.clone()
@@ -212,16 +212,16 @@ impl Workbench {
             PickKind::IndexFields | PickKind::ForeignFields | PickKind::TriggerFields => {
                 Ok(local())
             }
-            PickKind::Schema => Ok(Source::Catalog(if pg {
-                BrowseRequest::Schemas {
-                    database: table.database.clone(),
+            PickKind::Schema => Ok(Source::Catalog(if scoped || driver == DriverKind::Mysql {
+                BrowseRequest::Namespaces {
+                    database: scoped.then(|| table.database.clone()),
                 }
             } else {
                 BrowseRequest::Databases
             })),
             PickKind::Table => Ok(Source::Catalog(BrowseRequest::Tables {
                 database: ref_database,
-                schema: pg.then(|| schema.clone()),
+                schema: scoped.then(|| schema.clone()),
             })),
             PickKind::ReferenceFields if ref_table.is_empty() => {
                 Err(anyhow::anyhow!("请先选择被引用的表"))
@@ -237,7 +237,7 @@ impl Workbench {
             PickKind::ReferenceFields => Ok(Source::Catalog(BrowseRequest::ColumnNames {
                 table: TableRef {
                     database: ref_database,
-                    schema: pg.then(|| schema.clone()),
+                    schema: scoped.then(|| schema.clone()),
                     name: ref_table.into(),
                 },
             })),
@@ -298,9 +298,15 @@ impl Workbench {
                 sqlite_keys: None,
                 validation: None,
             };
-            if let Err(error) = source
-                .and_then(|s| picker.load_choices(s, c.browse.session.as_ref(), include_self, cx))
-            {
+            if let Err(error) = source.and_then(|s| {
+                picker.load_choices(
+                    s,
+                    c.browse.session.as_ref(),
+                    include_self,
+                    c.shows_system_objects(),
+                    cx,
+                )
+            }) {
                 picker.choices = Some(Err(error));
             }
             picker
@@ -313,7 +319,7 @@ impl Workbench {
         }
         let width = match pick {
             PickKind::IndexFields => {
-                if pg {
+                if scoped {
                     610.
                 } else {
                     710.
@@ -335,6 +341,7 @@ impl DesignPicker {
         source: Source,
         session: Option<&Browser>,
         include_self: Option<String>,
+        show_system: bool,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let request = match source {
@@ -353,9 +360,13 @@ impl DesignPicker {
             let _ = weak.update(cx, |picker, cx| {
                 picker.choices = Some(result.and_then(|reply| {
                     let mut names = match reply {
-                        BrowseReply::Names(names) | BrowseReply::DamengSchemas { names, .. } => {
-                            names
-                        }
+                        BrowseReply::Names(names) => names,
+                        BrowseReply::Namespaces(schemas)
+                        | BrowseReply::DamengSchemas { schemas, .. } => schemas
+                            .into_iter()
+                            .filter(|s| show_system || !s.system)
+                            .map(|s| s.name)
+                            .collect(),
                         BrowseReply::Tables(rows) => {
                             rows.into_iter().map(|r| r.table.name).collect()
                         }

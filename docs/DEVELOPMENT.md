@@ -106,13 +106,33 @@ SQLite 文件和界面验收随常规测试运行，使用临时目录中新建�
 | 前缀 | 字段 |
 | --- | --- |
 | `DEVKIT_TEST_MYSQL_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
+| `DEVKIT_TEST_MARIADB_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
 | `DEVKIT_TEST_POSTGRES_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`OTHER_DATABASE` |
+| `DEVKIT_TEST_KINGBASE_` | `HOST`、`PORT`、`USER`、`DATABASE`、`OTHER_DATABASE`、`PASSWORD` |
+| `DEVKIT_TEST_SQLSERVER_` | `HOST`、`PORT`、`USER`、`PASSWORD`、`DATABASE`，`TLS` 可选 |
+| `DEVKIT_TEST_ORACLE_` | 同上，`DATABASE` 填写服务名，需安装 Oracle Client 18.1 或以上版本 |
 | `DEVKIT_TEST_DAMENG_` | `HOST`、`PORT`、`USER`、`PASSWORD`，可选 `SCHEMA` 和 `TLS`（`true` 或 `false`） |
 | `DEVKIT_TEST_MONGODB_` | `HOST`、`PORT`、`USER`、`DATABASE`、`AUTH_DATABASE`、`PASSWORD`、`TLS` |
 | `DEVKIT_TEST_REDIS_` | `HOST`、`PORT`、`USER`、`DATABASE`、`PASSWORD`、`TLS`；Redis 集成测试可设置 `MODE` 为 `standalone`（默认）、`cluster` 或 `sentinel`，哨兵模式还需填写 `SERVICE` 主服务名。单机或哨兵可另设 `OTHER_DATABASE`，用第二个独立可丢弃的库验证同名键的读写隔离 |
 | `DEVKIT_TEST_ES_` | `HOST`、`PORT`、`USER`、`PASSWORD`、`TLS` |
 
 例如，MySQL 主机变量名为 `DEVKIT_TEST_MYSQL_HOST`。`DATABASE` 和 `OTHER_DATABASE` 必须是两个独立的可丢弃数据库，测试账号需能连接并在其中创建、读写及删除测试表。当前 MySQL 和 PostgreSQL 的实库测试使用 `tls: false`；不要把这些变量指向需要保护的远端数据库。测试直接读取环境变量，不会自动加载 `.env` 文件。MySQL 的库管理验收还需测试账号能创建和删除临时数据库。用 `cargo test --locked --bin devkit mysql_menus_ -- --ignored` 运行 MySQL 右键菜单、视图、筛选及 SQL 选区执行的界面验收。
+
+使用有权查看系统目录的测试账号，运行 `cargo test --locked --test database_integration postgres_and_mysql_system_objects_catalogs -- --ignored`，可核对 PostgreSQL 和 MySQL 的系统库、模式分类与 PostgreSQL 模板库的连接状态。运行 `cargo test --locked --bin devkit query_database_picker_changes_live_session_and_restores_draft -- --ignored` 可验证开关、查询页选项与实际切库。
+
+MariaDB 和 KingbaseES 分别使用 `DEVKIT_TEST_MARIADB_` 和 `DEVKIT_TEST_KINGBASE_` 配置两个可连接的自建测试库。执行 `cargo test --locked --bin devkit mariadb_system_objects_live -- --ignored` 或 `cargo test --locked --bin devkit kingbase_system_objects_live -- --ignored` 验证目录、右键开关和查询选项。金仓用例需要账号可查看 `security` 库，并在所选业务库中可查看 `public` 与 `sys_catalog` 模式。可设置 `DEVKIT_TEST_KINGBASE_SCHEMA`，额外检查指定的自建模式在两种开关状态下均可见。
+
+验收 PostgreSQL 初始数据库时，在独立实例上准备一个与测试用户名同名的库和另一个可连接的测试库。将 `DEVKIT_TEST_POSTGRES_DATABASE` 分别设为空字符串和另一个库名，各运行一次 `cargo test --locked --bin devkit postgres_optional_database_tests_and_opens_the_chosen_database -- --ignored`。用例点击“测试连接”，再保存并打开连接，通过 `current_database()` 核对实际库名。在独立 KingbaseES 实例上，使用 `DEVKIT_TEST_KINGBASE_` 前缀的同名变量并运行 `cargo test --locked --bin devkit kingbase_tests_and_opens_the_chosen_database -- --ignored`，可验证 KingbaseES 入口。
+
+要回归金仓目录权限函数的兼容问题，在独立 PostgreSQL 实例的新建测试库中执行 [金仓目录测试脚本](../tests/fixtures/kingbase-catalog.sql)，将上述 `DEVKIT_TEST_KINGBASE_` 变量指向该库并运行同一 KingbaseES 用例。脚本提供 `sys_catalog` 目录视图，权限函数保留在 `pg_catalog`，用例会打开连接并展开数据库和 `public` 模式。
+
+设置独立测试连接后，分别执行 `cargo test --locked --test sql_server_oracle_connection sql_server_login_and_browse -- --ignored --exact` 或 `cargo test --locked --test sql_server_oracle_connection oracle_login_and_browse -- --ignored --exact`，验证登录、中文、NULL、二进制值、空结果列名、数据库或服务与模式目录。`TLS` 使用 `true` 或 `false`，默认 `false`。在获准信任自签名证书的独立 SQL Server 实例上可同时设置 `DEVKIT_TEST_SQLSERVER_TLS=true` 和 `DEVKIT_TEST_SQLSERVER_TRUST_SERVER_CERTIFICATE=true`。
+
+Oracle 模式工作台使用同一组测试配置。运行 `cargo test --locked --bin devkit oracle_schema_folders_queries_and_session -- --ignored` 验证服务和模式目录、旧查询归属、当前模式、Chat2DB 入口与查询保存。
+
+Oracle 写入验收应登录可丢弃的独立模式，并将 `DEVKIT_TEST_ORACLE_WRITE_SCHEMA` 设为这个模式的用户名。模式需有建表、视图、物化视图、函数和触发器的权限，以及可用的表空间限额。运行 `cargo test --locked --test oracle_schema_workflows -- --ignored`，核对对象定义、表设计、行编辑与事务、三种文件格式的往返、表复制和 SQL 转储恢复。用例用唯一名称创建对象并在结束时清理。
+
+使用同一组 SQL Server 测试变量，执行 `cargo test --locked --bin devkit sql_server_schema_folders_open_functions_and_save_scoped_queries -- --ignored`，可验证四个系统库和内置模式的显示开关、读取系统函数定义、旧库级查询归档，以及跨模式保存同名查询。该用例需要能查看 `sys.fn_varbintohexstr` 的定义。
 
 达梦实库验收使用独立的测试实例。设置测试进程的达梦环境变量后，执行 `cargo test --locked --test dameng_connection dameng_login_and_read_only_query -- --ignored --exact` 验证登录、中文、NULL 与空结果集的列名。执行 `cargo test --locked --bin devkit dameng_opens_schemas_and_browses_catalog_rows -- --ignored` 验证打开连接后显示模式，展开 SYS 后可浏览系统表、视图、分页数据及列结构。该项需要对 SYS 目录有读取权限。可用 `dameng_catalog_features` 验证系统目录、Chat2DB 元数据和执行计划。仅在已授权创建和清理测试模式时运行 `cargo test --locked --test dameng_connection dameng_disposable_objects -- --ignored --exact`。该用例新建唯一模式，验证表设计、事务、文件传输及对象管理，并检查清理结果。
 

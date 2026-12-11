@@ -22,9 +22,12 @@ fn tokens_for(kind: DriverKind) -> &'static Regex {
             r"{STANDARD_QUOTES} | {BACKTICK} | \[[^\]]*(?:\]|\z)"
         ))
     });
+    static TSQL: LazyLock<Regex> =
+        LazyLock::new(|| pattern(&format!(r"{STANDARD_QUOTES} | \[(?:\]\]|[^\]])*(?:\]|\z)")));
     static DM: LazyLock<Regex> = LazyLock::new(|| pattern(STANDARD_QUOTES));
     match kind {
-        DriverKind::Dameng => &DM,
+        DriverKind::Dameng | DriverKind::Oracle => &DM,
+        DriverKind::SqlServer => &TSQL,
         DriverKind::Mysql => &MYSQL,
         DriverKind::Postgres => &POSTGRES,
         _ => &SQLITE,
@@ -176,7 +179,7 @@ fn identifier_quote(token: &str, kind: DriverKind) -> Option<char> {
     match token.chars().next()? {
         '"' if kind != DriverKind::Mysql => Some('"'),
         '\x60' if matches!(kind, DriverKind::Mysql | DriverKind::Sqlite) => Some('\x60'),
-        '[' if kind == DriverKind::Sqlite => Some(']'),
+        '[' if matches!(kind, DriverKind::Sqlite | DriverKind::SqlServer) => Some(']'),
         _ => None,
     }
 }
@@ -196,7 +199,7 @@ pub(super) fn identifier(token: &str, kind: DriverKind) -> Option<String> {
     bare_identifier(token).then(|| {
         if kind == DriverKind::Postgres {
             token.to_ascii_lowercase()
-        } else if kind == DriverKind::Dameng {
+        } else if matches!(kind, DriverKind::Dameng | DriverKind::Oracle) {
             token.to_ascii_uppercase()
         } else {
             token.into()

@@ -29,15 +29,18 @@ fn dameng_login_and_read_only_query() {
     let setting =
         |key| env::var(format!("DEVKIT_TEST_DAMENG_{key}")).expect("missing DM8 test setting");
     let schema = env::var("DEVKIT_TEST_DAMENG_SCHEMA").unwrap_or_default();
-    let config = ConnectionConfig::Dameng(ServerConfig {
-        host: setting("HOST"),
-        port: setting("PORT").parse().unwrap(),
-        user: setting("USER"),
-        database: schema.clone(),
-        tls: env::var("DEVKIT_TEST_DAMENG_TLS")
-            .map(|v| v.parse::<bool>().unwrap())
-            .unwrap_or(false),
-    });
+    let config = ConnectionConfig::Dameng {
+        show_system_objects: false,
+        server: ServerConfig {
+            host: setting("HOST"),
+            port: setting("PORT").parse().unwrap(),
+            user: setting("USER"),
+            database: schema.clone(),
+            tls: env::var("DEVKIT_TEST_DAMENG_TLS")
+                .map(|v| v.parse::<bool>().unwrap())
+                .unwrap_or(false),
+        },
+    };
     let (session, ready) = Session::connect(config, setting("PASSWORD")).unwrap();
     assert!(block_on(ready).unwrap().unwrap().starts_with("达梦"));
     if !schema.is_empty() {
@@ -72,13 +75,16 @@ fn test_server() -> (ConnectionConfig, String) {
     let setting =
         |key| env::var(format!("DEVKIT_TEST_DAMENG_{key}")).expect("missing DM8 test setting");
     (
-        ConnectionConfig::Dameng(ServerConfig {
-            host: setting("HOST"),
-            port: setting("PORT").parse().unwrap(),
-            user: setting("USER"),
-            database: env::var("DEVKIT_TEST_DAMENG_SCHEMA").unwrap_or_default(),
-            tls: env::var("DEVKIT_TEST_DAMENG_TLS").is_ok_and(|v| v.parse::<bool>().unwrap()),
-        }),
+        ConnectionConfig::Dameng {
+            show_system_objects: false,
+            server: ServerConfig {
+                host: setting("HOST"),
+                port: setting("PORT").parse().unwrap(),
+                user: setting("USER"),
+                database: env::var("DEVKIT_TEST_DAMENG_SCHEMA").unwrap_or_default(),
+                tls: env::var("DEVKIT_TEST_DAMENG_TLS").is_ok_and(|v| v.parse::<bool>().unwrap()),
+            },
+        },
         setting("PASSWORD"),
     )
 }
@@ -546,10 +552,10 @@ fn dameng_disposable_objects() {
             name: schema.clone()
         }
     });
-    let Reply::DamengSchemas { names, .. } = load!(Req::Databases) else {
+    let Reply::DamengSchemas { schemas, .. } = load!(Req::Databases) else {
         panic!()
     };
-    assert!(!names.contains(&schema));
+    assert!(schemas.iter().all(|s| s.name != schema));
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
@@ -577,13 +583,16 @@ fn handshake(
     TcpStream,
 ) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let config = ConnectionConfig::Dameng(ServerConfig {
-        host: "127.0.0.1".into(),
-        port: listener.local_addr().unwrap().port(),
-        user: "fixture".into(),
-        database: String::new(),
-        tls,
-    });
+    let config = ConnectionConfig::Dameng {
+        show_system_objects: false,
+        server: ServerConfig {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            user: "fixture".into(),
+            database: String::new(),
+            tls,
+        },
+    };
     let (session, ready) = Session::connect(config, "SYNTHETIC_DM_PASSWORD".into()).unwrap();
     let (mut stream, _) = listener.accept().unwrap();
     stream

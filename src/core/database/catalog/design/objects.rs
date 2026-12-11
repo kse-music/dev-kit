@@ -818,7 +818,13 @@ fn trigger_sql(
     let mysql = kind == DriverKind::Mysql;
     let table = t.qualified_name(kind)?;
     let q = |s: &str| quote_identifier(kind, s);
-    let scoped = |name: &str| format!("{}.{}", q(&t.database), q(name));
+    let scoped = |name: &str| {
+        format!(
+            "{}.{}",
+            q(t.schema.as_ref().unwrap_or(&t.database)),
+            q(name)
+        )
+    };
     let name = q(&item.name);
     let ty = item.qualifier.trim();
     let def = item.definition.trim();
@@ -828,7 +834,7 @@ fn trigger_sql(
             .as_ref()
             .and_then(|n| edit.before.as_ref()?.trigger_context.get(n))
     });
-    if kind == DriverKind::Dameng {
+    if matches!(kind, DriverKind::Dameng | DriverKind::Oracle) {
         let events = fragment(ty, false, kind)?;
         ensure!(
             matches!(item.trigger_timing(), "BEFORE" | "AFTER" | "INSTEAD OF")
@@ -997,11 +1003,13 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
                         && new.iter().any(|n| {
                             n.original.as_ref() == Some(&item.name) && n.name == item.name
                         }) => {}
-                ItemGroup::Trigger => trigger_drops.push(if mysql || kind == DriverKind::Dameng {
-                    format!("DROP TRIGGER {}", scoped(&item.name))
-                } else {
-                    format!("DROP TRIGGER {name} ON {table}")
-                }),
+                ItemGroup::Trigger => trigger_drops.push(
+                    if mysql || matches!(kind, DriverKind::Dameng | DriverKind::Oracle) {
+                        format!("DROP TRIGGER {}", scoped(&item.name))
+                    } else {
+                        format!("DROP TRIGGER {name} ON {table}")
+                    },
+                ),
                 ItemGroup::Index if !mysql && !item.qualifier.ends_with(" CONSTRAINT") => out
                     .before
                     .push(format!("DROP INDEX {}", scoped(&item.name))),
@@ -1140,6 +1148,11 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
                             if mysql {
                                 out.definitions.push(format!("{prefix}INDEX {name} {body}"));
                             } else {
+                                let name = if kind == DriverKind::Oracle {
+                                    scoped(&item.name)
+                                } else {
+                                    name
+                                };
                                 let only = if item.index_only { "ONLY " } else { "" };
                                 out.after.insert(
                                     0,

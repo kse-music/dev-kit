@@ -14,9 +14,12 @@ use gpui_kit::component::scroll::ScrollableElement;
 
 pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
     match kind {
-        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Dameng => {
-            assets::IconName::Table
-        }
+        DriverKind::Mysql
+        | DriverKind::Postgres
+        | DriverKind::Sqlite
+        | DriverKind::Dameng
+        | DriverKind::SqlServer
+        | DriverKind::Oracle => assets::IconName::Table,
         DriverKind::Mongodb => assets::IconName::Files,
         DriverKind::Redis => assets::IconName::KeyRound,
         DriverKind::Elasticsearch => assets::IconName::Layers,
@@ -201,6 +204,7 @@ impl Workbench {
         };
         let content_width = rows
             .iter()
+            .filter(|node| connection.visible_node(node))
             .filter(|node| node.object.matches_object_search(&query))
             .map(|node| measure(node.object_list_value(column, details_offset)) + icon_space)
             .fold(measure(label), Pixels::max);
@@ -242,9 +246,11 @@ impl Workbench {
         let selected = online.and_then(|c| Some((c, c.browse.selected.as_ref()?)));
         let selected_node =
             selected.and_then(|(c, object)| Some((c, Node::find(&c.browse.nodes, object)?)));
-        let schemas = kind == Some(DriverKind::Postgres)
-            && selected_node
-                .is_some_and(|(_, node)| node.loaded && matches!(node.object, Object::Database(_)));
+        let schemas = matches!(
+            kind,
+            Some(DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle)
+        ) && selected_node
+            .is_some_and(|(_, node)| node.loaded && matches!(node.object, Object::Database(_)));
         let section = selected.and_then(|(_, object)| match object {
             Object::Folder { section, .. } | Object::PgFolder { section, .. } => Some(section),
             _ => None,
@@ -286,7 +292,9 @@ impl Workbench {
             && matches!(section, Some(Section::Views | Section::MaterializedViews))
         {
             &["名称", "所有者", "注释"][..]
-        } else if kind == Some(DriverKind::Dameng) && section == Some(&Section::Functions) {
+        } else if matches!(kind, Some(DriverKind::Dameng | DriverKind::Oracle))
+            && section == Some(&Section::Functions)
+        {
             &["名称", "模式", "返回类型", "状态"][..]
         } else if kind == Some(DriverKind::Postgres) && section == Some(&Section::Functions) {
             &[
@@ -302,6 +310,11 @@ impl Workbench {
             &["名称", "集合/视图"][..]
         } else if section == Some(&Section::Queries) {
             &["名称", "修改日期", "文件大小"][..]
+        } else if (matches!(kind, Some(DriverKind::SqlServer | DriverKind::Oracle))
+            && matches!(section, Some(Section::Views | Section::MaterializedViews)))
+            || (kind == Some(DriverKind::SqlServer) && section == Some(&Section::Functions))
+        {
+            &["名称", "模式", "类型", "注释"][..]
         } else if names_only {
             &["名称"][..]
         } else if schemas {
@@ -381,14 +394,19 @@ impl Workbench {
             );
         let rows = online.map_or(&[][..], |c| c.browse.listed_nodes());
         let query = online.map_or_else(String::new, |c| c.object_search_text(cx));
-        let matches: Option<Vec<usize>> = (!query.is_empty()).then(|| {
+        let hide_system = schemas
+            && online.is_some_and(|c| c.profile.config.system_objects_visibility() == Some(false));
+        let matches: Option<Vec<usize>> = (!query.is_empty() || hide_system).then(|| {
             rows.iter()
                 .enumerate()
-                .filter_map(|(i, node)| node.object.matches_object_search(&query).then_some(i))
+                .filter_map(|(i, node)| {
+                    ((!hide_system || !node.system) && node.object.matches_object_search(&query))
+                        .then_some(i)
+                })
                 .collect()
         });
         let count = matches.as_ref().map_or(rows.len(), Vec::len);
-        let no_matches = count == 0 && !rows.is_empty();
+        let no_matches = count == 0 && !query.is_empty() && !rows.is_empty();
         let section = section.cloned();
         let list = uniform_list(
             "database-object-list",
@@ -582,8 +600,12 @@ impl Workbench {
         let view = cx.entity().downgrade();
         let list_body = match selected_node {
             None if selected.is_none()
-                && let Some(c) =
-                    online.filter(|c| c.profile.config.kind() != DriverKind::Dameng) =>
+                && let Some(c) = online.filter(|c| {
+                    !matches!(
+                        c.profile.config.kind(),
+                        DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Oracle
+                    )
+                }) =>
             {
                 self.query_object_menu(list_body, c, &Object::connection_queries(), false, cx)
             }
@@ -839,13 +861,7 @@ impl Workbench {
             Object::Table(table) => self.open_database_table_mode(id, table, mode, window, cx),
             Object::Query { index: query, .. } => self.open_sql_query(index, query, window, cx),
             Object::PgRelation { table, .. } => self.open_database_table(id, table, window, cx),
-            Object::PgFunction {
-                database,
-                signature,
-                ..
-            } => {
-                self.show_pg_function(&id, &database, &signature, window, cx);
-            }
+            Object::PgFunction { .. } => self.catalog_definition(&id, object, false, window, cx),
             Object::CatalogItem {
                 ref section,
                 ref name,

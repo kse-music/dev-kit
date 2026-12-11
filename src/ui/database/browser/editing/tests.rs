@@ -937,7 +937,7 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
         let profile = ConnectionProfile {
             id: "close-regression".into(),
             name: "合成退出测试".into(),
-            config: ConnectionConfig::Mysql(ServerConfig {
+            config: ConnectionConfig::mysql(ServerConfig {
                 host: "127.0.0.1".into(),
                 port: 1,
                 user: "synthetic".into(),
@@ -1015,9 +1015,9 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
             tls: false,
         };
         let config = if postgres {
-            ConnectionConfig::Postgres(server)
+            ConnectionConfig::postgres(server)
         } else {
-            ConnectionConfig::Mysql(server)
+            ConnectionConfig::mysql(server)
         };
         let (setup, ready) = Session::connect(config.clone(), value("PASSWORD")).unwrap();
         block_on(ready).unwrap().unwrap();

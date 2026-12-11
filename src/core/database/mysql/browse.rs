@@ -1,6 +1,7 @@
 use super::{MysqlDriver, mysql_cell};
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ChatSchema, SqlObjectKind, data_page, sql_data_page,
+    BrowseReply, BrowseRequest, CatalogEntry, CatalogNamespace, ChatSchema, SqlObjectKind,
+    data_page, sql_data_page,
 };
 use crate::database::{DriverKind, ResultSet};
 use ::mysql::prelude::Queryable;
@@ -32,6 +33,7 @@ impl MysqlDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::OracleRoutine { .. } | BrowseRequest::SchemaChat { .. } => anyhow::bail!("此操作仅支持 Oracle"),
             BrowseRequest::ElasticsearchIndex { .. } => anyhow::bail!("此操作仅适用于 Elasticsearch"),
             BrowseRequest::CreateSqlView { table, view, replace } => {
                 anyhow::ensure!(!super::catalog::system_database(&table.database), "系统数据库受保护");
@@ -67,6 +69,17 @@ impl MysqlDriver {
                 Ok(BrowseReply::Design(Box::new(self.table_design(table)?)))
             }
             BrowseRequest::Databases => Ok(BrowseReply::Names(self.0.query("SHOW DATABASES")?)),
+            BrowseRequest::Namespaces { database: None } => {
+                let rows = self.metadata(
+                    "SELECT SCHEMA_NAME, CASE WHEN CAST(CASE WHEN @@lower_case_table_names=0
+                        THEN SCHEMA_NAME ELSE LOWER(SCHEMA_NAME) END AS BINARY)
+                        IN ('mysql','sys','performance_schema','information_schema','INFORMATION_SCHEMA')
+                        THEN 1 ELSE 0 END FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME",
+                    mysql::Params::Empty,
+                )?;
+                Ok(BrowseReply::Namespaces(CatalogNamespace::from_rows(rows)?))
+            }
+            BrowseRequest::Namespaces { database: Some(_) } => anyhow::bail!("MySQL 数据库下直接展示表"),
             BrowseRequest::ColumnNames { table } => Ok(BrowseReply::Names(self.0.exec(
                 "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
                 (&table.database, &table.name),

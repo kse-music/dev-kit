@@ -66,6 +66,7 @@ impl TableChange {
                         kind,
                         DriverKind::Mysql
                             | DriverKind::Postgres
+                            | DriverKind::Oracle
                             | DriverKind::Dameng
                             | DriverKind::Sqlite
                     ),
@@ -79,6 +80,7 @@ impl TableChange {
                         kind,
                         DriverKind::Mysql
                             | DriverKind::Postgres
+                            | DriverKind::Oracle
                             | DriverKind::Dameng
                             | DriverKind::Sqlite
                     ),
@@ -151,6 +153,8 @@ pub(in crate::database) fn validate_name(kind: DriverKind, name: &str) -> Result
     );
     if kind == DriverKind::Postgres {
         ensure!(name.len() <= 63, "名称不能超过 63 个 UTF-8 字节");
+    } else if kind == DriverKind::Oracle {
+        ensure!(name.len() <= 128, "Oracle 标识符不能超过 128 个字节");
     } else if kind == DriverKind::Dameng {
         ensure!(name.len() <= 128, "达梦标识符不能超过 128 个字节");
     } else if kind != DriverKind::Sqlite {

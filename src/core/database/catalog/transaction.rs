@@ -32,7 +32,10 @@ impl TableTransaction {
     ) -> Result<(Self, oneshot::Receiver<Result<()>>)> {
         let kind = config.kind();
         ensure!(kind.language() == "sql", "此驱动不支持表事务");
-        if let ConnectionConfig::Postgres(server) | ConnectionConfig::Dameng(server) = &mut config {
+        if let ConnectionConfig::Postgres { server, .. }
+        | ConnectionConfig::Kingbase { server, .. }
+        | ConnectionConfig::Dameng { server, .. } = &mut config
+        {
             server.database = table.database.clone();
         }
         let (sender, jobs) = mpsc::channel();
@@ -47,6 +50,8 @@ impl TableTransaction {
                         &mut *driver,
                         if kind == DriverKind::Mysql {
                             "START TRANSACTION"
+                        } else if kind == DriverKind::Oracle {
+                            "SET TRANSACTION READ WRITE"
                         } else {
                             "BEGIN"
                         },

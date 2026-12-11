@@ -35,12 +35,16 @@ impl DatabaseConnection {
         table_folder.loaded = true;
         table_folder.children = tables;
         let mut nodes = vec![table_folder];
-        for section in [
-            Section::Views,
-            Section::MaterializedViews,
-            Section::Functions,
-            Section::Queries,
-        ] {
+        let sections: &[Section] = match self.profile.config.kind() {
+            DriverKind::SqlServer => &[Section::Views, Section::Functions, Section::Queries],
+            _ => &[
+                Section::Views,
+                Section::MaterializedViews,
+                Section::Functions,
+                Section::Queries,
+            ],
+        };
+        for section in sections.iter().cloned() {
             let mut node = Node::new(Object::PgFolder {
                 database: database.into(),
                 schema: schema.into(),
@@ -58,7 +62,7 @@ impl DatabaseConnection {
     pub(super) fn is_pg_relation(&self, table: &TableRef) -> bool {
         matches!(
             self.profile.config.kind(),
-            DriverKind::Postgres | DriverKind::Dameng
+            DriverKind::Postgres | DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Oracle
         ) && [Section::Views, Section::MaterializedViews]
             .into_iter()
             .any(|section| {
@@ -123,6 +127,12 @@ impl Workbench {
             if connection.generation != generation || !connection.main.connected {
                 return menu;
             }
+            if connection.profile.config.kind() == DriverKind::SqlServer
+                && matches!(&object, Object::PgFolder { section, .. } if *section != Section::Queries)
+            {
+                return menu
+                    .item(connection.catalog_list_refresh_item(&view, Some(object.clone())));
+            }
             match &object {
                 Object::CatalogItem {
                     database,
@@ -152,6 +162,9 @@ impl Workbench {
                             }
                         },
                     ));
+                    if connection.profile.config.kind() == DriverKind::SqlServer {
+                        return menu;
+                    }
                     for (label, icon, design) in [
                         ("设计视图", assets::IconName::SquarePen, true),
                         ("查看视图定义", assets::IconName::FileCode, false),
@@ -170,21 +183,19 @@ impl Workbench {
                     ));
                     return target.sql_view_export_item(&view, menu, connection);
                 }
-                Object::PgFunction {
-                    database,
-                    signature,
-                    ..
-                } => {
-                    let (inspect, database, signature) =
-                        (id.clone(), database.clone(), signature.clone());
+                Object::PgFunction { .. } => {
+                    let (inspect, item) = (id.clone(), object.clone());
                     menu = menu.item(tree_menu_item(
                         &view,
                         "查看函数定义",
                         assets::IconName::FileCode,
                         move |this, window, cx| {
-                            this.show_pg_function(&inspect, &database, &signature, window, cx);
+                            this.catalog_definition(&inspect, item.clone(), false, window, cx);
                         },
                     ));
+                    if connection.profile.config.kind() == DriverKind::SqlServer {
+                        return menu;
+                    }
                     let (edit, item) = (id.clone(), object.clone());
                     menu = menu.item(tree_menu_item(
                         &view,
@@ -227,13 +238,20 @@ impl Workbench {
                         .disabled(loading),
                     );
                     menu = menu.item(connection.pg_query_item(&view, database, name));
+                    if connection.profile.config.kind() == DriverKind::SqlServer {
+                        return menu.item(
+                            connection.catalog_list_refresh_item(&view, Some(object.clone())),
+                        );
+                    }
                     menu = menu.item(DatabaseConnection::new_table_item(
                         &view,
                         id.clone(),
                         generation,
                         object.clone(),
                     ));
-                    menu = connection.pg_catalog_menu(&view, menu, Some(database), Some(name), cx);
+                    if connection.profile.config.kind() != DriverKind::Oracle {
+                        menu = connection.pg_catalog_menu(&view, menu, Some(database), Some(name), cx);
+                    }
                 }
                 Object::PgFolder {
                     database,
@@ -282,26 +300,6 @@ impl Workbench {
             menu.item(connection.catalog_list_refresh_item(&view, Some(object.clone())))
         })
         .into_any_element()
-    }
-
-    pub(super) fn show_pg_function(
-        &mut self,
-        id: &str,
-        database: &str,
-        signature: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_object_definition(
-            id,
-            signature,
-            BrowseRequest::PgFunction {
-                database: database.into(),
-                signature: signature.into(),
-            },
-            window,
-            cx,
-        );
     }
 
     pub(super) fn show_object_definition(
@@ -557,7 +555,7 @@ impl PgCatalogTarget {
                     Some(db) => database == db && schema == Some(name),
                     None => database == name,
                 };
-                (connection.profile.config.kind()!=DriverKind::Dameng || (name!="SYS" && !matches!(&connection.profile.config, ConnectionConfig::Dameng(server) if name.eq_ignore_ascii_case(&server.user)))) && (self.database.is_some() || connection.profile.config.database() != name)
+                (connection.profile.config.kind()!=DriverKind::Dameng || (name!="SYS" && !matches!(&connection.profile.config, ConnectionConfig::Dameng { server, .. } if name.eq_ignore_ascii_case(&server.user)))) && (self.database.is_some() || connection.profile.config.database() != name)
                     && !connection.browse.tables.iter().any(|table| {
                         matches(&table.object.database, table.object.schema.as_deref())
                     })

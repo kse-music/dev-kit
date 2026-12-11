@@ -187,18 +187,35 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
         for connection_type in ConnectionType::ALL {
             let kind = connection_type.driver();
             h.click(cx, ("database-form-driver", connection_type as usize));
-            h.update(cx, |view, _, cx| {
+            h.update(cx, |view, window, cx| {
                 let form = view.database.form.as_ref().unwrap();
                 assert_eq!(form.connection_type, connection_type);
-                assert_eq!(form.port.read(cx).value(), kind.port().to_string());
+                assert_eq!(
+                    form.port.read(cx).value(),
+                    connection_type.port().to_string()
+                );
                 assert_eq!(form.database.read(cx).value(), kind.default_database());
                 if kind == DriverKind::Sqlite {
                     assert!(form.values(cx).is_err());
                     return;
                 }
+                if matches!(kind, DriverKind::Oracle | DriverKind::SqlServer) {
+                    form.user.update(cx, |s, cx| s.set_value("", window, cx));
+                    assert!(form.values(cx).is_err());
+                    form.user
+                        .update(cx, |s, cx| s.set_value("reader", window, cx));
+                    if kind == DriverKind::Oracle {
+                        assert!(form.values(cx).is_err());
+                        form.database
+                            .update(cx, |s, cx| s.set_value("TESTPDB", window, cx));
+                    }
+                }
                 let (profile, password) = form.values(cx).unwrap();
                 assert!(password.is_empty());
-                assert_eq!(profile.name, format!("127.0.0.1:{}", kind.port()));
+                assert_eq!(
+                    profile.name,
+                    format!("127.0.0.1:{}", connection_type.port())
+                );
                 assert_eq!(profile.config.kind(), kind);
                 assert_eq!(profile.config.connection_type(), connection_type);
                 assert!(!profile.config.endpoint().3, "{kind:?}");
@@ -256,7 +273,13 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 }
                 assert_eq!(
                     !window.find_all("database-form-database").is_empty(),
-                    matches!(kind, DriverKind::Postgres | DriverKind::Dameng)
+                    matches!(
+                        kind,
+                        DriverKind::Postgres
+                            | DriverKind::Dameng
+                            | DriverKind::SqlServer
+                            | DriverKind::Oracle
+                    )
                 );
                 assert_eq!(
                     !window.find_all("database-form-redis-mode").is_empty(),
@@ -270,6 +293,8 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                         DriverKind::Mysql
                             | DriverKind::Postgres
                             | DriverKind::Dameng
+                            | DriverKind::SqlServer
+                            | DriverKind::Oracle
                             | DriverKind::Elasticsearch
                     )
                 );
@@ -407,6 +432,40 @@ fn connection_form_saves_tls_and_cancel_keeps_the_saved_setting(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn sql_server_connection_form_remembers_explicit_certificate_trust(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::SqlServer as usize),
+    );
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        assert!(!form.trust_server_certificate);
+        form.user
+            .update(cx, |s, cx| s.set_value("reader", window, cx));
+    });
+    h.click(cx, "database-form-tls");
+    h.click(cx, "database-form-trust-server-certificate");
+    h.click(cx, "database-form-save");
+    let store = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let profile = store.load().unwrap().database.connections.remove(0);
+    assert!(
+        matches!(&profile.config, ConnectionConfig::SqlServer {server, trust_server_certificate: true, ..} if server.tls)
+    );
+    h.update(cx, |v, w, cx| {
+        v.open_database_form(Some(&profile.id), None, w, cx)
+    });
+    h.settle(cx);
+    h.update(cx, |v, _, _| {
+        assert!(v.database.form.as_ref().unwrap().trust_server_certificate)
+    });
+    h.click(cx, "database-form-tls");
+    h.update(cx, |v,_,cx| assert!(matches!(v.database.form.as_ref().unwrap().values(cx).unwrap().0.config, ConnectionConfig::SqlServer {server, trust_server_certificate: false, ..} if !server.tls)));
+}
+
+#[gpui_kit::test]
 fn dameng_form_restores_custom_endpoint_schema_and_protected_password(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));
@@ -434,7 +493,7 @@ fn dameng_form_restores_custom_endpoint_schema_and_protected_password(cx: &mut T
         .unwrap()
         .database;
     let profile = &saved.connections[0];
-    let ConnectionConfig::Dameng(server) = &profile.config else {
+    let ConnectionConfig::Dameng { server, .. } = &profile.config else {
         panic!("expected a DM8 profile")
     };
     assert_eq!(
@@ -526,6 +585,15 @@ fn network_connection_form_uses_host_and_port_for_blank_names(cx: &mut TestAppCo
             });
             form.port
                 .update(cx, |state, cx| state.set_value("15432", window, cx));
+            if matches!(
+                connection_type,
+                ConnectionType::Oracle | ConnectionType::SqlServer
+            ) {
+                form.user
+                    .update(cx, |s, cx| s.set_value("reader", window, cx));
+                form.database
+                    .update(cx, |s, cx| s.set_value("TESTDB", window, cx));
+            }
             for (name, expected) in [
                 ("", "db.example.test:15432"),
                 ("   ", "db.example.test:15432"),
@@ -609,6 +677,134 @@ fn nosql_profiles_round_trip_without_password_or_sql_only_fields(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn postgres_optional_database_round_trips_through_the_form(cx: &mut TestAppContext) {
+    check_optional_database_profile(cx, ConnectionType::Postgres, "5432", "postgres");
+}
+
+#[gpui_kit::test]
+fn kingbase_optional_database_round_trips_through_the_form(cx: &mut TestAppContext) {
+    check_optional_database_profile(cx, ConnectionType::Kingbase, "54321", "system");
+}
+
+fn check_optional_database_profile(
+    cx: &mut TestAppContext,
+    connection_type: ConnectionType,
+    port: &str,
+    user: &str,
+) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    let workspace = h.directory.path().join("workspace.sqlite3");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, ("database-form-driver", connection_type as usize));
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        assert!(form.database.read(cx).value().is_empty());
+        assert_eq!(form.port.read(cx).value(), port);
+        assert_eq!(form.user.read(cx).value(), user);
+        form.user
+            .update(cx, |s, cx| s.set_value("reader", window, cx));
+    });
+    for (input, saved, target) in [
+        ("  ", "", "reader"),
+        ("reporting", "reporting", "reporting"),
+    ] {
+        h.update(cx, |view, window, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            form.database
+                .update(cx, |s, cx| s.set_value(input, window, cx));
+        });
+        h.click(cx, "database-form-save");
+        let database = Store::at(workspace.clone()).load().unwrap().database;
+        let [profile] = database.connections.as_slice() else {
+            panic!("expected one saved connection");
+        };
+        assert_eq!(profile.config.connection_type(), connection_type);
+        let (ConnectionConfig::Postgres { server, .. } | ConnectionConfig::Kingbase { server, .. }) =
+            &profile.config
+        else {
+            panic!("expected a PostgreSQL-compatible connection");
+        };
+        assert_eq!(server.database, saved);
+        assert_eq!(profile.config.database(), target);
+        choose_connection_menu(&h, cx, 0, "编辑连接");
+        h.update(cx, |view, _, cx| {
+            let form = view.database.form.as_ref().unwrap();
+            assert_eq!(form.connection_type, connection_type);
+            assert_eq!(form.database.read(cx).value(), saved);
+        });
+    }
+    h.click(cx, "database-form-cancel");
+    choose_connection_menu(&h, cx, 0, "复制连接…");
+    h.click(cx, "database-form-save");
+    let saved = Store::at(workspace).load().unwrap().database;
+    assert_eq!(saved.connections.len(), 2);
+    assert_eq!(saved.connections[0].config, saved.connections[1].config);
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+fn postgres_optional_database_tests_and_opens_the_chosen_database(cx: &mut TestAppContext) {
+    check_pg_connection(cx, ConnectionType::Postgres, "DEVKIT_TEST_POSTGRES");
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable KingbaseES PostgreSQL-compatible endpoint"]
+fn kingbase_tests_and_opens_the_chosen_database(cx: &mut TestAppContext) {
+    check_pg_connection(cx, ConnectionType::Kingbase, "DEVKIT_TEST_KINGBASE");
+}
+
+fn check_pg_connection(cx: &mut TestAppContext, connection_type: ConnectionType, prefix: &str) {
+    let setting = |name| std::env::var(format!("{prefix}_{name}")).unwrap();
+    let database = setting("DATABASE");
+    let user = setting("USER");
+    let expected = if database.is_empty() {
+        &user
+    } else {
+        &database
+    };
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, ("database-form-driver", connection_type as usize));
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        for (field, value) in [
+            (&form.host, setting("HOST")),
+            (&form.port, setting("PORT")),
+            (&form.user, user.clone()),
+            (&form.password, setting("PASSWORD")),
+            (&form.database, database.clone()),
+        ] {
+            field.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+    });
+    h.click(cx, "database-test");
+    h.update(cx, |view, _, _| {
+        let form = view.database.form.as_ref().unwrap();
+        assert!(
+            form.feedback
+                .message()
+                .starts_with(&format!("连接成功 · {} ", connection_type.name())),
+            "{}",
+            form.feedback.message()
+        );
+    });
+    h.click(cx, "database-form-save");
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    h.update(cx, |view, _, _| {
+        let connection = &view.database.connections[0];
+        assert_eq!(connection.profile.config.connection_type(), connection_type);
+        let session = connection.main.session.as_ref().unwrap();
+        let response = session.execute("SELECT current_database()".into()).unwrap();
+        let result = futures::executor::block_on(response).unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(result.results[0].rows[0][0].text(), expected.as_str());
+    });
+    super::browser::test_support::open_sql_folders(&h, cx, expected);
+}
+
+#[gpui_kit::test]
 fn mysql_and_mariadb_keep_distinct_types_through_save_edit_and_copy(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "");
     let workspace = h.directory.path().join("workspace.sqlite3");
@@ -674,7 +870,7 @@ fn mysql_and_mariadb_keep_distinct_types_through_save_edit_and_copy(cx: &mut Tes
     );
     assert_eq!(stored.connections[0].config.endpoint().1, 13306);
     for profile in &stored.connections[1..] {
-        assert!(matches!(profile.config, ConnectionConfig::Mariadb(_)));
+        assert!(matches!(profile.config, ConnectionConfig::Mariadb { .. }));
         assert_eq!(profile.config.kind(), super::DriverKind::Mysql);
         assert_eq!(
             serde_json::to_value(&profile.config).unwrap()["driver"],
@@ -683,6 +879,165 @@ fn mysql_and_mariadb_keep_distinct_types_through_save_edit_and_copy(cx: &mut Tes
     }
     assert_eq!(stored.connections[1].config, stored.connections[2].config);
     assert_ne!(stored.connections[1].id, stored.connections[2].id);
+}
+
+#[gpui_kit::test]
+fn connection_form_only_expires_the_latest_success(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let h = Harness::new(cx, Tool::Base64, "");
+    let path = h.directory.path().join("connection-test.sqlite");
+    super::SqliteConfig::create_file(&path).unwrap();
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::Sqlite as usize),
+    );
+    h.update(cx, |view, window, cx| {
+        view.database
+            .form
+            .as_ref()
+            .unwrap()
+            .sqlite_path
+            .update(cx, |field, cx| {
+                field.set_value(path.to_string_lossy().into_owned(), window, cx)
+            });
+    });
+    let advance = |cx: &mut TestAppContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        h.settle(cx);
+    };
+    let message = |cx: &mut TestAppContext| {
+        h.update(cx, |view, window, _| {
+            window.try_find("database-form-message").map(|_| {
+                view.database
+                    .form
+                    .as_ref()
+                    .unwrap()
+                    .feedback
+                    .message()
+                    .to_owned()
+            })
+        })
+    };
+    h.click(cx, "database-test");
+    let success = message(cx).unwrap();
+    assert!(success.starts_with("连接成功 · SQLite"));
+    advance(cx, 2000);
+    h.click(cx, "database-test");
+    advance(cx, 2999);
+    assert_eq!(message(cx).as_deref(), Some(success.as_str()));
+    advance(cx, 1);
+    assert_eq!(message(cx), None);
+
+    h.click(cx, "database-test");
+    assert_eq!(message(cx).as_deref(), Some(success.as_str()));
+    std::fs::write(&path, b"invalid SQLite test fixture").unwrap();
+    h.click(cx, "database-test");
+    let failure = message(cx).unwrap();
+    assert!(failure.contains("无法读取 SQLite 数据库目录"), "{failure}");
+    h.click(cx, "database-form-name");
+    cx.update_window(h.window.into(), |_, window, cx| window.input("local", cx))
+        .unwrap();
+    advance(cx, 6000);
+    assert_eq!(message(cx).as_deref(), Some(failure.as_str()));
+    h.click(cx, "database-form-message-close");
+    assert_eq!(message(cx), None);
+}
+
+#[gpui_kit::test]
+fn connection_form_long_error_floats_over_the_parameters(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "");
+    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::Oracle as usize),
+    );
+    let layout = |window: &gpui_kit::Window| {
+        [
+            "database-form-driver-list",
+            "database-form-body",
+            "database-test",
+            "database-form-save",
+        ]
+        .map(|id| window.find(id).bounds())
+    };
+    h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_ref().unwrap();
+        form.name
+            .update(cx, |name, cx| name.set_value("本地测试连接", window, cx));
+    });
+    h.settle(cx);
+    let before = h.update(cx, |view, window, cx| {
+        let form = view.database.form.as_mut().unwrap();
+        form.feedback =
+            super::ConnectionFeedback::TestError("测试连接失败，无法加载测试客户端。\n".repeat(20));
+        cx.notify();
+        layout(window)
+    });
+    h.settle(cx);
+    let message_bounds = |window: &gpui_kit::Window| {
+        gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .find(|text| {
+                text.text()
+                    .starts_with("测试连接失败，无法加载测试客户端。")
+            })
+            .unwrap()
+            .bounds()
+    };
+    let (start, close_bounds) = cx
+        .update_window(h.window.into(), |_, window, cx| {
+            let after = layout(window);
+            assert_eq!(after, before);
+            let last = window.find((
+                "database-form-driver",
+                ConnectionType::Elasticsearch as usize,
+            ));
+            assert!(last.bounds().is_contained_within(&after[0]));
+            let feedback = window.find("database-form-message");
+            assert!(feedback.visible());
+            assert!(feedback.bounds().is_contained_within(&after[1]));
+            let close = window.find("database-form-message-close");
+            assert!(close.visible());
+            assert_eq!(close.label(), Some("关闭提示"));
+            let bounds = close.bounds();
+            assert!(bounds.is_contained_within(&feedback.bounds()));
+            assert!(bounds.top() - feedback.bounds().top() <= px(8.));
+            assert!(feedback.bounds().right() - bounds.right() <= px(8.));
+            let text = message_bounds(window);
+            assert!(text.right() <= bounds.left());
+            assert!(text.bottom() > feedback.bounds().bottom());
+            window.scroll(
+                "database-form-message",
+                ScrollDelta::Lines(point(0., -60.)),
+                cx,
+            );
+            (text, bounds)
+        })
+        .unwrap();
+    h.settle(cx);
+    h.update(cx, |_, window, _| {
+        let end = message_bounds(window);
+        assert!(end.top() < start.top());
+        assert!(end.bottom() <= window.find("database-form-message").bounds().bottom());
+        assert_eq!(
+            window.find("database-form-message-close").bounds(),
+            close_bounds
+        );
+        assert_eq!(layout(window), before);
+    });
+    h.click(cx, "database-form-message-close");
+    h.update(cx, |view, window, cx| {
+        assert!(window.try_find("database-form-message").is_none());
+        let form = view.database.form.as_ref().unwrap();
+        assert_eq!(form.connection_type, ConnectionType::Oracle);
+        assert_eq!(form.name.read(cx).value(), "本地测试连接");
+        assert_eq!(layout(window), before);
+    });
 }
 
 #[gpui_kit::test]
@@ -708,8 +1063,8 @@ fn connection_form_validates_before_saving_and_cancel_preserves_tools(cx: &mut T
     h.update(cx, |view, window, _| {
         assert!(view.database.connections.is_empty());
         let form = view.database.form.as_ref().unwrap();
-        assert!(form.error);
-        assert!(form.message.contains("主机不能为空"));
+        assert!(form.feedback.is_error());
+        assert!(form.feedback.message().contains("主机不能为空"));
         let feedback = window.find("database-form-message");
         assert!(feedback.visible());
         assert_eq!(window.find("database-connection-form").bounds(), panel);
@@ -723,7 +1078,15 @@ fn connection_form_validates_before_saving_and_cancel_preserves_tools(cx: &mut T
     .unwrap();
     h.settle(cx);
     h.update(cx, |view, window, _| {
-        assert!(view.database.form.as_ref().unwrap().message.is_empty());
+        assert!(
+            view.database
+                .form
+                .as_ref()
+                .unwrap()
+                .feedback
+                .message()
+                .is_empty()
+        );
         assert!(window.try_find("database-form-message").is_none());
     });
     h.click(cx, "database-form-cancel");
@@ -775,8 +1138,8 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
         h.click(cx, "database-test");
         h.update(cx, |view, _, _| {
             let form = view.database.form.as_ref().unwrap();
-            assert!(!form.error, "{}", form.message);
-            assert!(form.message.starts_with("连接成功"));
+            assert!(!form.feedback.is_error(), "{}", form.feedback.message());
+            assert!(form.feedback.message().starts_with("连接成功"));
         });
         h.click(cx, "database-form-save");
         choose_connection_menu(&h, cx, 0, "打开连接");

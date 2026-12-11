@@ -9,7 +9,7 @@ pub(super) fn add_connection(h: &Harness, cx: &mut TestAppContext, id: &str) {
             name: id.into(),
             command: String::new(),
             group: None,
-            config: ConnectionConfig::Mysql(ServerConfig {
+            config: ConnectionConfig::mysql(ServerConfig {
                 host: "127.0.0.1".into(),
                 port: 3306,
                 user: "test-only".into(),
@@ -67,11 +67,10 @@ pub(in crate::ui::database) fn open_sql_folders(
     database: &str,
 ) -> [SharedString; 4] {
     let (id, expanded) = h.update(cx, |view, _, _| {
-        let node = super::Node::find(
-            &view.database.connections[0].browse.nodes,
-            &super::Object::Database(database.into()),
-        )
-        .unwrap();
+        let browse = &view.database.connections[0].browse;
+        assert!(browse.error.is_none(), "{:?}", browse.error);
+        let node =
+            super::Node::find(&browse.nodes, &super::Object::Database(database.into())).unwrap();
         (node.element_id(), node.expanded)
     });
     if !expanded {

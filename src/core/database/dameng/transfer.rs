@@ -5,7 +5,6 @@ use crate::database::catalog::{
     transfer::{Format, Transfer, export_file, xlsx},
 };
 use anyhow::ensure;
-use calamine::{DataRef, Reader, Xlsx};
 use rust_xlsxwriter::{Format as ExcelFormat, Workbook};
 use std::{collections::HashSet, io::Write, path::Path};
 
@@ -199,72 +198,10 @@ impl DamengDriver {
         path: &Path,
         format: Format,
     ) -> Result<u64> {
-        if format != Format::Xlsx {
-            let mut reader = csv::ReaderBuilder::new()
-                .delimiter(format.delimiter())
-                .from_path(path)?;
-            let header = reader
-                .headers()?
-                .iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let mut insert = Import::new(self, source, meta, identity, &header)?;
-            for row in reader.records() {
-                let values = row?
-                    .iter()
-                    .map(|s| {
-                        if s == r"\N" {
-                            None
-                        } else {
-                            Some(if s.starts_with(r"\\") { &s[1..] } else { s }.into())
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                insert.row(&values)?;
-            }
-            return Ok(insert.count);
-        }
-        let mut book: Xlsx<_> = calamine::open_workbook(path)?;
-        let sheet = book
-            .sheet_names()
-            .into_iter()
-            .next()
-            .context("工作簿没有工作表")?;
-        let mut cells = book.worksheet_cells_reader(&sheet)?;
-        let mut next = xlsx::read_cell(&mut cells)?;
-        let (start, header) = xlsx::read_header(&mut cells, &mut next)?;
-        let mut insert = Import::new(self, source, meta, identity, &header)?;
-        let mut values = vec![None; header.len()];
-        let mut previous = None;
-        while let Some(cell) = next {
-            let (r, c) = cell.pos;
-            if let Some(idx) = c
-                .checked_sub(start)
-                .map(|n| n as usize)
-                .filter(|&n| n < header.len())
-            {
-                if previous.is_some_and(|(last, _)| last != r) {
-                    insert.row(&values)?;
-                    values.fill(None);
-                }
-                ensure!(
-                    previous.is_none_or(|pos| pos < cell.pos),
-                    "工作表单元格顺序无效"
-                );
-                previous = Some(cell.pos);
-                values[idx] = xlsx::cell_text(cell, false, false)?;
-            } else {
-                ensure!(
-                    cell.formula.is_none() && matches!(cell.value, DataRef::Empty),
-                    "数据列没有对应表头"
-                );
-            }
-            next = xlsx::read_cell(&mut cells)?;
-        }
-        if previous.is_some() {
-            insert.row(&values)?;
-        }
-        Ok(insert.count)
+        crate::database::catalog::transfer::read_import(path, format, |header| {
+            let mut insert = Import::new(self, source, meta, identity, header)?;
+            Ok(move |values: &[Option<String>]| insert.row(values))
+        })
     }
 
     pub(super) fn dump(

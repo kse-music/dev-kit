@@ -146,7 +146,10 @@ impl TableTarget {
                     (
                         matches!(
                             kind,
-                            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+                            DriverKind::Mysql
+                                | DriverKind::Postgres
+                                | DriverKind::Oracle
+                                | DriverKind::Dameng
                         )
                         .then_some(TableChange::Truncate),
                         assets::IconName::Eraser,
@@ -294,7 +297,7 @@ fn action_label(kind: DriverKind, change: &TableChange) -> &'static str {
         TableChange::Truncate
             if matches!(
                 kind,
-                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng
             ) =>
         {
             "截断表"

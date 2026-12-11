@@ -199,7 +199,10 @@ pub(super) fn complete(
     let text = text.clone();
     cx.spawn(async move |cx| {
         let request = BrowseRequest::Mongo(Operation::CollectionNames(scope.database.clone()));
-        let names = provider.catalog.names(&provider, &scope, request, cx).await;
+        let names = provider
+            .catalog
+            .names(&provider, &scope, request, false, cx)
+            .await;
         let current = provider
             .workbench
             .read_with(cx, |view, _| {

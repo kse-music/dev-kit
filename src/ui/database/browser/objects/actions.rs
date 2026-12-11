@@ -1,5 +1,5 @@
 use crate::ui::database::browser::*;
-use devkit::database::catalog::quote_identifier;
+use devkit::database::catalog::{RoutineAction, quote_identifier};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui::database::browser) enum CatalogClass {
@@ -131,12 +131,13 @@ impl Workbench {
             return;
         };
         let target = id.to_owned();
+        let Some(index) = self.database.connection_index(id) else {
+            return;
+        };
+        let kind = self.database.connections[index].profile.config.kind();
         self.load_object_sql(
             id,
-            BrowseRequest::PgRoutineCall {
-                database: database.clone(),
-                signature,
-            },
+            routine_request(kind, &database, &schema, &signature, RoutineAction::Call),
             w,
             cx,
             move |wb, sql, w, cx| {
@@ -185,14 +186,17 @@ impl Workbench {
                 },
                 Object::sql_folder(
                     database,
-                    (c.profile.config.kind() == DriverKind::Postgres).then_some(schema.as_str()),
+                    (c.profile.config.kind() != DriverKind::Dameng).then_some(schema.as_str()),
                     Section::Functions,
                 ),
                 "删除函数",
-                BrowseRequest::PgDropFunction {
-                    database: database.clone(),
-                    signature: signature.clone(),
-                },
+                routine_request(
+                    c.profile.config.kind(),
+                    database,
+                    schema,
+                    signature,
+                    RoutineAction::Drop,
+                ),
             ),
             Object::CatalogItem {
                 database,
@@ -444,7 +448,16 @@ impl Workbench {
                         let params = values[1].trim();
                         let returns = values[2].trim();
                         anyhow::ensure!(!returns.is_empty(), "请填写返回类型");
-                        if kind == DriverKind::Dameng {
+                        if kind == DriverKind::Oracle {
+                            let parameters = if params.is_empty() {
+                                String::new()
+                            } else {
+                                format!("({params})")
+                            };
+                            format!(
+                                "CREATE OR REPLACE FUNCTION {qualified}{parameters} RETURN {returns} AS\nBEGIN\n    RETURN 1;\nEND;\n/"
+                            )
+                        } else if kind == DriverKind::Dameng {
                             format!(
                                 "CREATE OR REPLACE FUNCTION {qualified}({params}) RETURN {returns} AS\nBEGIN\n    RETURN 1;\nEND;"
                             )
@@ -520,15 +533,20 @@ impl Workbench {
                 database,
                 schema,
                 signature,
-            } => (
-                database.clone(),
-                Some(schema),
-                BrowseRequest::PgFunction {
-                    database,
-                    signature,
-                },
-                String::new(),
-            ),
+            } => {
+                let kind = self.database.connections[self.database.connection_index(id).unwrap()]
+                    .profile
+                    .config
+                    .kind();
+                let request = routine_request(
+                    kind,
+                    &database,
+                    &schema,
+                    &signature,
+                    RoutineAction::Definition,
+                );
+                (database, Some(schema), request, String::new())
+            }
             Object::CatalogItem {
                 database,
                 section: Section::Views,
@@ -615,6 +633,26 @@ impl Workbench {
                 })),
             );
         }
+        if kind == DriverKind::SqlServer && section == Section::Functions {
+            let enabled = matches!(selected, Some(Object::PgFunction { .. }));
+            return Some(
+                row.child(
+                    object_button(
+                        "object-function-definition",
+                        assets::IconName::FileCode,
+                        "查看函数定义",
+                        enabled,
+                    )
+                    .on_click(cx.listener(move |wb, _, w, cx| {
+                        wb.open_catalog_selection(&id, TableMode::Data, w, cx)
+                    })),
+                )
+                .into_any_element(),
+            );
+        }
+        if kind == DriverKind::SqlServer {
+            return Some(row.into_any_element());
+        }
         let writable = connection.can_create_catalog_object();
         {
             let id = id.clone();
@@ -687,7 +725,11 @@ impl Workbench {
             }
         } else if matches!(
             kind,
-            DriverKind::Postgres | DriverKind::Dameng | DriverKind::Sqlite | DriverKind::Mongodb
+            DriverKind::Postgres
+                | DriverKind::Dameng
+                | DriverKind::Oracle
+                | DriverKind::Sqlite
+                | DriverKind::Mongodb
         ) {
             let (drop_id, item) = (id.clone(), selected.clone());
             row = row.child(
@@ -704,7 +746,10 @@ impl Workbench {
                 })),
             );
             if class == CatalogClass::Function
-                && matches!(kind, DriverKind::Postgres | DriverKind::Dameng)
+                && matches!(
+                    kind,
+                    DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle
+                )
             {
                 row = row.child(
                     object_button(
@@ -792,4 +837,46 @@ pub(super) fn object_button(
         .icon(action_icon(icon, enabled).size(px(14.)))
         .label(tr(label).to_owned())
         .disabled(!enabled)
+}
+fn routine_request(
+    kind: DriverKind,
+    database: &str,
+    schema: &str,
+    name: &str,
+    action: RoutineAction,
+) -> BrowseRequest {
+    if kind == DriverKind::Oracle {
+        return BrowseRequest::OracleRoutine {
+            table: TableRef {
+                database: database.into(),
+                schema: Some(schema.into()),
+                name: name.into(),
+            },
+            action,
+        };
+    }
+    let database = database.to_owned();
+    let signature = if kind == DriverKind::SqlServer {
+        format!(
+            "{}.{}",
+            quote_identifier(kind, schema),
+            quote_identifier(kind, name)
+        )
+    } else {
+        name.to_owned()
+    };
+    match action {
+        RoutineAction::Definition => BrowseRequest::PgFunction {
+            database,
+            signature,
+        },
+        RoutineAction::Call => BrowseRequest::PgRoutineCall {
+            database,
+            signature,
+        },
+        RoutineAction::Drop => BrowseRequest::PgDropFunction {
+            database,
+            signature,
+        },
+    }
 }

@@ -139,7 +139,10 @@ impl Target {
             },
             schema: if kind == DriverKind::Dameng {
                 Some(draft.database.clone())
-            } else if kind == DriverKind::Postgres {
+            } else if matches!(
+                kind,
+                DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
+            ) {
                 draft.schema.clone()
             } else {
                 None
@@ -325,9 +328,20 @@ impl Workbench {
                 .as_ref()
                 .context("数据库目录会话已关闭")
                 .and_then(|browser| {
-                    browser.load(BrowseRequest::ChatSchema {
-                        database: database.clone(),
-                    })
+                    browser.load(
+                        if kind == DriverKind::Oracle
+                            && let Some(schema) = &target.schema
+                        {
+                            BrowseRequest::SchemaChat {
+                                database: database.clone(),
+                                schema: schema.clone(),
+                            }
+                        } else {
+                            BrowseRequest::ChatSchema {
+                                database: database.clone(),
+                            }
+                        },
+                    )
                 })
         });
         let schema = target.schema.clone();
@@ -478,6 +492,8 @@ impl Workbench {
                 is_simple_redis_read_query(&command),
                 "执行生成的 Redis 命令？",
             ),
+            // T-SQL permits adjacent statements without separators and PL/SQL has procedural expressions.
+            DriverKind::SqlServer | DriverKind::Oracle => (false, "执行生成的 SQL？"),
             kind => (
                 super::completion::is_simple_read_query(&command, kind),
                 "执行生成的 SQL？",

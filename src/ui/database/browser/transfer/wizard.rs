@@ -81,6 +81,7 @@ impl TransferWizard {
             self.kind,
             DriverKind::Mysql
                 | DriverKind::Postgres
+                | DriverKind::Oracle
                 | DriverKind::Dameng
                 | DriverKind::Sqlite
                 | DriverKind::Mongodb
@@ -666,6 +667,7 @@ impl Workbench {
             kind,
             DriverKind::Mysql
                 | DriverKind::Postgres
+                | DriverKind::Oracle
                 | DriverKind::Dameng
                 | DriverKind::Sqlite
                 | DriverKind::Mongodb

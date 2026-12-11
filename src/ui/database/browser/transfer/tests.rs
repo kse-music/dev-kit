@@ -32,7 +32,7 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
     let mut server = main.clone();
     server.database = database.clone();
     let (session, ready) =
-        Session::connect(ConnectionConfig::Postgres(server), password.clone()).unwrap();
+        Session::connect(ConnectionConfig::postgres(server), password.clone()).unwrap();
     block_on(ready).unwrap().unwrap();
     let sql = |command: &str| {
         let result = block_on(session.execute(command.to_owned()).unwrap()).unwrap();
@@ -56,7 +56,7 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
         let profile = ConnectionProfile {
             id: "pg-xlsx".into(),
             name: "Excel fixture".into(),
-            config: ConnectionConfig::Postgres(main),
+            config: ConnectionConfig::postgres(main),
             command: String::new(),
             group: None,
         };
@@ -226,9 +226,9 @@ fn real_postgres_table_files_round_trip_from_object_list(cx: &mut TestAppContext
     };
     let mut target_profile = profile.clone();
     target_profile.database = target_db.clone();
-    let config = ConnectionConfig::Postgres(profile);
+    let config = ConnectionConfig::postgres(profile);
     let (session, ready) =
-        Session::connect(ConnectionConfig::Postgres(target_profile), password.clone()).unwrap();
+        Session::connect(ConnectionConfig::postgres(target_profile), password.clone()).unwrap();
     block_on(ready).unwrap().unwrap();
     let sql = |command: &str| {
         let result = block_on(session.execute(command.to_owned()).unwrap()).unwrap();

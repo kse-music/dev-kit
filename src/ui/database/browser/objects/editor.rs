@@ -575,7 +575,7 @@ impl Workbench {
         let advanced = editor.class == CatalogClass::View
             && matches!(
                 editor.driver,
-                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle
             );
         let bar = |id: &'static str, icon, label: &'static str| {
             Button::new(id)
@@ -784,11 +784,19 @@ impl Workbench {
                 .disabled(editor.busy)
         };
         let mut check = row("检查选项");
-        for (id, label, value) in [
-            ("view-check-none", "默认", None),
-            ("view-check-local", "本地", Some(ViewCheck::Local)),
-            ("view-check-cascaded", "级联", Some(ViewCheck::Cascaded)),
-        ] {
+        let choices = if editor.driver == DriverKind::Oracle {
+            &[
+                ("view-check-none", "默认", None),
+                ("view-check-cascaded", "启用", Some(ViewCheck::Cascaded)),
+            ][..]
+        } else {
+            &[
+                ("view-check-none", "默认", None),
+                ("view-check-local", "本地", Some(ViewCheck::Local)),
+                ("view-check-cascaded", "级联", Some(ViewCheck::Cascaded)),
+            ][..]
+        };
+        for &(id, label, value) in choices {
             check = check.child(button(id, label, editor.options.check == value).on_click(
                 cx.listener(move |wb, _, _, cx| {
                     wb.change_view_options(key, |options| options.check = value, cx);
@@ -833,7 +841,7 @@ impl Workbench {
                         }),
                     )
                 })))
-        } else if editor.driver == DriverKind::Dameng {
+        } else if matches!(editor.driver, DriverKind::Oracle | DriverKind::Dameng) {
             options
         } else {
             options.child(row("安全屏障").children([false, true].map(|barrier| {

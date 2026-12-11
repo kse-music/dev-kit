@@ -43,8 +43,8 @@ fn fixture(cx: &mut TestAppContext, backend: &str, command: &str) -> (Harness, u
             tls: false,
         };
         let config = match backend {
-            "postgres" => ConnectionConfig::Postgres(server),
-            "mariadb" => ConnectionConfig::Mariadb(server),
+            "postgres" => ConnectionConfig::postgres(server),
+            "mariadb" => ConnectionConfig::mariadb(server),
             _ => panic!("unsupported synthetic database"),
         };
         (config, env::var("DEVKIT_TEST_RESULT_PASSWORD").unwrap())

@@ -11,11 +11,14 @@ mod elasticsearch;
 mod mongodb;
 mod mysql;
 mod nosql;
+mod oracle;
 mod password;
 mod postgres;
 mod redis;
 mod result;
+mod server_catalog;
 mod session;
+mod sql_server;
 mod sqlite;
 
 pub use config::{
@@ -73,11 +76,18 @@ fn connect_driver(
 ) -> Result<(Box<dyn DatabaseDriver>, String, CancelAction)> {
     match config {
         ConnectionConfig::Sqlite(config) => sqlite::connect(config),
-        ConnectionConfig::Mysql(config) | ConnectionConfig::Mariadb(config) => {
-            mysql::connect(config, password)
+        ConnectionConfig::Mysql { server: config, .. }
+        | ConnectionConfig::Mariadb { server: config, .. } => mysql::connect(config, password),
+        ConnectionConfig::Postgres { server, .. } | ConnectionConfig::Kingbase { server, .. } => {
+            postgres::connect(server, password, config.connection_type())
         }
-        ConnectionConfig::Postgres(config) => postgres::connect(config, password),
-        ConnectionConfig::Dameng(config) => dameng::connect(config, password),
+        ConnectionConfig::Dameng { server: config, .. } => dameng::connect(config, password),
+        ConnectionConfig::SqlServer {
+            server,
+            trust_server_certificate,
+            ..
+        } => sql_server::connect(server, password, *trust_server_certificate),
+        ConnectionConfig::Oracle { server: config, .. } => oracle::connect(config, password),
         ConnectionConfig::Mongodb(config) => mongodb::connect(config, password),
         ConnectionConfig::Redis(config) => redis::connect(config, password),
         ConnectionConfig::Elasticsearch(config) => elasticsearch::connect(config, password),

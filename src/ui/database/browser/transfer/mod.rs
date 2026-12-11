@@ -127,7 +127,7 @@ impl TableTarget {
                     },
                 )
                 .is_some(),
-                DriverKind::Postgres | DriverKind::Dameng => {
+                DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng => {
                     [Section::Views, Section::MaterializedViews]
                         .into_iter()
                         .any(|section| {
@@ -156,7 +156,11 @@ impl TableTarget {
         anyhow::ensure!(
             matches!(
                 kind,
-                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng | DriverKind::Sqlite
+                DriverKind::Mysql
+                    | DriverKind::Postgres
+                    | DriverKind::Oracle
+                    | DriverKind::Dameng
+                    | DriverKind::Sqlite
             ) && (Node::find(nodes, &table).is_some() || export_view),
             "请刷新并重新选择目标对象"
         );
@@ -183,7 +187,11 @@ impl Workbench {
         let kind = connection.profile.config.kind();
         let sql_transfer = matches!(
             kind,
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng | DriverKind::Sqlite
+            DriverKind::Mysql
+                | DriverKind::Postgres
+                | DriverKind::Oracle
+                | DriverKind::Dameng
+                | DriverKind::Sqlite
         );
         let mongo = kind == DriverKind::Mongodb;
         let busy = !connection.main.connected
@@ -296,7 +304,10 @@ impl Workbench {
                 let result = match path {
                     Ok(Some(path)) => this.run_transfer_request(
                         target.clone(),
-                        if matches!(kind, DriverKind::Postgres | DriverKind::Dameng) {
+                        if matches!(
+                            kind,
+                            DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng
+                        ) {
                             BrowseRequest::PgDump {
                                 table: target.table,
                                 path,
@@ -417,7 +428,7 @@ impl Workbench {
         let table = target.table.clone();
         let request = match connection.profile.config.kind() {
             DriverKind::Mysql => BrowseRequest::MysqlTransfer { table, transfer },
-            DriverKind::Postgres | DriverKind::Dameng => {
+            DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng => {
                 BrowseRequest::PgTransfer { table, transfer }
             }
             DriverKind::Sqlite => BrowseRequest::SqliteTransfer { table, transfer },

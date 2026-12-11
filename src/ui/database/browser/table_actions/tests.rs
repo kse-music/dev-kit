@@ -123,10 +123,10 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
     h.click(cx, ("module", 1usize));
     h.update(cx, |v, _, cx| {
         let c = &mut v.database.connections[0];
-        let ConnectionConfig::Mysql(config) = &c.profile.config else {
+        let ConnectionConfig::Mysql { server: config, .. } = &c.profile.config else {
             unreachable!()
         };
-        c.profile.config = ConnectionConfig::Postgres(config.clone());
+        c.profile.config = ConnectionConfig::postgres(config.clone());
         c.main.connected = true;
         let mut db = Node::new(Object::Database("demo".into()));
         db.loaded = true;
@@ -210,9 +210,9 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         };
         let config = |server| {
             if postgres {
-                ConnectionConfig::Postgres(server)
+                ConnectionConfig::postgres(server)
             } else {
-                ConnectionConfig::Mysql(server)
+                ConnectionConfig::mysql(server)
             }
         };
         let (setup, ready) = Session::connect(

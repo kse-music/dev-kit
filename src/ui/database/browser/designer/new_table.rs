@@ -41,7 +41,7 @@ impl DatabaseConnection {
         if !self.main.connected || !kind.has_table_designer() {
             return None;
         }
-        if kind == DriverKind::Postgres
+        if matches!(kind, DriverKind::Postgres | DriverKind::Oracle)
             && let Object::Database(_) = object
         {
             let node = Node::find(&self.browse.nodes, object)?;
@@ -76,7 +76,9 @@ impl DatabaseConnection {
                 section: Section::Tables,
             },
         };
-        Node::find(&self.browse.nodes, &folder).map(|_| folder)
+        Node::find(&self.browse.nodes, &folder)
+            .filter(|n| kind != DriverKind::Oracle || !n.system)
+            .map(|_| folder)
     }
 
     pub(in crate::ui::database::browser) fn new_table_item(
@@ -158,13 +160,15 @@ impl Workbench {
             _ => return,
         };
         let kind = connection.profile.config.kind();
-        let schema = (kind == DriverKind::Postgres).then(|| {
+        let schema = (matches!(kind, DriverKind::Postgres | DriverKind::Oracle)).then(|| {
             let schemas: Vec<SharedString> = Node::find(
                 &connection.browse.nodes,
                 &Object::Database(database.clone()),
             )
             .into_iter()
             .flat_map(|n| &n.children)
+            .filter(|n| connection.visible_node(n))
+            .filter(|n| kind != DriverKind::Oracle || !n.system)
             .filter_map(|n| match &n.object {
                 Object::Schema { name, .. } => Some(name.clone().into()),
                 _ => None,

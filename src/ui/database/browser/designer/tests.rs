@@ -276,9 +276,9 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
             tls: false,
         };
         let config = if pg {
-            ConnectionConfig::Postgres(server)
+            ConnectionConfig::postgres(server)
         } else {
-            ConnectionConfig::Mysql(server)
+            ConnectionConfig::mysql(server)
         };
         let (conn, ready) = Session::connect(config.clone(), setting("PASSWORD")).unwrap();
         block_on(ready).unwrap().unwrap();

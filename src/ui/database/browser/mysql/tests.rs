@@ -20,7 +20,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     let value = |name| std::env::var(format!("DEVKIT_TEST_MYSQL_{name}")).unwrap();
     let database = format!("menu_objects_{}", uuid::Uuid::new_v4().simple());
     let password = value("PASSWORD");
-    let config = ConnectionConfig::Mysql(ServerConfig {
+    let config = ConnectionConfig::mysql(ServerConfig {
         host: value("HOST"),
         port: value("PORT").parse().unwrap(),
         user: value("USER"),
@@ -287,7 +287,7 @@ fn mysql_table_files_use_object_list_menus_and_roll_back_errors(cx: &mut TestApp
     let value = |name| std::env::var(format!("DEVKIT_TEST_MYSQL_{name}")).unwrap();
     let db = format!("files_{}", uuid::Uuid::new_v4().simple());
     let qualified_db = quote_identifier(super::DriverKind::Mysql, &db);
-    let config = ConnectionConfig::Mysql(ServerConfig {
+    let config = ConnectionConfig::mysql(ServerConfig {
         host: value("HOST"),
         port: value("PORT").parse().unwrap(),
         user: value("USER"),
@@ -443,7 +443,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
         tls: false,
     };
     let (setup, ready) =
-        Session::connect(ConnectionConfig::Mysql(server.clone()), password.clone()).unwrap();
+        Session::connect(ConnectionConfig::mysql(server.clone()), password.clone()).unwrap();
     block_on(ready).unwrap().unwrap();
     let sql = |sql: String| {
         let result = block_on(setup.execute(sql).unwrap()).unwrap();
@@ -457,7 +457,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
             .into(),
     );
     server.database = db.clone();
-    let config = ConnectionConfig::Mysql(server);
+    let config = ConnectionConfig::mysql(server);
     let h = Harness::new(cx, Tool::Base64, "");
     h.update(cx, |view, window, cx| {
         let mut c = DatabaseConnection::new(

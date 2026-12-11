@@ -113,6 +113,12 @@ impl TableTarget {
                                 false,
                             ));
                     }
+                    DriverKind::Oracle if table => {
+                        let owner=target.table.schema.as_deref().unwrap_or("").replace('\'',"''");
+                        let object=target.table.name.replace('\'',"''");
+                        menu=menu.item(item("分析表…",format!("BEGIN SYS.DBMS_STATS.GATHER_TABLE_STATS('{owner}','{object}'); END;"),true))
+                            .item(item("获取行的总数",format!("SELECT COUNT(*) AS total FROM {qualified}"),false));
+                    }
                     DriverKind::Dameng => {
                         menu = menu
                             .item(item(

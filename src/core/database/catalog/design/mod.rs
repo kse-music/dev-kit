@@ -1,3 +1,4 @@
+pub(in crate::database) mod dictionary;
 use super::table_change::validate_name;
 use super::{TableRef, quote_identifier};
 use crate::database::{Cell, DriverKind, ResultSet};
@@ -50,6 +51,11 @@ impl FieldDesign {
             Self {
                 data_type: "text".into(),
                 length: String::new(),
+                ..Self::default()
+            }
+        } else if kind == DriverKind::Oracle {
+            Self {
+                data_type: "varchar2".into(),
                 ..Self::default()
             }
         } else {
@@ -159,6 +165,31 @@ pub const FIELD_TYPES: &[&str] = &[
 pub const SQLITE_FIELD_TYPES: &[&str] =
     &["int", "integer", "real", "text", "blob", "numeric", "any"];
 pub const SQLITE_STRICT_FIELD_TYPES: &[&str] = &["int", "integer", "real", "text", "blob", "any"];
+pub const ORACLE_FIELD_TYPES: &[&str] = &[
+    "varchar2",
+    "nvarchar2",
+    "char",
+    "nchar",
+    "number",
+    "float",
+    "binary_float",
+    "binary_double",
+    "integer",
+    "smallint",
+    "int",
+    "numeric",
+    "decimal",
+    "real",
+    "date",
+    "timestamp",
+    "timestamp with time zone",
+    "timestamp with local time zone",
+    "raw",
+    "clob",
+    "nclob",
+    "blob",
+    "varchar",
+];
 
 fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -493,7 +524,12 @@ impl DesignEdit {
                 }
             } else if old.is_none_or(|o| o.sql_type() != f.sql_type()) {
                 ensure!(
-                    FIELD_TYPES.contains(&f.data_type.to_ascii_lowercase().as_str())
+                    (if kind == DriverKind::Oracle {
+                        ORACLE_FIELD_TYPES
+                    } else {
+                        FIELD_TYPES
+                    })
+                    .contains(&f.data_type.to_ascii_lowercase().as_str())
                         || matches!(
                             (kind, f.data_type.as_str()),
                             (
@@ -565,7 +601,7 @@ impl DesignEdit {
             }
             let mut d = format!("{} {}", q(&f.name), f.sql_type());
             if let Some(expr) = &f.generated
-                && kind == DriverKind::Dameng
+                && matches!(kind, DriverKind::Oracle | DriverKind::Dameng)
             {
                 d.push_str(&format!(" AS ({expr})"));
             } else if let Some(expr) = &f.generated {
@@ -648,7 +684,12 @@ impl DesignEdit {
                     order.insert(i, f.source);
                 }
                 let Some(o) = old else {
-                    alter.push(format!("ADD COLUMN {}{position}", column(f)));
+                    let add = if kind == DriverKind::Oracle {
+                        "ADD"
+                    } else {
+                        "ADD COLUMN"
+                    };
+                    alter.push(format!("{add} {}{position}", column(f)));
                     continue;
                 };
                 if kind == DriverKind::Mysql {
@@ -688,7 +729,7 @@ impl DesignEdit {
                         ));
                     }
                     if o.sql_type() != f.sql_type() {
-                        if kind == DriverKind::Dameng {
+                        if matches!(kind, DriverKind::Oracle | DriverKind::Dameng) {
                             alter.push(format!("MODIFY {} {}", q(&f.name), f.sql_type()));
                         } else {
                             alter.push(format!(
@@ -698,7 +739,9 @@ impl DesignEdit {
                             ));
                         }
                     }
-                    if o.not_null != f.not_null && kind == DriverKind::Dameng {
+                    if o.not_null != f.not_null
+                        && matches!(kind, DriverKind::Oracle | DriverKind::Dameng)
+                    {
                         alter.push(format!(
                             "MODIFY {} {}",
                             q(&f.name),
@@ -723,7 +766,7 @@ impl DesignEdit {
             }
             if !alter.is_empty() {
                 table_statement = Some(statements.len());
-                if kind == DriverKind::Dameng {
+                if matches!(kind, DriverKind::Oracle | DriverKind::Dameng) {
                     statements.extend(
                         alter
                             .into_iter()
@@ -764,7 +807,10 @@ impl DesignEdit {
                 }
             ));
         }
-        if matches!(kind, DriverKind::Postgres | DriverKind::Dameng) {
+        if matches!(
+            kind,
+            DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle
+        ) {
             for f in &self.after.fields {
                 let old = f
                     .source

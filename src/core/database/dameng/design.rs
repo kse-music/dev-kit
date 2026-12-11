@@ -1,10 +1,7 @@
 use super::{edit::quote, *};
 use crate::database::catalog::{
     TableChange, TableRef,
-    design::{
-        DesignCatalog, DesignItem, DesignSnapshot, ItemGroup, TableDefinition, TableObjects, cell,
-        fields,
-    },
+    design::{DesignCatalog, DesignSnapshot, TableDefinition, cell, fields},
 };
 use anyhow::ensure;
 
@@ -55,97 +52,18 @@ impl DamengDriver {
             "SELECT COMMENT$ FROM SYS.SYSTABLECOMMENTS WHERE SCHNAME=? AND TVNAME=?",
             &params,
         )?;
-        let mut objects = TableObjects::default();
         let indexes=self.catalog_query("SELECT i.INDEX_NAME, i.UNIQUENESS, k.COLUMN_NAME, k.DESCEND
              FROM SYS.ALL_INDEXES i JOIN SYS.ALL_IND_COLUMNS k ON k.INDEX_OWNER=i.OWNER AND k.INDEX_NAME=i.INDEX_NAME
              WHERE i.TABLE_OWNER=? AND i.TABLE_NAME=? AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c WHERE c.OWNER=i.TABLE_OWNER AND c.TABLE_NAME=i.TABLE_NAME AND c.INDEX_NAME=i.INDEX_NAME)
              ORDER BY i.INDEX_NAME,k.COLUMN_POSITION",&params)?;
-        for group in indexes.rows.chunk_by(|a, b| a[0] == b[0]) {
-            let row = &group[0];
-            let keys = group
-                .iter()
-                .map(|r| {
-                    format!(
-                        "{}{}",
-                        quote(&cell(r, 2)),
-                        if cell(r, 3) == "DESC" { " DESC" } else { "" }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            objects
-                .items_mut(ItemGroup::Index)
-                .push(DesignItem::existing(
-                    cell(row, 0),
-                    if cell(row, 1) == "UNIQUE" {
-                        "UNIQUE"
-                    } else {
-                        "INDEX"
-                    },
-                    &keys,
-                    "",
-                ));
-        }
         let cons=self.catalog_query("SELECT c.CONSTRAINT_NAME,c.CONSTRAINT_TYPE,c.SEARCH_CONDITION,k.COLUMN_NAME,r.OWNER,r.TABLE_NAME,rk.COLUMN_NAME,c.DELETE_RULE
             FROM SYS.ALL_CONSTRAINTS c LEFT JOIN SYS.ALL_CONS_COLUMNS k ON k.OWNER=c.OWNER AND k.CONSTRAINT_NAME=c.CONSTRAINT_NAME
             LEFT JOIN SYS.ALL_CONSTRAINTS r ON r.OWNER=c.R_OWNER AND r.CONSTRAINT_NAME=c.R_CONSTRAINT_NAME
             LEFT JOIN SYS.ALL_CONS_COLUMNS rk ON rk.OWNER=r.OWNER AND rk.CONSTRAINT_NAME=r.CONSTRAINT_NAME AND rk.POSITION=k.POSITION
             WHERE c.OWNER=? AND c.TABLE_NAME=? AND c.CONSTRAINT_TYPE IN ('C','U','R') ORDER BY c.CONSTRAINT_NAME,k.POSITION",&params)?;
-        for group in cons.rows.chunk_by(|a, b| a[0] == b[0]) {
-            let row = &group[0];
-            let keys = |i| {
-                group
-                    .iter()
-                    .map(|r| quote(&cell(r, i)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let (kind, item) = match cell(row, 1).as_str() {
-                "C" => (
-                    ItemGroup::Check,
-                    DesignItem::existing(cell(row, 0), "", &cell(row, 2), ""),
-                ),
-                "U" => (
-                    ItemGroup::Index,
-                    DesignItem::existing(cell(row, 0), "UNIQUE CONSTRAINT", &keys(3), ""),
-                ),
-                _ => {
-                    let mut item = DesignItem::existing(cell(row, 0), &keys(3), &keys(6), "");
-                    item.referenced_schema = cell(row, 4);
-                    item.referenced_table = cell(row, 5);
-                    item.on_delete = cell(row, 7);
-                    (ItemGroup::ForeignKey, item)
-                }
-            };
-            objects.items_mut(kind).push(item);
-        }
         let triggers=self.catalog_query("SELECT TRIGGER_NAME,TRIGGERING_TYPE,TRIGGERING_EVENT,TRIGGER_BODY FROM SYS.ALL_TRIGGERS WHERE
                  TABLE_OWNER=? AND TABLE_NAME=? ORDER BY TRIGGER_NAME",&params)?;
-        for row in &triggers.rows {
-            let timing = cell(row, 1);
-            let event = cell(row, 2);
-            let qualifier = format!(
-                "{} {event}",
-                timing
-                    .split(" EACH ROW")
-                    .next()
-                    .unwrap_or(&timing)
-                    .trim_end_matches(" STATEMENT")
-            );
-            let rules = if timing.contains("EACH ROW") {
-                "FOR EACH ROW"
-            } else {
-                ""
-            };
-            objects
-                .items_mut(ItemGroup::Trigger)
-                .push(DesignItem::existing(
-                    cell(row, 0),
-                    &qualifier,
-                    &cell(row, 3),
-                    rules,
-                ));
-        }
+        let objects = super::super::catalog::design::dictionary::objects(indexes, cons, triggers);
         Ok(DesignCatalog {
             snapshot: DesignSnapshot {
                 definition: TableDefinition {

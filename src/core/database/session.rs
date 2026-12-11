@@ -38,8 +38,8 @@ impl Session {
     ) -> Result<(Self, oneshot::Receiver<Result<String>>)> {
         config.validate()?;
         ensure!(
-            schema.is_none() || config.kind() == DriverKind::Postgres,
-            "查询模式仅用于 PostgreSQL"
+            schema.is_none() || matches!(config.kind(), DriverKind::Postgres | DriverKind::Oracle),
+            "此驱动不支持指定查询模式"
         );
         let (sender, receiver) = mpsc::channel::<Query>();
         let (ready, response) = oneshot::channel();
@@ -61,10 +61,20 @@ impl Session {
                         }
                     };
                 if let Some(schema) = schema {
-                    let command = format!(
-                        "SET search_path TO {}; SELECT current_schema()",
-                        catalog::quote_identifier(DriverKind::Postgres, &schema)
-                    );
+                    let name = catalog::quote_identifier(config.kind(), &schema);
+                    let command = if config.kind() == DriverKind::Oracle {
+                        let set = driver.execute(
+                            &format!("ALTER SESSION SET CURRENT_SCHEMA = {name}"),
+                            &cancelled,
+                        );
+                        if let Some(error) = set.error {
+                            let _ = ready.send(Err(anyhow::anyhow!("无法设置查询模式：{error}")));
+                            return;
+                        }
+                        "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL".into()
+                    } else {
+                        format!("SET search_path TO {name}; SELECT current_schema()")
+                    };
                     let result = driver.execute(&command, &cancelled);
                     let active = result
                         .results

@@ -264,13 +264,16 @@ fn dameng_schema_arrow_only_appears_after_opening(cx: &mut TestAppContext) {
             ConnectionProfile {
                 id: "dm".into(),
                 name: "DM".into(),
-                config: ConnectionConfig::Dameng(ServerConfig {
-                    host: "localhost".into(),
-                    port: 5236,
-                    user: "fixture".into(),
-                    database: String::new(),
-                    tls: false,
-                }),
+                config: ConnectionConfig::Dameng {
+                    show_system_objects: false,
+                    server: ServerConfig {
+                        host: "localhost".into(),
+                        port: 5236,
+                        user: "fixture".into(),
+                        database: String::new(),
+                        tls: false,
+                    },
+                },
                 command: String::new(),
                 group: None,
             },
@@ -318,6 +321,683 @@ fn dameng_schema_arrow_only_appears_after_opening(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dameng_oracle_system_objects_toggle_independently(cx: &mut TestAppContext) {
+    check_system_objects_toggle(cx, [("dameng", 5236), ("oracle", 1521)]);
+}
+
+#[gpui_kit::test]
+fn mysql_postgres_system_objects_toggle_independently(cx: &mut TestAppContext) {
+    check_system_objects_toggle(cx, [("mysql", 3306), ("postgres", 5432)]);
+}
+
+#[gpui_kit::test]
+fn mariadb_kingbase_system_objects_toggle_independently(cx: &mut TestAppContext) {
+    check_system_objects_toggle(cx, [("mariadb", 3306), ("kingbase", 54321)]);
+}
+
+fn check_system_objects_toggle(cx: &mut TestAppContext, drivers: [(&str, u16); 2]) {
+    use super::{Node, Object};
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    let rows = h.update(cx, |v, w, cx| {
+        let mut rows = Vec::new();
+        for (driver, port) in drivers {
+            let flat = matches!(driver, "mysql" | "mariadb" | "dameng");
+            let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "driver": driver, "settings": {"host": "localhost", "port": port,
+                    "user": "fixture", "database": "service", "tls": false}
+            }))
+            .unwrap();
+            let mut c = DatabaseConnection::new(
+                ConnectionProfile {
+                    id: driver.into(),
+                    name: driver.into(),
+                    group: None,
+                    command: String::new(),
+                    config,
+                },
+                w,
+                cx,
+            );
+            c.main.connected = true;
+            c.browse.expanded = true;
+            let mut service = Node::new(Object::Database("service".into()));
+            service.loaded = true;
+            service.expanded = true;
+            for (name, system) in [("SYS_APP", false), ("SYS", true)] {
+                let mut n = Node::new(if flat {
+                    Object::Database(name.into())
+                } else {
+                    Object::Schema {
+                        database: "service".into(),
+                        name: name.into(),
+                    }
+                });
+                n.system = system;
+                rows.push(n.element_id());
+                if flat {
+                    c.browse.nodes.push(n);
+                } else {
+                    service.children.push(n);
+                }
+            }
+            if !flat {
+                c.browse.nodes.push(service);
+            }
+            v.database.connections.push(c);
+        }
+        rows
+    });
+    h.settle(cx);
+    for (toggle, first, second) in [
+        (None, false, false),
+        (Some(0), true, false),
+        (Some(1), true, true),
+        (Some(0), false, true),
+    ] {
+        if let Some(index) = toggle {
+            choose_connection_menu(&h, cx, index, "显示系统对象");
+        }
+        h.update(cx, |_, w, _| {
+            for (row, visible) in rows.iter().zip([true, first, true, second]) {
+                assert_eq!(w.try_find(row.clone()).is_some(), visible);
+            }
+        });
+    }
+    h.reopen(cx).update(cx, |v, _, _| {
+        assert!(!v.database.connections[0].shows_system_objects());
+        assert!(v.database.connections[1].shows_system_objects());
+    });
+}
+
+#[gpui_kit::test]
+fn sql_server_system_objects_toggle_preserves_custom_schemas_and_preference(
+    cx: &mut TestAppContext,
+) {
+    use super::{Node, Object};
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let icons = std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
+    cx.update(|cx| {
+        let icons = icons.clone();
+        gpui_kit::component::set_icon_resolver(cx, move |path, _| {
+            icons.borrow_mut().insert(path.to_owned());
+            None
+        });
+    });
+    h.click(cx, ("module", 1usize));
+    let (database_row, schema_rows) = h.update(cx, |v, w, cx| {
+        // A saved connection from before the visibility setting existed.
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "driver": "sql-server", "settings": {"server": {
+                "host": "localhost", "port": 1433, "user": "fixture", "database": "", "tls": false
+            }}
+        }))
+        .unwrap();
+        for id in ["first", "second"] {
+            let mut c = DatabaseConnection::new(
+                ConnectionProfile {
+                    id: id.into(),
+                    name: id.into(),
+                    group: None,
+                    command: String::new(),
+                    config: config.clone(),
+                },
+                w,
+                cx,
+            );
+            c.main.connected = true;
+            c.browse.expanded = true;
+            let mut db = Node::new(Object::Database("master_data".into()));
+            db.loaded = true;
+            db.expanded = true;
+            for (name, system) in [
+                ("dbo", false),
+                ("db_custom", false),
+                ("sys_archive", false),
+                ("sys", true),
+                ("db_owner", true),
+            ] {
+                let mut n = Node::new(Object::Schema {
+                    database: "master_data".into(),
+                    name: name.into(),
+                });
+                n.system = system;
+                db.children.push(n);
+            }
+            c.browse.nodes.push(db);
+            v.database.connections.push(c);
+        }
+        let db = &v.database.connections[0].browse.nodes[0];
+        (
+            db.element_id(),
+            db.children.iter().map(Node::element_id).collect::<Vec<_>>(),
+        )
+    });
+    h.settle(cx);
+    for show in [false, true, false] {
+        h.click(cx, database_row.clone());
+        h.update(cx, |v, w, _| {
+            assert_eq!(v.database.connections[0].shows_system_objects(), show);
+            assert!(!v.database.connections[1].shows_system_objects());
+            for (i, id) in schema_rows.iter().enumerate() {
+                assert_eq!(w.try_find(id.clone()).is_some(), i < 3 || show);
+                assert_eq!(
+                    w.try_find(("database-object-list-row", i)).is_some(),
+                    i < 3 || show
+                );
+            }
+        });
+        icons.borrow_mut().clear();
+        cx.update_window(h.window.into(), |_, w, cx| {
+            w.right_click(("database-connection", 0usize), cx)
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, w, cx| {
+            let mut menu = w.within("popup-menu");
+            let toggle = menu.find_by_label("显示系统对象");
+            assert_eq!(toggle.checked().unwrap_or(false), show);
+            let eye = if show {
+                "icons/eye.svg"
+            } else {
+                "icons/eye-off.svg"
+            };
+            assert!(icons.borrow().contains(eye), "missing {eye}");
+            assert_eq!(icons.borrow().contains("icons/check.svg"), show);
+            menu.click(toggle.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        h.settle(cx);
+    }
+    let reopened = h.reopen(cx);
+    reopened.update(cx, |v, _, _| {
+        assert!(v.database.connections[0].shows_system_objects());
+        assert!(!v.database.connections[1].shows_system_objects());
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable SQL Server instance configured via DEVKIT_TEST_SQLSERVER_*"]
+fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut TestAppContext) {
+    use super::{Node, Object, Section, TableMode};
+    use crate::ui::database::DatabaseState;
+    use devkit::database::SavedDatabase;
+    use gpui_kit::test::TestQueryExt;
+    let setting = |key| std::env::var(format!("DEVKIT_TEST_SQLSERVER_{key}")).unwrap();
+    let flag = |key| {
+        std::env::var(format!("DEVKIT_TEST_SQLSERVER_{key}"))
+            .is_ok_and(|v| v.parse::<bool>().unwrap())
+    };
+    let db = setting("DATABASE");
+    let id = "sql-server-test";
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    h.update(cx, |v, w, cx| {
+        let profile = ConnectionProfile {
+            id: id.into(),
+            name: "SQL Server".into(),
+            group: None,
+            command: String::new(),
+            config: ConnectionConfig::SqlServer {
+                show_system_objects: false,
+                server: ServerConfig {
+                    host: setting("HOST"),
+                    port: setting("PORT").parse().unwrap(),
+                    user: setting("USER"),
+                    database: db.clone(),
+                    tls: flag("TLS"),
+                },
+                trust_server_certificate: flag("TRUST_SERVER_CERTIFICATE"),
+            },
+        };
+        let legacy = SqlDraft {
+            id: 0,
+            database: db.clone(),
+            name: Some("同名查询".into()),
+            command: "SELECT 1".into(),
+            ..Default::default()
+        };
+        let mut saved = SavedDatabase::default();
+        saved.connections.push(profile);
+        saved.queries.insert(id.into(), vec![legacy]);
+        v.database = DatabaseState::new(saved, w, cx);
+        v.database.connections[0].password = setting("PASSWORD");
+        cx.notify();
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let system_rows = h.update(cx, |v, w, _| {
+        let c = &v.database.connections[0];
+        ["master", "model", "msdb", "tempdb"].map(|name| {
+            let node = Node::find(&c.browse.nodes, &Object::Database(name.into())).unwrap();
+            assert!(node.system, "{name}");
+            let row = node.element_id();
+            assert!(w.try_find(row.clone()).is_none(), "{name}");
+            row
+        })
+    });
+    choose_connection_menu(&h, cx, 0, "显示系统对象");
+    h.update(cx, |_, w, _| {
+        for row in &system_rows {
+            assert!(w.find(row.clone()).visible());
+        }
+    });
+    let select = |cx: &mut TestAppContext, object| {
+        h.update(cx, |v, w, cx| {
+            v.select_database_object(id.into(), object, true, w, cx)
+        });
+        h.settle(cx);
+    };
+    let database = Object::Database(db.clone());
+    select(cx, database.clone());
+    h.update(cx, |v, _, _| {
+        let db_node = Node::find(&v.database.connections[0].browse.nodes, &database).unwrap();
+        assert!(
+            db_node.loaded
+                && db_node
+                    .children
+                    .iter()
+                    .all(|n| matches!(n.object, Object::Schema { .. }))
+        );
+        for name in [
+            "dbo",
+            "guest",
+            "sys",
+            "INFORMATION_SCHEMA",
+            "db_owner",
+            "db_accessadmin",
+            "db_backupoperator",
+            "db_datareader",
+            "db_datawriter",
+            "db_ddladmin",
+            "db_denydatareader",
+            "db_denydatawriter",
+            "db_securityadmin",
+        ] {
+            let node = db_node
+                .children
+                .iter()
+                .find(|n| n.object.name() == name)
+                .unwrap();
+            assert_eq!(node.system, name != "dbo", "{name}");
+        }
+    });
+    let folder = |schema: &str, section| Object::PgFolder {
+        database: db.clone(),
+        schema: schema.into(),
+        section,
+    };
+    for schema in ["dbo", "sys"] {
+        let object = Object::Schema {
+            database: db.clone(),
+            name: schema.into(),
+        };
+        select(cx, object.clone());
+        h.update(cx, |v, _, _| {
+            let c = &v.database.connections[0];
+            let node = Node::find(&c.browse.nodes, &object).unwrap();
+            assert_eq!(
+                node.children
+                    .iter()
+                    .map(|n| n.object.name())
+                    .collect::<Vec<_>>(),
+                ["表", "视图", "函数", "查询"]
+            );
+            let queries = Node::find(&node.children, &folder(schema, Section::Queries)).unwrap();
+            assert_eq!(queries.children.len(), usize::from(schema == "dbo"));
+        });
+    }
+    select(cx, folder("sys", Section::Functions));
+    h.update(cx, |v, w, cx| {
+        let c = &mut v.database.connections[0];
+        let function = c
+            .browse
+            .listed_nodes()
+            .iter()
+            .find(|n| n.object.name() == "fn_varbintohexstr")
+            .expect("missing system function")
+            .object
+            .clone();
+        c.browse.list_selection = Some(function);
+        v.open_list_selection(TableMode::Data, w, cx);
+    });
+    h.settle(cx);
+    h.update(cx, |_, w, _| {
+        assert!(w.find("pg-function-definition").visible())
+    });
+    press(&h, cx, "escape");
+    select(cx, folder("sys", Section::Queries));
+    h.click(cx, "object-new-query");
+    let sql = "SELECT 42, @@SPID";
+    h.update(cx, |v, w, cx| {
+        let tab = &v.database.connections[0].query_tabs[&1];
+        assert!(tab.connected, "{}", tab.message);
+        tab.editor.update(cx, |e, cx| e.set_value(sql, w, cx));
+    });
+    h.click(cx, "database-execute");
+    let spid = h.update(cx, |v, _, _| {
+        let row = &v.database.connections[0].query_tabs[&1].execution.results[0].rows[0];
+        assert_eq!(row[0].text(), "42");
+        row[1].text().to_owned()
+    });
+    save_named_query(&h, cx, "同名查询");
+    h.update(cx, |v, _, _| {
+        let saved = v.database.snapshot();
+        let records = &saved.queries[id];
+        assert!(
+            records
+                .iter()
+                .any(|q| q.schema.as_deref() == Some("dbo") && q.command == "SELECT 1")
+        );
+        assert!(records.iter().any(|q| q.schema.as_deref() == Some("sys")
+            && q.command == sql
+            && q.name.as_deref() == Some("同名查询")));
+    });
+
+    let choose_schema = |cx: &mut TestAppContext, name: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !h.update(cx, |_, w, _| {
+            w.try_find_by_label("选择模式")
+                .is_some_and(|item| item.disabled() != Some(true))
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "schema picker did not become ready"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.settle(cx);
+        }
+        cx.update_window(h.window.into(), |_, w, cx| {
+            w.within("query-schema-picker").click("input", cx)
+        })
+        .unwrap();
+        h.settle(cx);
+        cx.update_window(h.window.into(), |_, w, cx| w.input(name, cx))
+            .unwrap();
+        h.settle(cx);
+        press(&h, cx, "enter");
+    };
+    choose_schema(cx, "guest");
+    h.update(cx, |v, _, cx| {
+        let c = &v.database.connections[0];
+        assert_eq!(c.drafts[&1].schema.as_deref(), Some("guest"));
+        assert!(c.query_is_dirty(1, cx));
+        assert_eq!(c.saved_queries[&1].schema.as_deref(), Some("sys"));
+        let pane = &c.query_tabs[&1];
+        assert_eq!(pane.editor.read(cx).value().as_ref(), sql);
+        assert_eq!(pane.execution.results[0].rows[0][1].text(), spid);
+    });
+    h.click(cx, "database-execute");
+    h.click(cx, "query-save");
+    h.update(cx, |v, _, cx| {
+        let c = &v.database.connections[0];
+        assert_eq!(
+            c.query_tabs[&1].execution.results[0].rows[0][1].text(),
+            spid
+        );
+        assert!(!c.query_is_dirty(1, cx));
+        let saved = v.database.snapshot();
+        assert!(
+            saved.queries[id]
+                .iter()
+                .any(|q| q.id == 1 && q.schema.as_deref() == Some("guest") && q.command == sql)
+        );
+        assert!(
+            Node::find(&c.browse.nodes, &folder("sys", Section::Queries))
+                .unwrap()
+                .children
+                .is_empty()
+        );
+    });
+    select(
+        cx,
+        Object::Schema {
+            database: db.clone(),
+            name: "guest".into(),
+        },
+    );
+    h.update(cx, |v, _, _| {
+        let c = &v.database.connections[0];
+        let folder = Node::find(&c.browse.nodes, &folder("guest", Section::Queries)).unwrap();
+        assert_eq!(folder.children[0].object.name(), "同名查询");
+    });
+
+    // Switching databases must also list schemas when the target tree node is closed.
+    let other = if db == "tempdb" { "master" } else { "tempdb" };
+    h.update(cx, |v, w, cx| v.open_sql_query(0, 1, w, cx));
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, w, cx| {
+        w.within("query-database-picker").click("input", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, w, cx| w.input(other, cx))
+        .unwrap();
+    h.settle(cx);
+    press(&h, cx, "enter");
+    h.answer_confirmation(cx, "切换数据库");
+    h.settle(cx);
+    choose_schema(cx, "INFORMATION_SCHEMA");
+    h.update(cx, |v, _, _| {
+        let c = &v.database.connections[0];
+        assert_eq!(c.drafts[&1].database, other);
+        assert_eq!(c.drafts[&1].schema.as_deref(), Some("INFORMATION_SCHEMA"));
+        assert!(
+            !Node::find(&c.browse.nodes, &Object::Database(other.into()))
+                .unwrap()
+                .loaded
+        );
+        assert_eq!(c.saved_queries[&1].schema.as_deref(), Some("guest"));
+    });
+    choose_connection_menu(&h, cx, 0, "显示系统对象");
+    h.update(cx, |v, w, cx| {
+        let c = &v.database.connections[0];
+        assert!(matches!(c.browse.page, super::DatabasePage::Query(Some(1))));
+        assert_eq!(c.drafts[&1].database, other);
+        assert_eq!(c.drafts[&1].schema.as_deref(), Some("INFORMATION_SCHEMA"));
+        assert_eq!(c.query_tabs[&1].editor.read(cx).value().as_ref(), sql);
+        assert_eq!(
+            w.find_by_label("选择模式").value(),
+            Some("INFORMATION_SCHEMA")
+        );
+        for row in &system_rows {
+            assert!(w.try_find(row.clone()).is_none());
+        }
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |v, _, _| {
+        assert_eq!(
+            v.database.connections[0].query_tabs[&1].execution.results[0].rows[0][0].text(),
+            "42"
+        )
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable Oracle service configured via DEVKIT_TEST_ORACLE_*"]
+fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
+    use super::{Node, Object, Section};
+    use gpui_kit::test::TestQueryExt;
+    let var = |key| std::env::var(format!("DEVKIT_TEST_ORACLE_{key}")).unwrap();
+    let database = var("DATABASE");
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    h.update(cx, |wb, w, cx| {
+        let mut c = DatabaseConnection::new(
+            ConnectionProfile {
+                id: "oracle".into(),
+                name: "Oracle".into(),
+                group: None,
+                command: String::new(),
+                config: ConnectionConfig::Oracle {
+                    server: ServerConfig {
+                        host: var("HOST"),
+                        port: var("PORT").parse().unwrap(),
+                        user: var("USER"),
+                        database: database.clone(),
+                        tls: std::env::var("DEVKIT_TEST_ORACLE_TLS").is_ok_and(|v| v == "true"),
+                    },
+                    show_system_objects: true,
+                },
+            },
+            w,
+            cx,
+        );
+        let legacy = SqlDraft {
+            id: 4,
+            database: database.clone(),
+            name: Some("旧查询".into()),
+            command: "SELECT 1 FROM DUAL".into(),
+            ..Default::default()
+        };
+        c.password = var("PASSWORD");
+        c.drafts.insert(4, legacy.clone());
+        c.saved_queries.insert(4, legacy);
+        wb.database.connections.push(c);
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let select = |cx: &mut TestAppContext, object| {
+        h.update(cx, |wb, w, cx| {
+            wb.select_database_object("oracle".into(), object, true, w, cx)
+        });
+        h.settle(cx);
+    };
+    let db = Object::Database(database.clone());
+    let schema = h.update(cx, |wb, _, _| {
+        let c = &wb.database.connections[0];
+        assert!(
+            c.main.connected && c.browse.error.is_none(),
+            "{} {:?}",
+            c.main.message,
+            c.browse.error
+        );
+        assert_eq!(c.browse.nodes.len(), 1);
+        c.saved_queries[&4].schema.clone().unwrap()
+    });
+    select(cx, db.clone());
+    let owner = Object::Schema {
+        database: database.clone(),
+        name: schema.clone(),
+    };
+    select(cx, owner.clone());
+    let folder = |section| Object::PgFolder {
+        database: database.clone(),
+        schema: schema.clone(),
+        section,
+    };
+    h.update(cx, |wb, _, _| {
+        let nodes = &wb.database.connections[0].browse.nodes;
+        assert!(
+            Node::find(nodes, &db)
+                .unwrap()
+                .children
+                .iter()
+                .all(|n| matches!(n.object, Object::Schema { .. }))
+        );
+        let parent = Node::find(nodes, &owner).unwrap();
+        assert!(parent.error.is_none(), "{:?}", parent.error);
+        assert_eq!(
+            parent
+                .children
+                .iter()
+                .map(|n| n.object.name())
+                .collect::<Vec<_>>(),
+            ["表", "视图", "物化视图", "函数", "查询"]
+        );
+        assert_eq!(
+            Node::find(nodes, &folder(Section::Queries))
+                .unwrap()
+                .children[0]
+                .object
+                .name(),
+            "旧查询"
+        );
+    });
+    for sec in [
+        Section::Views,
+        Section::MaterializedViews,
+        Section::Functions,
+    ] {
+        let f = folder(sec);
+        select(cx, f.clone());
+        h.update(cx, |wb, _, _| {
+            let n = Node::find(&wb.database.connections[0].browse.nodes, &f).unwrap();
+            assert!(n.loaded && n.error.is_none(), "{:?}", n.error);
+        });
+    }
+    select(cx, folder(Section::Queries));
+    h.click(cx, "object-new-query");
+    h.update(cx, |wb, w, cx| {
+        let c = &wb.database.connections[0];
+        let p = &c.query_tabs[&0];
+        assert!(p.connected, "{}", p.message);
+        assert_eq!(w.find_by_label("选择模式").value(), Some(schema.as_str()));
+        p.editor.update(cx, |e, cx| {
+            e.set_value(
+                "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL",
+                w,
+                cx,
+            )
+        });
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, _| {
+        assert_eq!(
+            wb.database.connections[0].query_tabs[&0].execution.results[0].rows[0][0].text(),
+            schema
+        )
+    });
+    h.click(cx, "query-toggle-chat2db");
+    h.update(cx, |wb, _, _| {
+        assert!(wb.database.connections[0].query_tabs[&0].chat2db.is_some())
+    });
+    let other_name = h.update(cx, |wb, _, _| {
+        let nodes = &wb.database.connections[0].browse.nodes;
+        Node::find(nodes, &db)
+            .unwrap()
+            .children
+            .iter()
+            .map(|n| n.object.name())
+            .filter(|n| *n != schema)
+            .max_by_key(|n| n.len())
+            .unwrap()
+            .to_owned()
+    });
+    let other = other_name.as_str();
+    cx.update_window(h.window.into(), |_, w, cx| {
+        w.within("query-schema-picker").click("input", cx)
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, w, cx| w.input(other, cx))
+        .unwrap();
+    h.settle(cx);
+    press(&h, cx, "enter");
+    h.settle(cx);
+    h.update(cx, |wb, _, _| {
+        let c = &wb.database.connections[0];
+        assert_eq!(c.drafts[&0].schema.as_deref(), Some(other));
+        assert_eq!(
+            c.query_tabs[&0].execution.results[0].rows[0][0].text(),
+            schema
+        );
+    });
+    h.click(cx, "database-execute");
+    h.update(cx, |wb, _, _| {
+        assert_eq!(
+            wb.database.connections[0].query_tabs[&0].execution.results[0].rows[0][0].text(),
+            other
+        )
+    });
+    save_named_query(&h, cx, "模式查询");
+    let reopened = h.reopen(cx);
+    reopened.update(cx, |wb, _, _| {
+        let saved = &wb.database.connections[0].saved_queries;
+        assert_eq!(saved[&0].schema.as_deref(), Some(other));
+        assert_eq!(saved[&4].command, "SELECT 1 FROM DUAL");
+    });
+}
+
+#[gpui_kit::test]
 #[ignore = "requires a disposable DM8 instance with read access to the SYS catalog"]
 fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
     use super::{Node, Object, Section};
@@ -331,14 +1011,17 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
             name: "DM8".into(),
             group: None,
             command: String::new(),
-            config: ConnectionConfig::Dameng(ServerConfig {
-                host: setting("HOST"),
-                port: setting("PORT").parse().unwrap(),
-                user: setting("USER"),
-                database: initial_schema.clone(),
-                tls: std::env::var("DEVKIT_TEST_DAMENG_TLS")
-                    .is_ok_and(|v| v.parse::<bool>().unwrap()),
-            }),
+            config: ConnectionConfig::Dameng {
+                show_system_objects: false,
+                server: ServerConfig {
+                    host: setting("HOST"),
+                    port: setting("PORT").parse().unwrap(),
+                    user: setting("USER"),
+                    database: initial_schema.clone(),
+                    tls: std::env::var("DEVKIT_TEST_DAMENG_TLS")
+                        .is_ok_and(|v| v.parse::<bool>().unwrap()),
+                },
+            },
         };
         let mut connection = DatabaseConnection::new(profile, window, cx);
         let legacy = SqlDraft {
@@ -356,6 +1039,22 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let schema = Object::Database("SYS".into());
+    h.update(cx, |v, w, _| {
+        let c = &v.database.connections[0];
+        assert!(c.main.connected, "{}", c.main.message);
+        assert!(c.browse.error.is_none(), "{:?}", c.browse.error);
+        assert!(
+            Node::find(&c.browse.nodes, &schema).is_some(),
+            "SYS missing from the catalog"
+        );
+        for name in ["SYS", "SYSDBA", "SYSSSO", "SYSAUDITOR", "CTISYS"] {
+            if let Some(node) = Node::find(&c.browse.nodes, &Object::Database(name.into())) {
+                assert!(node.system, "{name}");
+                assert!(w.try_find(node.element_id()).is_none());
+            }
+        }
+    });
+    choose_connection_menu(&h, cx, 0, "显示系统对象");
     let schema_row = h.update(cx, |view, window, _| {
         let connection = &view.database.connections[0];
         let old = &connection.saved_queries[&90];
@@ -486,6 +1185,7 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
         node.element_id()
     });
     choose_tree_menu(&h, cx, schema_row, "新建查询");
+    choose_connection_menu(&h, cx, 0, "显示系统对象");
     h.click(cx, "query-toggle-chat2db");
     h.update(cx, |_, window, _| {
         assert!(window.find("query-chat2db").visible())
@@ -527,9 +1227,21 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
                 tls: false,
             };
             let config = match kind {
-                DriverKind::Mysql => ConnectionConfig::Mysql(server),
-                DriverKind::Postgres => ConnectionConfig::Postgres(server),
-                DriverKind::Dameng => ConnectionConfig::Dameng(server),
+                DriverKind::Mysql => ConnectionConfig::mysql(server),
+                DriverKind::Postgres => ConnectionConfig::postgres(server),
+                DriverKind::Dameng => ConnectionConfig::Dameng {
+                    server,
+                    show_system_objects: false,
+                },
+                DriverKind::SqlServer => ConnectionConfig::SqlServer {
+                    server,
+                    show_system_objects: false,
+                    trust_server_certificate: false,
+                },
+                DriverKind::Oracle => ConnectionConfig::Oracle {
+                    server,
+                    show_system_objects: false,
+                },
                 DriverKind::Mongodb => ConnectionConfig::Mongodb(MongoConfig {
                     host: server.host,
                     port: server.port,
@@ -699,13 +1411,34 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
                     )
                 });
             }
+            if matches!(kind, DriverKind::SqlServer | DriverKind::Oracle) {
+                form.user
+                    .update(cx, |s, cx| s.set_value("reader", window, cx));
+                form.database
+                    .update(cx, |s, cx| s.set_value("TESTDB", window, cx));
+            }
             let (profile, _) = form.values(cx).unwrap();
             let id = profile.id.clone();
             let mut connection = DatabaseConnection::new(profile, window, cx);
             connection.main.connected = true;
+            if kind == DriverKind::SqlServer {
+                let database = connection.profile.config.database();
+                let mut node = super::Node::new(super::Object::Database(database.clone()));
+                node.loaded = true;
+                node.children = super::postgres::schema_nodes(
+                    &database,
+                    vec!["dbo".into(), "guest".into(), "sales".into()],
+                );
+                node.children[1].system = true;
+                connection.browse.nodes.push(node);
+            }
             connection.insert_query(SqlDraft {
                 database: connection.profile.config.database(),
-                schema: (kind == DriverKind::Postgres).then(|| "public".into()),
+                schema: match kind {
+                    DriverKind::Postgres => Some("public".into()),
+                    DriverKind::SqlServer => Some("dbo".into()),
+                    _ => None,
+                },
                 command: String::new(),
                 ..SqlDraft::default()
             });
@@ -724,6 +1457,17 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
             view.open_sql_query(index, 0, window, cx);
         });
         h.settle(cx);
+        if kind == DriverKind::SqlServer {
+            h.select(cx, "query-schema-picker", 1);
+            h.update(cx, |view, _, _| {
+                assert_eq!(
+                    view.database.connections[index].drafts[&0]
+                        .schema
+                        .as_deref(),
+                    Some("sales")
+                );
+            });
+        }
         h.update(cx, |_, window, _| {
             let actions = window.find("query-edit-toolbar").bounds();
             let run = window.find("query-execution-toolbar").bounds();
@@ -750,11 +1494,17 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
             DriverKind::Mysql
                 | DriverKind::Postgres
                 | DriverKind::Dameng
+                | DriverKind::Oracle
                 | DriverKind::Sqlite
                 | DriverKind::Mongodb
         );
-        let supports_chat2db =
-            supports_explain || matches!(kind, DriverKind::Elasticsearch | DriverKind::Redis);
+        let supports_chat2db = supports_explain
+            || matches!(
+                kind,
+                DriverKind::Elasticsearch
+                    | DriverKind::Redis
+                    | DriverKind::SqlServer
+            );
         h.update(cx, |_, window, _| {
             assert_eq!(
                 window.try_find("query-toggle-chat2db").is_some(),
@@ -790,7 +1540,8 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
             assert_eq!(
                 connection.drafts[&0].command,
                 match kind {
-                    DriverKind::Dameng => "SELECT 1 AS N FROM DUAL;",
+                    DriverKind::Oracle | DriverKind::Dameng => "SELECT 1 AS N FROM DUAL;",
+                    DriverKind::SqlServer => "SELECT DB_NAME() AS database_name;",
                     DriverKind::Mongodb => r#"{"ping": 1}"#,
                     DriverKind::Redis => "PING",
                     DriverKind::Elasticsearch => "GET /",
@@ -2757,7 +3508,10 @@ fn password_survives_reload_rotation_and_clear(cx: &mut TestAppContext) {
             h.click(cx, "database-form-save");
             h.update(cx, |view, _, _| {
                 let form = view.database.form.as_ref().unwrap();
-                assert!(form.error && form.message.contains("保存数据库连接失败"));
+                assert!(
+                    form.feedback.is_error()
+                        && form.feedback.message().contains("保存数据库连接失败")
+                );
                 assert!(view.database.connections[0].saved_password() == "示例-first");
                 view.store = Store::at(path.clone());
             });
@@ -2848,7 +3602,8 @@ fn connection_search_filters_groups_and_root_connections_without_changing_select
         for c in &mut connections[..2] {
             c.profile.group = Some("team".into());
         }
-        let ConnectionConfig::Mysql(config) = &mut connections[0].profile.config else {
+        let ConnectionConfig::Mysql { server: config, .. } = &mut connections[0].profile.config
+        else {
             unreachable!()
         };
         config.host = "Db.Example.test".into();
@@ -3408,7 +4163,47 @@ fn group_delete_rechecks_members_and_running_operations_before_removing_anything
 #[gpui_kit::test]
 #[ignore = "requires disposable MySQL and PostgreSQL servers"]
 fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAppContext) {
-    for (prefix, postgres) in [("DEVKIT_TEST_MYSQL", false), ("DEVKIT_TEST_POSTGRES", true)] {
+    check_query_database_pickers(cx, &[ConnectionType::Mysql, ConnectionType::Postgres]);
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable MariaDB instance"]
+fn mariadb_system_objects_live(cx: &mut TestAppContext) {
+    check_query_database_pickers(cx, &[ConnectionType::Mariadb]);
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a disposable KingbaseES instance with visible system catalogs"]
+fn kingbase_system_objects_live(cx: &mut TestAppContext) {
+    check_query_database_pickers(cx, &[ConnectionType::Kingbase]);
+}
+
+fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType]) {
+    for &ty in types {
+        let (prefix, system_db, config): (_, _, fn(ServerConfig) -> ConnectionConfig) = match ty {
+            ConnectionType::Mariadb => (
+                "DEVKIT_TEST_MARIADB",
+                "information_schema",
+                ConnectionConfig::mariadb,
+            ),
+            ConnectionType::Kingbase => (
+                "DEVKIT_TEST_KINGBASE",
+                "security",
+                ConnectionConfig::kingbase,
+            ),
+            ConnectionType::Mysql => (
+                "DEVKIT_TEST_MYSQL",
+                "information_schema",
+                ConnectionConfig::mysql,
+            ),
+            ConnectionType::Postgres => (
+                "DEVKIT_TEST_POSTGRES",
+                "postgres",
+                ConnectionConfig::postgres,
+            ),
+            _ => unreachable!(),
+        };
+        let postgres = matches!(ty, ConnectionType::Kingbase | ConnectionType::Postgres);
         let value = |name| {
             std::env::var(format!("{prefix}_{name}"))
                 .expect("missing disposable database configuration")
@@ -3429,11 +4224,7 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
                 name: "独立测试连接".into(),
                 group: None,
                 command: String::new(),
-                config: if postgres {
-                    ConnectionConfig::Postgres(server)
-                } else {
-                    ConnectionConfig::Mysql(server)
-                },
+                config: config(server),
             };
             let mut c = DatabaseConnection::new(profile, w, cx);
             c.password = value("PASSWORD");
@@ -3456,6 +4247,68 @@ fn query_database_picker_changes_live_session_and_restores_draft(cx: &mut TestAp
             choose_tree_menu(&h, cx, "database-table-list-body", "新建查询");
             None
         };
+        for show in [false, true, false] {
+            if h.update(cx, |v, _, _| {
+                v.database.connections[0].shows_system_objects()
+            }) != show
+            {
+                choose_connection_menu(&h, cx, 0, "显示系统对象");
+            }
+            h.update(cx, |v, w, cx| {
+                let c = &v.database.connections[0];
+                if ty == ConnectionType::Kingbase || ty == ConnectionType::Mariadb {
+                    assert!(
+                        c.browse
+                            .nodes
+                            .iter()
+                            .any(|n| n.system && n.object.name().eq_ignore_ascii_case(system_db))
+                    );
+                    let business = super::Node::find(
+                        &c.browse.nodes,
+                        &super::Object::Database(original.clone()),
+                    )
+                    .unwrap();
+                    assert!(!business.system && w.try_find(business.element_id()).is_some());
+                }
+                let picker = c.query_tabs[&0].database_picker.as_ref().unwrap();
+                for node in c.browse.nodes.iter().filter(|n| {
+                    n.object.name().eq_ignore_ascii_case(system_db)
+                        || (postgres && n.object.name() == "template0")
+                }) {
+                    assert_eq!(w.try_find(node.element_id()).is_some(), show);
+                    let name = SharedString::from(node.object.name().to_owned());
+                    picker.update(cx, |state, cx| {
+                        state.set_selected_value(&name, w, cx);
+                        assert_eq!(state.selected_value().is_some(), show && node.can_open);
+                    });
+                }
+                if postgres {
+                    let catalog = if ty == ConnectionType::Kingbase {
+                        "sys_catalog"
+                    } else {
+                        "pg_catalog"
+                    };
+                    let user_schema = (ty == ConnectionType::Kingbase)
+                        .then(|| std::env::var("DEVKIT_TEST_KINGBASE_SCHEMA").ok())
+                        .flatten();
+                    let schemas = [("public", true), (catalog, show)]
+                        .into_iter()
+                        .chain(user_schema.as_deref().map(|name| (name, true)));
+                    for (name, visible) in schemas {
+                        let node = super::Node::find(
+                            &c.browse.nodes,
+                            &super::Object::Schema {
+                                database: original.clone(),
+                                name: name.into(),
+                            },
+                        )
+                        .unwrap();
+                        assert_eq!(w.try_find(node.element_id()).is_some(), visible);
+                    }
+                }
+                c.refresh_database_pickers(w, cx);
+            });
+        }
         let inspect = if postgres {
             "SELECT current_database()"
         } else {
@@ -3634,9 +4487,9 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
                 id: "catalog-connection".into(),
                 name: "库表验收".into(),
                 config: if postgres {
-                    ConnectionConfig::Postgres(server)
+                    ConnectionConfig::postgres(server)
                 } else {
-                    ConnectionConfig::Mysql(server)
+                    ConnectionConfig::mysql(server)
                 },
                 command: String::new(),
                 group: None,

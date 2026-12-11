@@ -525,6 +525,7 @@ JWT 解析	JWT Inspector
 导出	Export
 返回	Back
 关闭	Close
+关闭提示	Dismiss message
 关闭右侧	Close tabs to the right
 关闭其它	Close other tabs
 全部关闭	Close all tabs
@@ -674,6 +675,8 @@ JSON 命令	JSON command
 表空间	Tablespaces
 序列	Sequences
 数据库名	Database name
+初始数据库（可选）	Initial database (optional)
+留空连接与用户名同名的数据库	Leave blank to connect to the database with the same name as the user
 用户名	Username
 密码	Password
 主机	Host
@@ -823,3 +826,10 @@ SEARCH · 查询文档	SEARCH · Find documents
 整理普通索引…	Reorganize indexes…
 分析模式…	Analyze schema…
 选择模式	Select schema
+搜索模式	Search schemas
+显示系统对象	Show system objects
+此数据库禁止连接	This database does not allow connections
+重新加载模式	Reload schemas
+选择查询保存的模式。访问其他模式的对象时，请使用 [模式].[对象]。	Choose where to save the query. Use [schema].[object] to access objects in other schemas.
+切换当前查询会话和查询保存的模式	Switch the active schema and the location for saving this query
+已切换模式	Schema switched

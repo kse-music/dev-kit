@@ -121,9 +121,9 @@ fn main() -> anyhow::Result<()> {
                 tls: false,
             };
             let config = if postgres {
-                ConnectionConfig::Postgres(server)
+                ConnectionConfig::postgres(server)
             } else {
-                ConnectionConfig::Mysql(server)
+                ConnectionConfig::mysql(server)
             };
             let profile = ConnectionProfile {
                 id: format!("qa-{prefix}"),

@@ -20,15 +20,59 @@ fn config(prefix: &str, postgres: bool) -> (ConnectionConfig, String) {
     };
     (
         if postgres {
-            ConnectionConfig::Postgres(server)
+            ConnectionConfig::postgres(server)
         } else {
-            ConnectionConfig::Mysql(server)
+            ConnectionConfig::mysql(server)
         },
         value("PASSWORD"),
     )
 }
 fn query(session: &Session, sql: &str) -> Execution {
     block_on(session.execute(sql.into()).unwrap()).expect("database worker exited")
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL and MySQL instances with access to system catalogs"]
+fn postgres_and_mysql_system_objects_catalogs() {
+    for (prefix, pg) in [("DEVKIT_TEST_POSTGRES", true), ("DEVKIT_TEST_MYSQL", false)] {
+        let (config, password) = config(prefix, pg);
+        let database = config.database();
+        let browser = Browser::new(config, password).unwrap();
+        let catalog = |scope| {
+            let BrowseReply::Namespaces(items) =
+                browse(&browser, BrowseRequest::Namespaces { database: scope })
+            else {
+                panic!("expected namespace metadata")
+            };
+            items
+                .into_iter()
+                .map(|n| (n.name, (n.system, n.can_open)))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let databases = catalog(None);
+        assert_eq!(databases[&database], (false, true));
+        if pg {
+            assert_eq!(databases["postgres"], (true, true));
+            assert_eq!(databases["template1"], (true, true));
+            assert_eq!(databases["template0"], (true, false));
+            let schemas = catalog(Some(database));
+            assert_eq!(schemas["public"], (false, true));
+            assert_eq!(schemas["pg_catalog"], (true, true));
+            assert_eq!(schemas["information_schema"], (true, true));
+        } else {
+            for name in ["mysql", "information_schema", "performance_schema"] {
+                assert!(
+                    databases
+                        .iter()
+                        .any(|(db, flags)| db.eq_ignore_ascii_case(name) && *flags == (true, true)),
+                    "{name}"
+                );
+            }
+            if let Some(flags) = databases.get("sys") {
+                assert_eq!(*flags, (true, true));
+            }
+        }
+    }
 }
 fn successful(session: &Session, sql: &str) -> Execution {
     let result = query(session, sql);
@@ -202,7 +246,9 @@ fn acceptance(prefix: &str, postgres: bool) {
     drop(session);
     let mut secure_configuration = configuration.clone();
     match &mut secure_configuration {
-        ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => server.tls = true,
+        ConnectionConfig::Mysql { server, .. } | ConnectionConfig::Postgres { server, .. } => {
+            server.tls = true
+        }
         _ => unreachable!("SQL acceptance only"),
     }
     let (secure, ready) = Session::connect(secure_configuration, password.clone()).unwrap();
@@ -654,7 +700,7 @@ fn browser_acceptance(prefix: &str, postgres: bool) {
     block_on(ready).unwrap().unwrap();
     let mut other_config = configuration.clone();
     match &mut other_config {
-        ConnectionConfig::Mysql(server) | ConnectionConfig::Postgres(server) => {
+        ConnectionConfig::Mysql { server, .. } | ConnectionConfig::Postgres { server, .. } => {
             server.database = other.clone()
         }
         _ => unreachable!("SQL acceptance only"),

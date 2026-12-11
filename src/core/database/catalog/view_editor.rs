@@ -41,7 +41,11 @@ impl SqlView {
     pub fn create_sql(&self, kind: DriverKind, table: &TableRef, replace: bool) -> Result<String> {
         validate_name(kind, &table.name)?;
         ensure!(
-            !self.materialized || matches!(kind, DriverKind::Postgres | DriverKind::Dameng),
+            !self.materialized
+                || matches!(
+                    kind,
+                    DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle
+                ),
             "此驱动不支持物化视图"
         );
         ensure!(
@@ -78,9 +82,10 @@ impl SqlView {
         let check = match self.options.check.filter(|_| {
             matches!(
                 kind,
-                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng
+                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle
             ) && !self.materialized
         }) {
+            Some(_) if kind == DriverKind::Oracle => "WITH CHECK OPTION\n",
             Some(ViewCheck::Local) => "WITH LOCAL CHECK OPTION\n",
             Some(ViewCheck::Cascaded) => "WITH CASCADED CHECK OPTION\n",
             None => "",
@@ -97,6 +102,12 @@ impl SqlView {
         explain: bool,
     ) -> Result<String> {
         ensure!(!self.definition().is_empty(), "请输入视图定义");
+        if kind == DriverKind::Oracle {
+            return Ok(format!(
+                "SELECT * FROM (\n{}\n) WHERE ROWNUM <= 100",
+                self.definition()
+            ));
+        }
         let statement = format!(
             "SELECT * FROM (\n{}\n) AS devkit_view_preview LIMIT 100",
             self.definition()

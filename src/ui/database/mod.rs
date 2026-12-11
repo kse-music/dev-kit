@@ -8,6 +8,7 @@ use devkit::database::{
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputContentType, Textarea, TextareaState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::select::SearchableVec;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
@@ -388,6 +389,7 @@ struct CommandPane {
     cancel_pending: bool,
     switching_database: bool,
     database_picker: Option<Entity<SelectState<SearchableVec<SharedString>>>>,
+    schema_picker: Option<browser::QuerySchemaPicker>,
     chat2db: Option<browser::Chat2dbSidebar>,
     refresh_catalog_after_run: Option<browser::Object>,
     execution: Execution,
@@ -461,6 +463,7 @@ impl CommandPane {
             cancel_pending: false,
             switching_database: false,
             database_picker: None,
+            schema_picker: None,
             chat2db: None,
             refresh_catalog_after_run: None,
             execution: Execution::default(),
@@ -613,7 +616,13 @@ impl DatabaseState {
             .connections
             .into_iter()
             .map(|profile| {
-                let drafts = saved.queries.remove(&profile.id).unwrap_or_default();
+                let mut drafts = saved.queries.remove(&profile.id).unwrap_or_default();
+                if profile.config.kind() == DriverKind::SqlServer {
+                    for draft in &mut drafts {
+                        // Earlier profiles kept saved queries directly under their database.
+                        draft.schema.get_or_insert_with(|| "dbo".into());
+                    }
+                }
                 let password = saved.passwords.remove(&profile.id);
                 let mut connection = DatabaseConnection::new(profile, window, cx);
                 connection.saved_password = password;
@@ -820,14 +829,65 @@ struct ConnectionForm {
     previous_default_port: u16,
     body_scroll: ScrollHandle,
     tls: bool,
-    message: String,
-    error: bool,
+    trust_server_certificate: bool,
+    feedback: ConnectionFeedback,
     testing: bool,
     _subscriptions: Vec<Subscription>,
 }
+enum ConnectionFeedback {
+    Hidden,
+    Testing,
+    Success { message: String, _dismiss: Task<()> },
+    TestError(String),
+    FormError(String),
+}
+impl ConnectionFeedback {
+    fn success(description: String, cx: &mut Context<Workbench>) -> Self {
+        let timer = cx.background_executor().timer(Duration::from_secs(3));
+        let dismiss = cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |this, cx| {
+                if let Some(form) = &mut this.database.form {
+                    form.feedback = Self::Hidden;
+                    cx.notify();
+                }
+            });
+        });
+        Self::Success {
+            message: format!("连接成功 · {description}"),
+            _dismiss: dismiss,
+        }
+    }
+    fn message(&self) -> &str {
+        match self {
+            Self::Hidden => "",
+            Self::Testing => "正在测试连接…",
+            Self::Success { message, .. } | Self::TestError(message) | Self::FormError(message) => {
+                message
+            }
+        }
+    }
+    fn is_error(&self) -> bool {
+        matches!(self, Self::TestError(_) | Self::FormError(_))
+    }
+    fn clear_on_edit(&mut self) -> bool {
+        if matches!(self, Self::FormError(_) | Self::Success { .. }) {
+            *self = Self::Hidden;
+            true
+        } else {
+            false
+        }
+    }
+}
 impl ConnectionForm {
     fn database_placeholder(kind: DriverKind) -> &'static str {
-        if kind == DriverKind::Dameng {
+        if kind == DriverKind::Postgres {
+            tr("留空连接与用户名同名的数据库")
+        } else if kind == DriverKind::Oracle {
+            "例如 FREEPDB1"
+        } else if kind == DriverKind::SqlServer {
+            "留空使用登录用户的默认数据库"
+        } else if kind == DriverKind::Dameng {
             "留空使用登录用户的默认模式"
         } else {
             "数据库名"
@@ -869,7 +929,7 @@ impl ConnectionForm {
         let port = if kind == DriverKind::Redis && self.redis_mode(cx) == "哨兵" {
             26379
         } else {
-            kind.port()
+            self.connection_type.port()
         };
         if self.port.read(cx).value() == self.previous_default_port.to_string() {
             self.port.update(cx, |state, cx| {
@@ -903,7 +963,13 @@ impl ConnectionForm {
             } else {
                 String::new()
             },
-            database: if matches!(kind, DriverKind::Postgres | DriverKind::Dameng) {
+            database: if matches!(
+                kind,
+                DriverKind::Postgres
+                    | DriverKind::Dameng
+                    | DriverKind::SqlServer
+                    | DriverKind::Oracle
+            ) {
                 self.database.read(cx).value().trim().into()
             } else {
                 kind.default_database().into()
@@ -915,11 +981,26 @@ impl ConnectionForm {
                 path: self.sqlite_path.read(cx).value().trim().into(),
             }),
             DriverKind::Mysql if self.connection_type == ConnectionType::Mariadb => {
-                ConnectionConfig::Mariadb(server)
+                ConnectionConfig::mariadb(server)
             }
-            DriverKind::Mysql => ConnectionConfig::Mysql(server),
-            DriverKind::Postgres => ConnectionConfig::Postgres(server),
-            DriverKind::Dameng => ConnectionConfig::Dameng(server),
+            DriverKind::Mysql => ConnectionConfig::mysql(server),
+            DriverKind::Postgres if self.connection_type == ConnectionType::Kingbase => {
+                ConnectionConfig::kingbase(server)
+            }
+            DriverKind::Postgres => ConnectionConfig::postgres(server),
+            DriverKind::Dameng => ConnectionConfig::Dameng {
+                server,
+                show_system_objects: false,
+            },
+            DriverKind::SqlServer => ConnectionConfig::SqlServer {
+                server,
+                trust_server_certificate: self.trust_server_certificate,
+                show_system_objects: false,
+            },
+            DriverKind::Oracle => ConnectionConfig::Oracle {
+                server,
+                show_system_objects: false,
+            },
             DriverKind::Mongodb => ConnectionConfig::Mongodb(MongoConfig {
                 host: server.host,
                 port: server.port,
@@ -1043,14 +1124,18 @@ impl Workbench {
                     host: host.into(),
                     port,
                     user: user.into(),
-                    database: config.database(),
+                    database: match config {
+                        ConnectionConfig::Postgres { server: s, .. }
+                        | ConnectionConfig::Kingbase { server: s, .. } => s.database.clone(),
+                        _ => config.database(),
+                    },
                     tls,
                 }
             })
             .unwrap_or_else(|| ServerConfig {
                 host: "127.0.0.1".into(),
-                port: kind.port(),
-                user: kind.default_user().into(),
+                port: connection_type.port(),
+                user: connection_type.default_user().into(),
                 database: kind.default_database().into(),
                 tls: false,
             });
@@ -1176,8 +1261,7 @@ impl Workbench {
                     |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
                         if let Some(form) = &mut this.database.form {
                             form.update_default_port(window, cx);
-                            form.message.clear();
-                            form.error = false;
+                            form.feedback.clear_on_edit();
                             cx.notify();
                         }
                     },
@@ -1210,11 +1294,8 @@ impl Workbench {
                 cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change)
                         && let Some(form) = &mut this.database.form
-                        && !form.testing
-                        && !form.message.is_empty()
+                        && form.feedback.clear_on_edit()
                     {
-                        form.message.clear();
-                        form.error = false;
                         cx.notify();
                     }
                 })
@@ -1239,11 +1320,23 @@ impl Workbench {
             redis_nodes,
             sentinel_service,
             sentinel_auth,
-            previous_default_port: if mode_index == 2 { 26379 } else { kind.port() },
+            previous_default_port: if mode_index == 2 {
+                26379
+            } else {
+                connection_type.port()
+            },
             body_scroll: ScrollHandle::new(),
             tls: server.tls,
-            error: false,
-            message: String::new(),
+            trust_server_certificate: connection.is_some_and(|c| {
+                matches!(
+                    c.profile.config,
+                    ConnectionConfig::SqlServer {
+                        trust_server_certificate: true,
+                        ..
+                    }
+                )
+            }),
+            feedback: ConnectionFeedback::Hidden,
             testing: false,
             _subscriptions: subscriptions,
         });
@@ -1262,20 +1355,20 @@ impl Workbench {
         if form.testing || form.connection_type == connection_type {
             return;
         }
-        let previous = std::mem::replace(&mut form.connection_type, connection_type).driver();
+        let previous = std::mem::replace(&mut form.connection_type, connection_type);
+        form.trust_server_certificate = false;
         let kind = connection_type.driver();
         form.update_default_port(window, cx);
         if form.user.read(cx).value() == previous.default_user() {
             form.user.update(cx, |state, cx| {
-                state.set_value(kind.default_user(), window, cx)
+                state.set_value(connection_type.default_user(), window, cx)
             });
         }
         form.database.update(cx, |state, cx| {
             state.set_placeholder(ConnectionForm::database_placeholder(kind), window, cx);
             state.set_value(kind.default_database(), window, cx)
         });
-        form.message.clear();
-        form.error = false;
+        form.feedback.clear_on_edit();
         form.body_scroll.set_offset(Point::default());
         form.name.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -1315,13 +1408,11 @@ impl Workbench {
                         form.sqlite_path.update(cx, |s, cx| {
                             s.set_value(path.to_string_lossy().into_owned(), window, cx)
                         });
-                        form.message.clear();
-                        form.error = false;
+                        form.feedback.clear_on_edit();
                     }
                     Ok(None) => return,
                     Err(error) => {
-                        form.message = format!("{error:#}");
-                        form.error = true;
+                        form.feedback = ConnectionFeedback::FormError(format!("{error:#}"));
                     }
                 }
                 cx.notify();
@@ -1333,8 +1424,7 @@ impl Workbench {
         if let Err(error) = self.try_save_database_form(window, cx)
             && let Some(form) = &mut self.database.form
         {
-            form.message = format!("{error:#}");
-            form.error = true;
+            form.feedback = ConnectionFeedback::FormError(format!("{error:#}"));
             cx.notify();
         }
     }
@@ -1367,6 +1457,11 @@ impl Workbench {
                 "请先保存或关闭该连接中有未保存修改的查询。"
             );
             profile.group = existing.profile.group.clone();
+            if profile.config.kind() == existing.profile.config.kind()
+                && let Some(show) = existing.profile.config.system_objects_visibility()
+            {
+                profile.config.set_system_objects_visibility(show);
+            }
             if profile.config.kind() == DriverKind::Elasticsearch
                 && existing.profile.config.kind() == DriverKind::Elasticsearch
             {
@@ -1431,28 +1526,20 @@ impl Workbench {
         if form.testing {
             return;
         }
-        let (profile, password) = match form.values(cx) {
-            Ok(values) => values,
-            Err(error) => {
-                form.message = format!("{error:#}");
-                form.error = true;
-                cx.notify();
-                return;
-            }
-        };
-        let (session, response) = match Session::connect(profile.config, password) {
+        let connection = form
+            .values(cx)
+            .and_then(|(profile, password)| Session::connect(profile.config, password));
+        let (session, response) = match connection {
             Ok(value) => value,
             Err(error) => {
-                form.message = format!("{error:#}");
-                form.error = true;
+                form.feedback = ConnectionFeedback::TestError(format!("{error:#}"));
                 cx.notify();
                 return;
             }
         };
         let id = form.id;
         form.testing = true;
-        form.message = "正在测试连接…".into();
-        form.error = false;
+        form.feedback = ConnectionFeedback::Testing;
         cx.spawn_in(window, async move |view, cx| {
             let result = response
                 .await
@@ -1465,10 +1552,9 @@ impl Workbench {
                         return;
                     }
                     form.testing = false;
-                    form.error = result.is_err();
-                    form.message = match result {
-                        Ok(description) => format!("连接成功 · {description}"),
-                        Err(error) => format!("{error:#}"),
+                    form.feedback = match result {
+                        Ok(description) => ConnectionFeedback::success(description, cx),
+                        Err(error) => ConnectionFeedback::TestError(format!("{error:#}")),
                     };
                     cx.notify();
                 }
@@ -1593,7 +1679,11 @@ impl Workbench {
         let profile = connection.profile.name.clone();
         let run_selection = matches!(
             kind,
-            DriverKind::Mysql | DriverKind::Sqlite | DriverKind::Dameng
+            DriverKind::Mysql
+                | DriverKind::Sqlite
+                | DriverKind::Dameng
+                | DriverKind::Oracle
+                | DriverKind::SqlServer
         ) || (explain && kind == DriverKind::Postgres);
         let Some(pane) = connection.pane_mut(query) else {
             return;
@@ -2007,6 +2097,9 @@ impl Workbench {
                 ConnectionType::Mysql => ("My", 0x315eb8, 0x9abaff),
                 ConnectionType::Mariadb => ("Ma", 0x875a38, 0xe7c0a1),
                 ConnectionType::Postgres => ("Pg", 0x2a5c9e, 0xabc9ff),
+                ConnectionType::Kingbase => ("Kb", 0x805129, 0xe6b982),
+                ConnectionType::SqlServer => ("MS", 0x9b4045, 0xffb4b6),
+                ConnectionType::Oracle => ("Or", 0x9d372b, 0xffada6),
                 ConnectionType::Dameng => ("DM", 0x866210, 0xf0cb77),
                 ConnectionType::Sqlite => ("Sq", 0x1f6074, 0xa9d8ec),
                 ConnectionType::Mongodb => ("Mg", 0x2f6948, 0xa3d8b1),
@@ -2036,7 +2129,7 @@ impl Workbench {
                 .disabled(form.testing)
                 .accessibility_label(choice.name())
                 .w_full()
-                .h(px(38.))
+                .h(px(34.))
                 .px_2()
                 .rounded_md()
                 .text_size(ui_px(13.))
@@ -2226,13 +2319,19 @@ impl Workbench {
                 )
             })
             .when(
-                matches!(kind, DriverKind::Postgres | DriverKind::Dameng),
+                matches!(
+                    kind,
+                    DriverKind::Postgres
+                        | DriverKind::Dameng
+                        | DriverKind::SqlServer
+                        | DriverKind::Oracle
+                ),
                 |body| {
                     body.child(field(
-                        if kind == DriverKind::Dameng {
-                            "初始模式（可选）"
-                        } else {
-                            "初始数据库"
+                        match kind {
+                            DriverKind::Oracle => "服务名（Service Name）",
+                            DriverKind::Dameng => "初始模式（可选）",
+                            _ => "初始数据库（可选）",
                         },
                         "database-form-database",
                         &form.database,
@@ -2278,19 +2377,46 @@ impl Workbench {
                     .test_support()
                     .child(
                         Checkbox::new("database-form-tls-toggle")
-                            .label(tr("启用 TLS（验证证书）"))
+                            .label(tr(if kind == DriverKind::SqlServer {
+                                "要求全程 TLS 加密"
+                            } else {
+                                "启用 TLS（验证证书）"
+                            }))
                             .checked(form.tls)
                             .disabled(form.testing)
                             .on_change(cx.listener(|this, checked, _, cx| {
                                 if let Some(form) = &mut this.database.form {
                                     form.tls = *checked;
-                                    form.message.clear();
-                                    form.error = false;
+                                    if !checked {
+                                        form.trust_server_certificate = false;
+                                    }
+                                    form.feedback.clear_on_edit();
                                     cx.notify();
                                 }
                             })),
                     ),
             )
+            .when(kind == DriverKind::SqlServer, |body| {
+                body.child(
+                    div()
+                        .id("database-form-trust-server-certificate")
+                        .test_support()
+                        .self_start()
+                        .child(
+                            Checkbox::new("database-form-trust-toggle")
+                                .label(tr("信任服务器证书（跳过验证）"))
+                                .checked(form.trust_server_certificate)
+                                .disabled(!form.tls || form.testing)
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    if let Some(form) = &mut this.database.form {
+                                        form.trust_server_certificate = *checked;
+                                        form.feedback.clear_on_edit();
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+            })
         };
         let title = tr(if form.editing.is_some() {
             "编辑数据库连接"
@@ -2298,13 +2424,68 @@ impl Workbench {
             "新建数据库连接"
         });
         let theme = cx.global::<Theme>();
-        let (status_icon, status_color) = if form.error {
+        let (status_icon, status_color) = if form.feedback.is_error() {
             (assets::IconName::CircleAlert, theme.danger)
         } else if form.testing {
             (assets::IconName::Info, palette.accent)
         } else {
             (assets::IconName::Check, theme.success)
         };
+        let message = form.feedback.message();
+        let feedback = (!message.is_empty()).then(|| {
+            div()
+                .id("database-form-message")
+                .test_support()
+                .absolute()
+                .left_3()
+                .right_3()
+                .bottom_3()
+                .occlude()
+                .flex()
+                .items_start()
+                .gap_2()
+                .pl_3()
+                .pr(px(40.))
+                .py_2()
+                .min_h(px(36.))
+                .rounded_md()
+                .bg(theme.background.blend(status_color.opacity(0.12)))
+                .border_1()
+                .border_color(status_color.opacity(0.35))
+                .shadow_sm()
+                .child(
+                    Icon::new(status_icon)
+                        .size(px(15.))
+                        .text_color(status_color),
+                )
+                .child(
+                    div()
+                        .id("database-form-message-text")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .child(Label::new(message.to_owned()).text_size(ui_px(12.))),
+                )
+                .child(
+                    Button::new("database-form-message-close")
+                        .small()
+                        .ghost()
+                        .absolute()
+                        .top_1()
+                        .right_1()
+                        .size(px(28.))
+                        .icon(Icon::new(assets::IconName::X))
+                        .accessibility_label(tr("关闭提示"))
+                        .tooltip(tr("关闭提示"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(form) = &mut this.database.form {
+                                form.feedback = ConnectionFeedback::Hidden;
+                                cx.notify();
+                            }
+                        })),
+                )
+        });
         let save_style = ButtonCustomVariant::new(cx)
             .color(palette.accent)
             .foreground(if self.workspace.dark {
@@ -2357,44 +2538,17 @@ impl Workbench {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .min_h_0()
-                            .flex_1()
-                            .child(driver_rail)
-                            .child(body),
-                    )
-                    .when(!form.message.is_empty(), |el| {
-                        el.child(
+                        div().flex().min_h_0().flex_1().child(driver_rail).child(
                             div()
-                                .id("database-form-message")
-                                .test_support()
-                                .max_h(px(72.))
-                                .flex_none()
-                                .mx(px(16.))
-                                .mt_2()
-                                .mb_3()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(status_color.opacity(0.12))
-                                .overflow_y_scroll()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .items_start()
-                                .gap_2()
-                                .child(
-                                    Icon::new(status_icon)
-                                        .size(px(15.))
-                                        .text_color(status_color),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(ui_px(12.))
-                                        .child(form.message.clone()),
-                                ),
-                        )
-                    })
+                                .flex_col()
+                                .child(body)
+                                .children(feedback),
+                        ),
+                    )
                     .child(
                         dialogs::footer(cx)
                             .child(

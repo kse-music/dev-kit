@@ -2,8 +2,8 @@ mod design;
 mod edit;
 mod transfer;
 use super::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ChatSchema, PgObjectKind, SqlObjectKind, data_page,
-    edit::EditMetadata, quote_identifier,
+    BrowseReply, BrowseRequest, CatalogEntry, CatalogNamespace, ChatSchema, PgObjectKind,
+    SqlObjectKind, data_page, edit::EditMetadata, quote_identifier,
 };
 use super::nosql::{interruptible, no_cancel_connection, runtime};
 use super::{
@@ -246,13 +246,23 @@ impl DatabaseDriver for DamengDriver {
     fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
             BrowseRequest::Databases => {
-                let names = self.names(
-                    "SELECT NAME FROM SYS.SYSOBJECTS WHERE TYPE$ = 'SCH' ORDER BY NAME",
+                let schemas = CatalogNamespace::from_rows(self.catalog_query(
+                    "SELECT s.NAME, CASE
+                     WHEN s.NAME IN ('SYS','SYSDBA','SYSSSO','SYSAUDITOR') THEN 1
+                     WHEN s.NAME='SYSDBO' AND EXISTS (SELECT 1 FROM SYS.SYSOBJECTS u
+                       WHERE u.ID=s.PID AND u.TYPE$='UR' AND u.NAME='SYSDBO') THEN 1
+                     WHEN s.NAME IN ('CTISYS','SYSJOB','SYSREP','SYSCPT','DBG_PKG','INFORMATION_SCHEMA','INFO_SCHEM')
+                       AND EXISTS (SELECT 1 FROM SYS.SYSOBJECTS o WHERE o.SCHID=s.ID AND
+                         (o.SUBTYPE$='STAB' OR (o.SUBTYPE$='VIEW' AND BITAND(o.INFO1,16)<>0)
+                          OR (o.SUBTYPE$ IN ('PKG','PROC') AND BITAND(o.INFO1,4)<>0)
+                          OR (s.NAME='CTISYS' AND o.NAME='SYSCONTEXTINDEXES')
+                          OR (s.NAME='SYSJOB' AND o.NAME='SYSJOBS'))) THEN 1
+                     ELSE 0 END FROM SYS.SYSOBJECTS s WHERE s.TYPE$='SCH' ORDER BY s.NAME",
                     &[],
-                )?;
+                )?)?;
                 let current = self.names("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL", &[])?
                     .pop().context("达梦没有返回当前模式")?;
-                Ok(BrowseReply::DamengSchemas { current, names })
+                Ok(BrowseReply::DamengSchemas { current, schemas })
             }
             BrowseRequest::ChatSchema { database } => {
                 let data = self.catalog_query(

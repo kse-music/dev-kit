@@ -66,6 +66,8 @@ pub(super) fn supports(kind: DriverKind) -> bool {
         DriverKind::Mysql
             | DriverKind::Postgres
             | DriverKind::Dameng
+            | DriverKind::Oracle
+            | DriverKind::SqlServer
             | DriverKind::Sqlite
             | DriverKind::Mongodb
     )
@@ -109,6 +111,7 @@ struct QueryCompletion {
 #[derive(PartialEq, Eq)]
 struct Scope {
     generation: u64,
+    show_system_objects: Option<bool>,
     database: String,
     schema: Option<String>,
 }
@@ -118,13 +121,19 @@ impl Scope {
         let kind = connection.profile.config.kind();
         Self {
             generation: connection.generation,
+            show_system_objects: connection.profile.config.system_objects_visibility(),
             database: if kind == DriverKind::Sqlite {
                 "main".into()
             } else {
                 draft.database.clone()
             },
-            schema: (kind == DriverKind::Postgres)
-                .then(|| draft.schema.clone().unwrap_or_else(|| "public".into())),
+            schema: if kind == DriverKind::Postgres {
+                Some(draft.schema.clone().unwrap_or_else(|| "public".into()))
+            } else if kind == DriverKind::Oracle {
+                draft.schema.clone()
+            } else {
+                None
+            },
         }
     }
 }
@@ -183,6 +192,10 @@ impl CompletionProvider for QueryCompletion {
                         .browse
                         .nodes
                         .iter()
+                        .filter(|node| {
+                            node.can_open
+                                && (!context.qualifiers.is_empty() || connection.visible_node(node))
+                        })
                         .filter_map(|node: &Node| match &node.object {
                             Object::Database(name) => Some(name.clone()),
                             _ => None,
@@ -289,7 +302,8 @@ fn items(
                 && (context.quoted
                     || !context::bare_identifier(name)
                     || (driver == DriverKind::Postgres && name.chars().any(char::is_uppercase))
-                    || (driver == DriverKind::Dameng && name.chars().any(char::is_lowercase))
+                    || (matches!(driver, DriverKind::Dameng | DriverKind::Oracle)
+                        && name.chars().any(char::is_lowercase))
                     || KEYWORDS
                         .split_ascii_whitespace()
                         .any(|word| word.eq_ignore_ascii_case(name)));
@@ -329,7 +343,11 @@ fn static_candidates(kind: DriverKind, context: &SqlContext) -> Vec<Suggestion> 
     let functions = "ABS AVG COALESCE COUNT DENSE_RANK FIRST_VALUE LAG LAST_VALUE LEAD LENGTH
         LOWER MAX MIN NULLIF RANK REPLACE ROUND ROW_NUMBER SUBSTR SUM TRIM UPPER";
     let (keywords, dialect) = match kind {
-        DriverKind::Dameng => (
+        DriverKind::SqlServer => (
+            "TOP OFFSET FETCH APPLY OUTPUT DECLARE",
+            "DB_NAME GETDATE ISNULL STRING_AGG SYSDATETIME",
+        ),
+        DriverKind::Oracle | DriverKind::Dameng => (
             "EXPLAIN MATERIALIZED ROWNUM SCHEMA TRUNCATE",
             "DECODE INSTR LISTAGG NVL SYSDATE SYS_CONTEXT TO_CHAR TO_DATE",
         ),

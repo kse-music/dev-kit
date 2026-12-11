@@ -1,15 +1,88 @@
 use super::PostgresDriver;
 use crate::database::catalog::edit::EditMetadata;
 use crate::database::catalog::{
-    BrowseReply, BrowseRequest, CatalogEntry, ChatSchema, PgCatalogChange, PgObjectKind,
-    SqlObjectKind, TableRef, data_page,
+    BrowseReply, BrowseRequest, CatalogEntry, CatalogNamespace, ChatSchema, PgCatalogChange,
+    PgObjectKind, SqlObjectKind, TableRef, data_page,
     mysql_catalog::{Find, Operator},
     quote_identifier, select_page, sql_data_page,
 };
-use crate::database::{Cell, DriverKind, QUERY_TIMEOUT, ResultSet};
+use crate::database::{Cell, ConnectionType, DriverKind, QUERY_TIMEOUT, ResultSet};
 use anyhow::{Context, Result, ensure};
+use tokio_postgres::error::SqlState;
+
+fn sql_state(error: &anyhow::Error) -> Option<&SqlState> {
+    error.downcast_ref::<tokio_postgres::Error>()?.code()
+}
+
+fn kingbase_namespace_sql(schemas: bool, prefix: &str, privileges: &str, object: &str) -> String {
+    if schemas {
+        // Bootstrap OIDs and extension membership distinguish installed schemas from user namesakes.
+        format!("SELECT n.nspname::text, CASE WHEN lower(n.nspname::text) <> 'public' AND (
+                    n.oid < 16384 OR
+                    (n.nspowner = 10 AND n.nspname::text ~ '^(sys|pg)_(toast_)?temp_[0-9]+$') OR
+                    EXISTS (SELECT 1 FROM {prefix}_catalog.{prefix}_depend d JOIN {prefix}_catalog.{prefix}_extension e
+                            ON d.refobjid=e.oid AND d.refclassid='{prefix}_catalog.{prefix}_extension'::regclass
+                            WHERE d.classid='{prefix}_catalog.{prefix}_namespace'::regclass AND d.objid=n.oid AND d.deptype='e'
+                            AND lower(e.extname::text) IN ('sysaudit','sysmac','syslogical','sys_hm','mdsys')))
+                    THEN '1' ELSE '0' END FROM {prefix}_catalog.{prefix}_namespace n
+                 WHERE {privileges}.has_schema_privilege({object}, 'USAGE'::text) ORDER BY n.nspname")
+    } else {
+        format!("SELECT datname::text, CASE WHEN oid < 16384 AND lower(datname::text) IN
+                    ('template0','template1','security','test','kingbase','postgres') THEN '1' ELSE '0' END,
+                    CASE WHEN datallowconn THEN '1' ELSE '0' END FROM {prefix}_catalog.{prefix}_database
+                 WHERE datconnlimit <> -2 AND {privileges}.has_database_privilege({object}, 'CONNECT'::text) ORDER BY datname")
+    }
+}
 
 impl PostgresDriver {
+    fn namespaces(&mut self, schemas: bool) -> Result<BrowseReply> {
+        if self.connection_type == ConnectionType::Kingbase {
+            let name = if schemas {
+                "n.nspname::text"
+            } else {
+                "datname::text"
+            };
+            let mut read = |prefix, privileges, object| {
+                self.metadata(
+                    &kingbase_namespace_sql(schemas, prefix, privileges, object),
+                    &[],
+                )
+            };
+            let native = match read("sys", "sys_catalog", "oid") {
+                Err(error) if sql_state(&error) == Some(&SqlState::UNDEFINED_FUNCTION) => {
+                    read("sys", "sys_catalog", name)
+                }
+                result => result,
+            };
+            let rows = native.or_else(|error| {
+                let prefix = match sql_state(&error) {
+                    // Native catalog views can coexist with pg_catalog privilege functions.
+                    Some(&SqlState::UNDEFINED_FUNCTION) => "sys",
+                    Some(&SqlState::UNDEFINED_TABLE | &SqlState::INVALID_SCHEMA_NAME) => "pg",
+                    _ => return Err(error),
+                };
+                read(prefix, "pg_catalog", name)
+                    .with_context(|| format!("金仓原生目录查询失败（{error:#}），兼容查询也失败"))
+            })?;
+            return Ok(BrowseReply::Namespaces(CatalogNamespace::from_rows(rows)?));
+        }
+        let sql = if schemas {
+            "SELECT nspname::text, CASE WHEN left(nspname, 3)='pg_' OR nspname='information_schema'
+                THEN '1' ELSE '0' END FROM pg_catalog.pg_namespace
+             WHERE pg_catalog.has_schema_privilege(oid, 'USAGE') ORDER BY nspname"
+        } else {
+            // In older clusters initdb assigned bootstrap OIDs below FirstNormalObjectId (16384).
+            "SELECT datname::text, CASE WHEN oid IN (1,4,5) OR
+                (oid < 16384 AND datname IN ('postgres','template0','template1')) THEN '1' ELSE '0' END,
+                CASE WHEN datallowconn THEN '1' ELSE '0' END
+             FROM pg_catalog.pg_database WHERE datconnlimit <> -2 AND pg_catalog.has_database_privilege(oid,'CONNECT')
+             ORDER BY datname"
+        };
+        Ok(BrowseReply::Namespaces(CatalogNamespace::from_rows(
+            self.metadata(sql, &[])?,
+        )?))
+    }
+
     fn find_rows(
         &mut self,
         table: &TableRef,
@@ -184,6 +257,7 @@ impl PostgresDriver {
     }
     pub(super) fn browse_request(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         match request {
+            BrowseRequest::OracleRoutine { .. } | BrowseRequest::SchemaChat { .. } => anyhow::bail!("此操作仅支持 Oracle"),
             BrowseRequest::ElasticsearchIndex { .. } => anyhow::bail!("此操作仅适用于 Elasticsearch"),
             BrowseRequest::CreateSqlView { table, view, replace } => self.edit_view(table, view, None, *replace),
             BrowseRequest::PreviewSqlView { table, view, explain } => self.edit_view(table, view, Some(*explain), false),
@@ -204,6 +278,7 @@ impl PostgresDriver {
             BrowseRequest::ChangeTable { table, change } => self.change_table(table, change),
             BrowseRequest::Mongo(_) | BrowseRequest::MongoFind { .. } | BrowseRequest::MongoSeek { .. } => anyhow::bail!("此操作仅支持 MongoDB"),
             BrowseRequest::RedisDatabases { .. } | BrowseRequest::RedisScan { .. } => anyhow::bail!("此操作仅支持 Redis"),
+            BrowseRequest::Namespaces { database } => self.namespaces(database.is_some()),
             BrowseRequest::Schemas { .. } => Ok(BrowseReply::Names(self.names("SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname", &[])?)),
             BrowseRequest::ChatSchema { .. } => {
                 let rows = self.metadata(

@@ -50,7 +50,7 @@ impl Workbench {
                 }),
             )
             | (
-                DriverKind::Postgres,
+                DriverKind::Postgres | DriverKind::Oracle,
                 Some(
                     Object::Schema { .. }
                     | Object::PgFolder {

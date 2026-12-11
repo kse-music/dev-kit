@@ -1219,7 +1219,7 @@ impl Workbench {
         }
         let parts: &[usize] = if kind == DriverKind::Sqlite {
             &[0, 1, 8, 2, 3, 4, 5, 7]
-        } else if kind == DriverKind::Dameng {
+        } else if matches!(kind, DriverKind::Oracle | DriverKind::Dameng) {
             &[0, 1, 2, 3, 4, 6, 7]
         } else {
             &[0, 1, 2, 3, 4, 5, 6, 7]

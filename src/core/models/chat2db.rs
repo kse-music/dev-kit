@@ -78,6 +78,8 @@ pub fn supports(kind: DriverKind) -> bool {
         kind,
         DriverKind::Mysql
             | DriverKind::Dameng
+            | DriverKind::SqlServer
+            | DriverKind::Oracle
             | DriverKind::Postgres
             | DriverKind::Sqlite
             | DriverKind::Mongodb
@@ -112,10 +114,16 @@ fn request(
                 DriverKind::Mysql => "MySQL / MariaDB",
                 DriverKind::Postgres => "PostgreSQL",
                 DriverKind::Dameng => "Dameng DM8",
+                DriverKind::SqlServer => "Microsoft SQL Server (T-SQL)",
+                DriverKind::Oracle => "Oracle Database",
                 DriverKind::Sqlite => "SQLite",
                 _ => anyhow::bail!("数据库目录返回了非预期的查询结构"),
             };
             let current_schema = match schema {
+                Some(schema) if kind == DriverKind::SqlServer => format!(
+                    "\nQuery folder schema: {}. Use schema-qualified object names; the login's default schema may differ.",
+                    serde_json::to_string(schema)?
+                ),
                 Some(schema) => format!(
                     "\nCurrent {dialect} schema: {}",
                     serde_json::to_string(schema)?

@@ -1948,7 +1948,11 @@ fn sqlite_new_connection_opens_existing_file_for_writes(cx: &mut TestAppContext)
     h.click(cx, "database-test");
     h.update(cx, |v, _, cx| {
         let f = v.database.form.as_ref().unwrap();
-        assert!(!f.error && f.message.contains("读写"), "{}", f.message);
+        let message = f.feedback.message();
+        assert!(
+            !f.feedback.is_error() && message.contains("读写"),
+            "{message}"
+        );
         let (profile, secret) = f.values(cx).unwrap();
         assert_eq!(profile.name, "本地 样本");
         assert!(secret.is_empty());

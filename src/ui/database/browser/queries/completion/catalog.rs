@@ -23,6 +23,7 @@ const FRESHNESS: Duration = Duration::from_secs(30);
 struct CachedNames {
     generation: u64,
     request: BrowseRequest,
+    hide_system: bool,
     started: Instant,
     names: Names,
 }
@@ -38,6 +39,7 @@ impl Catalog {
         provider: &QueryCompletion,
         scope: &Scope,
         request: BrowseRequest,
+        hide_system: bool,
         cx: &AsyncApp,
     ) -> Names {
         let mut requests = self.requests.borrow_mut();
@@ -45,7 +47,10 @@ impl Catalog {
         requests.retain(|entry| {
             entry.generation == scope.generation && now.duration_since(entry.started) < FRESHNESS
         });
-        if let Some(entry) = requests.iter().find(|entry| entry.request == request) {
+        if let Some(entry) = requests
+            .iter()
+            .find(|entry| entry.request == request && entry.hide_system == hide_system)
+        {
             return entry.names.clone();
         }
         let response = provider
@@ -79,7 +84,12 @@ impl Catalog {
                 Err(error) => Err(error),
             };
             Rc::new(match names {
-                Ok(BrowseReply::Names(names) | BrowseReply::DamengSchemas { names, .. }) => names,
+                Ok(BrowseReply::Names(names)) => names,
+                Ok(BrowseReply::Namespaces(schemas)) => schemas
+                    .into_iter()
+                    .filter(|s| !hide_system || !s.system)
+                    .map(|s| s.name)
+                    .collect(),
                 Ok(BrowseReply::Tables(tables)) => tables
                     .into_iter()
                     .filter_map(|entry| {
@@ -108,6 +118,7 @@ impl Catalog {
         requests.push(CachedNames {
             generation: scope.generation,
             request,
+            hide_system,
             started: now,
             names: names.clone(),
         });
@@ -123,16 +134,30 @@ impl Catalog {
         cx: &AsyncApp,
     ) -> Vec<Suggestion> {
         let driver = provider.kind;
-        if !scope.database.is_empty() && !databases.contains(&scope.database) {
+        if scope.show_system_objects.is_none()
+            && !scope.database.is_empty()
+            && !databases.contains(&scope.database)
+        {
             databases.push(scope.database.clone());
         }
-        let schemas = if driver == DriverKind::Postgres && !scope.database.is_empty() {
+        let schemas = if matches!(
+            driver,
+            DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
+        ) && !scope.database.is_empty()
+        {
             self.names(
                 provider,
                 scope,
-                BrowseRequest::Schemas {
-                    database: scope.database.clone(),
+                if scope.show_system_objects.is_some() {
+                    BrowseRequest::Namespaces {
+                        database: Some(scope.database.clone()),
+                    }
+                } else {
+                    BrowseRequest::Schemas {
+                        database: scope.database.clone(),
+                    }
                 },
+                scope.show_system_objects == Some(false) && context.qualifiers.is_empty(),
                 cx,
             )
             .await
@@ -140,7 +165,11 @@ impl Catalog {
             Rc::default()
         };
         let mut items = Vec::new();
-        let mut namespace = scope.schema.as_deref().unwrap_or(&scope.database);
+        let mut namespace = if matches!(driver, DriverKind::SqlServer | DriverKind::Oracle) {
+            scope.schema.as_deref().unwrap_or("")
+        } else {
+            scope.schema.as_deref().unwrap_or(&scope.database)
+        };
         if context.qualifiers.is_empty() {
             items.extend(
                 databases
@@ -171,7 +200,13 @@ impl Catalog {
                 table.name
             );
             let names = self
-                .names(provider, scope, BrowseRequest::ColumnNames { table }, cx)
+                .names(
+                    provider,
+                    scope,
+                    BrowseRequest::ColumnNames { table },
+                    false,
+                    cx,
+                )
                 .await;
             return names
                 .iter()
@@ -181,7 +216,10 @@ impl Catalog {
         if namespace.is_empty() {
             return items;
         }
-        let (database, schema) = if driver == DriverKind::Postgres {
+        let (database, schema) = if matches!(
+            driver,
+            DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
+        ) {
             (&scope.database[..], Some(namespace))
         } else {
             (namespace, None)
@@ -191,7 +229,7 @@ impl Catalog {
         }
         let requests = objects(driver, database, schema);
         let batches = requests.into_iter().map(|(kind, label, request)| {
-            let names = self.names(provider, scope, request, cx);
+            let names = self.names(provider, scope, request, false, cx);
             async move {
                 let names = names.await;
                 let detail = format!("{} · {namespace}", tr(label));
@@ -210,8 +248,17 @@ fn relation(kind: DriverKind, scope: &Scope, path: &[String]) -> Option<TableRef
     let database = scope.database.as_str();
     let schema = scope.schema.as_deref();
     let (database, schema, name) = match path {
-        [name] => (database, schema, name),
-        [namespace, name] if kind == DriverKind::Postgres => {
+        [name]
+            if schema.is_some() || !matches!(kind, DriverKind::SqlServer | DriverKind::Oracle) =>
+        {
+            (database, schema, name)
+        }
+        [namespace, name]
+            if matches!(
+                kind,
+                DriverKind::Postgres | DriverKind::Oracle | DriverKind::SqlServer
+            ) =>
+        {
             (database, Some(namespace.as_str()), name)
         }
         [namespace, name]
@@ -219,7 +266,9 @@ fn relation(kind: DriverKind, scope: &Scope, path: &[String]) -> Option<TableRef
         {
             (namespace.as_str(), None, name)
         }
-        [db, schema, name] if kind == DriverKind::Postgres && db == database => {
+        [db, schema, name]
+            if matches!(kind, DriverKind::Postgres | DriverKind::SqlServer) && db == database =>
+        {
             (database, Some(schema.as_str()), name)
         }
         _ => return None,
@@ -263,7 +312,29 @@ fn objects(
                 },
             ),
         ]),
-        DriverKind::Postgres | DriverKind::Dameng => {
+        DriverKind::SqlServer => {
+            if let Some(schema) = schema {
+                requests.push((
+                    Item::FUNCTION,
+                    "函数",
+                    BrowseRequest::PgObjects {
+                        database: database.into(),
+                        schema: schema.into(),
+                        kind: PgObjectKind::Function,
+                    },
+                ));
+                requests.push((
+                    Item::INTERFACE,
+                    "视图",
+                    BrowseRequest::PgObjects {
+                        database: database.into(),
+                        schema: schema.into(),
+                        kind: PgObjectKind::View,
+                    },
+                ));
+            }
+        }
+        DriverKind::Postgres | DriverKind::Dameng | DriverKind::Oracle => {
             let schema = schema.unwrap_or(database);
             requests.extend(
                 [

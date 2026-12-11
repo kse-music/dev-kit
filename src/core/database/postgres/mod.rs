@@ -5,8 +5,8 @@ mod table_change;
 mod transfer;
 use crate::database::catalog::{BrowseReply, BrowseRequest};
 use crate::database::{
-    CancelAction, Cell, DatabaseDriver, Execution, QUERY_TIMEOUT, QueryPreview, ROW_LIMIT,
-    ResultSet, ServerConfig,
+    CancelAction, Cell, ConnectionType, DatabaseDriver, Execution, QUERY_TIMEOUT, QueryPreview,
+    ROW_LIMIT, ResultSet, ServerConfig,
 };
 use anyhow::{Context, Result};
 use futures::StreamExt;
@@ -17,7 +17,9 @@ use std::time::Duration;
 pub(super) fn connect(
     server: &ServerConfig,
     password: &str,
+    connection_type: ConnectionType,
 ) -> Result<(Box<dyn DatabaseDriver>, String, CancelAction)> {
+    let product = connection_type.name();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -27,20 +29,22 @@ pub(super) fn connect(
         .port(server.port)
         .user(&server.user)
         .password(password)
-        .dbname(&server.database)
         .connect_timeout(Duration::from_secs(8))
         .ssl_mode(if server.tls {
             tokio_postgres::config::SslMode::Require
         } else {
             tokio_postgres::config::SslMode::Disable
         });
+    if !server.database.is_empty() {
+        config.dbname(&server.database);
+    }
     let tls = postgres_native_tls::MakeTlsConnector::new(native_tls::TlsConnector::new()?);
     let (client, connection) = runtime
         .block_on(async {
             tokio::time::timeout(Duration::from_secs(10), config.connect(tls.clone())).await
         })
-        .context("PostgreSQL 连接超时")?
-        .context("PostgreSQL 连接失败")?;
+        .with_context(|| format!("{product} 连接超时"))?
+        .with_context(|| format!("{product} 连接失败"))?;
     let connection_error = Arc::new(Mutex::new(None));
     let error = connection_error.clone();
     runtime.spawn(async move {
@@ -52,7 +56,7 @@ pub(super) fn connect(
         .block_on(async {
             tokio::time::timeout(QUERY_TIMEOUT, client.simple_query("SHOW server_version")).await
         })
-        .context("读取 PostgreSQL 版本超时")??;
+        .with_context(|| format!("读取 {product} 版本超时"))??;
     let description = version
         .iter()
         .find_map(|message| match message {
@@ -70,21 +74,23 @@ pub(super) fn connect(
             .block_on(async {
                 tokio::time::timeout(Duration::from_secs(10), token.cancel_query(tls.clone())).await
             })
-            .context("取消 PostgreSQL 查询超时")?
-            .context("取消 PostgreSQL 查询失败")
+            .with_context(|| format!("取消 {product} 查询超时"))?
+            .with_context(|| format!("取消 {product} 查询失败"))
     });
     Ok((
         Box::new(PostgresDriver {
+            connection_type,
             runtime,
             client,
             connection_error,
         }),
-        format!("PostgreSQL {description}"),
+        format!("{product} {description}"),
         cancel,
     ))
 }
 
 struct PostgresDriver {
+    connection_type: ConnectionType,
     runtime: tokio::runtime::Runtime,
     client: tokio_postgres::Client,
     connection_error: Arc<Mutex<Option<String>>>,

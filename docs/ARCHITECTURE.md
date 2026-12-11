@@ -30,7 +30,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/database/mod.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/core/database/config.rs`，命令会话和取消机制在 `src/core/database/session.rs`，结果集、行数限制和复制格式在 `src/core/database/result.rs`。
 - 查询标签的“解释”在当前会话中使用驱动原生计划命令，和“运行”共用排队、取消和结果展示。MySQL / MariaDB 与 PostgreSQL 使用支持单条语句的协议，SQLite 校验批次只有一条语句并限制计划编译的操作。MongoDB 使用 `explain` 的 `queryPlanner` 模式。
 - MongoDB 的查询补全通过独立浏览会话按当前库读取集合名称，复用查询目录缓存和过期结果检查。`src/core/database/mongodb/script.rs` 将受支持的单条调用转换为 BSON 命令，由运行和解释共用。美化脚本只重排文本空白，保留原词法内容并记录一次编辑器撤销。
-- 每种驱动在 `src/core/database/` 下有独立目录。MySQL 和 MariaDB 分别保存为 `mysql` 和 `mariadb`，共用 `mysql/` 驱动和 SQL 方言。`postgres/` 使用 tokio-postgres。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。MongoDB 使用驱动公共根证书，其余驱动使用系统信任库验证 TLS。
+- 每种驱动在 `src/core/database/` 下有独立目录。MySQL 和 MariaDB 分别保存为 `mysql` 和 `mariadb`，共用 `mysql/` 驱动和 SQL 方言。PostgreSQL 和 KingbaseES 分别保存为 `postgres` 和 `kingbase`，共用 `postgres/` 下的 tokio-postgres 驱动和 SQL 方言。`mongodb/` 使用 MongoDB 官方驱动，`redis/` 使用 redis-rs，`elasticsearch/` 通过 HTTP 访问服务。后三者共用 `nosql.rs` 和 `nosql/editing.rs` 的超时、取消、结果转换及写入状态处理。SQL Server 使用 tiberius，Oracle 使用 rust-oracle 和动态加载的 Oracle Client。两者在 `server_catalog.rs` 中使用各自的系统目录和绑定参数浏览对象。Oracle 的脚本分句、表分页与事务、表设计和文件传输分别在 `oracle/` 中实现；浏览会话按所有者绑定元数据请求，查询页用独立会话设置当前模式。Oracle 的 TCPS 信任由 Oracle Net 配置，MongoDB 使用驱动公共根证书，其余网络驱动使用系统信任库验证 TLS。
 - `src/ui/database/mod.rs`：数据库连接管理、SQL 编辑器、虚拟滚动结果表格与连接表单。
 - MySQL / MariaDB、PostgreSQL 和 SQLite 的查询标签在读到 64 行时可以显示一次有大小上限的预览。数据库会话继续消费原命令的结果，操作完成后按原顺序提供各语句的结果和完整行数。
 - `src/core/database/password.rs` 封装内存中的已保存密码，并隐藏其调试输出。密码与连接配置在同一次工作空间保存中原子替换。

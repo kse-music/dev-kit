@@ -41,7 +41,10 @@ fn query_list_parent(kind: DriverKind, draft: &SqlDraft) -> Object {
 
 impl DatabaseConnection {
     fn offers_new_query(&self, schema: Option<&str>) -> bool {
-        self.profile.config.kind() != DriverKind::Postgres || schema.is_some()
+        !matches!(
+            self.profile.config.kind(),
+            DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
+        ) || schema.is_some()
     }
 
     pub(in crate::ui::database::browser) fn saved_query_nodes(&self, parent: &Object) -> Vec<Node> {

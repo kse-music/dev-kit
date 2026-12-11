@@ -19,7 +19,7 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
             ConnectionProfile {
                 id: "pg-test".into(),
                 name: "PostgreSQL fixture".into(),
-                config: ConnectionConfig::Postgres(ServerConfig {
+                config: ConnectionConfig::postgres(ServerConfig {
                     host: "127.0.0.1".into(),
                     port: 5432,
                     user: "fixture".into(),
@@ -172,7 +172,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
     let value = |name| std::env::var(format!("DEVKIT_TEST_POSTGRES_{name}")).unwrap();
     let database = value("DATABASE");
     let password = value("PASSWORD");
-    let config = ConnectionConfig::Postgres(ServerConfig {
+    let config = ConnectionConfig::postgres(ServerConfig {
         host: value("HOST"),
         port: value("PORT").parse().unwrap(),
         user: value("USER"),

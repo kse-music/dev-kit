@@ -60,10 +60,9 @@ impl TableRef {
     pub fn qualified_name(&self, kind: DriverKind) -> Result<String> {
         let namespace = match kind {
             DriverKind::Mysql | DriverKind::Sqlite | DriverKind::Dameng => &self.database,
-            DriverKind::Postgres => self
-                .schema
-                .as_ref()
-                .context("PostgreSQL 表必须指定 schema")?,
+            DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle => {
+                self.schema.as_ref().context("表必须指定 schema")?
+            }
             _ => anyhow::bail!("该驱动不使用 SQL 表名"),
         };
         Ok(format!(
@@ -75,6 +74,7 @@ impl TableRef {
 }
 pub fn quote_identifier(kind: DriverKind, name: &str) -> String {
     match kind {
+        DriverKind::SqlServer => format!("[{}]", name.replace(']', "]]")),
         DriverKind::Mysql => format!("`{}`", name.replace('`', "``")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
@@ -91,6 +91,13 @@ pub enum PgObjectKind {
     View,
     MaterializedView,
     Function,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineAction {
+    Definition,
+    Call,
+    Drop,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +164,10 @@ pub enum BrowseRequest {
     },
     Mysql(mysql_catalog::Request),
     Databases,
+    /// Databases (None) or schemas within a database/service, including system object flags.
+    Namespaces {
+        database: Option<String>,
+    },
     RedisDatabases {
         only: Option<String>,
     },
@@ -200,6 +211,10 @@ pub enum BrowseRequest {
         view: view_editor::SqlView,
         explain: bool,
     },
+    OracleRoutine {
+        table: TableRef,
+        action: RoutineAction,
+    },
     PgFunction {
         database: String,
         signature: String,
@@ -236,6 +251,10 @@ pub enum BrowseRequest {
     },
     ChatSchema {
         database: String,
+    },
+    SchemaChat {
+        database: String,
+        schema: String,
     },
     Data {
         table: TableRef,
@@ -294,13 +313,15 @@ impl BrowseRequest {
             | Self::SqliteDefinition { .. }
             | Self::SqliteDesignTables { .. }
             | Self::SqliteDump { .. } => None,
-            Self::SqliteFind { table, .. }
+            Self::OracleRoutine { table, .. }
+            | Self::SqliteFind { table, .. }
             | Self::SqlSeek { table, .. }
             | Self::SqliteTransfer { table, .. } => Some(&table.database),
-            Self::PgChange { database, .. } => database.as_deref(),
+            Self::PgChange { database, .. } | Self::Namespaces { database } => database.as_deref(),
             Self::Schemas { database }
             | Self::Tables { database, .. }
             | Self::ChatSchema { database }
+            | Self::SchemaChat { database, .. }
             | Self::PgObjects { database, .. }
             | Self::PgFunction { database, .. }
             | Self::PgRoutineCall { database, .. }
@@ -382,7 +403,9 @@ impl DriverKind {
         match self {
             Self::Sqlite => &["名称", "有索引", "有触发器", "根页面"],
             Self::Mysql => &["名称", "行", "数据长度", "引擎", "修改日期", "注释"],
-            Self::Postgres | Self::Dameng => &["名称", "模式", "类型", "注释"],
+            Self::Postgres | Self::Dameng | Self::Oracle | Self::SqlServer => {
+                &["名称", "模式", "类型", "注释"]
+            }
             Self::Mongodb => &[
                 "名称",
                 "类型",
@@ -399,10 +422,49 @@ impl DriverKind {
     }
 }
 #[derive(Clone, Debug)]
+pub struct CatalogNamespace {
+    pub name: String,
+    pub system: bool,
+    pub can_open: bool,
+}
+
+impl CatalogNamespace {
+    pub(super) fn from_rows(data: ResultSet) -> Result<Vec<Self>> {
+        data.rows
+            .into_iter()
+            .map(|row| {
+                let [Cell::Text(name), Cell::Text(flag), availability @ ..] = row.as_slice() else {
+                    anyhow::bail!("数据库目录返回了无效的名称或系统标记");
+                };
+                ensure!(
+                    matches!(flag.as_str(), "0" | "1"),
+                    "数据库目录返回了无效的系统标记"
+                );
+                Ok(Self {
+                    name: name.clone(),
+                    system: flag == "1",
+                    can_open: match availability {
+                        [] => true,
+                        [Cell::Text(value)] if value == "1" => true,
+                        [Cell::Text(value)] if value == "0" => false,
+                        _ => anyhow::bail!("数据库目录返回了无效的连接状态"),
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum BrowseReply {
+    OracleService {
+        service: String,
+        current_schema: String,
+    },
+    Namespaces(Vec<CatalogNamespace>),
     DamengSchemas {
         current: String,
-        names: Vec<String>,
+        schemas: Vec<CatalogNamespace>,
     },
     ElasticsearchIndexOverview(ElasticsearchIndexOverview),
     ElasticsearchIndexJson(serde_json::Value),
@@ -466,6 +528,7 @@ pub struct Browser {
 }
 impl Browser {
     pub fn new(config: ConnectionConfig, password: String) -> Result<Self> {
+        config.validate()?;
         let (sender, receiver) = mpsc::channel::<BrowseJob>();
         let stopped = Arc::new(AtomicBool::new(false));
         let shutdown = stopped.clone();
@@ -480,20 +543,22 @@ impl Browser {
                     if job.response.is_canceled() {
                         continue;
                     }
-                    let target = if config.kind() == DriverKind::Postgres
-                        || (matches!(config.kind(), DriverKind::Mysql | DriverKind::Dameng)
-                            && matches!(
-                                &job.request,
-                                BrowseRequest::CreateSqlView { .. }
-                                    | BrowseRequest::PreviewSqlView { .. }
-                            )) {
-                        job.request
-                            .database()
-                            .unwrap_or(&config.database())
-                            .to_string()
-                    } else {
-                        config.database()
-                    };
+                    let target =
+                        if matches!(config.kind(), DriverKind::Postgres | DriverKind::SqlServer)
+                            || (matches!(config.kind(), DriverKind::Mysql | DriverKind::Dameng)
+                                && matches!(
+                                    &job.request,
+                                    BrowseRequest::CreateSqlView { .. }
+                                        | BrowseRequest::PreviewSqlView { .. }
+                                ))
+                        {
+                            job.request
+                                .database()
+                                .unwrap_or(&config.database())
+                                .to_string()
+                        } else {
+                            config.database()
+                        };
                     let result = (|| {
                         if let BrowseRequest::Mysql(mysql_catalog::Request::DropDatabase(name)) =
                             &job.request
@@ -508,10 +573,12 @@ impl Browser {
                             .is_none_or(|(database, _)| database != &target)
                         {
                             let mut selected = config.clone();
-                            if let ConnectionConfig::Postgres(server)
-                            | ConnectionConfig::Dameng(server)
-                            | ConnectionConfig::Mysql(server)
-                            | ConnectionConfig::Mariadb(server) = &mut selected
+                            if let ConnectionConfig::Postgres { server, .. }
+                            | ConnectionConfig::Kingbase { server, .. }
+                            | ConnectionConfig::SqlServer { server, .. }
+                            | ConnectionConfig::Dameng { server, .. }
+                            | ConnectionConfig::Mysql { server, .. }
+                            | ConnectionConfig::Mariadb { server, .. } = &mut selected
                             {
                                 server.database = target.clone();
                             }
@@ -549,6 +616,12 @@ impl Browser {
                             })
                     })();
                     if result.is_err()
+                        || (config.kind() == DriverKind::Oracle
+                            && matches!(
+                                job.request,
+                                BrowseRequest::PreviewSqlView { .. }
+                                    | BrowseRequest::CreateSqlView { .. }
+                            ))
                         || (config.kind() == DriverKind::Dameng
                             && matches!(
                                 job.request,

@@ -2,11 +2,13 @@ mod actions;
 mod chat2db;
 mod completion;
 mod explain_view;
+mod schema_picker;
 mod view;
 use actions::query_name;
 pub(super) use actions::query_object;
 pub(in crate::ui::database) use chat2db::Sidebar as Chat2dbSidebar;
 pub(in crate::ui) use completion::bindings as sql_completion_bindings;
+pub(in crate::ui::database) use schema_picker::QuerySchemaPicker;
 
 use super::*;
 use gpui_kit::component::WindowExt;
@@ -30,9 +32,10 @@ pub(super) fn query_config(
 ) -> anyhow::Result<ConnectionConfig> {
     let mut config = config.clone();
     match &mut config {
-        ConnectionConfig::Mysql(server)
-        | ConnectionConfig::Mariadb(server)
-        | ConnectionConfig::Postgres(server) => server.database = database.into(),
+        ConnectionConfig::Mysql { server, .. }
+        | ConnectionConfig::Mariadb { server, .. }
+        | ConnectionConfig::Postgres { server, .. }
+        | ConnectionConfig::Kingbase { server, .. } => server.database = database.into(),
         ConnectionConfig::Mongodb(server) => server.database = database.into(),
         ConnectionConfig::Redis(server) => {
             server.database = database.parse().context("无效的 Redis 库号")?
@@ -40,7 +43,9 @@ pub(super) fn query_config(
         ConnectionConfig::Sqlite(_) => {
             anyhow::ensure!(matches!(database, "" | "main"), "无效的 SQLite 查询目标")
         }
-        ConnectionConfig::Dameng(server) => {
+        ConnectionConfig::Dameng { server, .. }
+        | ConnectionConfig::SqlServer { server, .. }
+        | ConnectionConfig::Oracle { server, .. } => {
             if !database.is_empty() {
                 server.database = database.to_owned();
             }
@@ -60,7 +65,7 @@ impl DatabaseSwitch {
         target: &str,
     ) -> anyhow::Result<Self> {
         match config {
-            ConnectionConfig::Mysql(_) | ConnectionConfig::Mariadb(_) => {
+            ConnectionConfig::Mysql { .. } | ConnectionConfig::Mariadb { .. } => {
                 let command = format!(
                     "USE {}",
                     devkit::database::catalog::quote_identifier(DriverKind::Mysql, target)
@@ -68,8 +73,10 @@ impl DatabaseSwitch {
                 let session = pane.session.as_ref().context("查询连接已关闭")?;
                 Ok(Self::InSession(session.execute(command)?))
             }
-            ConnectionConfig::Postgres(_)
-            | ConnectionConfig::Dameng(_)
+            ConnectionConfig::Postgres { .. }
+            | ConnectionConfig::Kingbase { .. }
+            | ConnectionConfig::SqlServer { .. }
+            | ConnectionConfig::Dameng { .. }
             | ConnectionConfig::Mongodb(_)
             | ConnectionConfig::Redis(_) => {
                 let (session, ready) =
@@ -119,6 +126,7 @@ impl DatabaseConnection {
             .browse
             .nodes
             .iter()
+            .filter(|node| node.can_open && self.visible_node(node))
             .filter_map(|node| match &node.object {
                 Object::Database(name) => Some(name.clone().into()),
                 _ => None,
@@ -128,7 +136,10 @@ impl DatabaseConnection {
             if let Some(picker) = &pane.database_picker {
                 let active: SharedString = self.drafts[index].database.clone().into();
                 let mut items = names.clone();
-                if !active.is_empty() && !items.contains(&active) {
+                if self.profile.config.system_objects_visibility().is_none()
+                    && !active.is_empty()
+                    && !items.contains(&active)
+                {
                     items.push(active.clone());
                 }
                 picker.update(cx, |state, cx| {
@@ -248,6 +259,7 @@ impl Workbench {
                 connection.profile.config.kind(),
                 DriverKind::Mysql
                     | DriverKind::Postgres
+                    | DriverKind::SqlServer
                     | DriverKind::Dameng
                     | DriverKind::Mongodb
                     | DriverKind::Redis
@@ -295,6 +307,14 @@ impl Workbench {
             pane.database_picker = Some(picker);
             connection.refresh_database_pickers(window, cx);
         }
+        if matches!(kind, DriverKind::Oracle | DriverKind::SqlServer)
+            && connection.query_tabs[&query].schema_picker.is_none()
+        {
+            connection.query_tabs.get_mut(&query).unwrap().schema_picker = Some(
+                QuerySchemaPicker::new(connection.profile.id.clone(), query, window, cx),
+            );
+            connection.load_query_schemas(query, window, cx);
+        }
         self.database.active = Some(connection.profile.id.clone());
         self.database.selected_group = None;
         connection.browse.page = DatabasePage::Query(Some(query));
@@ -318,7 +338,8 @@ impl Workbench {
         let current = &c.drafts[&query].database;
         if c.browse.changing_database(current)
             || c.browse.changing_database(&target)
-            || Node::find(&c.browse.nodes, &Object::Database(target.clone())).is_none()
+            || Node::find(&c.browse.nodes, &Object::Database(target.clone()))
+                .is_none_or(|n| !n.can_open || !c.visible_node(n))
         {
             return;
         }
@@ -337,13 +358,13 @@ impl Workbench {
         let generation = c.generation;
         if matches!(
             kind,
-            DriverKind::Postgres | DriverKind::Dameng | DriverKind::Redis
+            DriverKind::Postgres | DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Redis
         ) && pane.show_output
             && !confirmed
         {
             let editor = pane.editor.entity_id();
             let answer = dialogs::confirm(
-                format!("切换 {} 数据库", kind.name()),
+                format!("切换 {} 数据库", c.profile.config.connection_type().name()),
                 format!("将重新连接到 {target}。原会话中未提交的事务会被放弃。"),
                 Some("取消"),
                 "切换数据库",
@@ -419,11 +440,14 @@ impl Workbench {
                         });
                         let draft = c.drafts.get_mut(&query).unwrap();
                         draft.database = target;
-                        draft.schema = None;
+                        draft.schema = (kind == DriverKind::SqlServer).then(|| "dbo".into());
                         if let Some(chat) = &mut pane.chat2db {
                             chat.reset_scope(window, cx);
                         }
                         c.refresh_database_pickers(window, cx);
+                        if kind == DriverKind::SqlServer {
+                            c.load_query_schemas(query, window, cx);
+                        }
                     }
                     Err(error) => {
                         if disconnected {
@@ -466,7 +490,14 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let schema = connection.drafts[&query].schema.clone();
+        let schema = if matches!(
+            connection.profile.config.kind(),
+            DriverKind::Postgres | DriverKind::Oracle
+        ) {
+            connection.drafts[&query].schema.clone()
+        } else {
+            None
+        };
         let (session, ready) =
             match query_config(&connection.profile.config, database).and_then(|config| {
                 Session::connect_in_schema(config, connection.password.clone(), schema)

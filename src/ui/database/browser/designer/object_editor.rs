@@ -90,7 +90,7 @@ fn columns(group: ItemGroup, driver: DriverKind) -> &'static [(ItemCell, &'stati
             (Qualifier, "索引类型", 125.),
             (IndexCondition, "WHERE 条件", 300.),
         ],
-        ItemGroup::Index if driver == DriverKind::Dameng => &[
+        ItemGroup::Index if matches!(driver, DriverKind::Oracle | DriverKind::Dameng) => &[
             (Name, "名称", 150.),
             (Definition, "字段", 300.),
             (Qualifier, "索引类型", 150.),
@@ -110,6 +110,14 @@ fn columns(group: ItemGroup, driver: DriverKind) -> &'static [(ItemCell, &'stati
             (DeleteAction, "删除时", 105.),
             (UpdateAction, "更新时", 105.),
         ],
+        ItemGroup::ForeignKey if driver == DriverKind::Oracle => &[
+            (Name, "名称", 135.),
+            (Qualifier, "本表字段", 155.),
+            (Schema, "被引用的模式", 155.),
+            (Table, "被引用的表", 155.),
+            (Definition, "被引用的字段", 175.),
+            (DeleteAction, "删除时", 105.),
+        ],
         ItemGroup::ForeignKey => &[
             (Name, "名称", 115.),
             (Qualifier, "字段", 135.),
@@ -120,7 +128,12 @@ fn columns(group: ItemGroup, driver: DriverKind) -> &'static [(ItemCell, &'stati
             (UpdateAction, "更新时", 95.),
         ],
         ItemGroup::Unique => &[(Name, "名称", 155.), (Definition, "字段", 460.)],
-        ItemGroup::Check if matches!(driver, DriverKind::Sqlite | DriverKind::Dameng) => {
+        ItemGroup::Check
+            if matches!(
+                driver,
+                DriverKind::Sqlite | DriverKind::Oracle | DriverKind::Dameng
+            ) =>
+        {
             &[(Name, "名称", 155.), (Definition, "检查表达式", 540.)]
         }
         ItemGroup::Check => &[
@@ -206,10 +219,13 @@ pub(super) fn choices(kind: CellKind, driver: DriverKind) -> Option<&'static [&'
     match kind {
         CellKind::SqliteCollation => Some(&["", "BINARY", "NOCASE", "RTRIM"]),
         CellKind::Type if driver == DriverKind::Sqlite => Some(SQLITE_FIELD_TYPES),
+        CellKind::Type if driver == DriverKind::Oracle => {
+            Some(devkit::database::catalog::design::ORACLE_FIELD_TYPES)
+        }
         CellKind::Type => Some(FIELD_TYPES),
         CellKind::Object(ItemGroup::Index, ItemCell::Qualifier) => Some(match driver {
             DriverKind::Sqlite => &["INDEX", "UNIQUE"],
-            DriverKind::Dameng => &["INDEX", "UNIQUE", "UNIQUE CONSTRAINT"],
+            DriverKind::Oracle | DriverKind::Dameng => &["INDEX", "UNIQUE", "UNIQUE CONSTRAINT"],
             DriverKind::Mysql => &["INDEX", "UNIQUE", "FULLTEXT", "SPATIAL"],
             _ => &["INDEX", "UNIQUE", "UNIQUE CONSTRAINT", "EXCLUDE CONSTRAINT"],
         }),
@@ -219,6 +235,11 @@ pub(super) fn choices(kind: CellKind, driver: DriverKind) -> Option<&'static [&'
             } else {
                 &["", "btree", "hash", "gist", "spgist", "gin", "brin"]
             })
+        }
+        CellKind::Object(ItemGroup::ForeignKey, ItemCell::DeleteAction)
+            if driver == DriverKind::Oracle =>
+        {
+            Some(&["", "CASCADE", "SET NULL"])
         }
         CellKind::Object(
             ItemGroup::ForeignKey,
@@ -521,7 +542,9 @@ impl Workbench {
                                                     *value,
                                                     matches!(
                                                         driver,
-                                                        DriverKind::Postgres | DriverKind::Dameng
+                                                        DriverKind::Oracle
+                                                            | DriverKind::Postgres
+                                                            | DriverKind::Dameng
                                                     ),
                                                 ),
                                                 _ => unreachable!(),
