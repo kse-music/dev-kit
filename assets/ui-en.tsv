@@ -67,6 +67,8 @@ Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are 
 取消	Cancel
 保存模型	Save model
 连接测试通过	Connection test passed
+尚未测试连接	Connection not tested
+连接测试失败	Connection test failed
 模型已保存	Model saved
 选择模型	Select model
 更改模型会开始新对话	Changing the model starts a new conversation
@@ -446,23 +448,22 @@ JSON 格式错误	Invalid JSON
 新建文件…	New file…
 可先测试连接，再保存配置。	Test the connection before saving it.
 搜索连接、分组、地址或用户…	Search connections, groups, addresses, or users…
-全部工具	All tools
-常用工具	Common tools
-开发工作台	Developer Workbench
-没有匹配的工具，试试其他关键词。	No matching tools. Try another search.
-查找工具、管理数据库连接、调试 API。	Find tools, manage database connections, and test APIs.
-搜索工具…	Search tools…
-搜索工具或能力…	Search tools or capabilities…
-工具草稿自动保存在本机	Tool drafts are autosaved locally.
-搜索工具，例如 JSON、Base64、文本比较	Search tools, e.g. JSON, Base64, or text comparison
+整理 JSON 缩进，查看数据结构。	Format JSON to inspect its structure.
+打开 JSON 工具	Open JSON formatter
+更多工具	More tools
+查看令牌声明	Inspect token claims
+绘制与预览图表	Draw and preview diagrams
+转换常用配置格式	Convert configuration files
+编码或解码文本	Encode or decode text
+查看两段文本的差异	Compare two texts
+编写与预览文档	Write and preview documents
 图表预览	Diagram preview
 导出 PDF	Export PDF
-开始一个本地任务	Start a local task
 文档预览过大，可导出 PDF	This document is too large to preview. It can be exported as PDF.
 输入 Mermaid 源码查看预览	Enter Mermaid source to preview the diagram.
-从左侧选择工具，或按 {key} 搜索	Select a tool on the left or press {key} to search.
 首页	Home
 工具	Tools
+工具箱	Toolbox
 工作区	Workspace
 已运行 {duration}	Uptime {duration}
 本次运行	Current session
@@ -731,13 +732,6 @@ API 设置	API settings
 选择文件	Choose file
 重试	Retry
 
-格式化、转换与编辑	Format, convert, and edit
-JSON · Base64 · 文本比较	JSON · Base64 · text comparison
-管理连接与执行查询	Manage connections and run queries
-MySQL · PostgreSQL · SQLite 等	MySQL · PostgreSQL · SQLite and more
-构建请求与调试接口	Build and test API requests
-请求库 · 环境 · 历史	Requests · environments · history
-在首页或工具工作区搜索工具	Search for tools from Home or the Tools workspace
 运行当前工具、数据库命令或 API 请求	Run the current tool, database command, or API request
 切换到当前深浅色的另一种固定主题	Switch between the fixed light and dark themes
 关闭弹层或取消当前编辑	Close the overlay or cancel the current edit
@@ -833,3 +827,20 @@ SEARCH · 查询文档	SEARCH · Find documents
 选择查询保存的模式。访问其他模式的对象时，请使用 [模式].[对象]。	Choose where to save the query. Use [schema].[object] to access objects in other schemas.
 切换当前查询会话和查询保存的模式	Switch the active schema and the location for saving this query
 已切换模式	Schema switched
+粘贴	Paste
+复制字段	Duplicate field
+主键	Primary key
+添加到主键 (升序)	Add to primary key (ascending)
+添加到主键 (降序)	Add to primary key (descending)
+从主键中移除	Remove from primary key
+添加字段	Add field
+删除字段	Delete field
+插入字段	Insert field
+删除索引	Delete index
+添加外键	Add foreign key
+删除外键	Delete foreign key
+添加检查	Add check
+删除检查	Delete check
+添加触发器	Add trigger
+删除触发器	Delete trigger
+插入触发器	Insert trigger

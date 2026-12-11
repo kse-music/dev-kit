@@ -251,20 +251,10 @@ impl Workbench {
             }
             _ => None,
         };
-        let order_supported = match object_editor::server_version(&c.description) {
-            Some(("MySQL", version)) => {
-                version.0 >= 8
-                    && (sheet.draft.objects.options.engine.is_empty()
-                        || sheet
-                            .draft
-                            .objects
-                            .options
-                            .engine
-                            .eq_ignore_ascii_case("innodb"))
-            }
-            Some(("MariaDB", version)) => version >= (10, 8, 0),
-            _ => true,
-        };
+        let order_supported = object_editor::supports_index_order(
+            &c.description,
+            &sheet.draft.objects.options.engine,
+        );
         let prefix_limits = if pick == PickKind::IndexFields
             && driver == DriverKind::Mysql
             && index_item.is_none_or(DesignItem::supports_index_prefix)

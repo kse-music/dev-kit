@@ -19,6 +19,7 @@ use gpui_kit::component::{
 };
 
 mod object_editor;
+mod row_menu;
 use object_editor::{ItemCell, OptionCell};
 mod picker;
 use picker::PickKind;
@@ -265,9 +266,8 @@ impl TableDesigner {
     fn sqlite_existing(&self) -> bool {
         self.driver == DriverKind::Sqlite && self.saved_table()
     }
-    fn removable_field(&self) -> bool {
-        self.selected
-            .and_then(|i| self.draft.fields.get(i))
+    fn removable_field(&self, row: Option<usize>) -> bool {
+        row.and_then(|i| self.draft.fields.get(i))
             .is_some_and(|field| {
                 !self.sqlite_existing()
                     || field.source.is_none_or(|source| {
@@ -286,6 +286,7 @@ impl TableDesigner {
             ItemGroup::ALL.map(|g| (!self.draft.objects.items(g).is_empty()).then_some(0));
     }
     fn remove_key(&mut self, row: usize) {
+        self.draft.fields[row].key_descending = false;
         if let Some(old) = self.draft.fields[row].key.take() {
             for n in self.draft.fields.iter_mut().filter_map(|f| f.key.as_mut()) {
                 if *n > old {
@@ -293,6 +294,20 @@ impl TableDesigner {
                 }
             }
         }
+    }
+    fn set_key(&mut self, row: usize, descending: bool) {
+        let next = self
+            .draft
+            .fields
+            .iter()
+            .filter_map(|field| field.key)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let field = &mut self.draft.fields[row];
+        field.key.get_or_insert(next);
+        field.key_descending = descending;
+        field.not_null = true;
     }
     pub(super) fn new(catalog: Option<DesignCatalog>, driver: DriverKind) -> Self {
         let draft = catalog
@@ -332,17 +347,6 @@ impl TableDesigner {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditAction {
-    Save,
-    Add,
-    Insert,
-    Remove,
-    Key,
-    Up,
-    Down,
-}
-
 impl Workbench {
     fn design_column_width(&self, part: usize, column: usize, default: f32) -> f32 {
         let browse = &self.database.connections[self.database.index().unwrap()].browse;
@@ -604,67 +608,6 @@ impl Workbench {
         });
         cx.notify();
     }
-    fn design_action(&mut self, action: EditAction, window: &mut Window, cx: &mut Context<Self>) {
-        if action == EditAction::Save {
-            self.save_design_page(false, window, cx);
-            return;
-        }
-        let Some(s) = self.active_sheet() else { return };
-        s.cell = None;
-        let i = s.selected.unwrap_or(0);
-        match action {
-            EditAction::Add | EditAction::Insert => {
-                let at = if action == EditAction::Add {
-                    s.draft.fields.len()
-                } else {
-                    i
-                };
-                s.draft.fields.insert(at, FieldDesign::for_driver(s.driver));
-                self.edit_design_cell(at, CellKind::Name, window, cx);
-            }
-            EditAction::Remove => {
-                if s.removable_field() {
-                    s.remove_key(i);
-                    s.draft.fields.remove(i);
-                    s.selected =
-                        (!s.draft.fields.is_empty()).then(|| i.min(s.draft.fields.len() - 1));
-                }
-            }
-            EditAction::Key => {
-                let next = s
-                    .draft
-                    .fields
-                    .iter()
-                    .filter_map(|f| f.key)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                if let Some(f) = s.draft.fields.get_mut(i)
-                    && (s.driver != DriverKind::Sqlite || f.generated.is_none())
-                {
-                    if f.key.is_some() {
-                        s.remove_key(i);
-                    } else {
-                        f.key = Some(next);
-                        f.not_null = true;
-                    }
-                }
-            }
-            EditAction::Up | EditAction::Down => {
-                let dest = if action == EditAction::Up {
-                    i.saturating_sub(1)
-                } else {
-                    i + 1
-                };
-                if dest < s.draft.fields.len() {
-                    s.draft.fields.swap(i, dest);
-                    s.selected = Some(dest);
-                }
-            }
-            EditAction::Save => unreachable!(),
-        }
-        cx.notify();
-    }
     pub(super) fn save_design_page(
         &mut self,
         close_after_save: bool,
@@ -715,11 +658,7 @@ impl Workbench {
             if self.database.table_change_prompt {
                 return;
             }
-            let detail = format!(
-                "{} · {}\n将永久删除字段及其中的数据：{dropped}",
-                c.profile.name,
-                t.label()
-            );
+            let detail = format!("将永久删除字段及其中的数据：{dropped}");
             let answer = dialogs::confirm(
                 "保存表设计并删除字段？",
                 detail,
@@ -913,7 +852,7 @@ impl Workbench {
                         )),
                     )
             };
-            div()
+            let row = div()
                 .id(("design-field-row", i))
                 .test_support()
                 .h(px(24.))
@@ -1004,14 +943,15 @@ impl Workbench {
                                     .size(px(13.))
                                     .text_color(rgb(0xe8a623)),
                             )
-                            .child(key.to_string())
+                            .child(if f.key_descending {
+                                format!("{key} ↓")
+                            } else {
+                                key.to_string()
+                            })
                         })
                         .when(!busy && (!sqlite || f.generated.is_none()), |el| {
                             el.on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(s) = this.active_sheet() {
-                                    s.selected = Some(i);
-                                }
-                                this.design_action(EditAction::Key, w, cx)
+                                this.toggle_field_key(i, w, cx);
                             }))
                         }),
                 )
@@ -1045,7 +985,8 @@ impl Workbench {
                         busy,
                         cx,
                     ))
-                })
+                });
+            self.design_row_menu(row, part, Some(i), cx)
         });
         div()
             .id("designer-grid-scroll")
@@ -1059,19 +1000,25 @@ impl Workbench {
             .child(
                 div()
                     .w(px(width))
+                    .min_w_full()
                     .h_full()
                     .flex()
                     .flex_col()
                     .text_size(ui_px(12.))
                     .child(header)
                     .child(
-                        div()
-                            .id("designer-grid-rows")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .lock_scroll_axis()
-                            .children(rows),
+                        self.design_row_menu(
+                            div()
+                                .id("designer-grid-rows")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .lock_scroll_axis()
+                                .children(rows),
+                            part,
+                            None,
+                            cx,
+                        ),
                     ),
             )
             .horizontal_scrollbar(&s.field_scroll)
@@ -1138,84 +1085,22 @@ impl Workbench {
             }
             _ => unreachable!(),
         };
-        let selected = s.selected;
-        let orderable = new.is_some() || kind == DriverKind::Mysql;
         let read_only = sqlite_table.is_some_and(|table| !table.sqlite_design_writable);
-        let using_fields = s.part == 0 && !busy && !read_only;
-        let mut bar = designer_toolbar(p);
-        use assets::IconName as I;
-        for (id, label, icon, action, enabled) in [
-            (
-                "new-table-save",
-                "保存",
-                I::Save,
-                EditAction::Save,
-                !busy
-                    && !read_only
-                    && c.browse.changing_table.is_none()
-                    && (!s.saved_table() || s.dirty()),
-            ),
-            (
-                "new-table-add-column",
-                "添加字段",
-                I::CirclePlus,
-                EditAction::Add,
-                using_fields,
-            ),
-            (
-                "design-insert",
-                "插入字段",
-                I::CircleArrowLeft,
-                EditAction::Insert,
-                using_fields && orderable && selected.is_some(),
-            ),
-            (
-                "table-drop-column",
-                "删除字段",
-                I::CircleMinus,
-                EditAction::Remove,
-                using_fields && s.removable_field(),
-            ),
-            (
-                "design-key",
-                "主键",
-                I::KeyRound,
-                EditAction::Key,
-                using_fields
-                    && selected.is_some_and(|i| {
-                        kind != DriverKind::Sqlite || s.draft.fields[i].generated.is_none()
-                    }),
-            ),
-            (
-                "design-up",
-                "上移",
-                I::ArrowUp,
-                EditAction::Up,
-                using_fields && orderable && selected.is_some_and(|i| i > 0),
-            ),
-            (
-                "design-down",
-                "下移",
-                I::ArrowDown,
-                EditAction::Down,
-                using_fields && orderable && selected.is_some_and(|i| i + 1 < s.draft.fields.len()),
-            ),
-        ] {
-            if s.part != 0 && action != EditAction::Save {
-                continue;
-            }
-            bar = bar.child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .icon(action_icon(icon, enabled))
-                    .label(label)
-                    .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, w, cx| this.design_action(action, w, cx))),
-            );
-        }
-        if let Some(group) = s.item_group() {
-            bar = bar.child(self.object_toolbar(group, s, busy || read_only, cx));
+        let can_save = !busy
+            && !read_only
+            && c.browse.changing_table.is_none()
+            && (!s.saved_table() || s.dirty());
+        let mut bar = designer_toolbar(p).child(
+            Button::new("new-table-save")
+                .ghost()
+                .small()
+                .icon(action_icon(assets::IconName::Save, can_save))
+                .label(tr("保存"))
+                .disabled(!can_save)
+                .on_click(cx.listener(|this, _, w, cx| this.save_design_page(false, w, cx))),
+        );
+        if s.part == 0 || s.item_group().is_some() {
+            bar = bar.children(self.design_row_buttons(s, cx));
         }
         let parts: &[usize] = if kind == DriverKind::Sqlite {
             &[0, 1, 8, 2, 3, 4, 5, 7]
@@ -1353,7 +1238,8 @@ impl Workbench {
         .child(div().flex_1().min_h_0().min_w_0().child(content))
         .when(s.part == 0, |r| {
             r.when_some(
-                selected.filter(|i| s.draft.fields[*i].generated.is_some()),
+                s.selected
+                    .filter(|i| s.draft.fields[*i].generated.is_some()),
                 |r, i| {
                     r.child(
                         div()

@@ -47,7 +47,6 @@ enum Step {
 pub(in crate::ui::database::browser) struct TransferWizard {
     owner: WeakEntity<Workbench>,
     target: TableTarget,
-    source: String,
     direction: Direction,
     kind: DriverKind,
     dark: bool,
@@ -597,22 +596,9 @@ impl Render for TransferWizard {
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(ui_px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_px(12.))
-                            .text_color(palette.muted)
-                            .text_ellipsis()
-                            .child(self.source.clone()),
-                    ),
+                    .text_size(ui_px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
             )
             .child(body);
         div()
@@ -639,7 +625,6 @@ impl Workbench {
         let Some(connection) = target.connection(self) else {
             return;
         };
-        let source = format!("{} · {}", connection.profile.name, target.table.label());
         let sqlite_source = match &connection.profile.config {
             ConnectionConfig::Sqlite(config) => Some(config.path.clone()),
             _ => None,
@@ -677,7 +662,6 @@ impl Workbench {
         let state = cx.new(|_| TransferWizard {
             owner,
             target,
-            source,
             direction,
             kind,
             dark,

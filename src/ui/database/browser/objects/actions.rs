@@ -263,7 +263,7 @@ impl Workbench {
         self.database.table_change_prompt = true;
         let answer = dialogs::confirm(
             label,
-            format!("核对对象后确认删除 · {}", table.label()),
+            format!("确定要删除「{}」吗？", table.name),
             Some("取消"),
             label,
             w,
@@ -393,9 +393,6 @@ impl Workbench {
             database.to_owned(),
             schema.map(str::to_owned),
         );
-        let location = schema
-            .as_ref()
-            .map_or(db.clone(), |schema| format!("{db}.{schema}"));
         let mut fields = vec![("new-catalog-name", "名称", String::new())];
         if matches!(class, CatalogClass::Function | CatalogClass::Procedure) {
             fields.push((
@@ -409,7 +406,7 @@ impl Workbench {
         }
         object_form(
             class.create_label(),
-            format!("{} / {location}", c.profile.name),
+            None,
             fields,
             false,
             move |wb, values, _, w, cx| {

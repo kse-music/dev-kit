@@ -16,7 +16,22 @@ impl Workbench {
             .flex_col()
             .bg(p.background)
             .border_r_1()
-            .border_color(p.border);
+            .border_color(p.border)
+            .child(
+                div()
+                    .id("tools-sidebar-header")
+                    .test_support()
+                    .role(Role::Heading)
+                    .aria_label(tr("工具箱"))
+                    .h(WORKSPACE_HEADER_HEIGHT)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(tr("工具箱")),
+            );
         let mut list = div()
             .id("tools-explorer")
             .test_support()
@@ -36,6 +51,7 @@ impl Workbench {
                         .aria_label(tr(group))
                         .px_2()
                         .pt_5()
+                        .when(index == 0, |heading| heading.pt_2())
                         .pb_2()
                         .text_size(ui_px(10.))
                         .text_color(p.muted)
@@ -59,7 +75,7 @@ impl Workbench {
                     .cursor_pointer()
                     .bg(if active { p.tint } else { p.background })
                     .text_color(if active { p.accent } else { p.text })
-                    .child(Icon::new(tool_icon(tool)).size(px(14.)))
+                    .child(tool_icon(tool).size(px(14.)))
                     .child(div().text_size(ui_px(12.)).child(tr(tool.name())))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_tool(tool, window, cx)),
@@ -75,7 +91,7 @@ impl Workbench {
             .test_support()
             .flex()
             .flex_none()
-            .min_h(px(37.))
+            .h(WORKSPACE_HEADER_HEIGHT)
             .overflow_x_scroll()
             .bg(p.background)
             .border_b_1()
@@ -117,7 +133,7 @@ impl Workbench {
                     .bg(if active { p.panel } else { p.background })
                     .text_color(if active { p.text } else { p.muted })
                     .cursor_pointer()
-                    .child(Icon::new(tool_icon(tab.draft.tool)).size(px(13.)))
+                    .child(tool_icon(tab.draft.tool).size(px(13.)))
                     .child(div().text_size(ui_px(11.)).child(label))
                     .when(
                         tab.busy && !matches!(tab.draft.tool, Tool::Json | Tool::Mermaid),
@@ -862,30 +878,16 @@ impl Workbench {
             .into_any_element()
     }
     pub(in crate::ui) fn tool_center(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let mut center = div().size_full().min_w_0().flex().flex_col().bg(p.panel);
-        center = center.child(self.tabbar(cx));
         let Some(index) = self.index() else {
-            return center
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .items_center()
-                        .justify_center()
-                        .child(div().text_size(ui_px(22.)).child(tr("开始一个本地任务")))
-                        .child(
-                            div().text_color(p.muted).child(
-                                tr("从左侧选择工具，或按 {key} 搜索")
-                                    .replace("{key}", &self.shortcut_label(Shortcut::Search)),
-                            ),
-                        ),
-                )
-                .into_any_element();
+            return self.tool_start(cx);
         };
-        center
+        div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(Palette::new(self.workspace.dark).panel)
+            .child(self.tabbar(cx))
             .children(self.toolbar(index, cx))
             .child(div().flex_1().min_h_0().child(self.editors(index, cx)))
             .into_any_element()

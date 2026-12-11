@@ -6,6 +6,7 @@ mod actions;
 mod diff;
 mod json_result;
 mod jwt;
+mod start;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -463,7 +464,6 @@ impl Workbench {
         }
     }
     pub(super) fn open_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
-        self.command_open = false;
         self.workspace.module = Module::Tools;
         let current = self
             .index()

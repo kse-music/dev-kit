@@ -474,7 +474,6 @@ impl Workbench {
                 DATABASE_SIDEBAR_WIDTH,
             ),
             Module::Http => (self.workspace.api_sidebar_width, API_SIDEBAR_WIDTH),
-            Module::Home => unreachable!("home has no sidebar"),
         };
         let min = *range.start();
         let max = *range.end();
@@ -500,7 +499,6 @@ impl Workbench {
                         }
                         Module::Database => &mut this.workspace.database_sidebar_width,
                         Module::Http => &mut this.workspace.api_sidebar_width,
-                        Module::Home => unreachable!("home has no sidebar"),
                     };
                     if *saved_width == width {
                         return;
@@ -1007,12 +1005,6 @@ impl Workbench {
                 window,
                 cx,
             );
-        });
-        self.search.update(cx, |input, cx| {
-            input.set_placeholder(tr("搜索工具…"), window, cx)
-        });
-        self.home_search.update(cx, |input, cx| {
-            input.set_placeholder(tr("搜索工具，例如 JSON、Base64、文本比较"), window, cx)
         });
         self.refresh_model_localization(window, cx);
         self.refresh_api_localization(window, cx);

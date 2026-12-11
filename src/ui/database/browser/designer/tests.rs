@@ -110,10 +110,9 @@ fn resize_column(
     });
 }
 
-#[gpui_kit::test]
-fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext) {
+fn open_mysql_design(cx: &mut TestAppContext, profile: &str) -> Harness {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
-    add_connection(&h, cx, "form-layout");
+    add_connection(&h, cx, profile);
     h.click(cx, ("module", 1usize));
     h.update(cx, |v, _, cx| {
         let c = &mut v.database.connections[0];
@@ -129,6 +128,86 @@ fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext
     });
     h.settle(cx);
     choose_tree_menu(&h, cx, "database-table-list-body", "新建表");
+    h
+}
+
+#[gpui_kit::test]
+fn designer_row_menus_target_the_clicked_row_and_stage_definitions(cx: &mut TestAppContext) {
+    use crate::ui::database::test_support::check_disabled_item;
+    let h = open_mysql_design(cx, "row-menus");
+    enter_name(&h, cx, "new-table-name", "menu_test");
+    enter_name(&h, cx, ("new-column-name", 0usize), "first");
+    choose_tree_menu(&h, cx, ("field-select", 0usize), "添加字段");
+    enter_name(&h, cx, ("new-column-name", 1usize), "second");
+    choose_tree_menu(&h, cx, ("new-column-name", 0usize), "复制字段");
+    h.update(cx, |wb, _, _| {
+        let s = wb.active_sheet().unwrap();
+        assert_eq!(
+            s.draft
+                .fields
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "first_copy", "second"]
+        );
+        assert_eq!(s.selected, Some(1));
+    });
+    choose_tree_menu(&h, cx, ("field-select", 2usize), "主键");
+    press(&h, cx, "down");
+    press(&h, cx, "enter");
+    choose_tree_menu(&h, cx, ("field-select", 1usize), "删除字段");
+    check_disabled_item(&h, cx, ("field-select", 0usize), "上移");
+    h.click(cx, ("database-structure-part", 7usize));
+    h.click(cx, "copy-design-sql");
+    assert!(
+        cx.update(|cx| cx.read_from_clipboard().unwrap().text().unwrap())
+            .contains("PRIMARY KEY (`second` DESC)")
+    );
+    for (part, group) in [
+        ItemGroup::Index,
+        ItemGroup::ForeignKey,
+        ItemGroup::Check,
+        ItemGroup::Trigger,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.click(cx, ("database-structure-part", part + 1));
+        let title = group.title();
+        check_disabled_item(&h, cx, ("design-object-row", 0usize), "粘贴");
+        choose_tree_menu(
+            &h,
+            cx,
+            ("design-object-row", 0usize),
+            &format!("添加{title}"),
+        );
+        enter_name(&h, cx, ("design-object-name", 0usize), "item");
+        choose_tree_menu(&h, cx, ("design-object-name", 0usize), "复制");
+        choose_tree_menu(&h, cx, ("design-object-row", 0usize), "粘贴");
+        if group == ItemGroup::Trigger {
+            choose_tree_menu(&h, cx, ("design-object-row", 1usize), "上移");
+            choose_tree_menu(&h, cx, ("design-object-row", 0usize), "插入触发器");
+            choose_tree_menu(&h, cx, ("design-object-row", 0usize), "删除触发器");
+            choose_tree_menu(&h, cx, ("design-object-row", 0usize), "下移");
+        }
+        choose_tree_menu(
+            &h,
+            cx,
+            ("design-object-row", 0usize),
+            &format!("删除{title}"),
+        );
+        h.update(cx, |wb, _, _| {
+            let rows = wb.active_sheet().unwrap().draft.objects.items(group);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].name, "item_copy");
+            assert_eq!(rows[0].original, None);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext) {
+    let h = open_mysql_design(cx, "form-layout");
     let labels: &[&[&str]] = &[
         &[
             "名称",

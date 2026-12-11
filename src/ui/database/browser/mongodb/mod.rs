@@ -208,10 +208,6 @@ impl DatabaseConnection {
     ) -> PopupMenu {
         let target = TableTarget::new(self, &mongo_target(database, ""));
         let drop_target = target.clone();
-        let detail = format!(
-            "{} · {database}\n将永久删除此数据库及其中的集合、文档和索引。",
-            self.profile.name
-        );
         self.mongo_create_database_item(view, menu.separator())
             .item(
                 tree_menu_item(
@@ -224,7 +220,7 @@ impl DatabaseConnection {
                             drop_target.clone(),
                             operation,
                             "删除数据库",
-                            detail.clone(),
+                            "将永久删除此数据库及其中的集合、文档和索引。",
                             window,
                             cx,
                         );
@@ -636,15 +632,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        if target.connection(self).is_none() {
             return;
-        };
+        }
         object_form(
             "新建数据库",
-            format!(
-                "{} · 创建首个集合后，数据库会显示在目录中。",
-                connection.profile.name
-            ),
+            Some("创建首个集合后，数据库会显示在目录中。"),
             vec![
                 ("mongo-database-name", "数据库名", String::new()),
                 ("mongo-collection-name", "首个集合名", String::new()),
@@ -691,7 +684,7 @@ impl Workbench {
         target: TableTarget,
         operation: Operation,
         label: &'static str,
-        detail: String,
+        detail: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

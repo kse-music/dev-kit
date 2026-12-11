@@ -53,6 +53,14 @@ pub struct DesignItem {
 }
 
 impl DesignItem {
+    pub fn detached(&self) -> Self {
+        Self {
+            original: None,
+            inline_column: None,
+            trigger_context: None,
+            ..self.clone()
+        }
+    }
     pub fn sqlite_index_editable(&self) -> bool {
         matches!(self.qualifier.as_str(), "INDEX" | "UNIQUE")
     }
@@ -189,7 +197,6 @@ impl TableObjects {
 pub(in crate::database) struct TriggerContext {
     pub definer: String,
     pub mode: String,
-    pub order: String,
     pub enabled: String,
 }
 
@@ -484,35 +491,48 @@ pub(in crate::database) fn remaining_triggers(
     let wanted = edit.after.objects.items(g);
     let before = edit.before.as_ref();
     let old = before.map(|b| b.definition.objects.items(g)).unwrap_or(&[]);
+    // A failed CREATE after a successful DROP leaves the trigger missing.
+    // Rebase in draft order so a retry can also finish outstanding moves.
     let rows = draft.objects.items_mut(g);
-    for previous in old {
-        if !applied.contains(previous.name.as_str()) && !wanted.contains(previous) {
-            rows.retain(|n| n.name != previous.name);
-        }
-    }
+    rows.clear();
     for next in wanted {
         let source = next
             .original
             .as_ref()
             .and_then(|name| old.iter().find(|n| &n.name == name));
-        if source == Some(next) || applied.contains(next.name.as_str()) {
+        let current = actual.iter().find(|n| n.name == next.name);
+        if let Some(current) = current
+            && (applied.contains(next.name.as_str()) || source == Some(next))
+        {
+            rows.push(current.clone());
             continue;
         }
         let mut pending = next.clone();
-        pending.trigger_context = next.trigger_context.clone().or_else(|| {
-            before?
-                .trigger_context
-                .get(next.original.as_ref()?)
-                .cloned()
-        });
         pending.original = source
-            .and_then(|o| {
-                actual
-                    .iter()
-                    .find(|n| n.name == o.name && !applied.contains(n.name.as_str()))
-            })
+            .and_then(|o| actual.iter().find(|n| n.name == o.name))
             .map(|n| n.name.clone());
+        if pending.original.is_none() {
+            pending.trigger_context = next.trigger_context.clone().or_else(|| {
+                before?
+                    .trigger_context
+                    .get(next.original.as_ref()?)
+                    .cloned()
+            });
+        }
         rows.push(pending);
+    }
+    // Preserve unrelated triggers discovered on reload at their catalog positions.
+    for (i, item) in actual.iter().enumerate().rev() {
+        if !old.iter().any(|o| o.name == item.name) && !applied.contains(item.name.as_str()) {
+            let at = actual[i + 1..]
+                .iter()
+                .find_map(|next| {
+                    rows.iter()
+                        .position(|row| row.original.as_ref() == Some(&next.name))
+                })
+                .unwrap_or(rows.len());
+            rows.insert(at, item.clone());
+        }
     }
     draft
 }
@@ -749,62 +769,28 @@ impl ObjectPlan {
     }
 }
 
-fn mysql_trigger_order(
-    item: &DesignItem,
-    old: &[DesignItem],
-    new: &[DesignItem],
-    ctx: Option<&TriggerContext>,
-) -> String {
-    let q = |s: &str| quote_identifier(DriverKind::Mysql, s);
-    let mut order = String::new();
-    if let Some(source) = &item.original
-        && let Some(pos) = old
-            .iter()
-            .position(|i| &i.name == source && i.qualifier == item.qualifier)
-    {
-        // Earlier replacements already exist. Later triggers still exist under their original names.
-        let neighbor = old[..pos]
-            .iter()
-            .rev()
-            .filter(|i| i.qualifier == item.qualifier)
-            .find_map(|i| {
-                new.iter()
-                    .find(|n| n.original.as_ref() == Some(&i.name) && n.qualifier == item.qualifier)
-                    .map(|n| ("FOLLOWS", &n.name))
-            })
-            .or_else(|| {
-                old[pos + 1..]
-                    .iter()
-                    .filter(|i| i.qualifier == item.qualifier)
-                    .find_map(|i| {
-                        new.iter()
-                            .find(|n| {
-                                n.original.as_ref() == Some(&i.name)
-                                    && n.name == i.name
-                                    && n.qualifier == item.qualifier
-                            })
-                            .map(|n| ("PRECEDES", &n.name))
-                    })
-            });
-        if let Some((placement, neighbor)) = neighbor {
-            order = format!("{placement} {} ", q(neighbor));
-        }
-    }
-
-    if item.original.is_none()
-        && let Some(pos) = ctx.and_then(|c| c.order.parse::<usize>().ok())
-    {
-        let mut peers = old.iter().filter(|p| {
-            p.qualifier == item.qualifier
-                && new
-                    .iter()
-                    .any(|n| n.original.as_ref() == Some(&p.name) && n.name == p.name)
-        });
-        if let Some(next) = peers.nth(pos.saturating_sub(1)) {
-            return format!("PRECEDES {} ", q(&next.name));
-        }
-    }
-    order
+fn mysql_trigger_order(position: usize, old: &[DesignItem], new: &[DesignItem]) -> String {
+    let timing = &new[position].qualifier;
+    let Some(next) = new[position + 1..]
+        .iter()
+        .find(|n| &n.qualifier == timing && old.contains(n))
+    else {
+        // CREATE already appends to this timing/event group.
+        return String::new();
+    };
+    // Earlier peers already have their final names. A later peer can anchor the
+    // first CREATE only when it survives the preliminary drops.
+    let neighbor = new[..position]
+        .iter()
+        .rev()
+        .find(|n| &n.qualifier == timing)
+        .map(|n| ("FOLLOWS", &n.name))
+        .unwrap_or(("PRECEDES", &next.name));
+    format!(
+        "{} {} ",
+        neighbor.0,
+        quote_identifier(DriverKind::Mysql, neighbor.1)
+    )
 }
 
 fn trigger_sql(
@@ -812,8 +798,7 @@ fn trigger_sql(
     item: &DesignItem,
     t: &TableRef,
     kind: DriverKind,
-    old: &[DesignItem],
-    new: &[DesignItem],
+    order: &str,
 ) -> Result<Vec<String>> {
     let mysql = kind == DriverKind::Mysql;
     let table = t.qualified_name(kind)?;
@@ -876,7 +861,6 @@ fn trigger_sql(
             .unwrap_or_default();
         let mode = ctx.map(|c| c.mode.as_str());
         check_trigger_body(def, mode)?;
-        let order = mysql_trigger_order(item, old, new, ctx);
         if item.original.as_ref() == Some(&item.name) {
             trigger_creates.push(format!("DROP TRIGGER {}", scoped(&item.name)));
         }
@@ -1026,8 +1010,22 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
                     .push(format!("ALTER TABLE {table} DROP CONSTRAINT {name}")),
             }
         }
-        for item in new {
-            if old.contains(item) {
+        // Existing peers in increasing catalog order can stay in place.
+        let mut last_retained = BTreeMap::new();
+        for (position, item) in new.iter().enumerate() {
+            let unchanged = old.iter().position(|previous| previous == item);
+            let moved = if mysql
+                && group == ItemGroup::Trigger
+                && let Some(index) = unchanged
+            {
+                let last = last_retained.entry(&item.qualifier).or_insert(index);
+                let moved = index < *last;
+                *last = (*last).max(index);
+                moved
+            } else {
+                false
+            };
+            if unchanged.is_some() && !moved {
                 continue;
             }
             let name = q(&item.name);
@@ -1238,7 +1236,12 @@ pub(super) fn plan(edit: &DesignEdit, t: &TableRef, kind: DriverKind) -> Result<
                     );
                 }
                 ItemGroup::Trigger => {
-                    let sql = trigger_sql(edit, item, t, kind, old, new)?;
+                    let order = if mysql {
+                        mysql_trigger_order(position, old, new)
+                    } else {
+                        String::new()
+                    };
+                    let sql = trigger_sql(edit, item, t, kind, &order)?;
                     if mysql && let Some(create) = sql.iter().position(|s| s.starts_with("CREATE "))
                     {
                         out.trigger_steps

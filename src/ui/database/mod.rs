@@ -25,6 +25,107 @@ mod tests;
 
 const SQL_DEFAULT_LABEL: &str = "(Default)";
 
+fn database_product_icon(product: ConnectionType, size: f32) -> Img {
+    macro_rules! icon {
+        ($file:literal) => {{
+            static IMAGE: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+                let bytes = include_bytes!(concat!("../../../assets/database-icons/", $file));
+                Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+            });
+            IMAGE.clone()
+        }};
+    }
+    let image = match product {
+        ConnectionType::Mysql => icon!("mysql.png"),
+        ConnectionType::Mariadb => icon!("mariadb.png"),
+        ConnectionType::Postgres => icon!("postgresql.png"),
+        ConnectionType::Kingbase => icon!("kingbase.png"),
+        ConnectionType::Dameng => icon!("dameng.png"),
+        ConnectionType::SqlServer => icon!("microsoftsqlserver.png"),
+        ConnectionType::Oracle => icon!("oracle.png"),
+        ConnectionType::Sqlite => icon!("sqlite.png"),
+        ConnectionType::Mongodb => icon!("mongodb.png"),
+        ConnectionType::Redis => icon!("redis.png"),
+        ConnectionType::Elasticsearch => icon!("elasticsearch.png"),
+    };
+    img(image).size(px(size)).flex_none()
+}
+
+fn database_connection_diagram(
+    palette: Palette,
+    status: ConnectionTestStatus,
+    theme: &Theme,
+) -> AnyElement {
+    let icon_size = px(36.);
+    let (line_color, label) = match status {
+        ConnectionTestStatus::Untested => (palette.muted.opacity(0.45), "尚未测试连接"),
+        ConnectionTestStatus::Testing(_) => (palette.muted.opacity(0.45), "测试连接中…"),
+        ConnectionTestStatus::Passed => (theme.success, "连接测试通过"),
+        ConnectionTestStatus::Failed => (theme.danger.opacity(0.55), "连接测试失败"),
+    };
+    let line = || div().flex_1().h(px(2.)).bg(line_color);
+    let endpoint = |icon: AnyElement, label: &'static str| {
+        div()
+            .w(ui_px(64.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(icon)
+            .child(Label::new(label))
+    };
+    div()
+        .id("database-form-connection-diagram")
+        .test_support()
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_start()
+        .justify_center()
+        .text_size(ui_px(12.))
+        .text_color(palette.muted)
+        .child(endpoint(
+            display::devkit_logo(icon_size)
+                .grayscale(true)
+                .into_any_element(),
+            "DevKit",
+        ))
+        .child(
+            div()
+                .id("database-form-connection-line")
+                .test_support()
+                .aria_label(tr(label))
+                .w(px(112.))
+                .h(icon_size)
+                .flex()
+                .items_center()
+                .child(line())
+                .when(status == ConnectionTestStatus::Failed, |track| {
+                    track
+                        .child(
+                            svg()
+                                .data(include_bytes!(
+                                    "../../../assets/database-connection-warning.svg"
+                                ))
+                                .size(px(16.))
+                                .flex_none()
+                                .text_color(theme.danger)
+                                .id("database-form-connection-warning")
+                                .test_support(),
+                        )
+                        .child(line())
+                }),
+        )
+        .child(endpoint(
+            Icon::new(assets::IconName::Database)
+                .size(icon_size)
+                .into_any_element(),
+            tr("数据库"),
+        ))
+        .into_any_element()
+}
+
 #[derive(Default)]
 struct ResultGrid {
     data: ResultSet,
@@ -804,7 +905,7 @@ impl DatabaseState {
     }
     pub(super) fn working(&self) -> bool {
         self.connections.iter().any(DatabaseConnection::working)
-            || self.form.as_ref().is_some_and(|form| form.testing)
+            || self.form.as_ref().is_some_and(ConnectionForm::testing)
     }
 }
 struct ConnectionForm {
@@ -831,8 +932,15 @@ struct ConnectionForm {
     tls: bool,
     trust_server_certificate: bool,
     feedback: ConnectionFeedback,
-    testing: bool,
+    test_status: ConnectionTestStatus,
     _subscriptions: Vec<Subscription>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionTestStatus {
+    Untested,
+    Testing(u64),
+    Passed,
+    Failed,
 }
 enum ConnectionFeedback {
     Hidden,
@@ -871,7 +979,10 @@ impl ConnectionFeedback {
         matches!(self, Self::TestError(_) | Self::FormError(_))
     }
     fn clear_on_edit(&mut self) -> bool {
-        if matches!(self, Self::FormError(_) | Self::Success { .. }) {
+        if matches!(
+            self,
+            Self::FormError(_) | Self::Success { .. } | Self::Testing
+        ) {
             *self = Self::Hidden;
             true
         } else {
@@ -880,6 +991,29 @@ impl ConnectionFeedback {
     }
 }
 impl ConnectionForm {
+    fn testing(&self) -> bool {
+        matches!(self.test_status, ConnectionTestStatus::Testing(_))
+    }
+
+    fn parameters_changed(&mut self) -> bool {
+        let had_test = self.test_status != ConnectionTestStatus::Untested;
+        self.test_status = ConnectionTestStatus::Untested;
+        self.feedback.clear_on_edit() || had_test
+    }
+
+    fn finish_test(&mut self, result: anyhow::Result<String>, cx: &mut Context<Workbench>) {
+        (self.test_status, self.feedback) = match result {
+            Ok(description) => (
+                ConnectionTestStatus::Passed,
+                ConnectionFeedback::success(description, cx),
+            ),
+            Err(error) => (
+                ConnectionTestStatus::Failed,
+                ConnectionFeedback::TestError(format!("{error:#}")),
+            ),
+        };
+    }
+
     fn database_placeholder(kind: DriverKind) -> &'static str {
         if kind == DriverKind::Postgres {
             tr("留空连接与用户名同名的数据库")
@@ -1261,7 +1395,7 @@ impl Workbench {
                     |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
                         if let Some(form) = &mut this.database.form {
                             form.update_default_port(window, cx);
-                            form.feedback.clear_on_edit();
+                            form.parameters_changed();
                             cx.notify();
                         }
                     },
@@ -1291,12 +1425,18 @@ impl Workbench {
                 &sentinel_service,
             ]
             .map(|input| {
-                cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                cx.subscribe(input, |this, input, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change)
                         && let Some(form) = &mut this.database.form
-                        && form.feedback.clear_on_edit()
                     {
-                        cx.notify();
+                        let changed = if input == form.name {
+                            form.feedback.clear_on_edit()
+                        } else {
+                            form.parameters_changed()
+                        };
+                        if changed {
+                            cx.notify();
+                        }
                     }
                 })
             }),
@@ -1337,7 +1477,7 @@ impl Workbench {
                 )
             }),
             feedback: ConnectionFeedback::Hidden,
-            testing: false,
+            test_status: ConnectionTestStatus::Untested,
             _subscriptions: subscriptions,
         });
         self.database.focus(window, cx);
@@ -1352,7 +1492,7 @@ impl Workbench {
         let Some(form) = &mut self.database.form else {
             return;
         };
-        if form.testing || form.connection_type == connection_type {
+        if form.testing() || form.connection_type == connection_type {
             return;
         }
         let previous = std::mem::replace(&mut form.connection_type, connection_type);
@@ -1368,7 +1508,7 @@ impl Workbench {
             state.set_placeholder(ConnectionForm::database_placeholder(kind), window, cx);
             state.set_value(kind.default_database(), window, cx)
         });
-        form.feedback.clear_on_edit();
+        form.parameters_changed();
         form.body_scroll.set_offset(Point::default());
         form.name.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -1408,7 +1548,7 @@ impl Workbench {
                         form.sqlite_path.update(cx, |s, cx| {
                             s.set_value(path.to_string_lossy().into_owned(), window, cx)
                         });
-                        form.feedback.clear_on_edit();
+                        form.parameters_changed();
                     }
                     Ok(None) => return,
                     Err(error) => {
@@ -1436,7 +1576,7 @@ impl Workbench {
         let Some(form) = &self.database.form else {
             return Ok(());
         };
-        if form.testing {
+        if form.testing() {
             return Ok(());
         }
         let (mut profile, password) = form.values(cx)?;
@@ -1523,7 +1663,7 @@ impl Workbench {
         let Some(form) = &mut self.database.form else {
             return;
         };
-        if form.testing {
+        if form.testing() {
             return;
         }
         let connection = form
@@ -1532,13 +1672,13 @@ impl Workbench {
         let (session, response) = match connection {
             Ok(value) => value,
             Err(error) => {
-                form.feedback = ConnectionFeedback::TestError(format!("{error:#}"));
+                form.finish_test(Err(error), cx);
                 cx.notify();
                 return;
             }
         };
-        let id = form.id;
-        form.testing = true;
+        let attempt = ConnectionTestStatus::Testing(rand::random());
+        form.test_status = attempt;
         form.feedback = ConnectionFeedback::Testing;
         cx.spawn_in(window, async move |view, cx| {
             let result = response
@@ -1547,15 +1687,10 @@ impl Workbench {
                 .and_then(|result| result);
             drop(session);
             let _ = view.update_in(cx, |this, _, cx| {
-                if let Some(form) = &mut this.database.form {
-                    if form.id != id {
-                        return;
-                    }
-                    form.testing = false;
-                    form.feedback = match result {
-                        Ok(description) => ConnectionFeedback::success(description, cx),
-                        Err(error) => ConnectionFeedback::TestError(format!("{error:#}")),
-                    };
+                if let Some(form) = &mut this.database.form
+                    && form.test_status == attempt
+                {
+                    form.finish_test(result, cx);
                     cx.notify();
                 }
             });
@@ -2083,6 +2218,7 @@ impl Workbench {
     pub(super) fn database_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(self.workspace.dark);
         let form = self.database.form.as_ref().expect("connection form open");
+        let testing = form.testing();
         let reconnect = form
             .editing
             .as_deref()
@@ -2092,41 +2228,13 @@ impl Workbench {
         let kind = connection_type.driver();
         let redis_mode = form.redis_mode(cx);
         let (with_user, with_password) = form.credential_fields(kind, cx);
-        let type_mark = |kind: ConnectionType, size: f32| {
-            let (mark, light, dark) = match kind {
-                ConnectionType::Mysql => ("My", 0x315eb8, 0x9abaff),
-                ConnectionType::Mariadb => ("Ma", 0x875a38, 0xe7c0a1),
-                ConnectionType::Postgres => ("Pg", 0x2a5c9e, 0xabc9ff),
-                ConnectionType::Kingbase => ("Kb", 0x805129, 0xe6b982),
-                ConnectionType::SqlServer => ("MS", 0x9b4045, 0xffb4b6),
-                ConnectionType::Oracle => ("Or", 0x9d372b, 0xffada6),
-                ConnectionType::Dameng => ("DM", 0x866210, 0xf0cb77),
-                ConnectionType::Sqlite => ("Sq", 0x1f6074, 0xa9d8ec),
-                ConnectionType::Mongodb => ("Mg", 0x2f6948, 0xa3d8b1),
-                ConnectionType::Redis => ("Re", 0x9b4045, 0xffb4b6),
-                ConnectionType::Elasticsearch => ("Es", 0x6646a1, 0xd4bafa),
-            };
-            let color: Hsla = rgb(if self.workspace.dark { dark } else { light }).into();
-            div()
-                .size(px(size))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .bg(color.opacity(0.16))
-                .text_color(color)
-                .text_size(ui_px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(mark)
-        };
         let type_choices = ConnectionType::ALL.map(|choice| {
             let selected = choice == connection_type;
             Button::new(("database-form-driver", choice as usize))
                 .ghost()
                 .selected(selected)
                 .toggled(selected)
-                .disabled(form.testing)
+                .disabled(testing)
                 .accessibility_label(choice.name())
                 .w_full()
                 .h(px(34.))
@@ -2148,7 +2256,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(type_mark(choice, 26.))
+                        .child(database_product_icon(choice, 26.))
                         .child(div().min_w_0().text_ellipsis().child(choice.name())),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2168,12 +2276,7 @@ impl Workbench {
                 .flex_col()
                 .gap_1()
                 .child(caption(label))
-                .child(
-                    div()
-                        .id(id)
-                        .test_support()
-                        .child(input.disabled(form.testing)),
-                )
+                .child(div().id(id).test_support().child(input.disabled(testing)))
         };
         let field =
             |label, id, state: &Entity<InputState>| input_field(label, id, Input::new(state));
@@ -2186,7 +2289,7 @@ impl Workbench {
                 .flex_col()
                 .gap_1()
                 .child(caption(label))
-                .child(Select::new(state).disabled(form.testing))
+                .child(Select::new(state).disabled(testing))
         };
         let driver_rail = div()
             .id("database-form-driver-list")
@@ -2223,22 +2326,11 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .id("database-form-driver-heading")
-                    .test_support()
-                    .aria_label(connection_type.name())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(type_mark(connection_type, 32.))
-                    .child(
-                        div()
-                            .text_size(ui_px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(connection_type.name()),
-                    ),
-            )
+            .child(database_connection_diagram(
+                palette,
+                form.test_status,
+                cx.global::<Theme>(),
+            ))
             .child(field("连接名称", "database-form-name", &form.name));
         let body = if kind == DriverKind::Sqlite {
             body.child(field(
@@ -2253,7 +2345,7 @@ impl Workbench {
                     .child(
                         dialogs::button("database-form-sqlite-browse")
                             .label(tr("浏览…"))
-                            .disabled(form.testing)
+                            .disabled(testing)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pick_sqlite_file(false, window, cx);
                             })),
@@ -2261,7 +2353,7 @@ impl Workbench {
                     .child(
                         dialogs::button("database-form-sqlite-create")
                             .label(tr("新建文件…"))
-                            .disabled(form.testing)
+                            .disabled(testing)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pick_sqlite_file(true, window, cx);
                             })),
@@ -2383,14 +2475,14 @@ impl Workbench {
                                 "启用 TLS（验证证书）"
                             }))
                             .checked(form.tls)
-                            .disabled(form.testing)
+                            .disabled(testing)
                             .on_change(cx.listener(|this, checked, _, cx| {
                                 if let Some(form) = &mut this.database.form {
                                     form.tls = *checked;
                                     if !checked {
                                         form.trust_server_certificate = false;
                                     }
-                                    form.feedback.clear_on_edit();
+                                    form.parameters_changed();
                                     cx.notify();
                                 }
                             })),
@@ -2406,11 +2498,11 @@ impl Workbench {
                             Checkbox::new("database-form-trust-toggle")
                                 .label(tr("信任服务器证书（跳过验证）"))
                                 .checked(form.trust_server_certificate)
-                                .disabled(!form.tls || form.testing)
+                                .disabled(!form.tls || testing)
                                 .on_change(cx.listener(|this, checked, _, cx| {
                                     if let Some(form) = &mut this.database.form {
                                         form.trust_server_certificate = *checked;
-                                        form.feedback.clear_on_edit();
+                                        form.parameters_changed();
                                         cx.notify();
                                     }
                                 })),
@@ -2426,7 +2518,7 @@ impl Workbench {
         let theme = cx.global::<Theme>();
         let (status_icon, status_color) = if form.feedback.is_error() {
             (assets::IconName::CircleAlert, theme.danger)
-        } else if form.testing {
+        } else if testing {
             (assets::IconName::Info, palette.accent)
         } else {
             (assets::IconName::Check, theme.success)
@@ -2553,12 +2645,12 @@ impl Workbench {
                         dialogs::footer(cx)
                             .child(
                                 dialogs::button("database-test")
-                                    .label(tr(if form.testing {
+                                    .label(tr(if testing {
                                         "测试连接中…"
                                     } else {
                                         "测试连接"
                                     }))
-                                    .disabled(form.testing)
+                                    .disabled(testing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.test_database_form(window, cx)
                                     })),
@@ -2582,8 +2674,8 @@ impl Workbench {
                                         "保存"
                                     }))
                                     .custom(save_style)
-                                    .when(!form.testing, |button| button.bg(palette.accent))
-                                    .disabled(form.testing)
+                                    .when(!testing, |button| button.bg(palette.accent))
+                                    .disabled(testing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_database_form(window, cx)
                                     })),

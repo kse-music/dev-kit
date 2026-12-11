@@ -736,7 +736,6 @@ impl Workbench {
             .selected(active)
             .flex_1()
             .min_w_0()
-            .h(px(32.))
             .rounded_md()
             .text_size(ui_px(11.))
             .font_weight(if active {
@@ -956,11 +955,14 @@ impl Workbench {
             .border_color(p.border)
             .child(
                 div()
+                    .id("api-sidebar-header")
+                    .test_support()
+                    .h(WORKSPACE_HEADER_HEIGHT)
                     .flex()
                     .flex_none()
+                    .items_center()
                     .gap_1()
                     .px_3()
-                    .py_2()
                     .border_b_1()
                     .border_color(p.border)
                     .child(self.api_page_button(1, true, "历史", assets::IconName::RotateCw, cx))
@@ -1136,6 +1138,11 @@ impl Workbench {
                 }
             }));
         if let Some(kind) = kind {
+            let container_icon = match kind {
+                ContainerKind::Project if collapsed => assets::IconName::FolderClosed,
+                ContainerKind::Project => assets::IconName::FolderOpen,
+                ContainerKind::Service => assets::IconName::Server,
+            };
             content = content
                 .child(
                     Icon::new(if collapsed {
@@ -1145,15 +1152,7 @@ impl Workbench {
                     })
                     .size(px(12.)),
                 )
-                .child(
-                    Icon::new(if kind == ContainerKind::Project {
-                        assets::IconName::FolderClosed
-                    } else {
-                        assets::IconName::Folder
-                    })
-                    .size(px(16.))
-                    .text_color(p.muted),
-                );
+                .child(display::action_icon(container_icon, true).size(px(16.)));
         } else if let Some(method) = entry.method.as_deref() {
             content = content.child(method_badge(method, p, self.workspace.dark));
         }
@@ -1568,7 +1567,7 @@ impl Workbench {
             )
             .into_any_element()
     }
-    fn api_project_bar(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn api_project_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let parent = match self.api.request() {
             Some(request) => request.parent.clone(),
             None => self.api.request_parent(),
@@ -1577,7 +1576,9 @@ impl Workbench {
             .as_deref()
             .and_then(|id| self.api.project_for_container(id));
         let bar = div()
-            .h(px(36.))
+            .id("api-project-bar")
+            .test_support()
+            .h(WORKSPACE_HEADER_HEIGHT)
             .flex_none()
             .px_4()
             .flex()

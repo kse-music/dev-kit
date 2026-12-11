@@ -7,7 +7,7 @@ use std::{
 
 pub(in crate::ui::database::browser) fn object_form(
     title: &'static str,
-    detail: String,
+    detail: Option<&'static str>,
     fields: Vec<(&'static str, &'static str, String)>,
     unique_option: bool,
     save: impl Fn(
@@ -45,7 +45,7 @@ pub(in crate::ui::database::browser) fn object_form(
         }
         let mut dialog = dialog
             .title(title)
-            .description(detail.clone())
+            .when_some(detail, |dialog, text| dialog.description(text))
             .show_cancel(true)
             .cancel_text("取消")
             .ok_text(title);

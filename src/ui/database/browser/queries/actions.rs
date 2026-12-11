@@ -388,10 +388,7 @@ impl Workbench {
         let name = query_name(query, &connection.saved_queries[&query]);
         let answer = dialogs::confirm(
             "删除查询",
-            format!(
-                "删除连接「{}」的本地查询「{name}」？",
-                connection.profile.name
-            ),
+            format!("确定要删除本地查询「{name}」吗？"),
             Some("取消"),
             "删除查询",
             w,
@@ -521,15 +518,6 @@ impl Workbench {
         } else {
             String::new()
         };
-        let location = [
-            Some(c.profile.name.as_str()),
-            (!draft.database.is_empty()).then_some(draft.database.as_str()),
-            draft.schema.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" / ");
         let input = cx.new(|cx| InputState::new(w, cx).default_value(name));
         let message = Rc::new(std::cell::RefCell::new(String::new()));
         let view = cx.entity().downgrade();
@@ -561,9 +549,6 @@ impl Workbench {
                         .child(tr("查询名称"))
                         .child(Input::new(&input)),
                 )
-                .when(!rename, |dialog| {
-                    dialog.child(format!("保存位置　{location}"))
-                })
                 .when(!message.borrow().is_empty(), |dialog| {
                     dialog.child(message.borrow().clone())
                 })

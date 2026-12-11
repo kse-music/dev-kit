@@ -176,6 +176,16 @@ pub(super) fn server_version(description: &str) -> Option<(&str, (u32, u32, u32)
     );
     Some((vendor, version))
 }
+pub(super) fn supports_index_order(description: &str, engine: &str) -> bool {
+    match server_version(description) {
+        Some(("MySQL", version)) => {
+            version.0 >= 8 && (engine.is_empty() || engine.eq_ignore_ascii_case("innodb"))
+        }
+        Some(("MariaDB", version)) => version >= (10, 8, 0),
+        _ => true,
+    }
+}
+
 fn supports_not_enforced(description: &str) -> bool {
     match server_version(description) {
         Some(("MySQL", v)) => v >= (8, 0, 16),
@@ -267,57 +277,6 @@ impl TableDesigner {
 }
 
 impl Workbench {
-    pub(super) fn object_toolbar(
-        &self,
-        g: ItemGroup,
-        s: &TableDesigner,
-        busy: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let bar = div().flex().child(
-            Button::new("design-object-add")
-                .small()
-                .ghost()
-                .icon(action_icon(assets::IconName::CirclePlus, !busy))
-                .label(format!("添加{}", g.title()))
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    let Some(s) = this.active_sheet() else { return };
-                    let rows = s.draft.objects.items_mut(g);
-                    let row = rows.len();
-                    rows.push(DesignItem::new(g));
-                    this.edit_design_cell(row, CellKind::Object(g, ItemCell::Name), w, cx);
-                })),
-        );
-        let can_remove = !busy
-            && s.item_selection[g as usize]
-                .and_then(|i| s.draft.objects.items(g).get(i))
-                .is_some_and(|item| {
-                    g != ItemGroup::Index
-                        || s.driver != DriverKind::Sqlite
-                        || item.sqlite_index_editable()
-                });
-        bar.child(
-            Button::new("design-object-delete")
-                .small()
-                .ghost()
-                .icon(action_icon(assets::IconName::CircleMinus, can_remove))
-                .label(format!("删除{}", g.title()))
-                .disabled(!can_remove)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(s) = this.active_sheet() else { return };
-                    let Some(i) = s.item_selection[g as usize] else {
-                        return;
-                    };
-                    let rows = s.draft.objects.items_mut(g);
-                    rows.remove(i);
-                    s.item_selection[g as usize] =
-                        (!rows.is_empty()).then(|| i.min(rows.len() - 1));
-                    s.cell = None;
-                    cx.notify();
-                })),
-        )
-    }
     pub(super) fn table_options_editor(
         &self,
         s: &TableDesigner,
@@ -477,7 +436,8 @@ impl Workbench {
                 || (g == ItemGroup::Index
                     && driver == DriverKind::Sqlite
                     && item.is_some_and(|index| !index.sqlite_index_editable()));
-            div()
+            let row = div()
+                .id(("design-object-menu-row", i))
                 .flex()
                 .h(px(24.))
                 .border_b_1()
@@ -579,7 +539,8 @@ impl Workbench {
                                 && !item.is_some_and(|item| item.trigger_has_event("UPDATE"))),
                         cx,
                     )
-                }))
+                }));
+            self.design_row_menu(row, part, item.map(|_| i), cx)
         });
         let mut grid = div()
             .id("design-metadata")
@@ -596,7 +557,20 @@ impl Workbench {
                     .on_drag_move(cx.listener(move |this, event, _, cx| {
                         this.resize_design_column(part, event, cx)
                     }))
-                    .child(div().w(px(width)).child(head).children(rows))
+                    .child(
+                        self.design_row_menu(
+                            div()
+                                .id("design-object-body")
+                                .min_h_full()
+                                .min_w_full()
+                                .w(px(width))
+                                .child(head)
+                                .children(rows),
+                            part,
+                            None,
+                            cx,
+                        ),
+                    )
                     .overflow_scrollbar(),
             );
         if g == ItemGroup::Check && driver != DriverKind::Sqlite && !check_supported {

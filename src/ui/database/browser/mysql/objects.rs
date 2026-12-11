@@ -236,17 +236,15 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(c) = target
-            .connection(self)
-            .filter(|c| target.can_drop_mysql_object(c, kind))
-        else {
-            return;
-        };
-        if self.database.table_change_prompt {
+        if self.database.table_change_prompt
+            || !target
+                .connection(self)
+                .is_some_and(|c| target.can_drop_mysql_object(c, kind))
+        {
             return;
         }
         let (_, label, _) = mysql_object_labels(kind);
-        let detail = format!("删除「{} · {}」？", c.profile.name, target.table.label());
+        let detail = format!("确定要删除「{}」吗？", target.table.name);
         self.database.table_change_prompt = true;
         let answer = dialogs::confirm(label, detail, Some("取消"), label, w, cx);
         cx.spawn_in(w, async move |view, cx| {

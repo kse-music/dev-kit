@@ -12,7 +12,7 @@ pub enum Tool {
     Jwt,
 }
 
-// The sidebar and search results share this order. Tools in each group are contiguous.
+// Keep tools in the same sidebar group contiguous.
 pub const TOOLS: &[Tool] = &[
     Tool::Json,
     Tool::Jwt,
@@ -56,20 +56,6 @@ const FORMATS: &[(&str, &str)] = &[
 ];
 
 impl Tool {
-    pub fn matches(self, query: &str) -> bool {
-        let aliases = match self {
-            Self::Json => "format beautify 格式化",
-            Self::Config => "yaml toml properties xml cfg",
-            Self::Diff => "diff compare",
-            Self::Markdown => "md pdf editor",
-            Self::Mermaid => "diagram flowchart sequence 流程图 时序图",
-            Self::Base64 => "base64url utf8",
-            Self::Jwt => "jwt token 令牌",
-        };
-        format!("{} {} {} {}", self.name(), self.id(), self.group(), aliases)
-            .to_lowercase()
-            .contains(&query.to_lowercase())
-    }
     pub fn id(self) -> &'static str {
         match self {
             Self::Json => "json",

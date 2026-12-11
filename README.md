@@ -15,7 +15,7 @@ DevKit is a local-first desktop workbench built with Rust and GPUI Kit. It bring
 | Text tools | Text comparison, live Markdown preview, and PDF export |
 | Databases | Connections and command execution for MySQL, MariaDB, PostgreSQL, KingbaseES, Dameng DM8, SQL Server, Oracle Database, local SQLite files, MongoDB, Redis, and Elasticsearch. Includes database object browsing, SQL table design and management, MongoDB collection and index management, JSON import and export for MongoDB, pagination, staged inserts, updates, and deletions in the UI, SQL transaction commits, and connection groups. |
 | API | HTTP and HTTPS requests, environment variables, history, JSONPath and XPath assertions, project and service folders, batch execution, and collection import and export in Talend v6, Postman v2.1, OpenAPI 3.1, and HAR 1.2 |
-| Workbench | Home screen with tool search, dedicated workspaces, multiple tabs, draft retention and manual recovery, light and dark themes, and cancellable background tasks |
+| Workbench | Tools start page with one-click access to all seven tools, dedicated database and API workspaces, multiple tabs, draft retention and manual recovery, light and dark themes, and cancellable background tasks |
 | Settings and models | Themes, Chinese and English interface options, adjustable sidebar and font size, remote models via the OpenAI Chat Completions API, and local Codex and Claude Code setup |
 
 See the [API guide (Simplified Chinese)](docs/API.md) for usage and collection formats.

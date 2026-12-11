@@ -51,21 +51,25 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     choose_tree_menu(&h, cx, first, "清空表");
     let (title, detail) = h.confirmation(cx).unwrap();
     assert_eq!(title, "清空表");
-    assert!(detail.contains("demo / first") && detail.contains("全部记录"));
+    assert_eq!(
+        detail,
+        "将通过 DELETE 删除全部记录，触发删除触发器，保留自增计数。"
+    );
     h.answer_confirmation(cx, "取消");
     h.settle(cx);
     h.click(cx, first);
     press(&h, cx, "delete");
-    assert!(h.confirmation(cx).unwrap().1.contains("demo / first"));
+    let drop_detail = "将永久删除这张表及其全部记录。";
+    assert_eq!(h.confirmation(cx).unwrap().1, drop_detail);
     assert!(!cx.has_pending_prompt());
     press(&h, cx, "enter");
-    assert!(h.confirmation(cx).unwrap().1.contains("demo / first"));
+    assert_eq!(h.confirmation(cx).unwrap().1, drop_detail);
     press(&h, cx, "escape");
     h.settle(cx);
     assert!(h.confirmation(cx).is_none());
     h.click(cx, second);
     press(&h, cx, "delete");
-    assert!(h.confirmation(cx).unwrap().1.contains("demo / second"));
+    assert_eq!(h.confirmation(cx).unwrap().1, drop_detail);
     press(&h, cx, "delete");
     h.answer_confirmation(cx, "取消");
     h.settle(cx);
@@ -608,7 +612,10 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         });
         let id = row(cx, &renamed);
         choose_tree_menu(&h, cx, id, "清空表");
-        assert!(h.confirmation(cx).unwrap().1.contains(&renamed));
+        assert_eq!(
+            h.confirmation(cx).unwrap().1,
+            "将通过 DELETE 删除全部记录，触发删除触发器，保留自增计数。"
+        );
         h.answer_confirmation(cx, "取消");
         h.settle(cx);
         let dest = qualified(&renamed);
@@ -626,18 +633,13 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         let drop_row = row(cx, &renamed);
         choose_tree_menu(&h, cx, drop_row, "删除表");
         let menu_prompt = h.confirmation(cx).unwrap();
-        assert!(menu_prompt.1.contains(&table(&renamed).label()));
+        assert_eq!(menu_prompt.1, "将永久删除这张表及其全部记录。");
         h.answer_confirmation(cx, "取消");
         h.settle(cx);
         let original_row = row(cx, &name);
         h.click(cx, original_row);
         press(&h, cx, "delete");
-        assert!(
-            h.confirmation(cx)
-                .unwrap()
-                .1
-                .contains(&table(&name).label())
-        );
+        assert_eq!(h.confirmation(cx).unwrap(), menu_prompt);
         h.answer_confirmation(cx, "取消");
         h.settle(cx);
         assert_eq!(

@@ -140,7 +140,7 @@ impl Workbench {
         }
         let answer = dialogs::confirm(
             "回滚表事务",
-            format!("{} 的暂存改动将被丢弃。", table.object.label()),
+            "此表的暂存改动将被丢弃。",
             Some("取消"),
             "回滚事务",
             window,

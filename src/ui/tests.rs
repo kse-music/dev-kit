@@ -2,15 +2,12 @@ use super::{Draft, Store, Tool, Workspace, test_support::Harness};
 use devkit::workspace::Module;
 use gpui_kit::{AppContext, TestAppContext, px, size, test::TestWindowExt};
 
-fn assert_home_visible(h: &Harness, cx: &mut TestAppContext) {
+fn assert_tool_start_visible(h: &Harness, cx: &mut TestAppContext) {
     cx.update_window(h.window.into(), |_, window, _| {
-        assert!(window.find("home-workspace").visible());
-        for id in [
-            "tools-explorer",
-            "workspace-tabs",
-            "tool-toolbar",
-            "home-search-results",
-        ] {
+        assert!(window.find("tools-start").visible());
+        assert!(window.find("tools-explorer").visible());
+        assert!(window.find("start-json-example").visible());
+        for id in ["workspace-tabs", "tool-toolbar"] {
             assert!(
                 window.try_find(id).is_none(),
                 "unexpected startup content: {id}"
@@ -27,11 +24,10 @@ fn all_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
     let h = Harness::with_workspace(cx, Workspace::default());
     let mut start_time = None;
     for (module, label, elapsed) in [
-        (Module::Home, "已运行 0 秒", "0 秒"),
-        (Module::Tools, "已运行 1 分", "1 分 2 秒"),
-        (Module::Database, "已运行 2 分", "2 分 4 秒"),
-        (Module::Http, "已运行 3 分", "3 分 6 秒"),
-        (Module::Settings, "已运行 4 分", "4 分 8 秒"),
+        (Module::Tools, "已运行 0 秒", "0 秒"),
+        (Module::Database, "已运行 1 分", "1 分 2 秒"),
+        (Module::Http, "已运行 2 分", "2 分 4 秒"),
+        (Module::Settings, "已运行 3 分", "3 分 6 秒"),
     ] {
         h.click(cx, ("module", module as usize));
         cx.update_window(h.window.into(), |_, window, cx| {
@@ -67,7 +63,7 @@ fn all_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
     cx.update_window(h.window.into(), |_, window, _| {
         assert_eq!(
             window.find("application-runtime").label(),
-            Some("已运行 5 分")
+            Some("已运行 4 分")
         );
         assert!(window.try_find("application-runtime-start").is_none());
     })
@@ -273,58 +269,37 @@ fn main_window_size_respects_the_minimum_and_current_display(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn activity_rail_shows_menu_labels_only_on_hover(cx: &mut TestAppContext) {
-    use gpui_kit::{App, Window, base::TooltipDefaults, component::Theme};
-
+fn activity_rail_has_four_named_icon_buttons(cx: &mut TestAppContext) {
     let h = Harness::with_workspace(cx, Workspace::default());
-    let tooltip_is_visible = |window: &mut Window, cx: &mut App| {
-        let rail = window
-            .find("activity-rail")
-            .bounds()
-            .scale(window.scale_factor());
-        let background = cx.global::<Theme>().tokens.popover.into();
-        window.painted_quads().iter().any(|quad| {
-            quad.background == background
-                && quad.bounds.left() > rail.right()
-                && quad.bounds.left() < rail.right() + px(24.).scale(window.scale_factor())
-                && quad.bounds.size.height < px(36.).scale(window.scale_factor())
-        })
-    };
-    let timings = h.update(cx, |_, window, cx| {
-        assert_eq!(window.find("activity-rail").bounds().size.width, px(48.));
-        assert!(!tooltip_is_visible(window, cx));
-        TooltipDefaults::global(cx)
-    });
-
-    for module in [
-        Module::Home,
-        Module::Tools,
-        Module::Database,
-        Module::Http,
-        Module::Settings,
-    ] {
-        let id = ("module", module as usize);
-        cx.update_window(h.window.into(), |_, window, cx| {
+    h.update(cx, |_, window, _| {
+        let rail = window.within("activity-rail");
+        assert_eq!(rail.find_all_by_role(gpui_kit::Role::Button).len(), 4);
+        let bounds = window.find("activity-rail").bounds();
+        assert_eq!(bounds.size.width, px(48.));
+        let mut next_top = bounds.top() + px(8.);
+        for module in [
+            Module::Tools,
+            Module::Database,
+            Module::Http,
+            Module::Settings,
+        ] {
+            let id = ("module", module as usize);
             let button = window.find(id);
-            assert_eq!(button.bounds().size, size(px(36.), px(36.)));
+            assert!(button.visible());
+            let hitbox = button.bounds();
+            assert_eq!(hitbox.size, size(px(36.), px(36.)));
+            assert!((hitbox.center().x - bounds.center().x).abs() <= px(1.));
+            if module == Module::Settings {
+                assert_eq!(hitbox.bottom(), bounds.bottom() - px(8.));
+            } else {
+                assert_eq!(hitbox.top(), next_top);
+                next_top = hitbox.bottom() + px(4.);
+            }
             assert_eq!(button.label(), Some(module.name()));
-            window.hover(id, cx);
-        })
-        .unwrap();
-        h.settle(cx);
-        cx.executor().advance_clock(timings.show_delay());
-        h.settle(cx);
-        h.update(cx, |_, window, cx| assert!(tooltip_is_visible(window, cx)));
-
-        cx.update_window(h.window.into(), |_, window, cx| {
-            window.hover("activity-rail", cx);
-        })
-        .unwrap();
-        h.settle(cx);
-        cx.executor().advance_clock(timings.grace_period());
-        h.settle(cx);
-        h.update(cx, |_, window, cx| assert!(!tooltip_is_visible(window, cx)));
-    }
+            assert_eq!(button.description(), Some(module.name()));
+            assert!(window.within(id).try_find("module-label").is_none());
+        }
+    });
 }
 
 #[gpui_kit::test]
@@ -335,7 +310,6 @@ fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
     for dimensions in [size(px(1440.), px(940.)), size(px(1050.), px(700.))] {
         cx.simulate_window_resize(h.window.into(), dimensions);
         for module in [
-            Module::Home,
             Module::Tools,
             Module::Database,
             Module::Http,
@@ -356,9 +330,11 @@ fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
             h.settle(cx);
             h.update(cx, |view, _, _| {
                 assert_eq!(view.workspace.module, module);
-                assert_eq!(view.workspace.dark, !was_dark);
+                assert_eq!(
+                    view.workspace.dark, !was_dark,
+                    "theme shortcut in {module:?} at {dimensions:?}"
+                );
                 assert!(view.tabs.is_empty());
-                assert!(!view.command_open);
             });
             let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
                 .load()
@@ -484,7 +460,7 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
     h.select(cx, "settings-theme", -2);
     let saved = h.update(cx, |view, _, _| view.store.load().unwrap());
     assert!(!saved.dark);
-    assert_eq!(saved.module, Module::Home);
+    assert_eq!(saved.module, Module::Tools);
     assert_eq!(
         saved.tool_draft(Tool::Base64).unwrap().input,
         "existing draft"
@@ -528,7 +504,7 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
 
 #[gpui_kit::test]
 fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mut TestAppContext) {
-    for previous in [Module::Tools, Module::Database, Module::Http, Module::Home] {
+    for previous in [Module::Tools, Module::Database, Module::Http] {
         let mut first = Draft::new(Tool::Diff);
         first.input = "原始文本".into();
         first.secondary = "第一份草稿".into();
@@ -542,15 +518,15 @@ fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mu
         workspace.remember_tool_draft(second);
         let expected = workspace.clone();
         let h = Harness::with_workspace(cx, workspace);
-        assert_home_visible(&h, cx);
+        assert_tool_start_visible(&h, cx);
         h.update(cx, |view, _, _| {
-            assert_eq!(view.workspace.module, Module::Home);
+            assert_eq!(view.workspace.module, Module::Tools);
             assert!(view.active_tool_tab.is_none());
             assert!(view.tabs.is_empty());
         });
         let store = Store::at(h.directory.path().join("workspace.sqlite3"));
         assert_eq!(store.load().unwrap(), expected);
-        h.click(cx, ("home-tool", Tool::Json as usize));
+        h.click(cx, ("quick-tool", Tool::Json as usize));
         h.update(cx, |view, window, cx| {
             assert_eq!(view.workspace.module, Module::Tools);
             assert_eq!(view.tabs.len(), 1);
@@ -566,11 +542,9 @@ fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mu
             });
         });
         h.settle(cx);
-        h.click(cx, ("module", Module::Home as usize));
-        assert_home_visible(&h, cx);
+        h.click(cx, ("module", Module::Database as usize));
         let reopened = h.reopen(cx);
-        assert_home_visible(&reopened, cx);
-        reopened.click(cx, ("home-module", Module::Tools as usize));
+        assert_tool_start_visible(&reopened, cx);
         reopened.update(cx, |view, window, _| {
             assert!(view.active_tool_tab.is_none());
             assert!(view.tabs.is_empty());
@@ -606,170 +580,138 @@ fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mu
 }
 
 #[gpui_kit::test]
-fn command_search_results_are_left_aligned_and_open_the_clicked_tool(cx: &mut TestAppContext) {
-    use super::TOOLS;
-
+fn tool_sidebar_header_aligns_with_other_workspaces(cx: &mut TestAppContext) {
     let h = Harness::with_workspace(cx, Workspace::default());
-    h.click(cx, "home-search");
-    cx.update_window(h.window.into(), |_, window, cx| window.press("ctrl-k", cx))
-        .unwrap();
-    h.settle(cx);
+    h.click(cx, ("quick-tool", Tool::Json as usize));
+    let header = h.update(cx, |_, window, _| {
+        let header = window.find("tools-sidebar-header").bounds();
+        assert_eq!(
+            header.bottom(),
+            window.find("workspace-tabs").bounds().bottom()
+        );
+        assert_eq!(
+            header.bottom(),
+            window.find("tools-explorer").bounds().top()
+        );
+        header
+    });
+    for (module, id) in [
+        (Module::Database, "database-sidebar-header"),
+        (Module::Http, "api-sidebar-header"),
+    ] {
+        h.click(cx, ("module", module as usize));
+        h.update(cx, |_, window, _| {
+            let other = window.find(id).bounds();
+            assert_eq!(other.top(), header.top());
+            assert_eq!(other.bottom(), header.bottom());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn light_start_page_paints_a_pale_panel_and_blue_action(cx: &mut TestAppContext) {
+    let h = Harness::with_workspace(
+        cx,
+        Workspace {
+            follow_system_theme: false,
+            dark: false,
+            ..Workspace::default()
+        },
+    );
     h.update(cx, |_, window, _| {
-        let label_inset = window.rem_size() + px(16.);
-        for (index, tool) in TOOLS.iter().enumerate() {
-            let id = ("command-tool", index);
-            let button = window.find(id);
-            let expected = format!("{}　·　{}", tool.name(), tool.group());
-            assert_eq!(button.label(), Some(expected.as_str()));
-            let label = window.within(id).find("command-tool-label");
-            assert!(label.visible());
-            assert_eq!(label.bounds().left(), button.bounds().left() + label_inset);
+        let hero = window.find("start-json-panel").bounds();
+        let example = window.find("start-json-example").bounds();
+        let button = window.find(("quick-tool", Tool::Json as usize)).bounds();
+        assert!(example.is_contained_within(&hero));
+        let quads = window.painted_quads();
+        for (bounds, color) in [(hero, 0xeaf5fd), (button, 0x1664f4)] {
+            let bounds = bounds.scale(window.scale_factor());
+            assert!(
+                quads.iter().any(|q| q.bounds.contains(&bounds.center())
+                    && q.bounds
+                        .is_contained_within(&bounds.dilate(px(2.).scale(window.scale_factor())))
+                    && q.background == gpui_kit::solid_background(gpui_kit::rgb(color))),
+                "missing {color:#08x} fill at {bounds:?}"
+            );
         }
     });
-
-    let index = TOOLS.iter().position(|tool| *tool == Tool::Base64).unwrap();
-    h.click(cx, ("command-tool", index));
-    h.update(cx, |view, _, _| {
-        assert!(!view.command_open);
-        assert_eq!(view.workspace.module, Module::Tools);
-        assert_eq!(view.tabs[0].draft.tool, Tool::Base64);
-    });
 }
 
 #[gpui_kit::test]
-fn home_search_only_opens_an_explicit_matching_selection(cx: &mut TestAppContext) {
+fn maximizing_start_page_keeps_desktop_control_sizes(cx: &mut TestAppContext) {
     let h = Harness::with_workspace(cx, Workspace::default());
-    assert_home_visible(&h, cx);
-    h.click(cx, "home-search");
-    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
-        .unwrap();
-    h.settle(cx);
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.workspace.module, Module::Home);
-        assert!(view.tabs.is_empty());
-    });
-    h.update(cx, |view, window, cx| {
-        view.home_search
-            .update(cx, |input, cx| input.set_value("不存在的工具", window, cx));
-    });
-    h.settle(cx);
-    cx.update_window(h.window.into(), |_, window, cx| {
-        assert!(window.find("home-search-empty").visible());
-        window.press("enter", cx);
-    })
-    .unwrap();
-    h.settle(cx);
-    h.update(cx, |view, window, cx| {
-        assert!(view.tabs.is_empty());
-        view.home_search
-            .update(cx, |input, cx| input.set_value(" Base64 ", window, cx));
-    });
-    h.settle(cx);
-    cx.update_window(h.window.into(), |_, window, _| {
-        let search = window.find("home-search").bounds();
-        let results = window.find("home-search-results");
-        assert!(results.visible());
-        assert_eq!(results.bounds().left(), search.left());
-        assert!(results.bounds().top() >= search.bottom());
-        assert!(results.bounds().right() <= window.find("home-example").bounds().left());
-    })
-    .unwrap();
-    h.click(cx, ("home-result", Tool::Base64 as usize));
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.workspace.module, Module::Tools);
-        assert_eq!(view.tabs.len(), 1);
-        assert_eq!(view.tabs[0].draft.tool, Tool::Base64);
-    });
-    h.click(cx, ("module", Module::Home as usize));
-    h.update(cx, |view, window, cx| {
-        assert!(view.home_search.read(cx).value().is_empty());
-        view.open_command(&super::OpenCommand, window, cx);
-        assert!(view.command_open);
-        assert_eq!(view.workspace.module, Module::Home);
-    });
-    h.settle(cx);
-    h.click(cx, "close-command");
-    h.click(cx, "home-search");
-    h.update(cx, |view, window, cx| {
-        view.home_search
-            .update(cx, |input, cx| input.set_value("文本比较", window, cx));
-    });
-    h.settle(cx);
-    cx.update_window(h.window.into(), |_, window, cx| window.press("enter", cx))
-        .unwrap();
-    h.settle(cx);
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs.len(), 2);
-        assert_eq!(view.tabs[view.index().unwrap()].draft.tool, Tool::Diff);
-    });
-}
-
-#[gpui_kit::test]
-fn home_entries_fit_minimum_window_and_do_not_create_default_tool(cx: &mut TestAppContext) {
-    let h = Harness::with_workspace(cx, Workspace::default());
-    cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
-    for dark in [true, false] {
-        h.update(cx, |view, window, cx| {
-            if view.workspace.dark != dark {
-                view.theme(&super::SwitchTheme, window, cx);
-            }
-        });
+    let mut normal_sizes = None;
+    for (width, height) in [(1280., 800.), (2560., 1440.), (3840., 2160.)] {
+        cx.simulate_window_resize(h.window.into(), size(px(width), px(height)));
         h.settle(cx);
-        cx.update_window(h.window.into(), |_, window, _| {
-            let home = window.find("home-workspace").bounds();
-            let overview = window.find("home-overview").bounds();
-            let search = window.find("home-search").bounds();
-            let example = window.find("home-example");
-            assert!(example.visible());
-            let example = example.bounds();
-            assert!(search.right() < example.left());
-            assert!(search.size.width > example.size.width);
-            assert!(example.right() < overview.right() && example.bottom() < overview.bottom());
-
-            let mut previous_right = home.left();
-            let mut cards_bottom = overview.bottom();
-            for module in [Module::Tools, Module::Database, Module::Http] {
-                let card = window.find(("home-module", module as usize));
-                assert!(card.visible());
-                assert_eq!(card.label(), Some(module.name()));
-                let bounds = card.bounds();
-                assert!(bounds.left() >= previous_right && bounds.right() <= home.right());
-                assert!(bounds.top() >= overview.bottom() && bounds.bottom() <= home.bottom());
-                previous_right = bounds.right();
-                cards_bottom = cards_bottom.max(bounds.bottom());
-            }
-
-            let all_tools = window.find("home-all-tools");
-            assert!(all_tools.visible());
-            assert!(all_tools.bounds().top() >= cards_bottom);
-            let mut previous_right = home.left();
-            for tool in [Tool::Json, Tool::Diff, Tool::Base64, Tool::Markdown] {
-                let shortcut = window.find(("home-tool", tool as usize));
-                assert!(shortcut.visible());
-                assert_eq!(shortcut.label(), Some(tool.name()));
-                let bounds = shortcut.bounds();
-                assert!(bounds.left() >= previous_right && bounds.right() <= home.right());
-                assert!(bounds.top() >= all_tools.bounds().bottom());
-                assert!(bounds.bottom() <= home.bottom());
-                previous_right = bounds.right();
-            }
-        })
-        .unwrap();
-    }
-    for module in [Module::Tools, Module::Database, Module::Http] {
-        h.click(cx, ("home-module", module as usize));
-        h.update(cx, |view, _, _| {
-            assert_eq!(view.workspace.module, module);
-            assert!(view.tabs.is_empty());
+        h.update(cx, |_, window, _| {
+            let hero = window.find("start-json-panel").bounds();
+            let action = window.find(("quick-tool", Tool::Json as usize)).bounds();
+            let card = window
+                .find(("quick-tool", Tool::Markdown as usize))
+                .bounds();
+            assert!(
+                hero.size.width <= px(960.) && hero.size.height <= px(204.),
+                "{hero:?}"
+            );
+            assert!(action.size.height <= px(36.) && card.size.height <= px(72.));
+            let sizes = (hero.size.height, action.size, card.size.height);
+            assert_eq!(*normal_sizes.get_or_insert(sizes), sizes);
         });
-        h.click(cx, ("module", Module::Home as usize));
-        assert_home_visible(&h, cx);
     }
-    h.click(cx, "home-all-tools");
-    h.update(cx, |view, _, _| {
-        assert_eq!(view.workspace.module, Module::Tools);
-        assert!(view.tabs.is_empty());
-    });
+}
+
+#[gpui_kit::test]
+fn start_shortcuts_fit_minimum_window_and_return_after_closing(cx: &mut TestAppContext) {
+    let h = Harness::with_workspace(cx, Workspace::default());
+    for (width, columns) in [(1440., 3), (1050., 2)] {
+        cx.simulate_window_resize(h.window.into(), size(px(width), px(700.)));
+        h.settle(cx);
+        h.update(cx, |_, window, _| {
+            let tools = super::TOOLS.iter().filter(|&&tool| tool != Tool::Json);
+            let cards: Vec<_> = tools
+                .map(|&tool| window.find(("quick-tool", tool as usize)).bounds())
+                .collect();
+            assert_eq!(
+                cards
+                    .iter()
+                    .filter(|card| card.top() == cards[0].top())
+                    .count(),
+                columns
+            );
+        });
+    }
+    for &tool in super::TOOLS {
+        assert_tool_start_visible(&h, cx);
+        let id = ("quick-tool", tool as usize);
+        h.update(cx, |_, window, _| {
+            let start = window.find("tools-start").bounds();
+            let hero = window.find("start-json-panel").bounds();
+            let shortcut = window.find(id);
+            let label = if tool == Tool::Json {
+                "打开 JSON 工具"
+            } else {
+                tool.name()
+            };
+            assert_eq!(shortcut.label(), Some(label));
+            assert!(window.find("tools-explorer").bounds().right() <= start.left());
+            assert!(hero.is_contained_within(&start));
+            assert!(shortcut.bounds().is_contained_within(&start));
+            if tool == Tool::Json {
+                assert!(shortcut.bounds().is_contained_within(&hero));
+            } else {
+                assert!(shortcut.bounds().top() >= hero.bottom());
+            }
+        });
+        h.click(cx, id);
+        h.update(cx, |view, window, _| {
+            assert_eq!(view.tabs.len(), 1);
+            assert_eq!(view.tabs[0].draft.tool, tool);
+            assert!(window.try_find("tools-start").is_none());
+        });
+        h.click(cx, ("close-tab", 0usize));
+    }
+    assert_tool_start_visible(&h, cx);
 }
 
 #[gpui_kit::test]
@@ -889,10 +831,7 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
             }
         })
         .unwrap();
-        h.update(cx, |view, window, cx| {
-            assert_eq!(view.workspace.module, module);
-            view.open_command(&super::OpenCommand, window, cx);
-            assert!(!view.command_open);
+        h.update(cx, |view, _, cx| {
             assert_eq!(view.workspace.module, module);
             assert_eq!(view.active_tool_tab, original.0);
             assert_eq!(view.tabs.len(), 1);

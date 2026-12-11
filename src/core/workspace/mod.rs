@@ -16,18 +16,17 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Module {
+    #[default]
+    #[serde(alias = "Home")]
     Tools,
     Database,
     Http,
-    #[default]
-    Home,
     Settings,
 }
 
 impl Module {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Home => "首页",
             Self::Tools => "工具",
             Self::Database => "数据库",
             Self::Http => "API",
@@ -100,7 +99,7 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             tool_memory: BTreeMap::new(),
-            module: Module::Home,
+            module: Module::Tools,
             dark: true,
             follow_system_theme: true,
             general: Default::default(),

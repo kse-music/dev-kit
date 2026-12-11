@@ -509,9 +509,9 @@ fn new_requests_have_the_same_menu_and_only_changed_requests_prompt_on_leave(
         assert!(view.guard_api_close(window, cx));
         id
     });
-    h.click(cx, ("module", Module::Home as usize));
+    h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, _, _| {
-        assert_eq!(view.workspace.module, Module::Home)
+        assert_eq!(view.workspace.module, Module::Tools)
     });
     h.click(cx, ("module", Module::Http as usize));
 
@@ -1034,7 +1034,7 @@ fn history_pages_after_reopen_and_an_unreadable_detail_keeps_the_editor(cx: &mut
 
     let h = h.reopen(cx);
     h.update(cx, |view, _, _| {
-        assert_eq!(view.workspace.module, devkit::workspace::Module::Home);
+        assert_eq!(view.workspace.module, devkit::workspace::Module::Tools);
         assert!(!view.store.unavailable());
         assert!(view.api.history_list.data.entries.is_empty());
         assert!(view.api.history_entry().is_none());
@@ -4013,6 +4013,10 @@ fn api_layout_keeps_forms_compact_and_fields_usable_at_supported_window_sizes(
             });
             h.settle(cx);
             cx.update_window(h.window.into(), |_, window, _| {
+                assert_eq!(
+                    window.find("api-sidebar-header").bounds().bottom(),
+                    window.find("api-project-bar").bounds().bottom()
+                );
                 let name = window.find("api-request-name").bounds();
                 let url = window.find("api-request-url").bounds();
                 let send = window.find("api-send").bounds();

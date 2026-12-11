@@ -582,11 +582,6 @@ impl Workbench {
                         dialogs::body()
                             .id("es-index-alias")
                             .test_support()
-                            .child(dialogs::description(cx).child(format!(
-                                "{} · {}",
-                                tr("索引"),
-                                target.table.name
-                            )))
                             .child(Input::new(&input)),
                     )
                     .footer(

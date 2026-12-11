@@ -38,7 +38,6 @@ mod api;
 mod database;
 mod dialogs;
 mod display;
-mod home;
 pub(crate) mod image_http;
 mod model_settings;
 pub(crate) mod runtime_status;
@@ -46,7 +45,7 @@ mod settings;
 mod shortcuts;
 mod tab_menu;
 mod tools;
-use display::{bilingual, tool_matches, tr, ui_px};
+use display::{bilingual, tr, ui_px};
 use settings::{SettingsCategory, settings_card, settings_card_title, settings_cards};
 use tools::Tab;
 #[cfg(test)]
@@ -57,7 +56,6 @@ mod tests;
 actions!(
     devkit,
     [
-        OpenCommand,
         RunTool,
         CloseOverlay,
         SwitchTheme,
@@ -75,6 +73,7 @@ actions!(
 
 type ChoiceState = SelectState<Vec<SharedString>>;
 const WORKBENCH_FONT_FAMILY: &str = "Microsoft YaHei UI";
+const WORKSPACE_HEADER_HEIGHT: Pixels = px(36.);
 const DATABASE_SIDEBAR_EDGE_INSET: Pixels = px(4.);
 const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1440.), px(940.));
 const MIN_WINDOW_SIZE: Size<Pixels> = size(px(1050.), px(700.));
@@ -120,10 +119,7 @@ pub struct Workbench {
     worker: mpsc::Sender<Job>,
     document_worker: mpsc::Sender<DocumentJob>,
     focus: FocusHandle,
-    search: Entity<InputState>,
-    home_search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
-    command_open: bool,
     status: String,
     status_error: bool,
     runtime_status: Entity<runtime_status::RuntimeStatus>,
@@ -252,7 +248,7 @@ impl Workbench {
                 true,
             ),
         };
-        workspace.module = Module::Home;
+        workspace.module = Module::Tools;
         shortcuts::bind_keys(&workspace.shortcuts, cx);
         if workspace.follow_system_theme {
             workspace.dark = ThemeMode::from(window.appearance()).is_dark();
@@ -296,46 +292,9 @@ impl Workbench {
                     let _ = job.response.send(result);
                 }
             })?;
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索工具…")));
-        let home_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr("搜索工具，例如 JSON、Base64、文本比较"))
+        let appearance_observer = cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_appearance_changed(window.appearance(), window, cx);
         });
-        let subscriptions = vec![
-            cx.observe_window_appearance(window, |this, window, cx| {
-                this.system_appearance_changed(window.appearance(), window, cx);
-            }),
-            cx.subscribe_in(
-                &search,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        let query = this.search.read(cx).value().to_lowercase();
-                        if let Some(&tool) = TOOLS.iter().find(|tool| tool_matches(**tool, &query))
-                        {
-                            this.open_tool(tool, window, cx);
-                        }
-                    }
-                    cx.notify();
-                },
-            ),
-            cx.subscribe_in(
-                &home_search,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        let query = this.home_search.read(cx).value().trim().to_lowercase();
-                        if !query.is_empty() {
-                            if let Some(&tool) =
-                                TOOLS.iter().find(|tool| tool_matches(**tool, &query))
-                            {
-                                this.open_tool(tool, window, cx);
-                            }
-                        }
-                    }
-                    cx.notify();
-                },
-            ),
-        ];
         let database = database::DatabaseState::new(workspace.database.clone(), window, cx);
         let api = api::ApiState::new(workspace.api.clone(), window, cx);
         let (appearance_controls, appearance_subscriptions) =
@@ -365,13 +324,10 @@ impl Workbench {
             worker,
             document_worker,
             focus: cx.focus_handle(),
-            search,
-            home_search,
-            _subscriptions: subscriptions
+            _subscriptions: appearance_subscriptions
                 .into_iter()
-                .chain(appearance_subscriptions)
+                .chain([appearance_observer])
                 .collect(),
-            command_open: false,
             status,
             status_error,
             runtime_status: cx.new(runtime_status::RuntimeStatus::new),
@@ -713,15 +669,6 @@ impl Workbench {
         self.status_error = true;
         cx.notify();
     }
-    fn open_command(&mut self, _: &OpenCommand, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.workspace.module, Module::Home | Module::Tools) {
-            return;
-        }
-        self.command_open = true;
-        self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        self.search.read(cx).focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
         self.api_close_overlay();
         if self.database.cancel_group_edit(window, cx) {
@@ -739,7 +686,6 @@ impl Workbench {
                 window.toggle_fullscreen();
             }
         }
-        self.command_open = false;
         self.database.close_form();
         self.focus_current(window, cx);
         cx.notify();
@@ -753,15 +699,15 @@ impl Workbench {
             self.database.focus(window, cx);
             return;
         }
-        if self.workspace.module == Module::Tools {
-            if let Some(index) = self.index() {
-                self.tabs[index]
-                    .input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
-                return;
-            }
+        if self.workspace.module == Module::Tools
+            && let Some(i) = self.index()
+        {
+            self.tabs[i]
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            return;
         }
         self.focus.focus(window, cx);
     }
@@ -772,12 +718,13 @@ impl Workbench {
         if self.workspace.module == Module::Http && module != Module::Http {
             self.cancel_api_history_loads();
         }
+        if module != self.workspace.module {
+            // Keep workspace shortcuts reachable when the destination has no editor to focus.
+            self.focus.focus(window, cx);
+        }
         self.database.sidebar_open = false;
         self.workspace.module = module;
         self.shortcut_recorder = None;
-        self.command_open = false;
-        self.home_search
-            .update(cx, |state, cx| state.set_value("", window, cx));
         self.focus_current(window, cx);
         if module == Module::Tools {
             self.restore_output(window, cx);
@@ -805,7 +752,7 @@ impl Workbench {
             self.run_database(window, cx);
             return;
         }
-        if self.workspace.module != Module::Tools || self.command_open {
+        if self.workspace.module != Module::Tools {
             return;
         }
         if let Some(index) = self.index() {
@@ -901,17 +848,6 @@ impl Drop for Workbench {
 }
 
 impl Workbench {
-    fn badge(label: impl Into<SharedString>, palette: Palette) -> AnyElement {
-        div()
-            .px_1p5()
-            .py_0p5()
-            .rounded_sm()
-            .bg(palette.soft)
-            .text_color(palette.muted)
-            .text_size(ui_px(10.))
-            .child(label.into())
-            .into_any_element()
-    }
     fn titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let content = div()
@@ -960,18 +896,20 @@ impl Workbench {
     }
     fn rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
-        let entries = [
-            (Module::Home, assets::IconName::House),
-            (Module::Tools, assets::IconName::Blocks),
-            (Module::Database, assets::IconName::Database),
-            (Module::Http, assets::IconName::Send),
-        ];
-        let mut module_button = |(module, icon): (Module, assets::IconName)| {
+        let mut module_button = |module: Module| {
             let label = tr(module.name());
             let active = self.workspace.module == module;
+            let icon = match module {
+                Module::Tools => Icon::new(assets::IconName::Blocks).size(px(18.)),
+                Module::Database => Icon::new(assets::IconName::Database).size(px(18.)),
+                Module::Http => Icon::default()
+                    .data(include_bytes!("../../assets/api-interface.svg"))
+                    .size(px(24.)),
+                Module::Settings => Icon::new(assets::IconName::Settings).size(px(18.)),
+            };
             Button::new(("module", module as usize))
                 .ghost()
-                .size(px(36.))
+                .size(ui_px(36.))
                 .p_0()
                 .rounded_md()
                 .cursor_pointer()
@@ -981,7 +919,7 @@ impl Workbench {
                 .selected(active)
                 .when(active, |button| button.bg(p.tint))
                 .text_color(if active { p.accent } else { p.muted })
-                .child(Icon::new(icon).size(px(19.)))
+                .child(icon)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_module(module, window, cx);
                 }))
@@ -989,7 +927,7 @@ impl Workbench {
         div()
             .id("activity-rail")
             .test_support()
-            .w(px(48.))
+            .w(ui_px(48.))
             .flex_none()
             .h_full()
             .bg(p.soft)
@@ -998,14 +936,11 @@ impl Workbench {
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
-            .py_3()
-            .children(entries.into_iter().map(&mut module_button))
+            .gap(ui_px(4.))
+            .py(ui_px(8.))
+            .children([Module::Tools, Module::Database, Module::Http].map(&mut module_button))
             .child(div().flex_1())
-            .child(module_button((
-                Module::Settings,
-                assets::IconName::Settings,
-            )))
+            .child(module_button(Module::Settings))
             .into_any_element()
     }
     fn explorer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1026,93 +961,28 @@ impl Workbench {
         }
         self.tool_center(cx)
     }
-    fn overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.search.read(cx).value().to_lowercase();
-        let mut list = div()
-            .id("command-results")
-            .max_h(px(460.))
-            .overflow_y_scroll()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1();
-        for (index, &tool) in TOOLS
-            .iter()
-            .enumerate()
-            .filter(|(_, tool)| tool_matches(**tool, &query))
-        {
-            let label = SharedString::from(format!("{}　·　{}", tr(tool.name()), tr(tool.group())));
-            list = list.child(
-                Button::new(("command-tool", index))
-                    .accessibility_label(label.clone())
-                    .ghost()
-                    .w_full()
-                    .px_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .justify_start()
-                            .gap_2()
-                            .child(Icon::new(tool_icon(tool)).size(px(16.)))
-                            .child(
-                                div()
-                                    .id("command-tool-label")
-                                    .test_support()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .child(label),
-                            ),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_tool(tool, window, cx)),
-                    ),
-            );
-        }
-        dialogs::overlay(cx)
-            .items_start()
-            .pt(px(65.))
-            .child(
-                dialogs::surface(cx)
-                    .w(px(600.))
-                    .child(
-                        dialogs::header_row(cx)
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.search)))
-                            .child(
-                                Button::new("close-command")
-                                    .ghost()
-                                    .small()
-                                    .label(self.shortcut_label(Shortcut::Close))
-                                    .tooltip(tr("关闭"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_overlay(&CloseOverlay, window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(list)
-                    .child(
-                        dialogs::footer(cx).py_2().justify_start().child(
-                            dialogs::description(cx)
-                                .text_size(ui_px(11.))
-                                .child(tr("工具草稿自动保存在本机")),
-                        ),
-                    ),
-            )
-            .into_any_element()
-    }
 }
-fn tool_icon(tool: Tool) -> assets::IconName {
-    match tool {
-        Tool::Json => assets::IconName::Braces,
-        Tool::Config => assets::IconName::Repeat,
-        Tool::Diff => assets::IconName::GitCompare,
-        Tool::Markdown => assets::IconName::FileText,
-        Tool::Mermaid => assets::IconName::Workflow,
-        Tool::Base64 => assets::IconName::Binary,
-        Tool::Jwt => assets::IconName::KeyRound,
-    }
+fn tool_icon_style(tool: Tool) -> (assets::IconName, Hsla) {
+    use assets::IconName;
+
+    let (icon, light, dark) = match tool {
+        Tool::Json => (IconName::Braces, 0x217548, 0x6bd99a),
+        Tool::Jwt => (IconName::KeyRound, 0x945b0a, 0xf2bc63),
+        Tool::Mermaid => (IconName::Workflow, 0xaa3573, 0xf293c4),
+        Tool::Config => (IconName::Repeat, 0x08747a, 0x63d2d5),
+        Tool::Base64 => (IconName::Binary, 0x7146b2, 0xbea3ff),
+        Tool::Diff => (IconName::GitCompare, 0xb04428, 0xff9c81),
+        Tool::Markdown => (IconName::FileText, 0x2868af, 0x8bbfff),
+    };
+    (
+        icon,
+        rgb(if display::is_dark() { dark } else { light }).into(),
+    )
+}
+
+fn tool_icon(tool: Tool) -> Icon {
+    let (icon, color) = tool_icon_style(tool);
+    Icon::new(icon).text_color(color)
 }
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1146,9 +1016,7 @@ impl Render for Workbench {
             && self.database.sidebar_auto_hide
             && self.database.sidebar_open)
             .then(|| Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default())));
-        let workspace = if self.workspace.module == Module::Home {
-            self.home(cx)
-        } else if self.workspace.module == Module::Settings {
+        let workspace = if self.workspace.module == Module::Settings {
             self.settings(cx)
         } else if self.workspace.module == Module::Database && self.database.sidebar_auto_hide {
             let open = self.database.sidebar_open;
@@ -1223,7 +1091,6 @@ impl Render for Workbench {
             .text_size(ui_px(13.))
             .text_color(p.text)
             .bg(p.background)
-            .on_action(cx.listener(Self::open_command))
             .on_action(cx.listener(Self::run_current))
             .on_action(cx.listener(Self::close_overlay))
             .on_action(cx.listener(Self::theme))
@@ -1260,7 +1127,7 @@ impl Render for Workbench {
                         error.clone()
                     } else if self.status.is_empty() {
                         match self.workspace.module {
-                            Module::Home | Module::Settings => {
+                            Module::Settings => {
                                 format!("● {}", tr(self.workspace.module.name()))
                             }
                             module => bilingual(
@@ -1319,12 +1186,8 @@ impl Render for Workbench {
                 )
             })
             .when(self.api_modal_open(), |el| el.child(self.api_overlay(cx)))
-            .when(self.database.form_open() || self.command_open, |el| {
-                el.child(if self.database.form_open() {
-                    self.database_overlay(cx)
-                } else {
-                    self.overlay(cx)
-                })
+            .when(self.database.form_open(), |el| {
+                el.child(self.database_overlay(cx))
             })
             .into_any_element()
     }

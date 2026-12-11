@@ -2151,7 +2151,6 @@ impl Workbench {
             || self.api.history_detail.is_some()
             || self.api.resource.is_some()
             || self.api.action.is_some()
-            || self.command_open
             || self.database.form_open()
         {
             return;

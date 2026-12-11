@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shortcut {
-    Search,
     Run,
     Theme,
     Close,
@@ -18,8 +17,7 @@ pub enum Shortcut {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 10] = [
-        Self::Search,
+    pub const ALL: [Self; 9] = [
         Self::Run,
         Self::Theme,
         Self::Close,
@@ -33,7 +31,6 @@ impl Shortcut {
 
     pub fn default_key(self) -> &'static str {
         match self {
-            Self::Search => "ctrl-k",
             Self::Run => "ctrl-enter",
             Self::Theme => "ctrl-shift-l",
             Self::Close => "escape",
@@ -48,7 +45,6 @@ impl Shortcut {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Search => "在首页或工具工作区搜索工具",
             Self::Run => "运行当前工具、数据库命令或 API 请求",
             Self::Theme => "切换到当前深浅色的另一种固定主题",
             Self::Close => "关闭弹层或取消当前编辑",
@@ -99,8 +95,25 @@ pub enum ShortcutError {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "BTreeMap<Shortcut, String>")]
+#[serde(try_from = "StoredShortcuts")]
 pub struct Shortcuts(BTreeMap<Shortcut, String>);
+
+#[derive(Deserialize)]
+struct StoredShortcuts {
+    // Older workspaces may still contain a binding for the removed tool search.
+    #[serde(rename = "search")]
+    _retired_search: Option<serde::de::IgnoredAny>,
+    #[serde(flatten)]
+    bindings: BTreeMap<Shortcut, String>,
+}
+
+impl TryFrom<StoredShortcuts> for Shortcuts {
+    type Error = &'static str;
+
+    fn try_from(stored: StoredShortcuts) -> Result<Self, Self::Error> {
+        stored.bindings.try_into()
+    }
+}
 
 impl Shortcuts {
     pub fn key(&self, action: Shortcut) -> &str {

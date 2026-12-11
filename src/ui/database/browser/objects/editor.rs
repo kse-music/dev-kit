@@ -264,20 +264,13 @@ impl Workbench {
             return;
         }
         let function = editor.class == CatalogClass::Function;
-        let location = editor
-            .table
-            .schema
-            .as_deref()
-            .map_or(editor.table.database.clone(), |schema| {
-                format!("{}.{}", editor.table.database, schema)
-            });
         object_form(
             if function {
                 "保存函数"
             } else {
                 "保存视图"
             },
-            format!("{} / {location}", c.profile.name),
+            None,
             vec![(
                 "catalog-save-name",
                 if function {

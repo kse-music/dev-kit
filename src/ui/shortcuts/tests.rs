@@ -35,8 +35,8 @@ fn shortcut_groups_use_two_columns_and_wrap_in_a_narrow_pane(cx: &mut TestAppCon
             let database = window.find("settings-database-shortcuts").bounds();
             assert!(workbench.bottom() < database.top());
             for (group, actions) in [
-                (workbench, &Shortcut::ALL[..4]),
-                (database, &Shortcut::ALL[4..]),
+                (workbench, &Shortcut::ALL[..3]),
+                (database, &Shortcut::ALL[3..]),
             ] {
                 assert_eq!(group.left(), page.left());
                 assert_eq!(group.right(), page.right());
@@ -76,9 +76,9 @@ fn shortcut_recorder_rejects_conflicts_and_replaces_live_and_saved_keys(cx: &mut
     let h = Harness::with_workspace(cx, workspace);
     settings(&h, cx);
     let was_dark = h.update(cx, |view, _, _| view.workspace.dark);
-    let search = ("settings-shortcut", Shortcut::Search as usize);
-    h.click(cx, search);
-    press(&h, cx, "ctrl-shift-l");
+    let theme = ("settings-shortcut", Shortcut::Theme as usize);
+    h.click(cx, theme);
+    press(&h, cx, "ctrl-enter");
     h.update(cx, |view, window, _| {
         assert_eq!(view.workspace.dark, was_dark);
         assert!(
@@ -86,7 +86,7 @@ fn shortcut_recorder_rejects_conflicts_and_replaces_live_and_saved_keys(cx: &mut
                 .find("shortcut-feedback")
                 .label()
                 .unwrap()
-                .contains(Shortcut::Theme.label())
+                .contains(Shortcut::Run.label())
         );
         assert_eq!(view.store.load().unwrap().shortcuts, Shortcuts::default());
     });
@@ -100,43 +100,38 @@ fn shortcut_recorder_rejects_conflicts_and_replaces_live_and_saved_keys(cx: &mut
                     .unwrap()
                     .contains("文本编辑键")
             );
-            assert_eq!(view.workspace.shortcuts.key(Shortcut::Search), "ctrl-k");
+            assert_eq!(
+                view.workspace.shortcuts.key(Shortcut::Theme),
+                "ctrl-shift-l"
+            );
         });
     }
-    h.click(cx, search);
+    h.click(cx, theme);
     h.update(cx, |view, _, _| assert!(view.shortcut_recorder.is_none()));
-    h.click(cx, search);
+    h.click(cx, theme);
     press(&h, cx, "ctrl-shift-j");
     h.update(cx, |view, window, _| {
         assert!(view.shortcut_recorder.is_none());
         assert!(
             window
-                .find(search)
+                .find(theme)
                 .label()
                 .unwrap()
-                .contains(&view.shortcut_label(Shortcut::Search))
+                .contains(&view.shortcut_label(Shortcut::Theme))
         );
         assert_eq!(
-            view.store.load().unwrap().shortcuts.key(Shortcut::Search),
+            view.store.load().unwrap().shortcuts.key(Shortcut::Theme),
             "ctrl-shift-j"
         );
     });
-    h.click(cx, ("settings-shortcut", Shortcut::Close as usize));
-    press(&h, cx, "f8");
-    h.click(cx, ("module", Module::Home as usize));
-    press(&h, cx, "ctrl-k");
-    h.update(cx, |view, _, _| assert!(!view.command_open));
+    h.click(cx, ("module", Module::Tools as usize));
+    press(&h, cx, "ctrl-shift-l");
+    h.update(cx, |view, _, _| assert_eq!(view.workspace.dark, was_dark));
     press(&h, cx, "ctrl-shift-j");
-    h.update(cx, |view, window, _| {
-        assert!(view.command_open);
-        assert_eq!(window.find("close-command").label(), Some("F8"));
-    });
-    press(&h, cx, "f8");
-    h.update(cx, |view, _, _| assert!(!view.command_open));
+    h.update(cx, |view, _, _| assert_ne!(view.workspace.dark, was_dark));
     let h = h.reopen(cx);
     press(&h, cx, "ctrl-shift-j");
-    h.update(cx, |view, _, _| assert!(view.command_open));
-    press(&h, cx, "f8");
+    h.update(cx, |view, _, _| assert_eq!(view.workspace.dark, was_dark));
     settings(&h, cx);
     h.click(cx, "settings-shortcuts-reset");
     h.update(cx, |view, _, _| {
@@ -144,11 +139,11 @@ fn shortcut_recorder_rejects_conflicts_and_replaces_live_and_saved_keys(cx: &mut
         assert_eq!(saved.shortcuts, Shortcuts::default());
         assert_eq!(saved.general.sidebar_width, 300);
     });
-    h.click(cx, ("module", Module::Home as usize));
+    h.click(cx, ("module", Module::Tools as usize));
     press(&h, cx, "ctrl-shift-j");
-    h.update(cx, |view, _, _| assert!(!view.command_open));
-    press(&h, cx, "ctrl-k");
-    h.update(cx, |view, _, _| assert!(view.command_open));
+    h.update(cx, |view, _, _| assert_eq!(view.workspace.dark, was_dark));
+    press(&h, cx, "ctrl-shift-l");
+    h.update(cx, |view, _, _| assert_ne!(view.workspace.dark, was_dark));
 }
 
 #[gpui_kit::test]

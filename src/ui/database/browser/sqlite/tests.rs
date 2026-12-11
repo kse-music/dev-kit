@@ -110,7 +110,10 @@ fn sqlite_object_toolbar_targets_the_filtered_table(cx: &mut TestAppContext) {
     save_transfer_export(&h, cx, &output);
     assert_eq!(std::fs::read_to_string(output).unwrap(), "id\r\n42\r\n");
     h.click(cx, "object-drop-table");
-    assert!(h.confirmation(cx).unwrap().1.contains("main / Second"));
+    assert_eq!(
+        h.confirmation(cx).unwrap().1,
+        "将永久删除这张表及其全部记录。"
+    );
     h.answer_confirmation(cx, "取消");
     h.settle(cx);
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "重命名表");

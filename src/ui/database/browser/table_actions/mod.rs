@@ -482,7 +482,6 @@ impl Workbench {
         let kind = connection.profile.config.kind();
         let label = action_label(kind, &change);
         let mongo = kind == DriverKind::Mongodb;
-        let destination = format!("{} · {}", connection.profile.name, target.table.label());
         let name = match &change {
             TableChange::Copy(name)
             | TableChange::CopyStructure(name)
@@ -493,21 +492,17 @@ impl Workbench {
                 }
                 let detail = match &change {
                     TableChange::Truncate if mongo => {
-                        format!("{destination}\n将永久删除集合中的全部文档，保留集合及其索引。")
+                        "将永久删除集合中的全部文档，保留集合及其索引。"
                     }
-                    TableChange::Drop if mongo => {
-                        format!("{destination}\n将永久删除此集合及其全部文档和索引。")
+                    TableChange::Drop if mongo => "将永久删除此集合及其全部文档和索引。",
+                    TableChange::DeleteRows => {
+                        "将通过 DELETE 删除全部记录，触发删除触发器，保留自增计数。"
                     }
-                    TableChange::DeleteRows => format!(
-                        "{destination}\n将通过 DELETE 删除全部记录，触发删除触发器，保留自增计数。"
-                    ),
                     TableChange::Truncate if kind == DriverKind::Mysql => {
-                        format!("{destination}\n将通过 TRUNCATE 删除全部记录并重置自增计数。")
+                        "将通过 TRUNCATE 删除全部记录并重置自增计数。"
                     }
-                    TableChange::Truncate => {
-                        format!("{destination}\n将永久删除这张表的全部记录，保留表结构。")
-                    }
-                    TableChange::Drop => format!("{destination}\n将永久删除这张表及其全部记录。"),
+                    TableChange::Truncate => "将永久删除这张表的全部记录，保留表结构。",
+                    TableChange::Drop => "将永久删除这张表及其全部记录。",
                     _ => unreachable!(),
                 };
                 let answer = dialogs::confirm(label, detail, Some("取消"), label, window, cx);
@@ -549,7 +544,6 @@ impl Workbench {
             let message = validation.clone();
             dialog
                 .title(label)
-                .description(destination.clone())
                 .show_cancel(true)
                 .cancel_text("取消")
                 .ok_text(label)

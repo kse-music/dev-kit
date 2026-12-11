@@ -56,14 +56,22 @@ use table_actions::{TableRename, TableTarget};
 
 const TREE_ROW_HEIGHT: Pixels = px(20.);
 
-fn database_group_icon() -> Img {
-    static FOLDER: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+fn database_group_icon(collapsed: bool) -> Img {
+    use std::sync::LazyLock;
+    static CLOSED: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Svg,
             include_bytes!("../../../../assets/database-group-folder.svg").to_vec(),
         ))
     });
-    img(FOLDER.clone()).size(px(16.)).flex_none()
+    static OPEN: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            include_bytes!("../../../../assets/database-group-folder-open.svg").to_vec(),
+        ))
+    });
+    let folder = if collapsed { &CLOSED } else { &OPEN };
+    img(Arc::clone(folder)).size(px(16.)).flex_none()
 }
 
 fn table_icon_button(
@@ -3093,26 +3101,10 @@ impl Workbench {
                 .when(!connection.main.connected, |row| {
                     row.child(div().w(px(20.)).flex_none())
                 })
-                .child({
-                    let color = match connection.profile.config.kind() {
-                        DriverKind::Sqlite => 0x289c9d,
-                        DriverKind::Mysql => 0x169c66,
-                        DriverKind::Postgres => 0x477db4,
-                        DriverKind::Dameng => 0xbb922d,
-                        DriverKind::Oracle => 0xb74737,
-                        DriverKind::SqlServer => 0xa7424c,
-                        DriverKind::Mongodb => 0x239657,
-                        DriverKind::Redis => 0xd9554c,
-                        DriverKind::Elasticsearch => 0x159b9b,
-                    };
-                    Icon::new(assets::IconName::Plug).size(px(15.)).text_color(
-                        if connection.main.connected {
-                            rgb(color).into()
-                        } else {
-                            palette.muted
-                        },
-                    )
-                })
+                .child(
+                    database_product_icon(connection.profile.config.connection_type(), 16.)
+                        .grayscale(!connection.main.connected),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -3332,7 +3324,7 @@ impl Workbench {
             .as_ref()
             .filter(|e| e.id.as_ref() == Some(&group.id))
         {
-            Self::database_group_input(editor)
+            Self::database_group_input(editor, collapsed)
         } else {
             self.database_group_header(index, collapsed, cx)
         };
@@ -3458,7 +3450,7 @@ impl Workbench {
                         }
                     })),
             )
-            .child(database_group_icon())
+            .child(database_group_icon(collapsed))
             .child(
                 div()
                     .flex_1()
@@ -3518,7 +3510,7 @@ impl Workbench {
                 .group_editor
                 .as_ref()
                 .filter(|e| e.id.is_none())
-                .map(Self::database_group_input),
+                .map(|editor| Self::database_group_input(editor, false)),
         );
         rows.extend(
             self.database
@@ -3547,8 +3539,10 @@ impl Workbench {
             .border_color(palette.border)
             .child(
                 div()
+                    .id("database-sidebar-header")
+                    .test_support()
                     .px_2()
-                    .h(px(36.))
+                    .h(WORKSPACE_HEADER_HEIGHT)
                     .flex_none()
                     .flex()
                     .items_center()
@@ -3728,7 +3722,7 @@ impl Workbench {
             .test_support()
             .flex()
             .flex_none()
-            .min_h(px(36.))
+            .min_h(WORKSPACE_HEADER_HEIGHT)
             .overflow_x_scroll()
             .track_scroll(&self.database.tabs_scroll)
             .bg(palette.background)
@@ -4531,7 +4525,7 @@ impl Workbench {
         table.refresh_grid(cx);
         cx.notify();
     }
-    fn database_group_input(editor: &GroupEditor) -> AnyElement {
+    fn database_group_input(editor: &GroupEditor, collapsed: bool) -> AnyElement {
         div()
             .id("database-group-editor")
             .test_support()
@@ -4543,7 +4537,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(database_group_icon())
+                    .child(database_group_icon(collapsed))
                     .child(
                         div()
                             .flex_1()

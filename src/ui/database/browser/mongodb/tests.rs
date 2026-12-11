@@ -1226,11 +1226,9 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     };
     let before = delete_count();
     choose_tree_menu(&h, cx, row, "清空集合");
-    assert!(
-        h.confirmation(cx)
-            .unwrap()
-            .1
-            .contains("workbench_menu / second")
+    assert_eq!(
+        h.confirmation(cx).unwrap().1,
+        "将永久删除集合中的全部文档，保留集合及其索引。"
     );
     h.answer_confirmation(cx, "取消");
     h.settle(cx);
@@ -1252,7 +1250,10 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         );
     });
     choose_tree_menu(&h, cx, database_id.clone(), "删除数据库");
-    assert!(h.confirmation(cx).unwrap().1.contains("workbench_menu"));
+    assert_eq!(
+        h.confirmation(cx).unwrap().1,
+        "将永久删除此数据库及其中的集合、文档和索引。"
+    );
     h.answer_confirmation(cx, "删除数据库");
     h.settle(cx);
     h.update(cx, |view, _, _| {

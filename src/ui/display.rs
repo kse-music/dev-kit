@@ -21,6 +21,16 @@ pub(super) fn is_dark() -> bool {
     DARK.get()
 }
 
+pub(super) fn devkit_logo(size: Pixels) -> Img {
+    static LOGO: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Ico,
+            include_bytes!("../../assets/devkit.ico").to_vec(),
+        ))
+    });
+    img(LOGO.clone()).size(size).flex_none()
+}
+
 pub(super) fn action_icon(icon: assets::IconName, enabled: bool) -> Icon {
     let color = action_icon_color(icon, is_dark());
     Icon::new(icon).text_color(if enabled { color } else { color.opacity(0.45) })
@@ -40,7 +50,9 @@ pub(super) fn action_icon_color(icon: assets::IconName, dark_surface: bool) -> H
         I::CircleAlert | I::CircleMinus | I::Eraser | I::Minus | I::Square | I::Trash | I::X => {
             (0xc24148, 0xf48387)
         }
-        I::FolderPen | I::KeyRound | I::Shuffle | I::SquarePen | I::Undo2 => (0x9c5b15, 0xf1af62),
+        I::FolderPen | I::KeyRound | I::Server | I::Shuffle | I::SquarePen | I::Undo2 => {
+            (0x9c5b15, 0xf1af62)
+        }
         I::Binary
         | I::Braces
         | I::Copy
@@ -72,10 +84,6 @@ pub(super) fn bilingual<'a>(chinese: &'a str, english: &'a str) -> &'a str {
 
 pub(super) fn ui_px(size: f32) -> Pixels {
     px(size * f32::from(DISPLAY.get().font_scale) / 100.)
-}
-
-pub(super) fn tool_matches(tool: Tool, query: &str) -> bool {
-    tool.matches(query) || tr(tool.name()).to_ascii_lowercase().contains(query)
 }
 
 fn english() -> &'static std::collections::HashMap<&'static str, &'static str> {

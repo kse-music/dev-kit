@@ -34,7 +34,6 @@ pub(super) fn bind_keys(shortcuts: &Shortcuts, cx: &mut App) {
     };
     // Override input actions at the focused editor's depth, as for the defaults.
     let workbench = &["DevKit", "DevKit > Input"];
-    bind(Shortcut::Search, &OpenCommand, workbench);
     bind(Shortcut::Run, &RunTool, workbench);
     bind(Shortcut::Close, &CloseOverlay, workbench);
     bind(Shortcut::Theme, &SwitchTheme, workbench);
@@ -301,12 +300,7 @@ impl Workbench {
             .child(section(
                 workbench,
                 "settings-workbench-shortcuts",
-                &[
-                    Shortcut::Search,
-                    Shortcut::Run,
-                    Shortcut::Theme,
-                    Shortcut::Close,
-                ],
+                &[Shortcut::Run, Shortcut::Theme, Shortcut::Close],
             ))
             .child(section(
                 settings_card(p).child(settings_card_title(tr("数据库快捷键"))),

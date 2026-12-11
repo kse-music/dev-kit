@@ -318,7 +318,7 @@ impl Workbench {
             } else {
                 "添加属性"
             },
-            "JSON Schema".into(),
+            Some("JSON Schema"),
             vec![
                 (
                     "mongo-schema-name",

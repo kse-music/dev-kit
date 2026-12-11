@@ -83,7 +83,6 @@ impl Workbench {
         let operator =
             cx.new(|cx| SelectState::new(operators, Some(IndexPath::new(0)), window, cx));
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        let title = page.object.label();
         let find = page.mysql_find.clone();
         let view = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
@@ -98,7 +97,6 @@ impl Workbench {
                 .is_some_and(|s| s.starts_with("IS "));
             dialog
                 .title(tr("添加筛选条件"))
-                .description(title.clone())
                 .show_cancel(true)
                 .cancel_text("取消")
                 .ok_text("应用")
@@ -340,19 +338,15 @@ impl DatabaseConnection {
                         "删除数据库",
                         assets::IconName::Trash,
                         move |this, window, cx| {
-                            let Some(c) = drop
+                            if !drop
                                 .connection(this)
-                                .filter(|c| c.mysql_drop_available(&drop.table.database, cx))
-                            else {
+                                .is_some_and(|c| c.mysql_drop_available(&drop.table.database, cx))
+                            {
                                 return;
-                            };
-                            let detail = format!(
-                                "{} · {}\n将永久删除该数据库及其中的所有表和记录。",
-                                c.profile.name, drop.table.database
-                            );
+                            }
                             let answer = dialogs::confirm(
                                 "删除数据库",
-                                detail,
+                                "将永久删除该数据库及其中的所有表和记录。",
                                 Some("取消"),
                                 "删除数据库",
                                 window,
@@ -557,9 +551,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        if target.connection(self).is_none() {
             return;
-        };
+        }
         let create = options.is_none();
         let (charset, collation) = options.unwrap_or_default();
         let mut fields = Vec::new();
@@ -571,15 +565,9 @@ impl Workbench {
             ("mysql-db-collation", "默认排序规则", collation),
         ]);
         let detail = if create {
-            format!(
-                "{} · 字符集和排序规则留空时使用服务器默认值。",
-                connection.profile.name
-            )
+            "字符集和排序规则留空时使用服务器默认值。"
         } else {
-            format!(
-                "{} · {} · 修改数据库默认值，供后续新建对象使用。",
-                connection.profile.name, target.table.database
-            )
+            "修改数据库默认值，供后续新建对象使用。"
         };
         object_form(
             if create {
@@ -587,7 +575,7 @@ impl Workbench {
             } else {
                 "编辑数据库"
             },
-            detail,
+            Some(detail),
             fields,
             false,
             move |this, mut values, _, window, cx| {

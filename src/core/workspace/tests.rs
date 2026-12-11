@@ -113,11 +113,18 @@ fn shortcuts_round_trip_without_changing_tool_drafts() {
     loaded
         .shortcuts
         .set(
-            Shortcut::Search,
+            Shortcut::Run,
             &gpui_kit::Keystroke::parse("ctrl-shift-j").unwrap(),
         )
         .unwrap();
     store.save(&loaded).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE workspace_state SET shortcuts = json_set(shortcuts, '$.search', 'f10')",
+            [],
+        )
+        .unwrap();
     assert_eq!(Store::at(path.clone()).load().unwrap(), loaded);
     loaded.shortcuts = Shortcuts::default();
     store.save(&loaded).unwrap();
@@ -559,15 +566,31 @@ fn changing_data_directory_rejects_an_existing_database_and_concurrent_edits() {
 }
 
 #[test]
-fn new_workspace_starts_on_home_without_tool_drafts() {
+fn new_workspace_starts_in_tools_without_tool_drafts() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::at(tmp.path().join("workspace.sqlite3"));
     let workspace = store.load().unwrap();
-    assert_eq!(workspace.module, Module::Home);
+    assert_eq!(workspace.module, Module::Tools);
     assert!(workspace.follow_system_theme);
     assert_eq!(workspace.general.palette, None);
     assert!(workspace.tool_memory.is_empty());
     assert!(!store.path().exists());
+}
+
+#[test]
+fn legacy_home_workspace_loads_in_tools_with_its_drafts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    let mut workspace = Workspace::default();
+    let mut draft = Draft::new(Tool::Json);
+    draft.input = r#"{"example":true}"#.into();
+    workspace.remember_tool_draft(draft);
+    Store::at(path.clone()).save(&workspace).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE workspace_state SET module='Home' WHERE id=1", [])
+        .unwrap();
+    assert_eq!(Store::at(path).load().unwrap(), workspace);
 }
 
 #[test]

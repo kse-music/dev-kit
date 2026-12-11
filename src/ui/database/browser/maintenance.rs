@@ -275,19 +275,7 @@ impl Workbench {
         if !target.maintenance_ready(self, changes, cx) {
             return;
         }
-        let connection = target.connection(self).unwrap();
-        let scope = format!(
-            "{}　{}　{}",
-            connection.profile.name, target.table.database, target.table.name
-        );
-        let answer = dialogs::confirm(
-            label,
-            format!("{scope}\n{command}"),
-            Some("取消"),
-            "执行",
-            w,
-            cx,
-        );
+        let answer = dialogs::confirm(label, command.clone(), Some("取消"), "执行", w, cx);
         cx.spawn_in(w, async move |view, cx| {
             if !answer.await.unwrap_or(false) {
                 return;

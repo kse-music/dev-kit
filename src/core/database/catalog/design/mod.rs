@@ -9,6 +9,8 @@ pub use index_key::IndexKey;
 pub(in crate::database) mod objects;
 pub use objects::{DesignItem, ItemGroup, TableObjects, TableOptions};
 pub(in crate::database) mod sqlite;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldDesign {
@@ -20,6 +22,7 @@ pub struct FieldDesign {
     pub not_null: bool,
     pub generated: Option<String>,
     pub key: Option<usize>,
+    pub key_descending: bool,
     pub comment: String,
     pub sqlite_default: String,
     pub sqlite_virtual: bool,
@@ -37,6 +40,7 @@ impl Default for FieldDesign {
             not_null: false,
             generated: None,
             key: None,
+            key_descending: false,
             comment: String::new(),
             sqlite_default: String::new(),
             sqlite_virtual: false,
@@ -214,6 +218,10 @@ fn split_type(s: &str) -> (String, String, String) {
 }
 
 pub(in crate::database) fn fields(data: ResultSet) -> Vec<FieldDesign> {
+    let primary_order = data
+        .columns
+        .iter()
+        .position(|name| name == "primary_key_order");
     data.rows
         .iter()
         .enumerate()
@@ -229,6 +237,7 @@ pub(in crate::database) fn fields(data: ResultSet) -> Vec<FieldDesign> {
                 not_null: cell(row, 2) == "NO",
                 generated: (!expr.is_empty()).then_some(expr),
                 key: cell(row, 4).parse().ok(),
+                key_descending: primary_order.is_some_and(|i| cell(row, i) == "D"),
                 comment: cell(row, 5),
                 sqlite_default: String::new(),
                 sqlite_virtual: false,
@@ -451,6 +460,10 @@ impl DesignEdit {
         let mut names = std::collections::HashSet::new();
         let mut sources = std::collections::HashSet::new();
         for f in &self.after.fields {
+            ensure!(
+                !f.key_descending || (kind == DriverKind::Mysql && f.key.is_some()),
+                "仅 MySQL/MariaDB 主键字段支持设置降序"
+            );
             validate_name(kind, &f.name)?;
             ensure!(
                 names.insert(match kind {
@@ -591,7 +604,11 @@ impl DesignEdit {
         let pk = format!(
             "PRIMARY KEY ({})",
             keys.iter()
-                .map(|f| q(&f.name))
+                .map(|f| if f.key_descending {
+                    format!("{} DESC", q(&f.name))
+                } else {
+                    q(&f.name)
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -634,8 +651,8 @@ impl DesignEdit {
             let old_keys = primary(original);
             let key_changed = old_keys
                 .iter()
-                .map(|f| f.source)
-                .ne(keys.iter().map(|f| f.source));
+                .map(|f| (f.source, f.key_descending))
+                .ne(keys.iter().map(|f| (f.source, f.key_descending)));
             let mut alter = std::mem::take(&mut objects.drops);
             if key_changed && !old_keys.is_empty() {
                 alter.push(if kind == DriverKind::Mysql {

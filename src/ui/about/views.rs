@@ -29,12 +29,6 @@ fn beijing_time(time: chrono::DateTime<chrono::Utc>) -> String {
 
 impl Workbench {
     pub(in crate::ui) fn about_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        static LOGO: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Ico,
-                include_bytes!("../../../assets/devkit.ico").to_vec(),
-            ))
-        });
         let build_time = env!("DEVKIT_BUILD_TIMESTAMP")
             .parse()
             .ok()
@@ -44,7 +38,7 @@ impl Workbench {
                 settings_card(p)
                     .child(
                         div().flex().items_center().gap_3()
-                            .child(img(LOGO.clone()).size(px(48.)).flex_none())
+                            .child(display::devkit_logo(px(48.)))
                             .child(div().flex().flex_col().gap_1()
                                 .child(settings_card_title("DevKit"))
                                 .child(div().text_color(p.muted).child(tr("本地优先的开发者桌面工作台，提供数据处理、文档预览、数据库管理和 API 调试。")))),

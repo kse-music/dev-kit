@@ -324,7 +324,7 @@ impl Workbench {
             .join("、");
         let answer = dialogs::confirm(
             "保存集合设计",
-            format!("{}\n将删除索引 {names}。", target.table.label()),
+            format!("将删除索引 {names}。"),
             Some("取消"),
             "保存并删除",
             window,

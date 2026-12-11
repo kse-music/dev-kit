@@ -29,10 +29,10 @@ impl MysqlDriver {
         let params = mysql::Params::from((&t.database, &t.name));
         let columns = fields(self.metadata(
             "SELECT c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, c.GENERATION_EXPRESSION,
-                    k.ORDINAL_POSITION, c.COLUMN_COMMENT
+                    k.SEQ_IN_INDEX, c.COLUMN_COMMENT, k.COLLATION AS primary_key_order
              FROM information_schema.COLUMNS c
-             LEFT JOIN information_schema.KEY_COLUMN_USAGE k ON k.TABLE_SCHEMA=c.TABLE_SCHEMA
-                 AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND k.CONSTRAINT_NAME='PRIMARY'
+             LEFT JOIN information_schema.STATISTICS k ON k.TABLE_SCHEMA=c.TABLE_SCHEMA
+                 AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND k.INDEX_NAME='PRIMARY'
              WHERE c.TABLE_SCHEMA=? AND c.TABLE_NAME=? ORDER BY c.ORDINAL_POSITION",
             params.clone(),
         )?);
@@ -99,9 +99,10 @@ impl MysqlDriver {
             }
         }
         let triggers = self.metadata(
-            "SELECT TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT,DEFINER,SQL_MODE,ACTION_ORDER
+            "SELECT TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT,DEFINER,SQL_MODE
              FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=? AND EVENT_OBJECT_TABLE=?
-             ORDER BY ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER", params.clone(),
+             ORDER BY ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER",
+            params.clone(),
         )?;
         let mut trigger_context = std::collections::BTreeMap::new();
         for row in triggers.rows {
@@ -120,7 +121,6 @@ impl MysqlDriver {
                 objects::TriggerContext {
                     definer: cell(&row, 4),
                     mode: cell(&row, 5),
-                    order: cell(&row, 6),
                     ..Default::default()
                 },
             );

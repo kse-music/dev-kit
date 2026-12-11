@@ -299,11 +299,10 @@ impl Workbench {
             return;
         }
         let scope = target.clone();
-        let label = format!("{} · {}", connection.profile.name, scope.table.database);
         self.active_new_collection_mut(key).unwrap().error = None;
         object_form(
             "保存集合",
-            label,
+            None,
             vec![("mongo-collection-name", "集合名", String::new())],
             false,
             move |this, names, _, window, cx| {

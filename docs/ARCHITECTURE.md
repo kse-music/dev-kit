@@ -9,7 +9,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/ui/image_http.rs` 为文档预览提供 GPUI 图片下载客户端。
 - `src/ui/about.rs` 检查 GitHub 正式版本，更新偏好随应用配置保存。Windows x64 安装版通过注册的可执行文件路径判断应用内安装资格。`src/ui/about/update.rs` 下载与发布版本匹配的安装包，报告进度并校验大小与 SHA-256。确认安装且工作区保存后，Windows 交接脚本等待原进程退出，在原目录运行 NSIS 更新，成功后启动新版并清理临时安装包。
 - `src/core/preferences/shortcuts.rs` 定义快捷键默认值和冲突校验。`src/ui/shortcuts.rs` 在设置中录入按键，保存成功后替换工作台的 GPUI 绑定。自定义按键保存在工作区数据库中。
-- `src/ui/home.rs`：简洁启动首页、工具搜索及工作区/快捷工具入口。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。
+- `src/ui/tools/start.rs`：工具工作区没有页签时显示的起始页，通过 JSON 主卡和六张工具卡片进入对应编辑页。工具页签仅存在于当前运行中。工作区按工具保存最近草稿，手动打开工具时载入草稿并重新计算结果。
 - `src/core/catalog.rs`：工具目录、选项与动作契约。
 - `src/core/workspace/mod.rs` 定义工作区模型。`src/core/workspace/store.rs` 在首次保存时按 `src/core/workspace/schema.sql` 初始化 SQLite 数据库。打开时校验数据库标识和结构版本。变更在事务中提交，修订号用于检测多实例的保存冲突。草稿与界面偏好在后台保存，合并等待中的改动。手动保存、退出和数据目录切换共用同一修订号。
 - JWT 草稿与其他工具草稿一样以 JSON 写入 `tool_memory.last_draft`。打开工具后从草稿重新计算解析结果。工作区结构版本 2 将 JWT 草稿、连接密码和模型 API Key 保存在单个 SQLite 文件中，加载时无需系统密钥。
@@ -25,7 +25,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - `src/core/api/assertions.rs`：JSONPath/XPath 及类型化断言，数值比较保留大数精度。一次评估按需复用已解码的正文与 JSON/XML 解析结果，工作台在断言或引用值变化后发起可取消的后台评估。
 - `src/core/api/exchange.rs` 校验并导入 Talend v6、Postman v2.1、OpenAPI 3.1 和 HAR 1.2 集合。`src/core/api/exchange/formats.rs` 处理集合导出及 DevKit 扩展。`src/core/api/preview.rs` 处理 HTML 和图片预览、表单及链接。
 - `src/ui/api/mod.rs` / `src/ui/api/views.rs` 管理 API 状态与界面。`src/ui/api/tree.rs` 在请求库变化后更新分组、排序和搜索索引，并缓存当前筛选和折叠状态下的行顺序。请求树只为 GPUI 虚拟列表中的可见范围创建行。文件导入、导出、上传和下载的交互回归在 `src/ui/api/tests.rs`。
-- `src/ui/dialogs.rs` 提供工作台内的弹窗外壳和共用样式。业务确认、关闭查询、数据库编辑器、选择器、预览和导入导出向导通过该模块打开 GPUI 弹窗。连接表单、API 管理窗口和工具搜索复用相同的遮罩、标题栏、正文间距及操作区。
+- `src/ui/dialogs.rs` 提供工作台内的弹窗外壳和共用样式。业务确认、关闭查询、数据库编辑器、选择器、预览和导入导出向导通过该模块打开 GPUI 弹窗。连接表单和 API 管理窗口复用相同的遮罩、标题栏、正文间距及操作区。
 - 业务确认使用紧凑宽度，表单、长文档编辑和向导根据内容分配宽度。取消使用低强调按钮，保存和提交使用主按钮，删除等危险操作使用危险样式。系统文件选择框负责打开、保存和覆盖确认，控制台与脚本执行器使用独立窗口。
 - `src/core/database/mod.rs` 是数据库模块入口，按连接类型选择驱动。连接配置及工作空间序列化集中在 `src/core/database/config.rs`，命令会话和取消机制在 `src/core/database/session.rs`，结果集、行数限制和复制格式在 `src/core/database/result.rs`。
 - 查询标签的“解释”在当前会话中使用驱动原生计划命令，和“运行”共用排队、取消和结果展示。MySQL / MariaDB 与 PostgreSQL 使用支持单条语句的协议，SQLite 校验批次只有一条语句并限制计划编译的操作。MongoDB 使用 `explain` 的 `queryPlanner` 模式。

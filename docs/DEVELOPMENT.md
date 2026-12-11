@@ -165,7 +165,7 @@ NoSQL 的 `TLS` 填写 `true` 或 `false`，无认证时 `USER`/`PASSWORD` 可�
 `examples/` 中的入口属于长期维护的开发工具，需要随仓库提交并接受常规编译检查。它们与一次性临时脚本分开管理：
 
 ```powershell
-# 启动真实 Windows 工作台，使用隔离的临时工作空间，默认展示首页
+# 启动真实 Windows 工作台，使用隔离的临时工作空间，默认展示工具工作区起始页
 cargo run --example native_dialog_qa --locked
 
 # API 桌面验收：独立临时工作空间、本地合成服务与预置项目；启动后点击 API

@@ -604,17 +604,6 @@ impl Workbench {
         let title = label.trim_end_matches('…');
         let first = std::cell::Cell::new(true);
         let error = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-        let detail = self
-            .database
-            .connection_index(&target.connection)
-            .map(|index| {
-                let profile = &self.database.connections[index].profile;
-                match &target.database {
-                    Some(database) => format!("{} · {database}", profile.name),
-                    None => profile.name.clone(),
-                }
-            })
-            .unwrap_or_default();
         window.open_alert_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
                 input.update(cx, |input, cx| {
@@ -630,7 +619,6 @@ impl Workbench {
             let validation = error.clone();
             dialog
                 .title(title)
-                .description(detail.clone())
                 .show_cancel(true)
                 .cancel_text("取消")
                 .ok_text("保存")
@@ -682,13 +670,12 @@ impl Workbench {
         if !target.can_change(connection, Some(&name), cx) {
             return;
         }
-        let connection_name = &connection.profile.name;
         let detail = if connection.profile.config.kind() == DriverKind::Dameng {
-            format!("{connection_name} · {name}\n只可删除空模式。")
-        } else if let Some(database) = &target.database {
-            format!("{connection_name} · {database} · {name}\n模式有依赖对象时，服务器将拒绝删除。")
+            "只可删除空模式。"
+        } else if target.database.is_some() {
+            "模式有依赖对象时，服务器将拒绝删除。"
         } else {
-            format!("{connection_name} · {name}\n将永久删除该数据库及其中的所有对象和记录。")
+            "将永久删除该数据库及其中的所有对象和记录。"
         };
         let answer = super::super::dialogs::confirm(label, detail, Some("取消"), label, window, cx);
         cx.spawn_in(window, async move |view, cx| {

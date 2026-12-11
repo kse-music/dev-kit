@@ -234,12 +234,32 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
                 assert_eq!(selected.checked(), Some(true));
                 assert!(selected.bounds().is_contained_within(&rail));
                 assert!(rail.right() <= body.left());
+                let diagram = window.find("database-form-connection-diagram");
+                assert!(diagram.bounds().is_contained_within(&body));
                 assert!(
-                    window
-                        .within("database-form-body")
-                        .find_by_label(connection_type.name())
-                        .visible()
+                    diagram.bounds().bottom() <= window.find("database-form-name").bounds().top()
                 );
+                let labels: Vec<_> = gpui_kit::base::test_support::texts(window)
+                    .into_iter()
+                    .filter(|text| text.visible() && text.path().starts_with(diagram.path()))
+                    .collect();
+                assert_eq!(labels.len(), 2, "{connection_type:?}");
+                assert_eq!(labels[0].text(), "DevKit");
+                assert_eq!(labels[1].text(), "数据库");
+                let client = labels[0].bounds();
+                let database = labels[1].bounds();
+                assert!(client.right() < database.left());
+                assert_eq!(client.top(), database.top());
+                let gap = gpui_kit::Bounds::from_corners(
+                    point(client.right(), diagram.bounds().top()),
+                    point(database.left(), client.top()),
+                )
+                .scale(window.scale_factor());
+                assert!(window.painted_quads().iter().any(|quad| {
+                    quad.bounds.is_contained_within(&gap)
+                        && quad.bounds.size.width > quad.bounds.size.height * 10.
+                }));
+                assert!(window.try_find("database-form-driver-heading").is_none());
                 assert_eq!(
                     !window.find_all("database-form-tls").is_empty(),
                     kind != DriverKind::Sqlite
@@ -805,6 +825,41 @@ fn check_pg_connection(cx: &mut TestAppContext, connection_type: ConnectionType,
 }
 
 #[gpui_kit::test]
+fn saved_mariadb_row_loads_its_product_icon_before_opening_the_form(cx: &mut TestAppContext) {
+    use super::{ConnectionProfile, Image, ImageFormat, ServerConfig, Workspace};
+    use std::sync::Arc;
+
+    let mut workspace = Workspace::default();
+    workspace.database.connections.push(ConnectionProfile {
+        id: "example".into(),
+        name: "Example".into(),
+        config: ConnectionConfig::mariadb(ServerConfig {
+            host: "localhost".into(),
+            port: 3306,
+            user: String::new(),
+            database: String::new(),
+            tls: false,
+        }),
+        group: None,
+        command: String::new(),
+    });
+    let h = Harness::with_workspace(cx, workspace);
+    let image = |bytes: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
+    let maria = image(include_bytes!("../../../assets/database-icons/mariadb.png"));
+    let mysql = image(include_bytes!("../../../assets/database-icons/mysql.png"));
+    h.click(cx, ("module", 1usize));
+    h.update(cx, |_, window, cx| {
+        assert!(window.find(("database-connection", 0usize)).visible());
+        assert!(maria.get_render_image(window, cx).is_some());
+        assert!(mysql.clone().get_render_image(window, cx).is_none());
+    });
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.update(cx, |_, window, cx| {
+        assert!(mysql.get_render_image(window, cx).is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn mysql_and_mariadb_keep_distinct_types_through_save_edit_and_copy(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "");
     let workspace = h.directory.path().join("workspace.sqlite3");
@@ -894,6 +949,37 @@ fn connection_form_only_expires_the_latest_success(cx: &mut TestAppContext) {
         cx,
         ("database-form-driver", ConnectionType::Sqlite as usize),
     );
+    let (neutral, passed, failed) = h.update(cx, |view, _, cx| {
+        let theme = cx.global::<super::Theme>();
+        (
+            super::Palette::new(view.workspace.dark).muted.opacity(0.45),
+            theme.success,
+            theme.danger.opacity(0.55),
+        )
+    });
+    let check_line = |cx: &mut TestAppContext, color: gpui_kit::Hsla, warning: bool| {
+        h.update(cx, |_, window, _| {
+            let line = window.find("database-form-connection-line").bounds();
+            let area = line.dilate(px(1.)).scale(window.scale_factor());
+            let segments = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    quad.background == color.into() && quad.bounds.is_contained_within(&area)
+                })
+                .count();
+            assert_eq!(segments, if warning { 2 } else { 1 });
+            let marker = window.try_find("database-form-connection-warning");
+            assert_eq!(marker.is_some(), warning);
+            if let Some(marker) = marker {
+                assert!(marker.visible());
+                assert_eq!(marker.bounds().center(), line.center());
+            }
+        });
+    };
+    check_line(cx, neutral, false);
+    h.click(cx, "database-test");
+    check_line(cx, failed, true);
     h.update(cx, |view, window, cx| {
         view.database
             .form
@@ -924,12 +1010,14 @@ fn connection_form_only_expires_the_latest_success(cx: &mut TestAppContext) {
     h.click(cx, "database-test");
     let success = message(cx).unwrap();
     assert!(success.starts_with("连接成功 · SQLite"));
+    check_line(cx, passed, false);
     advance(cx, 2000);
     h.click(cx, "database-test");
     advance(cx, 2999);
     assert_eq!(message(cx).as_deref(), Some(success.as_str()));
     advance(cx, 1);
     assert_eq!(message(cx), None);
+    check_line(cx, passed, false);
 
     h.click(cx, "database-test");
     assert_eq!(message(cx).as_deref(), Some(success.as_str()));
@@ -937,6 +1025,7 @@ fn connection_form_only_expires_the_latest_success(cx: &mut TestAppContext) {
     h.click(cx, "database-test");
     let failure = message(cx).unwrap();
     assert!(failure.contains("无法读取 SQLite 数据库目录"), "{failure}");
+    check_line(cx, failed, true);
     h.click(cx, "database-form-name");
     cx.update_window(h.window.into(), |_, window, cx| window.input("local", cx))
         .unwrap();
@@ -944,6 +1033,12 @@ fn connection_form_only_expires_the_latest_success(cx: &mut TestAppContext) {
     assert_eq!(message(cx).as_deref(), Some(failure.as_str()));
     h.click(cx, "database-form-message-close");
     assert_eq!(message(cx), None);
+    check_line(cx, failed, true);
+    h.click(cx, "database-form-sqlite-path");
+    cx.update_window(h.window.into(), |_, window, cx| window.input(".bak", cx))
+        .unwrap();
+    h.settle(cx);
+    check_line(cx, neutral, false);
 }
 
 #[gpui_kit::test]

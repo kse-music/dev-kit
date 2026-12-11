@@ -294,7 +294,7 @@ fn tag(value: &impl Serialize) -> Result<String> {
 fn state(rows: &mut Rows, w: &Workspace) -> Result<()> {
     let g = w.general;
     let module = if w.module == super::super::Module::Settings {
-        super::super::Module::Home
+        super::super::Module::Tools
     } else {
         w.module
     };

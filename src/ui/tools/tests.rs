@@ -64,12 +64,6 @@ fn tool_sidebar_groups_are_in_display_order(cx: &mut TestAppContext) {
                 assert!(entry.visible() && entry.bounds().top() >= bottom);
                 bottom = entry.bounds().bottom();
             }
-            let matching: Vec<_> = TOOLS
-                .iter()
-                .copied()
-                .filter(|tool| tool.matches(group))
-                .collect();
-            assert_eq!(matching.as_slice(), tools);
         }
     });
 }
@@ -674,7 +668,7 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
         );
     });
     h.click(cx, "tool-clear-input");
-    h.click(cx, ("module", Module::Home as usize));
+    h.click(cx, ("module", Module::Database as usize));
     h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, _, cx| {
         let tab = &view.tabs[0];
