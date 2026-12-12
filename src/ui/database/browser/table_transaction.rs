@@ -254,9 +254,7 @@ impl Workbench {
         token: u64,
     ) -> Option<&mut TablePage> {
         self.database
-            .connections
-            .iter_mut()
-            .find(|connection| connection.profile.id == id && connection.generation == generation)?
+            .current_connection_mut(id, generation)?
             .browse
             .tables
             .iter_mut()

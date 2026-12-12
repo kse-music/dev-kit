@@ -90,10 +90,8 @@ struct DocumentJob {
     dark: bool,
 }
 
-enum WorkspaceWrite {
-    Query,
-    Modal,
-}
+mod workspace;
+use workspace::{WorkspaceSaves, WorkspaceWrite};
 
 pub struct Workbench {
     workspace: Workspace,
@@ -108,7 +106,6 @@ pub struct Workbench {
     shortcut_recorder: Option<shortcuts::Recorder>,
     settings_feedback: Option<(String, bool)>,
     storage_feedback: Option<(String, bool)>,
-    moving_storage: bool,
     tool_sidebar_layout: Entity<ResizableState>,
     appearance_controls: settings::AppearanceControls,
     model_settings: model_settings::ModelSettings,
@@ -123,11 +120,7 @@ pub struct Workbench {
     status: String,
     status_error: bool,
     runtime_status: Entity<runtime_status::RuntimeStatus>,
-    autosave: Option<Task<()>>,
-    draft_save: Option<Arc<AtomicBool>>,
-    draft_pending: bool,
-    workspace_write: Option<WorkspaceWrite>,
-    recovery_draft: Option<Box<Workspace>>,
+    saves: WorkspaceSaves,
     preview_directory: tempfile::TempDir,
     preview_expanded: bool,
 }
@@ -297,8 +290,9 @@ impl Workbench {
         let appearance_observer = cx.observe_window_appearance(window, |this, window, cx| {
             this.system_appearance_changed(window.appearance(), window, cx);
         });
-        let database = database::DatabaseState::new(workspace.database.clone(), window, cx);
-        let api = api::ApiState::new(workspace.api.clone(), window, cx);
+        let database =
+            database::DatabaseState::new(std::mem::take(&mut workspace.database), window, cx);
+        let api = api::ApiState::new(std::mem::take(&mut workspace.api), window, cx);
         let (appearance_controls, appearance_subscriptions) =
             settings::AppearanceControls::new(&workspace, window, cx);
         let model_settings = model_settings::ModelSettings::new(window, cx);
@@ -315,7 +309,6 @@ impl Workbench {
             shortcut_recorder: None,
             settings_feedback: None,
             storage_feedback: None,
-            moving_storage: false,
             tool_sidebar_layout: cx.new(|_| ResizableState::default()),
             appearance_controls,
             model_settings,
@@ -333,11 +326,7 @@ impl Workbench {
             status,
             status_error,
             runtime_status: cx.new(runtime_status::RuntimeStatus::new),
-            autosave: None,
-            draft_save: None,
-            draft_pending: false,
-            workspace_write: None,
-            recovery_draft: None,
+            saves: WorkspaceSaves::default(),
             preview_directory: tempfile::Builder::new()
                 .prefix("devkit-previews-")
                 .tempdir()?,
@@ -355,9 +344,7 @@ impl Workbench {
         Ok(this)
     }
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace_write.is_some()
-            || self.moving_storage
-            || self.api.request_saving(cx)
+        if self.saves.busy()
             || !self.guard_api_close(window, cx)
             || !self.guard_database_close(window, cx)
         {
@@ -396,7 +383,7 @@ impl Workbench {
     }
 
     fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace_busy() {
+        if self.saves.busy() {
             return;
         }
         if self.store.unavailable() {
@@ -406,8 +393,8 @@ impl Workbench {
         let discard_history = self.api.history_writes.pending();
         self.save_before_exit(window, cx, move |this, result, window, cx| {
             let Err(error) = result else {
-                if this.draft_pending
-                    || this.autosave.is_some()
+                if this.saves.pending
+                    || this.saves.timer.is_some()
                     || this.api.history_writes.active
                     || (!discard_history && this.api.history_writes.pending())
                     || this.database_writes_pending()
@@ -441,332 +428,6 @@ impl Workbench {
         });
     }
 
-    fn save_before_exit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        finish: impl FnOnce(&mut Self, anyhow::Result<()>, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        self.autosave.take();
-        let size = window.window_bounds().get_bounds().size;
-        if size != self.initial_window_size
-            && size.width > Pixels::ZERO
-            && size.height > Pixels::ZERO
-        {
-            self.workspace.window_size = Some(WindowSize {
-                width: size.width.into(),
-                height: size.height.into(),
-            });
-        }
-        let snapshot = self.workspace_snapshot(self.api.snapshot());
-        self.save_workspace(snapshot, WorkspaceWrite::Modal, window, cx, finish);
-    }
-    fn schedule_save(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let timer = cx.background_executor().timer(Duration::from_millis(250));
-        self.autosave = Some(cx.spawn_in(window, async move |view, cx| {
-            timer.await;
-            let _ = view.update_in(cx, |this, _, cx| this.persist(cx));
-        }));
-    }
-    fn persist(&mut self, cx: &mut Context<Self>) {
-        if self.store.unavailable() {
-            return;
-        }
-        if self.workspace_busy() || self.draft_save.is_some() {
-            self.draft_pending = true;
-            return;
-        }
-        self.draft_pending = false;
-        let snapshot = self.workspace_snapshot(self.api.snapshot());
-
-        let save = self.store.prepare_autosave();
-        let superseded = Arc::new(AtomicBool::new(false));
-        self.draft_save = Some(superseded.clone());
-        let flag = superseded.clone();
-        let job = cx.background_spawn(async move {
-            let result = save(&snapshot, &flag);
-            (snapshot, result)
-        });
-        cx.spawn(async move |view, cx| {
-            let (snapshot, result) = job.await;
-            let _ = view.update(cx, |this, cx| {
-                if superseded.load(Ordering::Relaxed) {
-                    return;
-                }
-                this.draft_save = None;
-                match result {
-                    Ok(()) => {
-                        this.workspace.database = snapshot.database;
-                        this.workspace.api = snapshot.api;
-                    }
-                    Err(error) => {
-                        if error.is::<SaveConflict>() {
-                            this.record_workspace_conflict(snapshot);
-                        }
-                        this.status = format!("保存草稿失败：{error:#}");
-                        this.status_error = true;
-                        cx.notify();
-                    }
-                }
-                if this.draft_pending {
-                    this.persist(cx);
-                } else if this.workspace.module == Module::Settings {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn supersede_draft_save(&mut self) {
-        if let Some(save) = self.draft_save.take() {
-            save.store(true, Ordering::Relaxed);
-        }
-    }
-    fn workspace_snapshot(&mut self, api: devkit::api::SavedApi) -> Workspace {
-        self.remember_tool_drafts();
-        let previous_db = std::mem::take(&mut self.workspace.database);
-        let previous_api = std::mem::take(&mut self.workspace.api);
-        let snapshot = Workspace {
-            database: self.database.snapshot(),
-            api,
-            ..self.workspace.clone()
-        };
-        self.workspace.database = previous_db;
-        self.workspace.api = previous_api;
-        snapshot
-    }
-    fn workspace_busy(&self) -> bool {
-        self.workspace_write.is_some() || self.api.request_save || self.moving_storage
-    }
-
-    fn save_workspace(
-        &mut self,
-        snapshot: Workspace,
-        mode: WorkspaceWrite,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        finish: impl FnOnce(&mut Self, anyhow::Result<()>, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        if self.workspace_busy() {
-            finish(
-                self,
-                Err(anyhow::anyhow!(tr("工作区正在保存，请稍后再试"))),
-                window,
-                cx,
-            );
-            cx.notify();
-            return;
-        }
-        self.supersede_draft_save();
-        self.draft_pending = false;
-        self.workspace_write = Some(mode);
-        let save = self.store.prepare_save();
-        cx.spawn_in(window, async move |view, cx| {
-            let (snapshot, result) = cx
-                .background_spawn(async move {
-                    let result = save(&snapshot);
-                    (snapshot, result)
-                })
-                .await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.workspace_write = None;
-                match &result {
-                    Ok(()) => {
-                        this.workspace.database = snapshot.database;
-                        this.workspace.api = snapshot.api;
-                        this.workspace.models = snapshot.models;
-                        this.workspace.shortcuts = snapshot.shortcuts;
-                    }
-                    Err(error) if error.is::<SaveConflict>() => {
-                        this.record_workspace_conflict(snapshot)
-                    }
-                    Err(_) => (),
-                }
-                finish(this, result, window, cx);
-                if this.draft_pending {
-                    this.persist(cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn record_workspace_conflict(&mut self, mut draft: Workspace) {
-        if let Some(previous) = &self.recovery_draft {
-            if draft.api == self.api.snapshot() {
-                draft.api = previous.api.clone();
-            }
-            if draft.database == self.database.snapshot() {
-                draft.database = previous.database.clone();
-            }
-            if draft.models == self.workspace.models {
-                draft.models.clone_from(&previous.models);
-            }
-            if draft.shortcuts == self.workspace.shortcuts {
-                draft.shortcuts.clone_from(&previous.shortcuts);
-            }
-        }
-        self.recovery_draft = Some(Box::new(draft));
-    }
-
-    fn remember_workspace_recovery(&mut self) {
-        if self.recovery_draft.is_none() {
-            let mut draft = self.workspace.clone();
-            draft.database = self.database.snapshot();
-            draft.api = self.api.snapshot();
-            self.recovery_draft = Some(Box::new(draft));
-        }
-    }
-
-    fn offer_workspace_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.recovery_draft.as_ref() else {
-            return;
-        };
-        if self.workspace_busy()
-            || self.api.working()
-            || !self.api.draft_captured_by(&draft.api)
-            || !self.database.can_reload(&draft.database, cx)
-        {
-            self.status = tr("请先完成当前任务、提交或保存其它编辑，再恢复工作区。").into();
-            self.status_error = true;
-            cx.notify();
-            return;
-        }
-        self.autosave.take();
-        let mut draft = (**draft).clone();
-        self.supersede_draft_save();
-        self.remember_tool_drafts();
-        draft.tool_memory.clone_from(&self.workspace.tool_memory);
-        let store = self.store.shared();
-        self.workspace_write = Some(WorkspaceWrite::Modal);
-        cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let recovery = store.prepare_recovery(draft)?;
-                    let conflicts = recovery.has_conflicts();
-                    Ok::<_, anyhow::Error>((recovery, conflicts))
-                })
-                .await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.workspace_write = None;
-                match result {
-                    Ok((recovery, conflicts)) => {
-                        this.confirm_workspace_recovery(recovery, conflicts, window, cx)
-                    }
-                    Err(error) => this.workspace_recovery_failed(error, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn confirm_workspace_recovery(
-        &mut self,
-        recovery: Recovery,
-        conflicts: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if conflicts {
-            let answer = dialogs::version_choice(
-                "选择要保留的工作区版本",
-                "部分对象已在两个实例中修改。请选择这些对象使用的版本，其余改动将合并。",
-                "冲突使用本次版本",
-                "冲突使用磁盘版本",
-                window,
-                cx,
-            );
-            cx.spawn_in(window, async move |view, cx| {
-                let keep_local = match answer.await {
-                    Ok(dialogs::SaveChanges::Save) => true,
-                    Ok(dialogs::SaveChanges::Discard) => false,
-                    _ => return,
-                };
-                let _ = view.update_in(cx, |this, window, cx| {
-                    this.commit_workspace_recovery(recovery, keep_local, window, cx);
-                });
-            })
-            .detach();
-        } else {
-            let answer = dialogs::confirm(
-                tr("恢复工作区"),
-                tr("保留本次草稿，合并其它实例的更改并重新载入。"),
-                Some("取消"),
-                "保留草稿并重新载入",
-                window,
-                cx,
-            );
-            cx.spawn_in(window, async move |view, cx| {
-                if answer.await == Ok(true) {
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        this.commit_workspace_recovery(recovery, true, window, cx);
-                    });
-                }
-            })
-            .detach();
-        }
-    }
-
-    fn commit_workspace_recovery(
-        &mut self,
-        recovery: Recovery,
-        keep_local: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.supersede_draft_save();
-        self.workspace_write = Some(WorkspaceWrite::Modal);
-        cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_spawn(async move { recovery.commit(keep_local, &[]) })
-                .await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.workspace_write = None;
-                match result.and_then(|(store, workspace)| {
-                    Self::with_store(store, Ok(workspace), window, cx)
-                }) {
-                    Ok(reloaded) => this.reload_workspace(reloaded, window, cx),
-                    Err(error) => this.workspace_recovery_failed(error, cx),
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn reload_workspace(
-        &mut self,
-        mut reloaded: Self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        reloaded.workspace.module = self.workspace.module;
-        for tab in &self.tabs {
-            let draft = reloaded.new_tool_draft(tab.draft.tool);
-            let tab = reloaded.make_tab(draft, window, cx);
-            reloaded.tabs.push(tab);
-        }
-        reloaded.active_tool_tab = self
-            .index()
-            .map(|index| reloaded.tabs[index].draft.id.clone());
-        reloaded.status = tr("工作区已恢复并重新载入。").into();
-        reloaded.api.history_writes = std::mem::take(&mut self.api.history_writes);
-        *self = reloaded;
-        self.restore_output(window, cx);
-        self.retry_history_write(window, cx);
-        cx.notify();
-    }
-
-    fn workspace_recovery_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
-        self.status = format!("{}：{error:#}", tr("恢复工作区失败"));
-        self.status_error = true;
-        cx.notify();
-    }
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
         self.api_close_overlay();
         if self.database.cancel_group_edit(window, cx) {
@@ -1219,7 +880,7 @@ impl Render for Workbench {
                     } else {
                         p.muted
                     })
-                    .child(if self.workspace_write.is_some() {
+                    .child(if self.saves.write.is_some() {
                         tr("正在保存工作区…").into()
                     } else if let Some(error) = &self.api.history_writes.error {
                         error.clone()
@@ -1239,7 +900,7 @@ impl Render for Workbench {
                     })
                     .child(div().flex_1())
                     .when(
-                        self.api.history_writes.error.is_some() && self.recovery_draft.is_none(),
+                        self.api.history_writes.error.is_some() && self.saves.recovery.is_none(),
                         |bar| {
                             bar.child(
                                 Button::new("history-retry-write")
@@ -1251,7 +912,7 @@ impl Render for Workbench {
                             )
                         },
                     )
-                    .when(self.recovery_draft.is_some(), |bar| {
+                    .when(self.saves.recovery.is_some(), |bar| {
                         bar.child(
                             Button::new("workspace-recover")
                                 .small()
@@ -1288,7 +949,7 @@ impl Render for Workbench {
                 el.child(self.database_overlay(cx))
             })
             .when(
-                matches!(self.workspace_write, Some(WorkspaceWrite::Modal)),
+                matches!(self.saves.write, Some(WorkspaceWrite::Modal)),
                 |el| {
                     el.capture_key_down(|_, window, cx| {
                         window.prevent_default();

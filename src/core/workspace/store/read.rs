@@ -3,7 +3,7 @@ use crate::{
     api::{Container, Environment},
     catalog::Tool,
     database::{
-        ConnectionGroup, ConnectionProfile, DriverKind, SavedPassword, SqlDraft, TableColumnWidths,
+        ConnectionGroup, ConnectionProfile, SavedPassword, SqlDraft, TableColumnWidths,
         catalog::TableRef,
     },
     models::RemoteModel,
@@ -148,10 +148,6 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
             config: json(r, "config")?,
             command: r.get("command")?,
         };
-        ensure!(
-            c.config.kind() == DriverKind::Elasticsearch || c.command.is_empty(),
-            "连接中的请求草稿与驱动类型不符"
-        );
         if let Some(password) = r
             .get::<_, Option<String>>("password")?
             .and_then(SavedPassword::new)
@@ -210,7 +206,8 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
                 });
             Ok(())
         },
-    )
+    )?;
+    saved.validate()
 }
 
 fn api(db: &Connection, saved: &mut crate::api::SavedApi, defer_outputs: bool) -> Result<()> {

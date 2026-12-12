@@ -552,7 +552,7 @@ fn dameng_disposable_objects() {
             name: schema.clone()
         }
     });
-    let Reply::DamengSchemas { schemas, .. } = load!(Req::Databases) else {
+    let Reply::Namespaces(schemas) = load!(Req::Databases) else {
         panic!()
     };
     assert!(schemas.iter().all(|s| s.name != schema));

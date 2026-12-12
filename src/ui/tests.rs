@@ -81,10 +81,10 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
     h.update(cx, |view, _, cx| {
         view.tabs[0].draft.input = "older".into();
         view.persist(cx);
-        assert!(view.draft_save.is_some());
+        assert!(view.saves.draft.is_some());
         view.tabs[0].draft.input = "newest draft".into();
         view.persist(cx);
-        assert!(view.draft_pending);
+        assert!(view.saves.pending);
     });
     lock.rollback().unwrap();
     h.settle(cx);
@@ -103,7 +103,9 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
             super::WorkspaceWrite::Modal,
             window,
             cx,
-            |_, result, _, _| result.unwrap(),
+            |_, result, _, _| {
+                result.unwrap();
+            },
         );
     });
     h.settle(cx);
@@ -117,7 +119,7 @@ fn exit_includes_a_draft_queued_during_the_final_save(cx: &mut TestAppContext) {
         view.request_close(window, cx);
         view.tabs[0].draft.input = "finished while saving".into();
         view.persist(cx);
-        assert!(view.draft_pending);
+        assert!(view.saves.pending);
     });
     super::test_support::wait_for_close(cx, h.window.into());
     let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
@@ -138,7 +140,7 @@ fn close_waits_for_the_final_write_and_can_retry_after_a_lock(cx: &mut TestAppCo
     h.update(cx, |view, window, cx| {
         view.tabs[0].draft.input = "retained".into();
         view.request_close(window, cx);
-        assert!(view.workspace_write.is_some());
+        assert!(view.saves.write.is_some());
     });
     h.settle(cx);
     assert_eq!(h.confirmation(cx).unwrap().0, "工作区保存失败");
@@ -164,6 +166,10 @@ fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
     store.save(&other).unwrap();
     h.update(cx, |view, window, cx| {
         view.tabs[0].draft.input = "keep this edit".into();
+        let mut second = super::Draft::new(Tool::Base64);
+        second.input = "another draft".into();
+        let tab = view.make_tab(second, window, cx);
+        view.tabs.push(tab);
         view.request_close(window, cx);
     });
     h.settle(cx);
@@ -172,8 +178,10 @@ fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert_eq!(view.tabs[0].draft.input, "keep this edit");
+        assert_eq!(view.tabs[1].draft.input, "another draft");
+        assert_eq!(view.index(), Some(0));
         assert_eq!(view.workspace.api_sidebar_width, 340);
-        assert!(view.recovery_draft.is_none());
+        assert!(view.saves.recovery.is_none());
     });
     let saved = store.load().unwrap();
     assert_eq!(

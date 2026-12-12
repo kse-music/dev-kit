@@ -777,12 +777,12 @@ impl Workbench {
                         Button::new("settings-change-data-directory")
                             .small()
                             .primary()
-                            .label(tr(if self.moving_storage {
+                            .label(tr(if self.saves.moving() {
                                 "正在复制工作区…"
                             } else {
                                 "更改数据目录…"
                             }))
-                            .disabled(self.moving_storage || !self.store.can_move())
+                            .disabled(self.saves.moving() || !self.store.can_move())
                             .on_click(cx.listener(Self::choose_data_directory)),
                     )
                     .child(
@@ -860,7 +860,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.moving_storage {
+        if self.saves.moving() {
             return;
         }
         if self.api.history_writes.pending() {
@@ -869,51 +869,34 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.workspace_busy() {
+        if self.saves.busy() {
             self.storage_feedback = Some((tr("工作区正在保存，请稍后再试").into(), true));
             cx.notify();
             return;
         }
         let snapshot = self.workspace_snapshot(self.api.snapshot());
-        self.supersede_draft_save();
-        let store = self.store.shared();
-        self.moving_storage = true;
         self.storage_feedback = None;
-        cx.spawn_in(window, async move |view, cx| {
-            let (snapshot, result) = cx
-                .background_spawn(async move {
-                    let result = store
-                        .save(&snapshot)
-                        .and_then(|()| store.prepare_move(directory))
-                        .and_then(|operation| operation());
-                    (snapshot, result)
-                })
-                .await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.moving_storage = false;
-                if result.is_ok() {
-                    this.workspace.api = snapshot.api;
-                    this.workspace.database = snapshot.database;
-                } else if result.as_ref().is_err_and(|e| e.is::<SaveConflict>()) {
-                    this.record_workspace_conflict(snapshot);
-                }
+        self.submit_workspace(
+            snapshot,
+            WorkspaceWrite::Move,
+            window,
+            cx,
+            move |store, snapshot| {
+                store.save(snapshot)?;
+                store.prepare_move(directory)?()
+            },
+            |this, result, window, cx| {
                 this.storage_feedback = Some(match result {
-                    Ok(Some(store)) => {
+                    Ok((_, Some(store))) => {
                         this.store = store;
                         (tr("已切换数据目录，原目录的数据已保留。").into(), false)
                     }
-                    Ok(None) => (tr("所选目录已经在使用。").into(), false),
+                    Ok((_, None)) => (tr("所选目录已经在使用。").into(), false),
                     Err(error) => (format!("{}：{error:#}", tr("更改数据目录失败")), true),
                 });
-                if this.draft_pending {
-                    this.persist(cx);
-                }
                 this.retry_history_write(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+            },
+        );
     }
 
     fn font_presets(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -949,7 +932,7 @@ impl Workbench {
 
     fn save_appearance_slider(&mut self, released: bool, window: &Window, cx: &mut Context<Self>) {
         if released {
-            self.autosave = None;
+            self.saves.timer = None;
             self.persist(cx);
         } else {
             self.schedule_save(window, cx);

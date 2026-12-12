@@ -547,7 +547,7 @@ impl Workbench {
             let view = view.clone();
             let saving = view
                 .upgrade()
-                .is_some_and(|view| view.read(cx).workspace_write.is_some());
+                .is_some_and(|view| view.read(cx).saves.write.is_some());
             let return_focus = view.clone();
             let input = input.clone();
             let id = id.clone();

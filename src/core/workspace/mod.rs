@@ -17,7 +17,6 @@ mod tests;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Module {
     #[default]
-    #[serde(alias = "Home")]
     Tools,
     Database,
     Http,

@@ -213,10 +213,13 @@ impl Workbench {
                 window,
                 cx,
                 |this, result, window, cx| {
-                    if let Err(error) = result {
-                        this.settings_feedback =
-                            Some((format!("{} · {error:#}", tr("保存快捷键失败")), true));
-                        return;
+                    match result {
+                        Ok(saved) => this.workspace.shortcuts = saved.shortcuts,
+                        Err(error) => {
+                            this.settings_feedback =
+                                Some((format!("{} · {error:#}", tr("保存快捷键失败")), true));
+                            return;
+                        }
                     }
                     bind_keys(&this.workspace.shortcuts, cx);
                     this.finish_shortcut_recording(window, cx);

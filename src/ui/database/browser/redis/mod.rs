@@ -151,9 +151,7 @@ impl Workbench {
             }
             .await;
             let _ = view.update_in(cx, |this, _, cx| {
-                let Some(connection) = this.database.connections.iter_mut().find(|connection| {
-                    connection.profile.id == id && connection.generation == generation
-                }) else {
+                let Some(connection) = this.database.current_connection_mut(&id, generation) else {
                     return;
                 };
                 let Some(node) = Node::find_mut(&mut connection.browse.nodes, &object) else {

@@ -285,7 +285,7 @@ impl Workbench {
         self.api
             .batch_body_buffer
             .set_history_pending(writes.pending());
-        if self.moving_storage || writes.active || writes.error.is_some() {
+        if self.saves.moving() || writes.active || writes.error.is_some() {
             return;
         }
         let Some(change) = writes.queue.front().cloned() else {

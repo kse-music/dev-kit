@@ -3,6 +3,8 @@ use crate::workspace::Workspace;
 use anyhow::{Result, bail};
 use std::{collections::BTreeMap, fmt};
 
+mod tree;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveConflict {
     Revision,
@@ -119,68 +121,11 @@ impl Recovery {
             )+};
         }
         lists!(
-            database.groups => |item| item.id.clone(),
-            api.containers => |item| item.id.clone(),
             api.environments => |item| item.id.clone(),
             api.open_tabs => String::clone,
             models.remote => |item| item.id.clone(),
         );
-        // Credentials and outputs follow their owning object when an edit conflicts.
-        let requests = |w: &Workspace| {
-            w.api
-                .requests
-                .iter()
-                .map(|item| {
-                    let output = if w.api.deferred_outputs.contains(&item.id) {
-                        // An unopened output follows the disk version unless the local edit replaced it.
-                        local.api.deferred_outputs.contains(&item.id).then(|| {
-                            base.api
-                                .request_outputs
-                                .get(&item.id)
-                                .or_else(|| disk.api.request_outputs.get(&item.id))
-                                .cloned()
-                        })
-                    } else {
-                        Some(w.api.request_outputs.get(&item.id).cloned())
-                    };
-                    (item.clone(), output)
-                })
-                .collect::<Vec<_>>()
-        };
-        out.api.requests.clear();
-        out.api.request_outputs.clear();
-        for (request, output) in
-            merge.list(&requests(base), &requests(local), &requests(disk), |item| {
-                item.0.id.clone()
-            })
-        {
-            if let Some(output) = output.flatten() {
-                out.api.request_outputs.insert(request.id.clone(), output);
-            }
-            out.api.requests.push(request);
-        }
-        let connections = |w: &Workspace| {
-            w.database
-                .connections
-                .iter()
-                .map(|item| (item.clone(), w.database.passwords.get(&item.id).cloned()))
-                .collect::<Vec<_>>()
-        };
-        out.database.connections.clear();
-        out.database.passwords.clear();
-        for (connection, password) in merge.list(
-            &connections(base),
-            &connections(local),
-            &connections(disk),
-            |item| item.0.id.clone(),
-        ) {
-            if let Some(password) = password {
-                out.database
-                    .passwords
-                    .insert(connection.id.clone(), password);
-            }
-            out.database.connections.push(connection);
-        }
+        self.merge_resources(&mut out, &mut merge);
         macro_rules! maps {
             ($($first:ident $(.$rest:ident)*),+ $(,)?) => {$(
                 out.$first$(.$rest)* = merge.map(
@@ -193,28 +138,6 @@ impl Recovery {
             database.object_column_widths,
             database.table_widths
         );
-        out.database.queries.clear();
-        for connection in &out.database.connections {
-            let queries = merge.list(
-                base.database
-                    .queries
-                    .get(&connection.id)
-                    .map_or(&[], Vec::as_slice),
-                local
-                    .database
-                    .queries
-                    .get(&connection.id)
-                    .map_or(&[], Vec::as_slice),
-                disk.database
-                    .queries
-                    .get(&connection.id)
-                    .map_or(&[], Vec::as_slice),
-                |query| query.id,
-            );
-            if !queries.is_empty() {
-                out.database.queries.insert(connection.id.clone(), queries);
-            }
-        }
         out.database
             .table_widths
             .retain(|id, _| out.database.connections.iter().any(|c| c.id == *id));

@@ -46,10 +46,10 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 ## 验证
 
-日常改动按 [AGENTS.md](../AGENTS.md#4-测试与验收) 选择检查和定向测试。影响多个目标或需要全量验证时，可执行：
+日常改动按 [AGENTS.md](../AGENTS.md#4-测试与验收) 选择检查和定向测试。[持续集成](../.github/workflows/ci.yml) 在拉取请求和推送到 `main` 时使用 Windows 与稳定版 Rust 执行以下检查。全量验证时可在本地运行同一组命令。
 
 ```powershell
-cargo fmt --check
+cargo fmt --all -- --check
 cargo check --all-targets --locked
 cargo test --all-targets --locked
 ```
@@ -100,6 +100,8 @@ cargo test --release --locked --bin devkit api_batch_confirmation_latency -- --i
 
 API 测试只绑定 `127.0.0.1` 随机端口，不访问业务接口；`tests/fixtures/api-tls-identity.json` 是合成、自签名、不受信任的 TLS 身份，仅用来验证拒绝不受信任证书。测试不安装证书或修改系统信任库。`tests/support/api_server.rs` 同时供集成测试和手工验收入口使用。受限沙箱若禁止回环连接，需在允许本地网络的环境执行；不能把沙箱网络失败写成目标行为已验证。
 
+工作区文件和备份包含明文 JWT 草稿、数据库连接密码、模型 API Key、API 请求定义、输出和执行历史。测试使用隔离的临时工作区和合成数据。
+
 ### 真实数据库验收
 
 SQLite 文件和界面验收随常规测试运行，使用临时目录中新建的数据库。可用 `cargo test --all-targets --locked sqlite` 单独运行。需要数据库服务器的实库测试默认标记为 `ignored`，不会随常规测试访问服务器。它们会创建、修改和删除测试表，只能连接专门创建、可丢弃的测试数据库，不得使用日常或生产数据库。
@@ -131,11 +133,11 @@ MariaDB 和 KingbaseES 分别使用 `DEVKIT_TEST_MARIADB_` 和 `DEVKIT_TEST_KING
 
 设置独立测试连接后，分别执行 `cargo test --locked --test sql_server_oracle_connection sql_server_login_and_browse -- --ignored --exact` 或 `cargo test --locked --test sql_server_oracle_connection oracle_login_and_browse -- --ignored --exact`，验证登录、中文、NULL、二进制值、空结果列名、数据库或服务与模式目录。`TLS` 使用 `true` 或 `false`，默认 `false`。在获准信任自签名证书的独立 SQL Server 实例上可同时设置 `DEVKIT_TEST_SQLSERVER_TLS=true` 和 `DEVKIT_TEST_SQLSERVER_TRUST_SERVER_CERTIFICATE=true`。
 
-Oracle 模式工作台使用同一组测试配置。运行 `cargo test --locked --bin devkit oracle_schema_folders_queries_and_session -- --ignored` 验证服务和模式目录、旧查询归属、当前模式、Chat2DB 入口与查询保存。
+Oracle 模式工作台使用同一组测试配置。运行 `cargo test --locked --bin devkit oracle_schema_folders_queries_and_session -- --ignored` 验证服务和模式目录、查询所属模式、当前模式、Chat2DB 入口与查询保存。
 
 Oracle 写入验收应登录可丢弃的独立模式，并将 `DEVKIT_TEST_ORACLE_WRITE_SCHEMA` 设为这个模式的用户名。模式需有建表、视图、物化视图、函数和触发器的权限，以及可用的表空间限额。运行 `cargo test --locked --test oracle_schema_workflows -- --ignored`，核对对象定义、表设计、行编辑与事务、三种文件格式的往返、表复制和 SQL 转储恢复。用例用唯一名称创建对象并在结束时清理。
 
-使用同一组 SQL Server 测试变量，执行 `cargo test --locked --bin devkit sql_server_schema_folders_open_functions_and_save_scoped_queries -- --ignored`，可验证四个系统库和内置模式的显示开关、读取系统函数定义、旧库级查询归档，以及跨模式保存同名查询。该用例需要能查看 `sys.fn_varbintohexstr` 的定义。
+使用同一组 SQL Server 测试变量，执行 `cargo test --locked --bin devkit sql_server_schema_folders_open_functions_and_save_scoped_queries -- --ignored`，可验证四个系统库和内置模式的显示开关、读取系统函数定义、按模式打开已保存查询，以及跨模式保存同名查询。该用例需要能查看 `sys.fn_varbintohexstr` 的定义。
 
 达梦实库验收使用独立的测试实例。设置测试进程的达梦环境变量后，执行 `cargo test --locked --test dameng_connection dameng_login_and_read_only_query -- --ignored --exact` 验证登录、中文、NULL 与空结果集的列名。执行 `cargo test --locked --bin devkit dameng_opens_schemas_and_browses_catalog_rows -- --ignored` 验证打开连接后显示模式，展开 SYS 后可浏览系统表、视图、分页数据及列结构。该项需要对 SYS 目录有读取权限。可用 `dameng_catalog_features` 验证系统目录、Chat2DB 元数据和执行计划。仅在已授权创建和清理测试模式时运行 `cargo test --locked --test dameng_connection dameng_disposable_objects -- --ignored --exact`。该用例新建唯一模式，验证表设计、事务、文件传输及对象管理，并检查清理结果。
 
@@ -183,7 +185,7 @@ cargo run --example native_dialog_qa --locked -- --api --compact
 cargo run --example native_dialog_qa --release --locked -- --nosql --compact
 
 # 真实 NoSQL 桌面验收：先配置上表 DEVKIT_TEST_*，只使用可丢弃的数据库
-# 需要密码时在界面中填写；点击保存后，Windows 将密码加密保存在隔离的工作空间中
+# 在界面中填写测试密码。点击保存后，密码以明文写入隔离的工作区。
 cargo run --example native_dialog_qa --release --locked -- --real-nosql --compact
 
 # 真实 MySQL/PostgreSQL 桌面回归：使用独立 DATABASE/OTHER_DATABASE

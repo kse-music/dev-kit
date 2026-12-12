@@ -83,7 +83,7 @@ fn saved_api_outputs_load_on_open_and_save_captures_the_click_state(cx: &mut Tes
         expected.update(cx, |s, cx| s.replace_all("200", window, cx));
         view.api_changed(change.clone(), window, cx);
         view.api_save_request(window, cx);
-        assert!(view.api.request_save);
+        assert!(view.saves.saving_request());
         name.update(cx, |s, cx| s.replace_all("later edit", window, cx));
         view.api_changed(change, window, cx);
         view.api
@@ -173,9 +173,9 @@ fn batch_large_responses_keep_history_detail_and_full_downloads(cx: &mut TestApp
     });
     h.click(cx, "api-action-confirm");
     h.update(cx, |view, _, _| {
-        assert!(matches!(view.api.batch_end, BatchEnd::Completed));
-        assert_eq!(view.api.steps.len(), count);
-        assert!(view.api.steps.iter().all(|step| step.passed()));
+        assert!(matches!(view.api.execution.batch_end, BatchEnd::Completed));
+        assert_eq!(view.api.execution.steps.len(), count);
+        assert!(view.api.execution.steps.iter().all(|step| step.passed()));
         assert_eq!(history_page(&view.store).entries.len(), count);
         println!(
             "Full response file reads avoided during history writes: {}",
@@ -185,10 +185,12 @@ fn batch_large_responses_keep_history_detail_and_full_downloads(cx: &mut TestApp
             assert_eq!(view.api.batch_responses.len(), count);
             assert_eq!(view.api.responses.len(), 1);
             assert!(
-                view.api
-                    .steps
-                    .iter()
-                    .all(|step| step.response.as_ref().unwrap().body.is_empty())
+                view.api.execution.steps.iter().all(|step| step
+                    .response
+                    .as_ref()
+                    .unwrap()
+                    .body
+                    .is_empty())
             );
         }
     });
@@ -291,14 +293,14 @@ fn batch_plan_sends_only_checked_requests_in_displayed_order_and_stops_on_failur
     assert!(requests[0].starts_with(b"GET /echo/first "));
     assert!(requests[1].starts_with(b"GET /fail "));
     h.update(cx, |view, _, _| {
-        assert!(matches!(view.api.batch_end, BatchEnd::Stopped));
+        assert!(matches!(view.api.execution.batch_end, BatchEnd::Stopped));
         assert_eq!(
-            view.api.batch_names,
+            view.api.execution.batch_names,
             ["C success", "B failure", "D skipped"]
         );
-        assert_eq!(view.api.steps.len(), 2);
-        assert!(view.api.steps[0].passed());
-        assert!(!view.api.steps[1].passed());
+        assert_eq!(view.api.execution.steps.len(), 2);
+        assert!(view.api.execution.steps[0].passed());
+        assert!(!view.api.execution.steps[1].passed());
         assert_eq!(history_entries(&view.store).len(), 2);
     });
 }
@@ -342,7 +344,7 @@ fn history_write_remains_queued_during_a_lock_and_retries_in_order(cx: &mut Test
         view.api_write_history(HistoryMutation::Append(last, Some(spooled)), window, cx);
         assert!(view.api.history_writes.active);
         view.request_close(window, cx);
-        assert!(view.workspace_write.is_none());
+        assert!(view.saves.write.is_none());
     });
     h.settle(cx);
     h.update(cx, |view, _, _| {
@@ -1651,7 +1653,7 @@ fn menu_actions_wait_for_confirmation_and_history_deletion_keeps_saved_requests(
     );
     h.update(cx, |view, window, cx| {
         view.run_api(window, cx);
-        assert!(!view.api.busy);
+        assert!(!view.api.execution.busy);
         assert!(history_page(&view.store).entries.is_empty());
     });
     cx.update_window(h.window.into(), |_, window, _| {
@@ -2026,7 +2028,7 @@ fn environment_menu_deletes_only_the_confirmed_row(cx: &mut TestAppContext) {
         }
         view.api.saved.active_environment = Some("keep".into());
         view.persist(cx);
-        view.api.generation
+        view.api.execution.generation
     });
     request_environment_deletion(&h, cx, "remove");
     h.update(cx, |view, window, _| {
@@ -2045,7 +2047,7 @@ fn environment_menu_deletes_only_the_confirmed_row(cx: &mut TestAppContext) {
     request_environment_deletion(&h, cx, "remove");
     h.click(cx, "confirm-action");
     h.update(cx, |view, window, _| {
-        assert_eq!(view.api.generation, generation);
+        assert_eq!(view.api.execution.generation, generation);
         assert_eq!(
             window.find("api-environment-switch").label(),
             Some("开发环境")
@@ -2418,7 +2420,7 @@ fn api_file_dialogs_response_previews_and_resource_forms(cx: &mut TestAppContext
                 .contains("保存导入结果失败")
         );
         assert_eq!(view.api.saved.requests.len(), 1);
-        assert_eq!(view.workspace.api.requests.len(), 1);
+        assert_eq!(store.load().unwrap().api.requests.len(), 1);
         view.store = store;
     });
     h.click(cx, "api-import-apply");
@@ -2663,7 +2665,7 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     // Dispatch and invalidate immediately; a late completion cannot replace active data.
     h.update(cx, |view, window, cx| {
         view.run_api(window, cx);
-        assert!(view.api.busy);
+        assert!(view.api.execution.busy);
         view.api
             .editor
             .as_ref()
@@ -2673,7 +2675,7 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     });
     h.settle(cx);
     h.update(cx, |view, _, _| {
-        assert!(!view.api.busy);
+        assert!(!view.api.execution.busy);
         assert!(view.api.request().unwrap().url.ends_with("/echo"));
         assert_eq!(history_page(&view.store).entries.len(), 1);
     });
@@ -2698,7 +2700,7 @@ fn api_sends_through_production_handlers_and_keeps_cancelled_results_out(cx: &mu
     .unwrap();
     h.click(cx, "api-cancel");
     h.update(cx, |view, _, _| {
-        assert!(!view.api.busy);
+        assert!(!view.api.execution.busy);
         assert_eq!(history_page(&view.store).entries.len(), 1);
     });
 }
@@ -2782,13 +2784,13 @@ fn failed_send_never_displays_an_earlier_successful_response(cx: &mut TestAppCon
     h.click(cx, "api-send");
     h.update(cx, |view, _, cx| {
         assert!(view.api.error);
-        assert!(view.api.steps[0].error.is_some());
+        assert!(view.api.execution.steps[0].error.is_some());
         assert!(view.api.responses.is_empty());
         assert!(view.api.response_display.body.read(cx).value().is_empty());
         let history = history_entries(&view.store);
         let failure = history[0].output.as_ref();
         assert!(failure.response.is_none());
-        assert_eq!(failure.error, view.api.steps[0].error);
+        assert_eq!(failure.error, view.api.execution.steps[0].error);
         assert!(history[1].output.as_ref().response.is_some());
     });
 }
@@ -3354,7 +3356,7 @@ fn each_send_automatically_saves_its_own_history_and_can_be_saved_as(cx: &mut Te
                 .contains("00 ff 0d 0a 80 2a")
         );
         view.run_api(window, cx);
-        assert!(!view.api.busy);
+        assert!(!view.api.execution.busy);
     });
     choose_menu(&h, cx, "api-response-headers-format", "Raw");
     h.update(cx, |view, window, cx| {
@@ -4342,7 +4344,7 @@ fn api_preferences_save_defaults_without_reopening_the_active_request(cx: &mut T
         assert_eq!(
             view.api
                 .response_display
-                .visible_view(None, view.api.batch_run),
+                .visible_view(None, view.api.execution.batch_run),
             "pretty"
         );
         assert_eq!(view.workspace.module, Module::Settings);

@@ -457,15 +457,7 @@ impl CatalogNamespace {
 
 #[derive(Clone, Debug)]
 pub enum BrowseReply {
-    OracleService {
-        service: String,
-        current_schema: String,
-    },
     Namespaces(Vec<CatalogNamespace>),
-    DamengSchemas {
-        current: String,
-        schemas: Vec<CatalogNamespace>,
-    },
     ElasticsearchIndexOverview(ElasticsearchIndexOverview),
     ElasticsearchIndexJson(serde_json::Value),
     ElasticsearchAliasAdded,

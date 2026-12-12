@@ -381,15 +381,21 @@ impl Workbench {
             .and_then(|id| self.tabs.iter().position(|tab| &tab.draft.id == id))
     }
 
+    pub(super) fn tool_draft_tabs(&self) -> BTreeMap<Tool, usize> {
+        let mut tabs = BTreeMap::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            tabs.entry(tab.draft.tool).or_insert(index);
+        }
+        if let Some(active) = self.index() {
+            tabs.insert(self.tabs[active].draft.tool, active);
+        }
+        tabs
+    }
+
     pub(super) fn remember_tool_drafts(&mut self) {
-        let active = self.index().map(|index| &self.tabs[index]);
-        let other_tabs = self
-            .tabs
-            .iter()
-            .rev()
-            .filter(|tab| active.is_none_or(|active| active.draft.tool != tab.draft.tool));
-        for tab in other_tabs.chain(active) {
-            self.workspace.remember_tool_draft(tab.draft.clone());
+        for index in self.tool_draft_tabs().into_values() {
+            self.workspace
+                .remember_tool_draft(self.tabs[index].draft.clone());
         }
     }
 

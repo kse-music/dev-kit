@@ -1,10 +1,5 @@
 use super::super::{ToolMemory, Workspace, api_requests};
-use crate::{
-    api::SavedApi,
-    catalog::Tool,
-    database::{DriverKind, SavedDatabase},
-    models::ModelCatalog,
-};
+use crate::{api::SavedApi, catalog::Tool, database::SavedDatabase, models::ModelCatalog};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
     Connection, ToSql, params, params_from_iter,
@@ -332,6 +327,7 @@ fn tool_memory(rows: &mut Rows, memory: &BTreeMap<Tool, ToolMemory>) -> Result<(
 }
 
 fn database(rows: &mut Rows, db: &SavedDatabase) -> Result<()> {
+    db.validate()?;
     rows.add(
         table!(db_state, "id", "sidebar_auto_hide active_connection"),
         vec!["1".into()],
@@ -344,17 +340,7 @@ fn database(rows: &mut Rows, db: &SavedDatabase) -> Result<()> {
             params![i64::try_from(pos)?, g.name, g.collapsed],
         )?;
     }
-    ensure!(
-        db.passwords
-            .keys()
-            .all(|id| db.connections.iter().any(|c| &c.id == id)),
-        "连接凭据缺少对应连接"
-    );
     for (pos, c) in db.connections.iter().enumerate() {
-        ensure!(
-            c.config.kind() == DriverKind::Elasticsearch || c.command.is_empty(),
-            "连接中的请求草稿与驱动类型不符"
-        );
         rows.add(
             table!(
                 db_connections,

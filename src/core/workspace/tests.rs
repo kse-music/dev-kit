@@ -578,19 +578,15 @@ fn new_workspace_starts_in_tools_without_tool_drafts() {
 }
 
 #[test]
-fn legacy_home_workspace_loads_in_tools_with_its_drafts() {
+fn invalid_workspace_module_is_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("workspace.sqlite3");
-    let mut workspace = Workspace::default();
-    let mut draft = Draft::new(Tool::Json);
-    draft.input = r#"{"example":true}"#.into();
-    workspace.remember_tool_draft(draft);
-    Store::at(path.clone()).save(&workspace).unwrap();
+    Store::at(path.clone()).save(&Workspace::default()).unwrap();
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute("UPDATE workspace_state SET module='Home' WHERE id=1", [])
+        .execute("UPDATE workspace_state SET module='invalid' WHERE id=1", [])
         .unwrap();
-    assert_eq!(Store::at(path).load().unwrap(), workspace);
+    assert!(Store::at(path).load().is_err());
 }
 
 #[test]
@@ -1015,10 +1011,8 @@ fn unreadable_or_unknown_database_blocks_all_writes() {
         db.pragma_update(None, "application_id", application)
             .unwrap();
         assert_eq!(store.load().unwrap(), workspace);
-        for (unsupported, message) in [
-            (1, "工作区为旧版加密格式，请先在原设备上迁移"),
-            (version + 1, "工作区数据库版本无效"),
-        ] {
+        for unsupported in [version - 1, version + 1] {
+            let message = "工作区数据库版本无效";
             db.pragma_update(None, "user_version", unsupported).unwrap();
             let original = fs::read(store.path()).unwrap();
             assert_eq!(store.save(&updated).unwrap_err().to_string(), message);
@@ -1129,6 +1123,232 @@ fn connections_queries_widths_and_api_history_round_trip() {
     store.save(&w).unwrap();
     assert_eq!(store.load().unwrap(), w);
 }
+#[test]
+fn query_scope_is_checked_on_both_save_and_load() {
+    use crate::database::{ConnectionConfig, ConnectionProfile, ServerConfig, SqlDraft};
+    let server = ServerConfig {
+        host: "localhost".into(),
+        port: 1234,
+        user: "example".into(),
+        database: "example".into(),
+        tls: false,
+    };
+    for config in [
+        ConnectionConfig::Oracle {
+            server: server.clone(),
+            show_system_objects: false,
+        },
+        ConnectionConfig::SqlServer {
+            server: server.clone(),
+            show_system_objects: false,
+            trust_server_certificate: false,
+        },
+        ConnectionConfig::Dameng {
+            server: server.clone(),
+            show_system_objects: false,
+        },
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.sqlite3"));
+        let mut w = Workspace::default();
+        let dameng = matches!(config, ConnectionConfig::Dameng { .. });
+        w.database.connections.push(ConnectionProfile {
+            id: "connection".into(),
+            name: "example".into(),
+            config,
+            command: String::new(),
+            group: None,
+        });
+        let mut draft = SqlDraft {
+            database: "example".into(),
+            schema: (!dameng).then(|| "example".into()),
+            command: "SELECT 1".into(),
+            ..Default::default()
+        };
+        w.database
+            .queries
+            .insert("connection".into(), vec![draft.clone()]);
+        store.save(&w).unwrap();
+        let saved = store.load().unwrap();
+        if dameng {
+            draft.database.clear();
+        } else {
+            draft.schema = None;
+        }
+        w.database.queries.insert("connection".into(), vec![draft]);
+        assert!(store.save(&w).is_err());
+        assert_eq!(store.load().unwrap(), saved);
+        rusqlite::Connection::open(store.path())
+            .unwrap()
+            .execute(
+                "UPDATE db_queries SET database_name='', schema_name=NULL",
+                [],
+            )
+            .unwrap();
+        assert!(store.load().is_err());
+    }
+}
+
+#[test]
+fn recovery_resolves_query_changes_with_their_deleted_connection_and_group() {
+    use crate::database::{
+        ConnectionConfig, ConnectionGroup, ConnectionProfile, SavedPassword, SqlDraft, SqliteConfig,
+    };
+    let query = |id, command: &str| SqlDraft {
+        id,
+        database: "main".into(),
+        name: Some(format!("q{id}")),
+        command: command.into(),
+        ..Default::default()
+    };
+    let mut initial = Workspace::default();
+    initial.database.groups.push(ConnectionGroup {
+        id: "group".into(),
+        name: "example".into(),
+        collapsed: false,
+    });
+    initial.database.connections.push(ConnectionProfile {
+        id: "db".into(),
+        name: "example".into(),
+        config: ConnectionConfig::Sqlite(SqliteConfig {
+            path: "sample.db".into(),
+        }),
+        command: String::new(),
+        group: Some("group".into()),
+    });
+    initial
+        .database
+        .passwords
+        .insert("db".into(), SavedPassword::new("synthetic".into()).unwrap());
+    initial.database.queries.insert(
+        "db".into(),
+        vec![query(1, "SELECT 1"), query(2, "SELECT 2")],
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().join("workspace.sqlite3"));
+    store.save(&initial).unwrap();
+    let other = Store::at(store.path().to_owned());
+    let mut disk = other.load().unwrap();
+    disk.database.queries.get_mut("db").unwrap()[1] = query(2, "SELECT 20");
+    other.save(&disk).unwrap();
+    let mut local = initial.clone();
+    local.database.queries.get_mut("db").unwrap()[0] = query(1, "SELECT 10");
+    let recovery = store.prepare_recovery(local).unwrap();
+    assert!(!recovery.has_conflicts());
+    let (_, merged) = recovery.commit(false, &[]).unwrap();
+    assert_eq!(
+        merged.database.queries["db"],
+        [query(1, "SELECT 10"), query(2, "SELECT 20")]
+    );
+
+    for delete_group in [false, true] {
+        let mut removed = initial.clone();
+        removed.database = Default::default();
+        if !delete_group {
+            removed.database.groups.clone_from(&initial.database.groups);
+        }
+        let mut edited = initial.clone();
+        let queries = edited.database.queries.get_mut("db").unwrap();
+        if delete_group {
+            queries.push(query(3, "SELECT 3"));
+        } else {
+            queries[0].command = "SELECT 4".into();
+        }
+        check_subtree_conflict(&initial, &edited, &removed);
+    }
+}
+
+#[test]
+fn recovery_resolves_request_changes_with_their_deleted_project() {
+    use crate::api::{Container, ContainerKind, Request, RequestOutput, Response};
+    let mut initial = Workspace::default();
+    let project = Container::default();
+    let service = Container {
+        parent: Some(project.id.clone()),
+        kind: ContainerKind::Service,
+        ..Default::default()
+    };
+    let make_request = || Request {
+        parent: Some(service.id.clone()),
+        ..Request::default()
+    };
+    initial.api.containers = vec![project.clone(), service.clone()];
+    initial.api.requests = vec![make_request(), make_request()];
+    let mut removed = initial.clone();
+    removed.api.remove_resource(&project.id).unwrap();
+    for add in [true, false] {
+        let mut edited = initial.clone();
+        if add {
+            edited.api.requests.push(make_request());
+        } else {
+            edited.api.requests[0].name = "changed".into();
+        }
+        let id = edited.api.requests.last().unwrap().id.clone();
+        edited.api.request_outputs.insert(
+            id,
+            std::sync::Arc::new(RequestOutput {
+                response: Some(Response {
+                    status: 201,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        );
+        check_subtree_conflict(&initial, &edited, &removed);
+    }
+}
+
+#[test]
+fn recovery_resolves_moves_between_projects_deleted_on_opposite_sides() {
+    use crate::api::{Container, Request};
+    let mut initial = Workspace::default();
+    let source = Container::default();
+    let target = Container::default();
+    let request = Request {
+        parent: Some(source.id.clone()),
+        ..Default::default()
+    };
+    initial.api.containers = vec![source.clone(), target.clone()];
+    initial.api.requests.push(request.clone());
+    let mut moved = initial.clone();
+    moved
+        .api
+        .move_resource(&request.id, Some(target.id.clone()))
+        .unwrap();
+    moved.api.remove_resource(&source.id).unwrap();
+    let mut removed = initial.clone();
+    removed.api.remove_resource(&target.id).unwrap();
+    check_subtree_conflict(&initial, &moved, &removed);
+}
+
+fn check_subtree_conflict(initial: &Workspace, edited: &Workspace, removed: &Workspace) {
+    for (left, right) in [(edited, removed), (removed, edited)] {
+        for keep_local in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("workspace.sqlite3");
+            let store = Store::at(path.clone());
+            store.save(initial).unwrap();
+            let other = Store::at(path.clone());
+            other.load().unwrap();
+            let mut local = left.clone();
+            local.dark = !initial.dark;
+            let mut disk = right.clone();
+            disk.database_sidebar_width += 10;
+            other.save(&disk).unwrap();
+            assert!(store.save(&local).unwrap_err().is::<SaveConflict>());
+            let recovery = store.prepare_recovery(local).unwrap();
+            assert!(recovery.has_conflicts());
+            let (_, merged) = recovery.commit(keep_local, &[]).unwrap();
+            let expected = if keep_local { left } else { right };
+            assert_eq!(merged.database, expected.database);
+            assert_eq!(merged.api, expected.api);
+            assert_eq!(merged.dark, !initial.dark);
+            assert_eq!(merged.database_sidebar_width, disk.database_sidebar_width);
+            assert_eq!(Store::at(path).load().unwrap(), merged);
+        }
+    }
+}
+
 #[test]
 fn recovery_merges_distinct_drafts_and_requires_a_choice_for_the_same_draft() {
     let temp = tempfile::tempdir().unwrap();

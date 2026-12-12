@@ -260,9 +260,7 @@ impl DatabaseDriver for DamengDriver {
                      ELSE 0 END FROM SYS.SYSOBJECTS s WHERE s.TYPE$='SCH' ORDER BY s.NAME",
                     &[],
                 )?)?;
-                let current = self.names("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL", &[])?
-                    .pop().context("达梦没有返回当前模式")?;
-                Ok(BrowseReply::DamengSchemas { current, schemas })
+                Ok(BrowseReply::Namespaces(schemas))
             }
             BrowseRequest::ChatSchema { database } => {
                 let data = self.catalog_query(

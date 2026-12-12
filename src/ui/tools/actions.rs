@@ -108,7 +108,7 @@ impl Workbench {
             self.set_option(index, "template", String::new(), window, cx);
         }
         self.tool_input_changed(index, cx);
-        self.autosave = None;
+        self.saves.timer = None;
         self.persist(cx);
     }
 

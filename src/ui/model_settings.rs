@@ -248,9 +248,10 @@ impl Workbench {
             window,
             cx,
             move |this, result, window, cx| {
-                if result.is_ok() {
+                let result = result.map(|saved| {
+                    this.workspace.models = saved.models;
                     this.reconcile_chat2db_models();
-                }
+                });
                 finish(this, result.context("保存模型配置失败"), window, cx);
             },
         );
@@ -328,7 +329,7 @@ impl Workbench {
                     )
                     .child(
                         Button::new("models-refresh")
-                            .disabled(self.workspace_busy() || self.draft_save.is_some())
+                            .disabled(self.saves.busy() || self.saves.draft.is_some())
                             .small()
                             .label(tr("刷新"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -517,12 +518,9 @@ impl Workbench {
                 &form.key,
                 testing || form.clear_key,
             ))
-            .child(
-                div()
-                    .text_size(ui_px(12.))
-                    .text_color(p.muted)
-                    .child(tr("Key 在本地加密保存。更换地址时需重新填写或清除。")),
-            )
+            .child(div().text_size(ui_px(12.)).text_color(p.muted).child(tr(
+                "Key 以明文保存在本地工作区。更换地址时需重新填写或清除。",
+            )))
             .when(has_key, |body| {
                 body.child(
                     div().flex().child(
@@ -667,7 +665,7 @@ impl Workbench {
     }
 
     fn save_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.moving_storage {
+        if self.saves.moving() {
             return;
         }
         let Some(form) = self.model_settings.form.as_ref() else {

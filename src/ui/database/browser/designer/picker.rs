@@ -351,8 +351,7 @@ impl DesignPicker {
                 picker.choices = Some(result.and_then(|reply| {
                     let mut names = match reply {
                         BrowseReply::Names(names) => names,
-                        BrowseReply::Namespaces(schemas)
-                        | BrowseReply::DamengSchemas { schemas, .. } => schemas
+                        BrowseReply::Namespaces(schemas) => schemas
                             .into_iter()
                             .filter(|s| show_system || !s.system)
                             .map(|s| s.name)

@@ -490,7 +490,7 @@ fn sql_server_connection_form_remembers_explicit_certificate_trust(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn dameng_form_restores_custom_endpoint_schema_and_protected_password(cx: &mut TestAppContext) {
+fn dameng_form_restores_custom_endpoint_schema_and_saved_password(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));
     choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
@@ -534,10 +534,18 @@ fn dameng_form_restores_custom_endpoint_schema_and_protected_password(cx: &mut T
             .unwrap()
             .contains("SYNTHETIC_DM_PASSWORD")
     );
-    assert_eq!(
-        saved.passwords[&profile.id].as_str(),
-        "SYNTHETIC_DM_PASSWORD"
-    );
+    let password = &saved.passwords[&profile.id];
+    assert_eq!(password.as_str(), "SYNTHETIC_DM_PASSWORD");
+    assert!(!format!("{password:?}").contains(password.as_str()));
+    let db = rusqlite::Connection::open(h.directory.path().join("workspace.sqlite3")).unwrap();
+    let plaintext: String = db
+        .query_row(
+            "SELECT password FROM db_connections WHERE id = ?1",
+            [&profile.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(plaintext, password.as_str());
     h.update(cx, |view, window, cx| {
         view.open_database_form(Some(&profile.id), None, window, cx);
         let (edited, secret) = view.database.form.as_ref().unwrap().values(cx).unwrap();

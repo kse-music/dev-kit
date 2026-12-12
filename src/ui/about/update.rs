@@ -410,7 +410,6 @@ mod tests {
                 },
                 feedback: "",
             };
-            view.moving_storage = true;
             cx.notify();
         });
         h.update(cx, |view, window, _| {
@@ -433,8 +432,13 @@ mod tests {
             ));
         });
         h.click(cx, "settings-about-install");
-        h.click(cx, "confirm-action");
+        h.update(cx, |view, _, _| {
+            view.saves.write = Some(crate::ui::WorkspaceWrite::Move);
+        });
+        h.answer_confirmation(cx, "安装并重启");
+        cx.run_until_parked();
         h.update(cx, |view, window, _| {
+            view.saves.write = None;
             assert_eq!(
                 window.find("settings-about-install").label(),
                 Some("安装并重启")

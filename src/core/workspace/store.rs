@@ -164,11 +164,6 @@ impl Store {
         move |workspace, superseded| store.save_changes(workspace, &[], Some(superseded))
     }
 
-    pub fn prepare_save(&self) -> impl FnOnce(&Workspace) -> Result<()> + Send + 'static + use<> {
-        let store = self.shared();
-        move |workspace| store.save(workspace)
-    }
-
     pub fn prepare_request_output(
         &self,
     ) -> impl FnOnce(&str) -> Result<crate::api::RequestOutput> + Send + 'static + use<> {
@@ -340,7 +335,6 @@ fn check_schema(db: &Connection) -> Result<()> {
     let application: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
     ensure!(application == APPLICATION_ID, "工作区数据库标识无效");
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    ensure!(version != 1, "工作区为旧版加密格式，请先在原设备上迁移");
     ensure!(version == SCHEMA_VERSION, "工作区数据库版本无效");
     Ok(())
 }

@@ -88,8 +88,8 @@ impl Harness {
                     .any(|tab| tab.busy || tab.file_load.is_some())
                     || view.database.working()
                     || view.api.working()
-                    || view.draft_save.is_some()
-                    || view.workspace_write.is_some()
+                    || view.saves.draft.is_some()
+                    || view.saves.write.is_some()
             }) {
                 break;
             }

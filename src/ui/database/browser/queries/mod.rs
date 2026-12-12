@@ -410,12 +410,7 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             let (reply, disconnected) = change.finish().await;
             let _ = view.update_in(cx, |this, window, cx| {
-                let Some(c) = this
-                    .database
-                    .connections
-                    .iter_mut()
-                    .find(|c| c.profile.id == id && c.generation == generation)
-                else {
+                let Some(c) = this.database.current_connection_mut(&id, generation) else {
                     return;
                 };
                 let Some(pane) = c.query_tabs.get_mut(&query) else {
@@ -524,9 +519,7 @@ impl Workbench {
             let _ = view.update_in(cx, |this, _, cx| {
                 let Some(pane) = this
                     .database
-                    .connections
-                    .iter_mut()
-                    .find(|c| c.profile.id == id && c.generation == generation)
+                    .current_connection_mut(&id, generation)
                     .and_then(|c| c.query_tabs.get_mut(&query))
                 else {
                     return;

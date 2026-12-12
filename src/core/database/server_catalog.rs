@@ -84,16 +84,11 @@ pub(super) fn browse(
     };
     match request {
         BrowseRequest::Namespaces { database: None } if kind == DriverKind::Oracle => {
-            let current_schema = names(query(
-                "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL",
-                &[],
-            )?)?
-            .pop()
-            .context("Oracle 未返回当前模式")?;
-            Ok(BrowseReply::OracleService {
-                service: service.into(),
-                current_schema,
-            })
+            Ok(BrowseReply::Namespaces(vec![CatalogNamespace {
+                name: service.into(),
+                system: false,
+                can_open: true,
+            }]))
         }
         BrowseRequest::Namespaces { database } if kind == DriverKind::SqlServer => {
             let statement = if database.is_some() {

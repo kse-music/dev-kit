@@ -58,7 +58,7 @@
 Base URL（含服务要求的 /v1）	Base URL (including /v1 if required)
 模型 ID	Model ID
 API Key（留空保留已有 Key）	API key (leave blank to retain)
-Key 在本地加密保存。更换地址时需重新填写或清除。	Keys are stored locally with encryption. Enter a new key or clear it when changing the URL.
+Key 以明文保存在本地工作区。更换地址时需重新填写或清除。	Keys are stored in plaintext in the local workspace. Enter a new key or clear it when changing the URL.
 清除已保存的 Key	Clear stored key
 请先测试当前连接配置。	Test the current connection settings first.
 测试中…	Testing…

@@ -381,6 +381,11 @@ mod tests {
         let mut workspace = crate::workspace::Workspace::default();
         workspace.models.remote.push(model);
         store.save(&workspace).unwrap();
+        let plaintext: String = rusqlite::Connection::open(store.path())
+            .unwrap()
+            .query_row("SELECT api_key FROM remote_models", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(plaintext, "synthetic-model-key");
         let copy = directory.path().join("copied.sqlite3");
         std::fs::copy(store.path(), &copy).unwrap();
         let saved = crate::workspace::Store::at(copy).load().unwrap();

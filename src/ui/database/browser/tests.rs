@@ -345,7 +345,7 @@ fn check_system_objects_toggle(cx: &mut TestAppContext, drivers: [(&str, u16); 2
             let flat = matches!(driver, "mysql" | "mariadb" | "dameng");
             let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
                 "driver": driver, "settings": {"host": "localhost", "port": port,
-                    "user": "fixture", "database": "service", "tls": false}
+                    "user": "fixture", "database": "service", "tls": false, "show_system_objects": false}
             }))
             .unwrap();
             let mut c = DatabaseConnection::new(
@@ -426,11 +426,10 @@ fn sql_server_system_objects_toggle_preserves_custom_schemas_and_preference(
     });
     h.click(cx, ("module", 1usize));
     let (database_row, schema_rows) = h.update(cx, |v, w, cx| {
-        // A saved connection from before the visibility setting existed.
         let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
             "driver": "sql-server", "settings": {"server": {
                 "host": "localhost", "port": 1433, "user": "fixture", "database": "", "tls": false
-            }}
+            }, "show_system_objects": false, "trust_server_certificate": false}
         }))
         .unwrap();
         for id in ["first", "second"] {
@@ -549,8 +548,9 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
                 trust_server_certificate: flag("TRUST_SERVER_CERTIFICATE"),
             },
         };
-        let legacy = SqlDraft {
+        let scoped_query = SqlDraft {
             id: 0,
+            schema: Some("dbo".into()),
             database: db.clone(),
             name: Some("同名查询".into()),
             command: "SELECT 1".into(),
@@ -558,7 +558,7 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
         };
         let mut saved = SavedDatabase::default();
         saved.connections.push(profile);
-        saved.queries.insert(id.into(), vec![legacy]);
+        saved.queries.insert(id.into(), vec![scoped_query]);
         v.database = DatabaseState::new(saved, w, cx);
         v.database.connections[0].password = setting("PASSWORD");
         cx.notify();
@@ -841,16 +841,17 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
             w,
             cx,
         );
-        let legacy = SqlDraft {
+        let scoped_query = SqlDraft {
             id: 4,
+            schema: Some(var("USER").to_uppercase()),
             database: database.clone(),
-            name: Some("旧查询".into()),
+            name: Some("服务查询".into()),
             command: "SELECT 1 FROM DUAL".into(),
             ..Default::default()
         };
         c.password = var("PASSWORD");
-        c.drafts.insert(4, legacy.clone());
-        c.saved_queries.insert(4, legacy);
+        c.drafts.insert(4, scoped_query.clone());
+        c.saved_queries.insert(4, scoped_query);
         wb.database.connections.push(c);
     });
     h.click(cx, ("module", 1usize));
@@ -909,7 +910,7 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
                 .children[0]
                 .object
                 .name(),
-            "旧查询"
+            "服务查询"
         );
     });
     for sec in [
@@ -1024,14 +1025,17 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
             },
         };
         let mut connection = DatabaseConnection::new(profile, window, cx);
-        let legacy = SqlDraft {
+        let scoped_query = SqlDraft {
             id: 90,
+            database: "SYS".into(),
             name: Some("已保存的 SQL".into()),
             command: "SELECT 1 FROM DUAL".into(),
             ..Default::default()
         };
-        connection.saved_queries.insert(legacy.id, legacy.clone());
-        connection.drafts.insert(legacy.id, legacy);
+        connection
+            .saved_queries
+            .insert(scoped_query.id, scoped_query.clone());
+        connection.drafts.insert(scoped_query.id, scoped_query);
         connection.password = setting("PASSWORD");
         view.database.connections.push(connection);
         cx.notify();
@@ -1057,10 +1061,10 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
     choose_connection_menu(&h, cx, 0, "显示系统对象");
     let schema_row = h.update(cx, |view, window, _| {
         let connection = &view.database.connections[0];
-        let old = &connection.saved_queries[&90];
-        assert!(!old.database.is_empty());
-        assert_eq!(old.command, "SELECT 1 FROM DUAL");
-        assert_eq!(old.database, connection.drafts[&90].database);
+        let saved = &connection.saved_queries[&90];
+        assert_eq!(saved.database, "SYS");
+        assert_eq!(saved.command, "SELECT 1 FROM DUAL");
+        assert_eq!(saved, &connection.drafts[&90]);
         let browse = &view.database.connections[0].browse;
         assert!(browse.error.is_none(), "{:?}", browse.error);
         if !initial_schema.is_empty() {
@@ -1501,9 +1505,7 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
         let supports_chat2db = supports_explain
             || matches!(
                 kind,
-                DriverKind::Elasticsearch
-                    | DriverKind::Redis
-                    | DriverKind::SqlServer
+                DriverKind::Elasticsearch | DriverKind::Redis | DriverKind::SqlServer
             );
         h.update(cx, |_, window, _| {
             assert_eq!(
@@ -2286,7 +2288,7 @@ fn query_save_keeps_edits_during_a_locked_write_and_retries_the_click_snapshot(
     for (next, expected) in [("SELECT 3", "SELECT 1"), ("SELECT 4", "SELECT 3")] {
         h.update(cx, |view, window, cx| {
             view.save_query("queries", 0, true, window, cx);
-            assert!(view.workspace_write.is_some());
+            assert!(view.saves.write.is_some());
             assert_eq!(
                 view.database.connections[0].saved_queries[&0].command,
                 "SELECT 1"

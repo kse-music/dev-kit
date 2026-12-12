@@ -70,7 +70,12 @@ impl DriverKind {
     pub fn supports_explain(self) -> bool {
         matches!(
             self,
-            Self::Mysql | Self::Postgres | Self::Dameng | Self::Oracle | Self::Sqlite | Self::Mongodb
+            Self::Mysql
+                | Self::Postgres
+                | Self::Dameng
+                | Self::Oracle
+                | Self::Sqlite
+                | Self::Mongodb
         )
     }
     pub fn language(self) -> &'static str {
@@ -337,44 +342,36 @@ pub enum ConnectionConfig {
     Mysql {
         #[serde(flatten)]
         server: ServerConfig,
-        #[serde(default)]
         show_system_objects: bool,
     },
     Mariadb {
         #[serde(flatten)]
         server: ServerConfig,
-        #[serde(default)]
         show_system_objects: bool,
     },
     Postgres {
         #[serde(flatten)]
         server: ServerConfig,
-        #[serde(default)]
         show_system_objects: bool,
     },
     Kingbase {
         #[serde(flatten)]
         server: ServerConfig,
-        #[serde(default)]
         show_system_objects: bool,
     },
     Dameng {
         #[serde(flatten)]
         server: ServerConfig,
-        #[serde(default)]
         show_system_objects: bool,
     },
     SqlServer {
         server: ServerConfig,
-        #[serde(default)]
         trust_server_certificate: bool,
-        #[serde(default)]
         show_system_objects: bool,
     },
     Oracle {
         #[serde(flatten)]
         server: ServerConfig,
-        #[serde(default)]
         show_system_objects: bool,
     },
     Mongodb(MongoConfig),
@@ -629,6 +626,45 @@ pub struct SavedDatabase {
     pub object_column_widths: BTreeMap<String, BTreeMap<String, u16>>,
     pub table_widths: std::collections::BTreeMap<String, Vec<TableColumnWidths>>,
 }
+impl SavedDatabase {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let drivers: BTreeMap<_, _> = self
+            .connections
+            .iter()
+            .map(|c| (&c.id, c.config.kind()))
+            .collect();
+        for connection in &self.connections {
+            ensure!(
+                connection.config.kind() == DriverKind::Elasticsearch
+                    || connection.command.is_empty(),
+                "连接中的请求草稿与驱动类型不符"
+            );
+        }
+        ensure!(
+            self.passwords.keys().all(|id| drivers.contains_key(id)),
+            "连接凭据缺少对应连接"
+        );
+        for (id, queries) in &self.queries {
+            let driver = drivers.get(id).context("查询缺少对应连接")?;
+            for query in queries {
+                match driver {
+                    DriverKind::Oracle | DriverKind::SqlServer => ensure!(
+                        !query.database.is_empty()
+                            && query.schema.as_deref().is_some_and(|s| !s.is_empty()),
+                        "查询缺少数据库或模式"
+                    ),
+                    DriverKind::Dameng => ensure!(
+                        !query.database.is_empty() && query.schema.is_none(),
+                        "达梦查询的模式无效"
+                    ),
+                    _ => (),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableColumnWidths {
     pub table: super::catalog::TableRef,
