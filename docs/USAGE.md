@@ -345,7 +345,7 @@ Elasticsearch 默认浏览使用支持该能力的服务端分页快照（PIT）
 
 打开 Elasticsearch 连接后，右键点击连接并选择「新建查询」。左侧连接下的 `indices` 与「查询」并列。点击「查询」即可在右侧查看已保存的查询，双击条目可重新打开。
 
-索引数据页按当前页文档合并字段列。嵌套对象以 `metadata.dirId` 这样的路径展开，数组在单元格中显示为 JSON，`—` 表示字段缺失。点击某行的「详情」可查看完整的只读 JSON。索引页签例如 `items @indices (127.0.0.1 9200) - 索引`。
+索引数据页按当前页文档合并字段列。嵌套对象以 `metadata.dirId` 这样的路径展开，数组在单元格中显示为 JSON，`—` 表示字段缺失。索引页签例如 `items @indices (127.0.0.1 9200) - 索引`。
 
 索引数据页的「筛选 & 排序」提供 MUST、SHOULD、MUST_NOT 和 ORDER。同组条件以逗号分隔，例如 `title = hello, status term active`。`=` 和 `match` 使用全文匹配，`term` 匹配明确的词项。数值和布尔值可直接输入，包含逗号的文本用 JSON 双引号包起来，例如 `tag term "alpha, beta"`。只有 SHOULD 条件时至少要匹配一项。有 MUST 条件时，SHOULD 默认影响相关性。 [Elasticsearch 布尔查询](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-bool-query)
 

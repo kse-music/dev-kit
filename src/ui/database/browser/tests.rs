@@ -3142,7 +3142,10 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
             "content",
         ];
         assert_eq!(grid.data.columns, expected);
-        assert_eq!(grid.column(1, cx).name.as_ref(), "详情");
+        let headers: Vec<_> = (0..grid.columns_count(cx))
+            .map(|index| grid.column(index, cx).name.to_string())
+            .collect();
+        assert_eq!(headers, expected);
         assert_eq!(grid.data.rows[0][1].text(), "9223372036854775807");
         assert_eq!(grid.data.rows[0][3].text(), "[131,132]");
         assert_eq!(grid.data.rows[0][4], Cell::Null);
@@ -3154,12 +3157,22 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
             Some(format!("items @indices (127.0.0.1 {}) - 索引", server.server.port).as_str())
         );
     });
-    h.click(cx, ("es-document-details", 1usize));
-    h.update(cx, |view, window, _| {
-        assert!(window.find("es-document-preview").visible());
-        assert!(!view.database.connections[0].browse.tables[0].pending());
-    });
-    press(&h, cx, "escape");
+    for target in [
+        ("database-grid-row-menu", 1usize),
+        ("database-grid-cell", 1usize),
+    ] {
+        cx.update_window(h.window.into(), |_, window, cx| {
+            window.right_click(target, cx)
+        })
+        .unwrap();
+        h.settle(cx);
+        h.update(cx, |_, window, _| {
+            let menu = window.within("popup-menu");
+            assert!(menu.try_find_by_label("查看文档…").is_none());
+            assert!(menu.find_by_label("编辑文档…").visible());
+        });
+        press(&h, cx, "escape");
+    }
     h.click(cx, "database-objects-page");
     assert_tab_alignment(cx);
     choose_connection_menu(&h, cx, 0, "新建查询");

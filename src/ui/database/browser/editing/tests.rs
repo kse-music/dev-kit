@@ -91,10 +91,8 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
                 "GUI暂存".into()
             } else {
                 assert_eq!(data.columns, ["_id", "name", "counter"]);
-                let original =
-                    super::super::elasticsearch::document_source(page.draft.as_ref().unwrap(), 0)
-                        .unwrap();
-                let mut value: serde_json::Value = serde_json::from_str(original).unwrap();
+                let original = page.data.as_ref().unwrap().0.rows[0][1].text();
+                let mut value: serde_json::Value = serde_json::from_str(&original).unwrap();
                 value["name"] = serde_json::json!("GUI暂存");
                 value.to_string()
             }

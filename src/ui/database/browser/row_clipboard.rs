@@ -47,7 +47,7 @@ impl Workbench {
         };
         let grid = table.grid.read(cx).delegate();
         let visible = (0..grid.columns_count(cx))
-            .filter_map(|i| grid.source_column(i))
+            .map(|i| grid.source_column(i))
             .collect::<Vec<_>>();
         let table = self.active_database_table_mut().unwrap();
         let Some(draft) = &mut table.draft else {

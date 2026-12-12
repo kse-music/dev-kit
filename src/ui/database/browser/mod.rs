@@ -947,15 +947,6 @@ impl TablePage {
     }
     fn refresh_grid(&self, cx: &mut Context<Workbench>) {
         let data = self.selected_data();
-        let es_documents = self
-            .draft
-            .as_ref()
-            .filter(|draft| self.mode == TableMode::Data && draft.kind == DriverKind::Elasticsearch)
-            .map(|draft| {
-                (0..data.rows.len())
-                    .map(|row| elasticsearch::document_source(draft, row).is_some())
-                    .collect()
-            });
         self.grid.update(cx, |grid, cx| {
             let visible = data
                 .columns
@@ -973,7 +964,6 @@ impl TablePage {
                 grid.clear_selection(cx);
             }
             grid.delegate_mut().visible_columns = visible;
-            grid.delegate_mut().es_documents = es_documents;
             grid.delegate_mut().data = data;
             grid.delegate_mut().table_data = self.mode == TableMode::Data;
             grid.delegate_mut().inline_cell = self.editor.as_ref().map(CellEditor::inline_input);
@@ -1763,12 +1753,8 @@ impl Workbench {
                 }
                 match event {
                     TableEvent::SelectCell(row, column) => {
-                        let cell = grid
-                            .read(cx)
-                            .delegate()
-                            .source_column(*column)
-                            .map(|column| (*row, column));
-                        this.finish_inline_cell_on_selection(token, cell, window, cx);
+                        let cell = (*row, grid.read(cx).delegate().source_column(*column));
+                        this.finish_inline_cell_on_selection(token, Some(cell), window, cx);
                     }
                     TableEvent::SelectRow(_)
                     | TableEvent::SelectColumn(_)
@@ -1777,9 +1763,8 @@ impl Workbench {
                     }
                     _ => {}
                 }
-                if let TableEvent::DoubleClickedCell(row, column) = event
-                    && let Some(column) = grid.read(cx).delegate().source_column(*column)
-                {
+                if let TableEvent::DoubleClickedCell(row, column) = event {
+                    let column = grid.read(cx).delegate().source_column(*column);
                     if kind.language() == "sql" {
                         this.open_inline_database_cell(token, *row, column, window, cx);
                     } else {
@@ -4345,7 +4330,7 @@ impl Workbench {
             .iter()
             .enumerate()
             .filter_map(|(visible, width)| {
-                let source = delegate.source_column(visible)?;
+                let source = delegate.source_column(visible);
                 let width = width.as_f32().round().clamp(32., 2000.) as u16;
                 let column = delegate.column(visible, cx);
                 (column.width.as_f32().round() != f32::from(width))
@@ -4405,7 +4390,7 @@ impl Workbench {
         let view = cx.entity().downgrade();
         let token = table.token;
         let delegate = table.grid.read(cx).delegate();
-        let can_hide = delegate.data_columns_count() > 1;
+        let can_hide = delegate.columns_count(cx) > 1;
         let can_restore = !table.busy && !table.hidden_columns.is_empty();
         let rows = delegate
             .data
@@ -4516,7 +4501,7 @@ impl Workbench {
                     .hidden_columns
                     .retain(|column| !delegate.data.columns.contains(column));
             }
-            if !table.hidden_columns.remove(name) && delegate.data_columns_count() > 1 {
+            if !table.hidden_columns.remove(name) && delegate.columns_count(cx) > 1 {
                 table.hidden_columns.insert(name.to_owned());
             }
         } else {

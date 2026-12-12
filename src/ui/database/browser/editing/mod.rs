@@ -575,9 +575,7 @@ impl Workbench {
             let current_index = row * column_count + current;
             let editable = |&index: &usize| {
                 let row = index / column_count;
-                columns
-                    .source_column(index % column_count)
-                    .is_some_and(|source| draft.editable(row, source))
+                draft.editable(row, columns.source_column(index % column_count))
             };
             let next_index = if forward {
                 (current_index + 1..columns.rows_count(cx) * column_count).find(editable)
@@ -590,9 +588,7 @@ impl Workbench {
             grid.focus_handle(cx).focus(window, cx);
             return;
         };
-        let Some(source) = columns.source_column(next_column) else {
-            return;
-        };
+        let source = columns.source_column(next_column);
         table.grid.update(cx, |grid, cx| {
             grid.set_selected_cell(next_row, next_column, cx)
         });

@@ -10,14 +10,6 @@ pub(super) use find::ElasticsearchFindControls;
 const ES_INDEX_DETAILS_MAX_SHARE: f32 = 0.62;
 pub(super) struct IndexDetailsResize;
 
-pub(super) fn document_source(draft: &TableDraft, row: usize) -> Option<&str> {
-    let (values, _) = draft.copy_values(row)?;
-    match values.get(1)? {
-        EditValue::Value(Cell::Text(source)) => Some(source),
-        _ => None,
-    }
-}
-
 pub(super) fn document_fields(mut data: ResultSet) -> ResultSet {
     let mut columns = vec!["_id".to_owned()];
     let mut fields = std::collections::HashSet::new();
@@ -147,25 +139,6 @@ impl ConnectionBrowser {
 }
 
 impl Workbench {
-    pub(in crate::ui::database) fn view_elasticsearch_document(
-        &self,
-        token: u64,
-        row: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(source) = self
-            .active_data_page(token)
-            .filter(|(connection, page)| {
-                connection.profile.config.kind() == DriverKind::Elasticsearch && !page.busy
-            })
-            .and_then(|(_, page)| document_source(page.draft.as_ref()?, row))
-        else {
-            return;
-        };
-        preview_document(source.to_owned(), "es-document-preview", window, cx);
-    }
-
     pub(super) fn resize_index_details(
         &mut self,
         event: &DragMoveEvent<IndexDetailsResize>,
