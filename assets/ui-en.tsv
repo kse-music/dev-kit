@@ -808,6 +808,9 @@ SEARCH · 查询文档	SEARCH · Find documents
 下载响应	Download response
 转请求体	Use as request body
 正在保存请求…	Saving request…
+正在保存工作区…	Saving workspace…
+查询已保存，仍有新的未保存修改	Query saved. Newer edits are still unsaved.
+工作区正在保存，请稍后再试	The workspace is being saved. Try again shortly.
 请求已保存	Request saved
 请求已保存，仍有新的未保存修改	Request saved. New edits are unsaved.
 模型返回了工具调用	Model returned a tool call

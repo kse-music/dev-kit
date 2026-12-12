@@ -188,7 +188,10 @@ pub fn execute(r: &Request, cancel: &AtomicBool) -> Result<Output> {
         } else {
             String::new()
         },
-        details: json!({"rows":rows}),
+        details: Value::Object(serde_json::Map::from_iter([(
+            "rows".into(),
+            Value::Array(rows),
+        )])),
         ..Default::default()
     })
 }

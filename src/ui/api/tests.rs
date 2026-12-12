@@ -341,7 +341,8 @@ fn history_write_remains_queued_during_a_lock_and_retries_in_order(cx: &mut Test
         view.api_write_history(HistoryMutation::Clear, window, cx);
         view.api_write_history(HistoryMutation::Append(last, Some(spooled)), window, cx);
         assert!(view.api.history_writes.active);
-        assert!(!view.request_close(window, cx));
+        view.request_close(window, cx);
+        assert!(view.workspace_write.is_none());
     });
     h.settle(cx);
     h.update(cx, |view, _, _| {

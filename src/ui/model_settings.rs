@@ -236,17 +236,24 @@ impl Workbench {
     fn change_catalog(
         &mut self,
         change: impl FnOnce(&mut ModelCatalog),
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let previous = self.workspace.models.clone();
-        change(&mut self.workspace.models);
-        if let Err(error) = self.save_workspace(self.database.snapshot()) {
-            self.workspace.models = previous;
-            return Err(error.context("保存模型配置失败"));
-        }
-        self.reconcile_chat2db_models();
-        cx.notify();
-        Ok(())
+        finish: impl FnOnce(&mut Self, Result<()>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        change(&mut snapshot.models);
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Modal,
+            window,
+            cx,
+            move |this, result, window, cx| {
+                if result.is_ok() {
+                    this.reconcile_chat2db_models();
+                }
+                finish(this, result.context("保存模型配置失败"), window, cx);
+            },
+        );
     }
 
     pub(super) fn models_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -321,6 +328,7 @@ impl Workbench {
                     )
                     .child(
                         Button::new("models-refresh")
+                            .disabled(self.workspace_busy() || self.draft_save.is_some())
                             .small()
                             .label(tr("刷新"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -588,7 +596,9 @@ impl Workbench {
                             .primary()
                             .label(tr("保存模型"))
                             .disabled(testing || (needs_test && !test_valid))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_model(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_model(window, cx)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -656,7 +666,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn save_model(&mut self, cx: &mut Context<Self>) {
+    fn save_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.moving_storage {
             return;
         }
@@ -669,33 +679,41 @@ impl Workbench {
         let result = form
             .values(cx)
             .and_then(|edit| edit.into_model(form.previous.as_ref(), form.receipt.as_ref()));
-        let result = result.and_then(|model| {
-            self.change_catalog(
-                |catalog| {
-                    if let Some(previous) = catalog
-                        .remote
-                        .iter_mut()
-                        .find(|previous| previous.id == model.id)
-                    {
-                        *previous = model;
-                    } else {
-                        catalog.remote.push(model);
-                    }
-                },
-                cx,
-            )
-        });
-        match result {
-            Ok(()) => {
-                self.model_settings.form = None;
-                self.model_settings.feedback = Some((tr("模型已保存").into(), false));
-            }
+        let model = match result {
+            Ok(model) => model,
             Err(error) => {
                 self.model_settings.form.as_mut().unwrap().feedback =
-                    Some((tr(&error.to_string()).into(), true))
+                    Some((tr(&error.to_string()).into(), true));
+                cx.notify();
+                return;
             }
-        }
-        cx.notify();
+        };
+        self.change_catalog(
+            |catalog| {
+                if let Some(previous) = catalog
+                    .remote
+                    .iter_mut()
+                    .find(|previous| previous.id == model.id)
+                {
+                    *previous = model;
+                } else {
+                    catalog.remote.push(model);
+                }
+            },
+            window,
+            cx,
+            |this, result, _, _| match result {
+                Ok(()) => {
+                    this.model_settings.form = None;
+                    this.model_settings.feedback = Some((tr("模型已保存").into(), false));
+                }
+                Err(error) => {
+                    if let Some(form) = &mut this.model_settings.form {
+                        form.feedback = Some((tr(&error.to_string()).into(), true));
+                    }
+                }
+            },
+        );
     }
 
     fn delete_model(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -718,16 +736,18 @@ impl Workbench {
         );
         cx.spawn_in(window, async move |view, cx| {
             if answer.await == Ok(true) {
-                let _ = view.update_in(cx, |this, _, cx| {
-                    let result = this.change_catalog(
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.change_catalog(
                         |catalog| catalog.remote.retain(|model| model.id != id),
+                        window,
                         cx,
+                        |this, result, _, _| {
+                            this.model_settings.feedback = Some(match result {
+                                Ok(()) => (tr("模型已删除").into(), false),
+                                Err(error) => (tr(&error.to_string()).into(), true),
+                            });
+                        },
                     );
-                    this.model_settings.feedback = Some(match result {
-                        Ok(()) => (tr("模型已删除").into(), false),
-                        Err(error) => (tr(&error.to_string()).into(), true),
-                    });
-                    cx.notify();
                 });
             }
         })
@@ -958,13 +978,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.change_catalog(|catalog| catalog.local.set(source, authorize), cx) {
-            Ok(()) => self.refresh_cli(window, cx),
-            Err(error) => {
-                self.model_settings.feedback = Some((tr(&error.to_string()).into(), true))
-            }
-        }
-        cx.notify();
+        self.change_catalog(
+            |catalog| catalog.local.set(source, authorize),
+            window,
+            cx,
+            |this, result, window, cx| match result {
+                Ok(()) => this.refresh_cli(window, cx),
+                Err(error) => {
+                    this.model_settings.feedback = Some((tr(&error.to_string()).into(), true))
+                }
+            },
+        );
     }
 
     fn install_cli(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {

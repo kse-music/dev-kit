@@ -1346,6 +1346,62 @@ impl Workbench {
             )
             .into_any_element()
     }
+    fn api_batch_row(plan: &BatchPlan, index: usize, cx: &mut Context<Self>) -> Div {
+        let (request, enabled) = &plan.requests[index];
+        div()
+            .h(ui_px(32.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().overflow_hidden().flex().child(
+                    div().id(("api-batch-choice", index)).test_support().child(
+                        Checkbox::new(("api-batch-select", index))
+                            .label(request.name.clone())
+                            .checked(*enabled)
+                            .on_change(cx.listener(move |this, checked, _, cx| {
+                                if let Some(plan) = &mut this.api.batch_plan {
+                                    plan.requests[index].1 = *checked;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+                ),
+            )
+            .children(
+                [
+                    (
+                        "api-batch-up",
+                        "上移",
+                        assets::IconName::ChevronUp,
+                        index.checked_sub(1),
+                    ),
+                    (
+                        "api-batch-down",
+                        "下移",
+                        assets::IconName::ChevronDown,
+                        (index + 1 < plan.requests.len()).then_some(index + 1),
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, label, icon, target)| {
+                    api_button((id, index))
+                        .icon(Icon::new(icon))
+                        .small()
+                        .ghost()
+                        .accessibility_label(tr(label))
+                        .tooltip(tr(label))
+                        .disabled(target.is_none())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let (Some(plan), Some(target)) = (&mut this.api.batch_plan, target) {
+                                plan.requests.swap(index, target);
+                                cx.notify();
+                            }
+                        }))
+                }),
+            )
+    }
+
     fn api_action_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let (action, id) = self.api.action.as_ref().unwrap();
         let name = self
@@ -1403,78 +1459,20 @@ impl Workbench {
             .child(dialogs::description(cx).child(description))
             .when_some(self.api.batch_plan.as_ref(), |body, plan| {
                 body.child(
-                    div()
-                        .id("api-batch-requests")
-                        .max_h(px(290.))
-                        .overflow_y_scroll()
-                        .children(plan.requests.iter().enumerate().map(
-                            |(index, (request, enabled))| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div().flex_1().min_w_0().overflow_hidden().flex().child(
-                                            div()
-                                                .id(("api-batch-choice", index))
-                                                .test_support()
-                                                .child(
-                                                    Checkbox::new(("api-batch-select", index))
-                                                        .label(request.name.clone())
-                                                        .checked(*enabled)
-                                                        .on_change(cx.listener(
-                                                            move |this, checked, _, cx| {
-                                                                if let Some(plan) =
-                                                                    &mut this.api.batch_plan
-                                                                {
-                                                                    plan.requests[index].1 =
-                                                                        *checked;
-                                                                    cx.notify();
-                                                                }
-                                                            },
-                                                        )),
-                                                ),
-                                        ),
-                                    )
-                                    .children(
-                                        [
-                                            (
-                                                "api-batch-up",
-                                                "上移",
-                                                assets::IconName::ChevronUp,
-                                                index.checked_sub(1),
-                                            ),
-                                            (
-                                                "api-batch-down",
-                                                "下移",
-                                                assets::IconName::ChevronDown,
-                                                (index + 1 < plan.requests.len())
-                                                    .then_some(index + 1),
-                                            ),
-                                        ]
-                                        .into_iter()
-                                        .map(
-                                            |(id, label, icon, target)| {
-                                                api_button((id, index))
-                                                    .icon(Icon::new(icon))
-                                                    .small()
-                                                    .ghost()
-                                                    .accessibility_label(tr(label))
-                                                    .tooltip(tr(label))
-                                                    .disabled(target.is_none())
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let (Some(plan), Some(target)) =
-                                                            (&mut this.api.batch_plan, target)
-                                                        {
-                                                            plan.requests.swap(index, target);
-                                                            cx.notify();
-                                                        }
-                                                    }))
-                                            },
-                                        ),
-                                    )
-                            },
-                        )),
+                    uniform_list(
+                        "api-batch-requests",
+                        plan.requests.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            let Some(plan) = &this.api.batch_plan else {
+                                return Vec::new();
+                            };
+                            range
+                                .map(|index| Self::api_batch_row(plan, index, cx))
+                                .collect()
+                        }),
+                    )
+                    .w_full()
+                    .h((ui_px(32.) * plan.requests.len() as f32).min(px(290.))),
                 )
                 .child(
                     div()
@@ -4066,7 +4064,9 @@ impl Workbench {
                             .label(tr("保存"))
                             .small()
                             .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.api_save_environment(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.api_save_environment(window, cx)
+                            })),
                     ),
             )
             .into_any_element()
@@ -4552,7 +4552,7 @@ impl Workbench {
                         .label(tr("保存"))
                         .primary()
                         .on_click(cx.listener(|this, _, window, cx| {
-                            let result = (|| -> Result<()> {
+                            let result = (|| -> Result<api::Settings> {
                                 let methods: Vec<String> = this
                                     .api
                                     .setting_methods
@@ -4578,9 +4578,12 @@ impl Workbench {
                                 let mut settings = this.api.saved.settings.clone();
                                 settings.methods = methods;
                                 settings.timeout_ms = timeout;
-                                this.save_api_settings(settings, window, cx)
+                                Ok(settings)
                             })();
-                            this.api_settings_result(result, cx);
+                            match result {
+                                Ok(settings) => this.save_api_settings(settings, window, cx),
+                                Err(error) => this.api_settings_result(Err(error), cx),
+                            }
                         })),
                 ),
         )

@@ -1874,7 +1874,23 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
 
     open(cx);
     input(cx, "SELECT 2;");
+    let lock = rusqlite::Connection::open(h.directory.path().join("workspace.sqlite3")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     save_named_query(&h, cx, "手动保存的查询");
+    assert!(store.load().unwrap().database.queries.is_empty());
+    lock.execute_batch("ROLLBACK").unwrap();
+    cx.update_window(h.window.into(), |_, window, cx| {
+        assert!(window.find("query-name").visible());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    assert_eq!(
+        store.load().unwrap().database.queries["manual"][0]
+            .name
+            .as_deref(),
+        Some("手动保存的查询")
+    );
     let read_saved = || {
         store.load().unwrap().database.queries["manual"][0]
             .command

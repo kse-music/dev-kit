@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, LazyLock},
 };
@@ -612,25 +612,44 @@ impl SavedApi {
             .iter()
             .find(|c| c.id == container_id)
             .context("目录不存在")?;
-        let mut children: Vec<_> = self
-            .requests
+        enum Child<'a> {
+            Request(&'a Request),
+            Service(&'a Container),
+        }
+        let mut children = Vec::new();
+        let services = self
+            .containers
             .iter()
-            .filter(|r| r.parent.as_deref() == Some(container_id))
-            .map(|r| (r.name.clone(), r.id.clone(), true))
-            .chain(
-                self.containers
-                    .iter()
-                    .filter(|c| c.parent.as_deref() == Some(container_id))
-                    .map(|c| (c.name.clone(), c.id.clone(), false)),
-            )
+            .filter(|c| c.parent.as_deref() == Some(container_id));
+        let mut groups: HashMap<_, Vec<_>> = services
+            .clone()
+            .map(|s| (s.id.as_str(), Vec::new()))
             .collect();
-        children.sort_by(|a, b| a.0.cmp(&b.0));
+        for request in &self.requests {
+            let Some(parent) = request.parent.as_deref() else {
+                continue;
+            };
+            if parent == container_id {
+                children.push(Child::Request(request));
+            } else if let Some(group) = groups.get_mut(parent) {
+                group.push(request);
+            }
+        }
+        // A direct request precedes an equally named service. Preserve insertion order on ties.
+        children.extend(services.map(Child::Service));
+        children.sort_by_key(|child| match child {
+            Child::Request(r) => r.name.as_str(),
+            Child::Service(c) => c.name.as_str(),
+        });
         let mut out = Vec::new();
-        for (_, id, request) in children {
-            if request {
-                out.push(self.requests.iter().find(|r| r.id == id).unwrap().clone());
-            } else {
-                out.extend(self.run_order(&id)?);
+        for child in children {
+            match child {
+                Child::Request(request) => out.push(request.clone()),
+                Child::Service(service) => {
+                    let mut group = groups.remove(service.id.as_str()).unwrap();
+                    group.sort_by_key(|r| &r.name);
+                    out.extend(group.into_iter().cloned());
+                }
             }
         }
         Ok(out)
@@ -975,6 +994,50 @@ mod tests {
         nested.parent = Some(service.id.clone());
         api.containers.push(nested);
         assert!(api.validate().is_err());
+    }
+    #[test]
+    fn batch_order_mixes_direct_requests_and_services_stably_and_validates_the_whole_library() {
+        let project = Container::default();
+        let service = Container {
+            kind: ContainerKind::Service,
+            name: "B".into(),
+            parent: Some(project.id.clone()),
+            ..Default::default()
+        };
+        let other = Container::default();
+        let request = |id: &str, name: &str, parent: &Container| Request {
+            id: id.into(),
+            name: name.into(),
+            parent: Some(parent.id.clone()),
+            ..Default::default()
+        };
+        let mut api = SavedApi {
+            requests: vec![
+                request("last", "Z", &project),
+                request("tie-1", "Y", &service),
+                request("direct", "B", &project),
+                request("unrelated", "A", &other),
+                request("nested", "A", &service),
+                request("tie-2", "Y", &service),
+            ],
+            containers: vec![project.clone(), service.clone(), other],
+            ..Default::default()
+        };
+        let ids = |id: &str| {
+            api.run_order(id)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&project.id),
+            ["direct", "nested", "tie-1", "tie-2", "last"]
+        );
+        assert_eq!(ids(&service.id), ["nested", "tie-1", "tie-2"]);
+        assert!(api.run_order("missing").is_err());
+        api.requests[3].parent = Some("missing".into());
+        assert!(api.run_order(&project.id).is_err());
     }
     #[test]
     fn snapshot_and_resource_operations() {

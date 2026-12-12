@@ -84,7 +84,7 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
         assert!(view.draft_save.is_some());
         view.tabs[0].draft.input = "newest draft".into();
         view.persist(cx);
-        assert!(view.draft_save.as_ref().unwrap().pending);
+        assert!(view.draft_pending);
     });
     lock.rollback().unwrap();
     h.settle(cx);
@@ -93,14 +93,64 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
     let input = |workspace: &Workspace| workspace.tool_draft(Tool::Base64).unwrap().input.clone();
     assert_eq!(input(&reader.load().unwrap()), "newest draft");
 
-    h.update(cx, |view, _, cx| {
+    h.update(cx, |view, window, cx| {
         view.tabs[0].draft.input = "queued draft".into();
         view.persist(cx);
         view.tabs[0].draft.input = "manual save".into();
-        view.save_workspace(view.database.snapshot()).unwrap();
+        let snapshot = view.workspace_snapshot(view.api.snapshot());
+        view.save_workspace(
+            snapshot,
+            super::WorkspaceWrite::Modal,
+            window,
+            cx,
+            |_, result, _, _| result.unwrap(),
+        );
     });
     h.settle(cx);
     assert_eq!(input(&reader.load().unwrap()), "manual save");
+}
+
+#[gpui_kit::test]
+fn exit_includes_a_draft_queued_during_the_final_save(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "initial");
+    h.update(cx, |view, window, cx| {
+        view.request_close(window, cx);
+        view.tabs[0].draft.input = "finished while saving".into();
+        view.persist(cx);
+        assert!(view.draft_pending);
+    });
+    super::test_support::wait_for_close(cx, h.window.into());
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap();
+    assert_eq!(
+        saved.tool_draft(Tool::Base64).unwrap().input,
+        "finished while saving"
+    );
+}
+
+#[gpui_kit::test]
+fn close_waits_for_the_final_write_and_can_retry_after_a_lock(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "before");
+    let path = h.directory.path().join("workspace.sqlite3");
+    let lock = rusqlite::Connection::open(&path).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    h.update(cx, |view, window, cx| {
+        view.tabs[0].draft.input = "retained".into();
+        view.request_close(window, cx);
+        assert!(view.workspace_write.is_some());
+    });
+    h.settle(cx);
+    assert_eq!(h.confirmation(cx).unwrap().0, "工作区保存失败");
+    lock.execute_batch("ROLLBACK").unwrap();
+    h.answer_confirmation(cx, "继续编辑");
+    let h = h.reopen(cx);
+    h.update(cx, |view, _, _| {
+        assert_eq!(
+            view.workspace.tool_draft(Tool::Base64).unwrap().input,
+            "retained"
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -114,8 +164,9 @@ fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
     store.save(&other).unwrap();
     h.update(cx, |view, window, cx| {
         view.tabs[0].draft.input = "keep this edit".into();
-        assert!(!view.request_close(window, cx));
+        view.request_close(window, cx);
     });
+    h.settle(cx);
     assert_eq!(h.confirmation(cx).unwrap().0, "恢复工作区");
     h.answer_confirmation(cx, "保留草稿并重新载入");
     h.settle(cx);
@@ -218,10 +269,10 @@ fn main_window_size_is_restored_after_close(cx: &mut TestAppContext) {
     let last_size = size(px(1620.), px(1000.));
     cx.simulate_window_resize(window, last_size);
     cx.update_window(window, |_, window, cx| {
-        assert!(view.update(cx, |view, cx| view.request_close(window, cx)));
-        window.remove_window();
+        view.update(cx, |view, cx| view.request_close(window, cx));
     })
     .unwrap();
+    super::test_support::wait_for_close(cx, window);
 
     let (reopened, _) = open(cx);
     cx.update_window(reopened, |_, window, cx| {
@@ -259,10 +310,10 @@ fn main_window_size_respects_the_minimum_and_current_display(cx: &mut TestAppCon
         let (window, view) = cx.update(|cx| Workbench::open(store, cx).unwrap());
         cx.update_window(window, |_, window, cx| {
             assert_eq!(window.bounds().size, expected);
-            assert!(view.update(cx, |view, cx| view.request_close(window, cx)));
-            window.remove_window();
+            view.update(cx, |view, cx| view.request_close(window, cx));
         })
         .unwrap();
+        super::test_support::wait_for_close(cx, window);
         let saved = Store::at(path.clone()).load().unwrap().window_size.unwrap();
         assert_eq!((saved.width, saved.height), (width, height));
     }

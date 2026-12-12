@@ -53,8 +53,12 @@ fn search(h: &Harness, cx: &mut TestAppContext, query: &str) {
 }
 
 fn wheel(h: &Harness, cx: &mut TestAppContext, delta: f32) {
+    scroll_at(h, cx, "api-resource-tree", delta);
+}
+
+fn scroll_at(h: &Harness, cx: &mut TestAppContext, id: impl Into<gpui_kit::ElementId>, delta: f32) {
     cx.update_window(h.window.into(), |_, window, cx| {
-        let position = window.find("api-resource-tree").bounds().center();
+        let position = window.find(id).bounds().center();
         window.dispatch_event(
             ScrollEvent {
                 position,
@@ -81,6 +85,41 @@ fn visible(h: &Harness, cx: &mut TestAppContext, index: usize) -> bool {
 fn median(samples: &mut [Duration; 5]) -> f64 {
     samples.sort_unstable();
     samples[2].as_secs_f64() * 1_000.
+}
+
+#[gpui_kit::test]
+fn batch_plan_preserves_selection_and_order_across_scrolls(cx: &mut TestAppContext) {
+    let h = Harness::with_workspace(cx, fixture(1_000));
+    h.click(cx, ("module", Module::Http as usize));
+    h.update(cx, |view, window, cx| {
+        view.api_resource_action(
+            super::ResourceAction::Run,
+            "bench-project".into(),
+            window,
+            cx,
+        );
+    });
+    h.settle(cx);
+    let first = ("api-batch-choice", 0usize);
+    let last = ("api-batch-choice", 999usize);
+    h.update(cx, |_, window, _| {
+        assert!(window.find(first).visible());
+        assert!(window.try_find(last).is_none());
+    });
+    h.click(cx, first);
+    scroll_at(&h, cx, first, -50_000.);
+    h.click(cx, last);
+    h.click(cx, ("api-batch-up", 999usize));
+    scroll_at(&h, cx, last, 50_000.);
+    h.update(cx, |view, window, _| {
+        assert!(window.find(first).visible());
+        assert!(window.try_find(last).is_none());
+        let requests = &view.api.batch_plan.as_ref().unwrap().requests;
+        assert!(!requests[0].1);
+        assert_eq!(requests[998].0.id, "bench-request-00999");
+        assert!(!requests[998].1);
+        assert!(requests[999].1);
+    });
 }
 
 #[gpui_kit::test]
@@ -129,6 +168,64 @@ fn api_large_request_tree_reveals_and_updates_an_offscreen_request(cx: &mut Test
     search(&h, cx, "RENAMED FIXTURE");
     assert!(visible(&h, cx, 999));
     assert!(!visible(&h, cx, 0));
+}
+
+#[gpui_kit::test]
+#[ignore = "synthetic API batch confirmation render benchmark"]
+fn api_batch_confirmation_latency(cx: &mut TestAppContext) {
+    for count in [100, 1_000, 5_000] {
+        let h = Harness::with_workspace(cx, fixture(count));
+        cx.simulate_window_resize(h.window.into(), size(px(1050.), px(700.)));
+        h.click(cx, ("module", Module::Http as usize));
+        let mut plan = [Duration::ZERO; 5];
+        let mut render = [Duration::ZERO; 5];
+        let mut toggle = [Duration::ZERO; 5];
+        for trial in 0usize..=5 {
+            let build = h.update(cx, |view, window, cx| {
+                let started = Instant::now();
+                view.api_resource_action(
+                    super::ResourceAction::Run,
+                    "bench-project".into(),
+                    window,
+                    cx,
+                );
+                started.elapsed()
+            });
+            let started = Instant::now();
+            frame(&h, cx);
+            let first = started.elapsed();
+            h.update(cx, |view, window, cx| {
+                assert!(window.find(("api-batch-choice", 0usize)).visible());
+                assert!(window.try_find(("api-batch-choice", count - 1)).is_none());
+                let requests = &mut view.api.batch_plan.as_mut().unwrap().requests;
+                assert_eq!(requests.len(), count);
+                requests[0].1 = false;
+                cx.notify();
+            });
+            let started = Instant::now();
+            frame(&h, cx);
+            let redraw = started.elapsed();
+            h.update(cx, |view, _, cx| {
+                assert!(!view.api.batch_plan.as_ref().unwrap().requests[0].1);
+                view.api_close_overlay();
+                cx.notify();
+            });
+            frame(&h, cx);
+            if trial > 0 {
+                plan[trial - 1] = build;
+                render[trial - 1] = first;
+                toggle[trial - 1] = redraw;
+            }
+        }
+        println!(
+            "batch requests={count} plan_ms={:.3} render_ms={:.3} toggle_ms={:.3}",
+            median(&mut plan),
+            median(&mut render),
+            median(&mut toggle)
+        );
+        h.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+    }
 }
 
 #[gpui_kit::test]

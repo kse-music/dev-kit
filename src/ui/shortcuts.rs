@@ -203,18 +203,31 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let previous = std::mem::replace(&mut self.workspace.shortcuts, shortcuts);
         self.settings_feedback = None;
-        if previous != self.workspace.shortcuts {
-            if let Err(error) = self.save_workspace(self.database.snapshot()) {
-                self.workspace.shortcuts = previous;
-                self.settings_feedback =
-                    Some((format!("{} · {error:#}", tr("保存快捷键失败")), true));
-                cx.notify();
-                return;
-            }
-            bind_keys(&self.workspace.shortcuts, cx);
+        if shortcuts != self.workspace.shortcuts {
+            let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+            snapshot.shortcuts = shortcuts;
+            self.save_workspace(
+                snapshot,
+                WorkspaceWrite::Modal,
+                window,
+                cx,
+                |this, result, window, cx| {
+                    if let Err(error) = result {
+                        this.settings_feedback =
+                            Some((format!("{} · {error:#}", tr("保存快捷键失败")), true));
+                        return;
+                    }
+                    bind_keys(&this.workspace.shortcuts, cx);
+                    this.finish_shortcut_recording(window, cx);
+                },
+            );
+            return;
         }
+        self.finish_shortcut_recording(window, cx);
+    }
+
+    fn finish_shortcut_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcut_recorder.take().is_some() {
             self.focus.focus(window, cx);
         }

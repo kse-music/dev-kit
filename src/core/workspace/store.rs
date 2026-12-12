@@ -210,7 +210,8 @@ impl Store {
         }
     }
 
-    fn shared(&self) -> Self {
+    /// A handle for background workspace operations, sharing the revision and history cache.
+    pub fn shared(&self) -> Self {
         Self {
             path: self.path.clone(),
             location: self.location.clone(),

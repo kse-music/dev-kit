@@ -860,21 +860,13 @@ impl ApiState {
         subscriptions.push(cx.subscribe_in(
             &setting_response_view,
             window,
-            |this, select, event, window, cx| {
+            |this, _, event, window, cx| {
                 let SelectEvent::Confirm(Some(value)) = event else {
                     return;
                 };
                 let mut settings = this.api.saved.settings.clone();
                 settings.response_view = (*value).into();
-                let result = this.save_api_settings(settings, window, cx);
-                if result.is_err() {
-                    let previous =
-                        ResponseViewOption::index(&this.api.saved.settings.response_view);
-                    select.update(cx, |state, cx| {
-                        state.set_selected_index(previous, window, cx)
-                    });
-                }
-                this.api_settings_result(result, cx);
+                this.save_api_settings(settings, window, cx);
             },
         ));
         Self {
@@ -1220,13 +1212,50 @@ impl Workbench {
         settings: api::Settings,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let previous = std::mem::replace(&mut self.api.saved.settings, settings);
-        if let Err(error) = self.save_workspace(self.database.snapshot()) {
-            self.api.saved.settings = previous.clone();
-            self.workspace.api.settings = previous;
-            return Err(error).context("保存 API 设置失败");
-        }
+    ) {
+        let follow_changed = settings.follow_redirects != self.api.saved.settings.follow_redirects;
+        let mut saved = self.api.snapshot();
+        saved.settings = settings;
+        let snapshot = self.workspace_snapshot(saved);
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Modal,
+            window,
+            cx,
+            move |this, result, window, cx| {
+                let result = result.context("保存 API 设置失败");
+                if result.is_ok() {
+                    this.apply_api_settings(window, cx);
+                } else {
+                    let previous =
+                        ResponseViewOption::index(&this.api.saved.settings.response_view);
+                    this.api.setting_response_view.update(cx, |state, cx| {
+                        state.set_selected_index(previous, window, cx)
+                    });
+                }
+                if follow_changed {
+                    if result.is_ok() && !this.api.busy {
+                        this.api.message = tr(if this.api.saved.settings.follow_redirects {
+                            "跟随重定向"
+                        } else {
+                            "不跟随重定向"
+                        })
+                        .into();
+                        this.api.error = false;
+                    }
+                    this.api.result(result);
+                } else {
+                    this.api_settings_result(result, cx);
+                }
+            },
+        );
+    }
+
+    fn apply_api_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = std::mem::replace(
+            &mut self.api.saved.settings,
+            self.workspace.api.settings.clone(),
+        );
         let settings = &self.api.saved.settings;
         if settings.methods != previous.methods
             && let Some(editor) = &self.api.editor
@@ -1249,7 +1278,6 @@ impl Workbench {
             self.api.response_display.view = settings.response_view.clone();
             self.api_refresh_output(window, cx);
         }
-        Ok(())
     }
 
     fn api_settings_result(&mut self, result: Result<()>, cx: &mut Context<Self>) {
@@ -1271,18 +1299,7 @@ impl Workbench {
         }
         let mut settings = self.api.saved.settings.clone();
         settings.follow_redirects = follow;
-        let result = self.save_api_settings(settings, window, cx);
-        if result.is_ok() && !self.api.busy {
-            self.api.message = tr(if follow {
-                "跟随重定向"
-            } else {
-                "不跟随重定向"
-            })
-            .into();
-            self.api.error = false;
-        }
-        self.api.result(result);
-        cx.notify();
+        self.save_api_settings(settings, window, cx);
     }
 
     pub(super) fn api_close_overlay(&mut self) {
@@ -1705,29 +1722,25 @@ impl Workbench {
                         .request_outputs
                         .insert(id.clone(), history.output.clone());
                 }
-                if let Err(error) = self.api_write_requests(saved).context("新建请求失败") {
-                    self.api.result(Err(error));
-                    cx.notify();
-                    return;
-                }
-                self.api.edited = None;
-                self.api.message.clear();
-                self.api.error = false;
-                if let Some(history) = history {
-                    self.api_load_request_output(&id);
-                    self.api_show_request(&id, window, cx);
-                    self.api.selected_history = Some(history.id);
-                    cx.notify();
-                } else {
-                    self.api_reveal_request(&id, window, cx);
-                }
+                self.api_write_requests(saved, window, cx, move |this, result, window, cx| {
+                    if let Err(error) = result.context("新建请求失败") {
+                        this.api.result(Err(error));
+                        return;
+                    }
+                    this.api.edited = None;
+                    this.api.message.clear();
+                    this.api.error = false;
+                    if let Some(history) = history {
+                        this.api_load_request_output(&id);
+                        this.api_show_request(&id, window, cx);
+                        this.api.selected_history = Some(history.id);
+                    } else {
+                        this.api_reveal_request(&id, window, cx);
+                    }
+                });
             }
             RequestDestination::Module(module) => self.select_module(module, window, cx),
-            RequestDestination::Exit => {
-                if self.request_close(window, cx) {
-                    window.remove_window();
-                }
-            }
+            RequestDestination::Exit => self.request_close(window, cx),
         }
     }
     fn api_reveal_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1932,10 +1945,7 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        ensure!(
-            !self.moving_storage && !self.api.request_save,
-            "工作区正在保存，请稍后再试"
-        );
+        ensure!(!self.workspace_busy(), "工作区正在保存，请稍后再试");
         let batch = self.api.batch_responses.get(source).cloned();
         let deferred = self
             .api
@@ -2009,6 +2019,9 @@ impl Workbench {
                         this.record_workspace_conflict(snapshot);
                     }
                     this.api.result(Err(error));
+                    if this.draft_pending {
+                        this.persist(cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -2060,12 +2073,32 @@ impl Workbench {
         .detach();
         Ok(())
     }
-    fn api_write_requests(&mut self, saved: SavedApi) -> Result<()> {
-        saved.validate()?;
-        self.save_workspace_data(self.database.snapshot(), saved)?;
-        self.api.saved = self.workspace.api.clone();
-        self.api.request_tree.get_mut().take();
-        Ok(())
+    fn api_write_requests(
+        &mut self,
+        saved: SavedApi,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        finish: impl FnOnce(&mut Self, Result<()>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if let Err(error) = saved.validate() {
+            finish(self, Err(error), window, cx);
+            cx.notify();
+            return;
+        }
+        let snapshot = self.workspace_snapshot(saved);
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Modal,
+            window,
+            cx,
+            move |this, result, window, cx| {
+                if result.is_ok() {
+                    this.api.saved = this.workspace.api.clone();
+                    this.api.request_tree.get_mut().take();
+                }
+                finish(this, result, window, cx);
+            },
+        );
     }
     pub(super) fn guard_api_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.api.request_changed() {
@@ -2484,33 +2517,66 @@ impl Workbench {
             cx,
         );
         let id = id.to_owned();
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             if answer.await == Ok(true) {
-                let _ = view.update(cx, |this, cx| {
-                    let result = this.api_delete_environment(&id, cx);
-                    this.api.result(result);
-                    cx.notify();
+                let _ = view.update_in(cx, |this, window, cx| {
+                    let mut saved = this.api.snapshot();
+                    saved.environments.retain(|env| env.id != id);
+                    this.api_write_environments(saved, true, window, cx);
                 });
             }
         })
         .detach();
     }
-    fn api_delete_environment(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
-        let mut saved = self.api.snapshot();
-        let was_active = saved.current_environment().is_some_and(|env| env.id == id);
-        saved.environments.retain(|env| env.id != id);
+
+    fn api_write_environments(
+        &mut self,
+        mut saved: SavedApi,
+        deleting: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         saved.active_environment = saved.current_environment().map(|env| env.id.clone());
-        self.save_workspace_data(self.database.snapshot(), saved)
-            .context(tr("删除环境失败"))?;
-        let previous = self.api.saved.environment_variables().to_vec();
-        self.api.saved = self.workspace.api.clone();
-        if was_active {
-            self.api.cancel();
-            self.api_assertion_environment_changed(&previous, cx);
-        }
-        self.api.message = tr("环境已删除").into();
-        self.api.error = false;
-        Ok(())
+        let snapshot = self.workspace_snapshot(saved);
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Modal,
+            window,
+            cx,
+            move |this, result, _, cx| {
+                let label = if deleting {
+                    tr("删除环境失败")
+                } else {
+                    tr("保存环境失败")
+                };
+                if let Err(error) = result.context(label) {
+                    this.api.result(Err(error));
+                    return;
+                }
+                let previous = this.api.saved.environment_variables().to_vec();
+                let changed = this.api.saved.current_environment()
+                    != this.workspace.api.current_environment();
+                this.api
+                    .saved
+                    .environments
+                    .clone_from(&this.workspace.api.environments);
+                this.api
+                    .saved
+                    .active_environment
+                    .clone_from(&this.workspace.api.active_environment);
+                if !deleting || changed {
+                    this.api.cancel();
+                    this.api_assertion_environment_changed(&previous, cx);
+                }
+                this.api.message = tr(if deleting {
+                    "环境已删除"
+                } else {
+                    "环境已保存"
+                })
+                .into();
+                this.api.error = false;
+            },
+        );
     }
     fn api_new_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let env = api::Environment {
@@ -2521,8 +2587,7 @@ impl Workbench {
         self.api.environment = Some(EnvironmentEditor::new(&env, window, cx));
         self.api_open_page(Page::Environments, window, cx);
     }
-    fn api_save_environment(&mut self, cx: &mut Context<Self>) {
-        let previous = self.api.saved.environment_variables().to_vec();
+    fn api_save_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = (|| -> Result<()> {
             let e = self.api.environment.as_ref().context("没有待保存的环境")?;
             let env = api::Environment {
@@ -2537,14 +2602,7 @@ impl Workbench {
             } else {
                 saved.environments.push(env);
             }
-            saved.active_environment = saved.current_environment().map(|env| env.id.clone());
-            self.save_workspace_data(self.database.snapshot(), saved)
-                .context("保存环境失败")?;
-            self.api.saved = self.workspace.api.clone();
-            self.api.cancel();
-            self.api_assertion_environment_changed(&previous, cx);
-            self.api.message = "环境已保存".into();
-            self.api.error = false;
+            self.api_write_environments(saved, false, window, cx);
             Ok(())
         })();
         self.api.result(result);
@@ -2717,10 +2775,15 @@ impl Workbench {
                     next.request_outputs
                         .insert(request.id.clone(), entry.output.clone());
                     next.requests.push(request);
-                    self.api_write_requests(next).context("另存为请求失败")?;
-                    self.api_close_overlay();
-                    self.api.message = tr("已另存到请求库").into();
-                    self.api.focus(window, cx);
+                    self.api_write_requests(next, window, cx, |this, result, window, cx| {
+                        if let Err(error) = result.context("另存为请求失败") {
+                            this.api.result(Err(error));
+                            return;
+                        }
+                        this.api_close_overlay();
+                        this.api.message = tr("已另存到请求库").into();
+                        this.api.focus(window, cx);
+                    });
                     Ok(())
                 })();
                 self.api.result(result);
@@ -2770,18 +2833,28 @@ impl Workbench {
             }
             Ok(resource_id)
         });
-        let result = result.and_then(|resource_id| {
-            self.api_write_requests(next).context("保存资源失败")?;
-            Ok(resource_id)
-        });
-        let resource_id = match result {
-            Ok(id) => id,
+        match result {
+            Ok(id) => self.api_write_requests(next, window, cx, move |this, result, window, cx| {
+                if let Err(error) = result.context("保存资源失败") {
+                    this.api.result(Err(error));
+                    return;
+                }
+                this.api_resource_saved(id, moving, renaming, window, cx);
+            }),
             Err(error) => {
                 self.api.result(Err(error));
                 cx.notify();
-                return;
             }
-        };
+        }
+    }
+    fn api_resource_saved(
+        &mut self,
+        resource_id: String,
+        moving: bool,
+        renaming: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let updated = self.api.saved.requests.iter().find(|r| r.id == resource_id);
         if let Some(updated) = updated
             && self.api.saved.active_request.as_deref() == Some(&resource_id)
@@ -2885,20 +2958,23 @@ impl Workbench {
                 let active = self.api.saved.active_request.clone();
                 let tabs = self.api.saved.open_tabs.clone();
                 let mut saved = self.api.snapshot();
-                let result = saved
-                    .remove_resource(&id)
-                    .and_then(|()| self.api_write_requests(saved));
-                if let Err(error) = result {
+                if let Err(error) = saved.remove_resource(&id) {
                     self.api_close_overlay();
                     self.api.result(Err(error));
                     cx.notify();
                     return;
                 }
-                self.api.cancel();
-                self.api_close_overlay();
-                self.api.selected_container = None;
-                self.api_reconcile_requests(active, tabs, window, cx);
-                self.api.focus(window, cx);
+                self.api_write_requests(saved, window, cx, move |this, result, window, cx| {
+                    this.api_close_overlay();
+                    if let Err(error) = result {
+                        this.api.result(Err(error));
+                        return;
+                    }
+                    this.api.cancel();
+                    this.api.selected_container = None;
+                    this.api_reconcile_requests(active, tabs, window, cx);
+                    this.api.focus(window, cx);
+                });
             }
             ResourceAction::Run => {
                 let Some(plan) = self.api.batch_plan.take() else {
@@ -3092,7 +3168,9 @@ impl Workbench {
                 form.worker = None;
                 let result =
                     result.and_then(|report| this.api_commit_import(report, replace, window, cx));
-                this.api.transfer_result(result);
+                if let Err(error) = result {
+                    this.api.transfer_result(Err(error));
+                }
                 cx.notify();
             });
         }));
@@ -3118,17 +3196,22 @@ impl Workbench {
             "{}",
             tr("同名项目中有未保存的请求，请先保存请求或取消覆盖")
         );
-        self.api_write_requests(saved)
-            .context(tr("保存导入结果失败"))?;
-        self.api.cancel();
-        self.api_close_overlay();
-        self.api_reconcile_requests(active, tabs, window, cx);
-        self.api.focus(window, cx);
-        self.api.message = tr("导入成功").into();
-        if !report.warnings.is_empty() {
-            self.api.message.push('\n');
-            self.api.message.push_str(&report.warnings.join("\n"));
-        }
+        let warnings = report.warnings;
+        self.api_write_requests(saved, window, cx, move |this, result, window, cx| {
+            if let Err(error) = result.context(tr("保存导入结果失败")) {
+                this.api.transfer_result(Err(error));
+                return;
+            }
+            this.api.cancel();
+            this.api_close_overlay();
+            this.api_reconcile_requests(active, tabs, window, cx);
+            this.api.focus(window, cx);
+            this.api.message = tr("导入成功").into();
+            if !warnings.is_empty() {
+                this.api.message.push('\n');
+                this.api.message.push_str(&warnings.join("\n"));
+            }
+        });
         Ok(())
     }
     fn api_export_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -1534,7 +1534,8 @@ impl Workbench {
             .as_ref()
             .map(|id| self.database.connection_index(id).context("连接已移除"))
             .transpose()?;
-        let mut saved = self.database.snapshot();
+        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        let saved = &mut snapshot.database;
         if let Some(index) = index {
             let existing = &self.database.connections[index];
             anyhow::ensure!(existing.can_manage(cx), "请在连接操作结束后保存。");
@@ -1566,7 +1567,33 @@ impl Workbench {
         } else {
             saved.passwords.remove(&profile.id);
         }
-        self.save_workspace(saved).context("保存数据库连接失败")?;
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Modal,
+            window,
+            cx,
+            move |this, result, window, cx| {
+                if let Err(error) = result.context("保存数据库连接失败") {
+                    if let Some(form) = &mut this.database.form {
+                        form.feedback = ConnectionFeedback::FormError(format!("{error:#}"));
+                    }
+                    return;
+                }
+                this.apply_database_form(profile, password, saved_password, index, window, cx);
+            },
+        );
+        Ok(())
+    }
+
+    fn apply_database_form(
+        &mut self,
+        profile: ConnectionProfile,
+        password: String,
+        saved_password: Option<SavedPassword>,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = profile.id.clone();
         let mut reopen = false;
         if let Some(index) = index {
@@ -1606,7 +1633,6 @@ impl Workbench {
             self.connect_database(&id, window, cx);
         }
         cx.notify();
-        Ok(())
     }
     fn test_database_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.database.form else {

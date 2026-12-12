@@ -80,9 +80,10 @@ fn register_fixture_model(
     let id = model.id.clone();
     h.update(cx, |view, _, cx| {
         view.workspace.models.remote.push(model);
-        view.save_workspace(view.database.snapshot()).unwrap();
+        view.persist(cx);
         cx.notify();
     });
+    h.settle(cx);
     id
 }
 

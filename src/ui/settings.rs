@@ -869,24 +869,34 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let operation = self
-            .save_workspace(self.database.snapshot())
-            .and_then(|()| self.store.prepare_move(directory));
-        let operation = match operation {
-            Ok(operation) => operation,
-            Err(error) => {
-                self.storage_feedback =
-                    Some((format!("{}：{error:#}", tr("更改数据目录失败")), true));
-                cx.notify();
-                return;
-            }
-        };
+        if self.workspace_busy() {
+            self.storage_feedback = Some((tr("工作区正在保存，请稍后再试").into(), true));
+            cx.notify();
+            return;
+        }
+        let snapshot = self.workspace_snapshot(self.api.snapshot());
+        self.supersede_draft_save();
+        let store = self.store.shared();
         self.moving_storage = true;
         self.storage_feedback = None;
         cx.spawn_in(window, async move |view, cx| {
-            let result = cx.background_spawn(async move { operation() }).await;
+            let (snapshot, result) = cx
+                .background_spawn(async move {
+                    let result = store
+                        .save(&snapshot)
+                        .and_then(|()| store.prepare_move(directory))
+                        .and_then(|operation| operation());
+                    (snapshot, result)
+                })
+                .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.moving_storage = false;
+                if result.is_ok() {
+                    this.workspace.api = snapshot.api;
+                    this.workspace.database = snapshot.database;
+                } else if result.as_ref().is_err_and(|e| e.is::<SaveConflict>()) {
+                    this.record_workspace_conflict(snapshot);
+                }
                 this.storage_feedback = Some(match result {
                     Ok(Some(store)) => {
                         this.store = store;
@@ -895,7 +905,9 @@ impl Workbench {
                     Ok(None) => (tr("所选目录已经在使用。").into(), false),
                     Err(error) => (format!("{}：{error:#}", tr("更改数据目录失败")), true),
                 });
-                this.persist(cx);
+                if this.draft_pending {
+                    this.persist(cx);
+                }
                 this.retry_history_write(window, cx);
                 cx.notify();
             });

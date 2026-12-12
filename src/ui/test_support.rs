@@ -45,10 +45,8 @@ impl Harness {
     }
 
     pub(super) fn reopen(self, cx: &mut TestAppContext) -> Self {
-        self.update(cx, |view, window, cx| {
-            assert!(view.request_close(window, cx));
-            window.remove_window();
-        });
+        self.update(cx, |view, window, cx| view.request_close(window, cx));
+        wait_for_close(cx, self.window.into());
         let Self {
             directory, view, ..
         } = self;
@@ -91,6 +89,7 @@ impl Harness {
                     || view.database.working()
                     || view.api.working()
                     || view.draft_save.is_some()
+                    || view.workspace_write.is_some()
             }) {
                 break;
             }
@@ -191,6 +190,22 @@ impl Harness {
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(path.to_owned()));
         self.settle(cx);
+    }
+}
+
+pub(super) fn wait_for_close(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) {
+    cx.background_executor.allow_parking();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if cx.update_window(window, |_, _, _| ()).is_err() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Window did not close after saving"
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

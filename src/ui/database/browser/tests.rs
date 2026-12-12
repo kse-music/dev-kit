@@ -2247,6 +2247,72 @@ fn database_tab_menu_closes_targets_in_cross_connection_display_order(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn query_save_keeps_edits_during_a_locked_write_and_retries_the_click_snapshot(
+    cx: &mut TestAppContext,
+) {
+    use super::{CommandPane, DatabasePage};
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "queries");
+    h.click(cx, ("module", 1usize));
+    let editor = h.update(cx, |view, window, cx| {
+        let connection = &mut view.database.connections[0];
+        connection.main.connected = true;
+        let query = connection.insert_query(SqlDraft {
+            command: "SELECT 1".into(),
+            name: Some("snapshot".into()),
+            ..SqlDraft::default()
+        });
+        assert_eq!(query, 0);
+        connection.saved_queries = connection.drafts.clone();
+        let pane = CommandPane::new(
+            "queries".into(),
+            Some(query),
+            "sql",
+            "SELECT 2".into(),
+            Some(view.database.tab_orders.allocate()),
+            window,
+            cx,
+        );
+        let editor = pane.editor.clone();
+        connection.query_tabs.insert(query, pane);
+        connection.browse.page = DatabasePage::Query(Some(query));
+        view.persist(cx);
+        editor
+    });
+    h.settle(cx);
+    let path = h.directory.path().join("workspace.sqlite3");
+    let lock = rusqlite::Connection::open(&path).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for (next, expected) in [("SELECT 3", "SELECT 1"), ("SELECT 4", "SELECT 3")] {
+        h.update(cx, |view, window, cx| {
+            view.save_query("queries", 0, true, window, cx);
+            assert!(view.workspace_write.is_some());
+            assert_eq!(
+                view.database.connections[0].saved_queries[&0].command,
+                "SELECT 1"
+            );
+            editor.update(cx, |state, cx| state.replace_all(next, window, cx));
+        });
+        h.settle(cx);
+        h.update(cx, |view, _, cx| {
+            let connection = &view.database.connections[0];
+            assert_eq!(view.status_error, expected == "SELECT 1", "{}", view.status);
+            assert_eq!(connection.saved_queries[&0].command, expected);
+            assert!(connection.query_is_dirty(0, cx));
+            assert_eq!(
+                connection.query_tabs[&0].editor.read(cx).value().as_ref(),
+                next
+            );
+        });
+        if expected == "SELECT 1" {
+            lock.execute_batch("ROLLBACK").unwrap();
+        }
+        let saved = devkit::workspace::Store::at(path.clone()).load().unwrap();
+        assert_eq!(saved.database.queries["queries"][0].command, expected);
+    }
+}
+
+#[gpui_kit::test]
 fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut TestAppContext) {
     use super::{CommandPane, DatabasePage, SqlDraft, TableRef};
 

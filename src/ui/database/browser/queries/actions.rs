@@ -397,20 +397,21 @@ impl Workbench {
         let id = id.to_owned();
         cx.spawn_in(w, async move |view, cx| {
             if answer.await == Ok(true) {
-                let _ = view.update_in(cx, |wb, _, cx| wb.delete_query(&id, query, cx));
+                let _ = view.update_in(cx, |wb, w, cx| wb.delete_query(&id, query, w, cx));
             }
         })
         .detach();
     }
 
-    fn delete_query(&mut self, id: &str, query: usize, cx: &mut Context<Self>) {
+    fn delete_query(&mut self, id: &str, query: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
         if !self.database.connections[index].query_can_delete(query) {
             return;
         }
-        let mut saved = self.database.snapshot();
+        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        let saved = &mut snapshot.database;
         saved
             .queries
             .get_mut(id)
@@ -419,10 +420,26 @@ impl Workbench {
         if saved.queries[id].is_empty() {
             saved.queries.remove(id);
         }
-        if let Err(error) = self.save_workspace(saved) {
-            self.query_error("删除查询失败", error, cx);
+        let id = id.to_owned();
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Modal,
+            w,
+            cx,
+            move |this, result, _, cx| {
+                if let Err(error) = result {
+                    this.query_error("删除查询失败", error, cx);
+                    return;
+                }
+                this.remove_saved_query(&id, query, cx);
+            },
+        );
+    }
+
+    fn remove_saved_query(&mut self, id: &str, query: usize, cx: &mut Context<Self>) {
+        let Some(index) = self.database.connection_index(id) else {
             return;
-        }
+        };
         let c = &mut self.database.connections[index];
         c.drafts.remove(&query);
         let draft = c.saved_queries.remove(&query).unwrap();
@@ -486,10 +503,8 @@ impl Workbench {
             return;
         };
         let name = query_name(query, saved);
-        if let Err(e) = self.write_query(id, query, name, false, cx) {
+        if let Err(e) = self.write_query(id, query, name, false, close, None, w, cx) {
             self.query_error("保存查询失败", e, cx);
-        } else if close {
-            self.finish_close_query(id, query, cx);
         }
     }
 
@@ -530,6 +545,9 @@ impl Workbench {
             }
             let error = message.clone();
             let view = view.clone();
+            let saving = view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).workspace_write.is_some());
             let return_focus = view.clone();
             let input = input.clone();
             let id = id.clone();
@@ -547,14 +565,19 @@ impl Workbench {
                         .id("query-name")
                         .test_support()
                         .child(tr("查询名称"))
-                        .child(Input::new(&input)),
+                        .child(Input::new(&input).disabled(saving)),
                 )
                 .when(!message.borrow().is_empty(), |dialog| {
                     dialog.child(message.borrow().clone())
                 })
                 .show_cancel(true)
                 .cancel_text("取消")
-                .ok_text("保存")
+                .ok_text(if saving {
+                    tr("正在保存工作区…")
+                } else {
+                    tr("保存")
+                })
+                .on_cancel(move |_, _, _| !saving)
                 .on_close(move |_, w, cx| {
                     if rename || close {
                         return;
@@ -575,16 +598,19 @@ impl Workbench {
                     });
                 })
                 .on_ok(move |_, w, cx| {
+                    if saving {
+                        return false;
+                    }
                     let name = input.read(cx).value().trim().to_owned();
                     let result = view.update(cx, |wb, cx| {
-                        wb.write_query(&id, query, name, rename, cx)?;
-                        if close {
-                            wb.finish_close_query(&id, query, cx);
-                        }
-                        Ok::<_, anyhow::Error>(())
+                        wb.write_query(&id, query, name, rename, close, Some(error.clone()), w, cx)
                     });
                     match result {
-                        Ok(Ok(())) | Err(_) => true,
+                        Err(_) => true,
+                        Ok(Ok(())) => {
+                            w.refresh();
+                            false
+                        }
                         Ok(Err(e)) => {
                             *error.borrow_mut() = format!("{e:#}");
                             w.refresh();
@@ -601,6 +627,9 @@ impl Workbench {
         query: usize,
         name: String,
         rename: bool,
+        close: bool,
+        dialog: Option<Rc<std::cell::RefCell<String>>>,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -627,30 +656,59 @@ impl Workbench {
             "此目录已有同名查询"
         );
         record.name = Some(name.clone());
-        let mut saved = self.database.snapshot();
-        let records = saved.queries.entry(id.to_owned()).or_default();
+        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        let records = snapshot.database.queries.entry(id.to_owned()).or_default();
         if let Some(existing) = records.iter_mut().find(|d| d.id == query) {
             *existing = record.clone();
         } else {
             records.push(record.clone());
         }
-        self.save_workspace(saved).context("无法保存查询")?;
-        let c = &mut self.database.connections[index];
-        if rename {
-            c.drafts.get_mut(&query).unwrap().name = Some(name);
-        } else {
-            c.drafts.insert(query, record.clone());
-        }
-        let previous = c.saved_queries.insert(query, record);
-        c.sync_saved_query_node(query, previous.as_ref());
-        self.status = if rename {
-            "已重命名查询"
-        } else {
-            "已保存查询"
-        }
-        .into();
-        self.status_error = false;
-        cx.notify();
+        let id = id.to_owned();
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Query,
+            w,
+            cx,
+            move |this, result, w, cx| {
+                if let Err(error) = result {
+                    if let Some(message) = dialog {
+                        *message.borrow_mut() = format!("{error:#}");
+                        w.refresh();
+                    } else {
+                        this.query_error("保存查询失败", error, cx);
+                    }
+                    return;
+                }
+                if dialog.is_some() {
+                    w.close_dialog(cx);
+                }
+                let Some(index) = this.database.connection_index(&id) else {
+                    return;
+                };
+                let c = &mut this.database.connections[index];
+                if let Some(draft) = c.drafts.get_mut(&query) {
+                    draft.name = Some(name);
+                    draft.modified_at = record.modified_at;
+                } else {
+                    c.drafts.insert(query, record.clone());
+                }
+                let previous = c.saved_queries.insert(query, record);
+                c.sync_saved_query_node(query, previous.as_ref());
+                let dirty = c.query_is_dirty(query, cx);
+                this.status = if rename {
+                    "已重命名查询"
+                } else if dirty {
+                    tr("查询已保存，仍有新的未保存修改")
+                } else {
+                    "已保存查询"
+                }
+                .into();
+                this.status_error = false;
+                if close && !dirty {
+                    this.finish_close_query(&id, query, cx);
+                }
+            },
+        );
         Ok(())
     }
 

@@ -409,40 +409,71 @@ impl Workbench {
     }
 
     fn launch_release_installer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(executable) = &self.release_settings.executable else {
+        if self.release_settings.executable.is_none() {
             return;
-        };
-        let executable = executable.clone();
-        let feedback = if cx.windows().len() > 1 {
-            "安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装并重启」。"
-        } else if self.moving_storage
-            || self.api.request_saving(cx)
+        }
+        if let Some(feedback) = self.install_blocker(cx) {
+            self.set_install_feedback(feedback, window, cx);
+            return;
+        }
+        self.save_before_exit(window, cx, |this, result, window, cx| {
+            let feedback = if let Err(error) = result {
+                this.status = format!("关闭前保存工作区失败：{error:#}");
+                this.status_error = true;
+                if error.is::<SaveConflict>() {
+                    this.offer_workspace_recovery(window, cx);
+                }
+                "安装包已校验。工作区保存失败，处理后可重试安装。"
+            } else if this.draft_pending || this.autosave.is_some() {
+                "安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装并重启」。"
+            } else if let Some(feedback) = this.install_blocker(cx) {
+                feedback
+            } else {
+                let (Some(executable), ReleaseInstall::Ready { package, .. }) =
+                    (&this.release_settings.executable, &mut this.release_install)
+                else {
+                    return;
+                };
+                match package.launch(
+                    executable,
+                    tr("DevKit 更新失败。请重新打开应用后重试，或从发布页手动下载并安装。"),
+                ) {
+                    Ok(()) => {
+                        window.remove_window();
+                        return;
+                    }
+                    Err(error) => {
+                        log::warn!("启动 DevKit 安装向导失败: {error:#}");
+                        "无法打开安装向导。请重试，或从发布页手动下载并安装。"
+                    }
+                }
+            };
+            this.set_install_feedback(feedback, window, cx);
+        });
+    }
+
+    fn install_blocker(&self, cx: &App) -> Option<&'static str> {
+        if cx.windows().len() > 1 {
+            Some("安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装并重启」。")
+        } else if self.workspace_busy()
             || self.api.request_changed()
             || self.api.history_writes.active
             || self.api.history_writes.pending()
             || self.database_writes_pending()
             || self.database_close_edits(cx) != (false, false)
         {
-            "安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装并重启」。"
-        } else if !self.flush_before_close_with_prompt(window, cx, false) {
-            "安装包已校验。工作区保存失败，处理后可重试安装。"
-        } else if let ReleaseInstall::Ready { package, .. } = &mut self.release_install {
-            match package.launch(
-                &executable,
-                tr("DevKit 更新失败。请重新打开应用后重试，或从发布页手动下载并安装。"),
-            ) {
-                Ok(()) => {
-                    window.remove_window();
-                    return;
-                }
-                Err(error) => {
-                    log::warn!("启动 DevKit 安装向导失败: {error:#}");
-                    "无法打开安装向导。请重试，或从发布页手动下载并安装。"
-                }
-            }
+            Some("安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装并重启」。")
         } else {
-            return;
-        };
+            None
+        }
+    }
+
+    fn set_install_feedback(
+        &mut self,
+        feedback: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let ReleaseInstall::Ready {
             feedback: message, ..
         } = &mut self.release_install

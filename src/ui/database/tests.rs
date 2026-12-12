@@ -388,6 +388,10 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
         form.redis_nodes
             .update(cx, |state, cx| state.set_value("[::1]:26380", window, cx));
         view.save_database_form(window, cx);
+        assert!(view.database.connections.is_empty());
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
         let id = view.database.connections.last().unwrap().profile.id.clone();
         view.open_database_form(Some(&id), None, window, cx);
         let form = view.database.form.as_ref().unwrap();
