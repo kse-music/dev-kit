@@ -2146,6 +2146,98 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
     });
 }
 
+fn choose_table_tab_menu(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    order: u64,
+    index: usize,
+    label: &str,
+) {
+    cx.update_window(h.window.into(), |_, window, cx| {
+        window
+            .within(("database-tab", order))
+            .right_click(("database-table-page", index), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+    cx.update_window(h.window.into(), |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        let item = menu.find_by_label(label);
+        assert!(item.visible());
+        menu.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    h.settle(cx);
+}
+
+#[gpui_kit::test]
+fn opening_existing_table_targets_its_own_connection(cx: &mut TestAppContext) {
+    use super::{TableMode, TableRef};
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "target");
+    add_connection(&h, cx, "active");
+    let table = TableRef {
+        database: "db".into(),
+        schema: None,
+        name: "items".into(),
+    };
+    h.update(cx, |view, window, cx| {
+        for id in ["target", "active"] {
+            view.open_database_table(id.into(), table.clone(), window, cx);
+        }
+        assert_eq!(view.database.active.as_deref(), Some("active"));
+        view.open_database_table_mode("target".into(), table, TableMode::Structure, window, cx);
+        assert!(view.database.connections[0].browse.tables[0].mode == TableMode::Structure);
+        assert!(view.database.connections[1].browse.tables[0].mode == TableMode::Data);
+    });
+}
+
+#[gpui_kit::test]
+fn closing_all_tabs_releases_elasticsearch_paging(cx: &mut TestAppContext) {
+    use super::{Browser, ElasticsearchConfig, TableRef};
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let server = nosql_server::Server::new(nosql_server::elasticsearch);
+    add_connection(&h, cx, "search");
+    h.click(cx, ("module", 1usize));
+    let order = h.update(cx, |view, window, cx| {
+        let c = &mut view.database.connections[0];
+        c.profile.config = ConnectionConfig::Elasticsearch(ElasticsearchConfig {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: String::new(),
+            tls: false,
+        });
+        c.main.connected = true;
+        c.browse.session = Some(Browser::new(c.profile.config.clone(), String::new()).unwrap());
+        view.open_database_table(
+            "search".into(),
+            TableRef {
+                database: "indices".into(),
+                schema: None,
+                name: "pit-items".into(),
+            },
+            window,
+            cx,
+        );
+        view.database.connections[0].browse.tables[0].tab_order
+    });
+    h.settle(cx);
+    assert!(
+        server
+            .trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.starts_with("POST /pit-items/_pit?")),
+        "opening the table did not create a PIT"
+    );
+    choose_table_tab_menu(&h, cx, order, 0, "全部关闭");
+    h.update(cx, |view, _, _| {
+        assert!(view.database.connections[0].browse.tables.is_empty())
+    });
+    server.wait_for(|line| line.starts_with("DELETE /_pit "));
+}
+
 #[gpui_kit::test]
 fn database_tab_menu_closes_targets_in_cross_connection_display_order(cx: &mut TestAppContext) {
     use super::super::MongoConfig;
@@ -2203,22 +2295,8 @@ fn database_tab_menu_closes_targets_in_cross_connection_display_order(cx: &mut T
         assert!(tab.label().unwrap().ends_with(" - 集合"));
     });
 
-    let choose = |cx: &mut TestAppContext, order, index: usize, label: &str| {
-        cx.update_window(h.window.into(), |_, window, cx| {
-            window
-                .within(("database-tab", order))
-                .right_click(("database-table-page", index), cx);
-        })
-        .unwrap();
-        h.settle(cx);
-        cx.update_window(h.window.into(), |_, window, cx| {
-            let mut menu = window.within("popup-menu");
-            let item = menu.find_by_label(label);
-            assert!(item.visible());
-            menu.click(item.path().last().unwrap().clone(), cx);
-        })
-        .unwrap();
-        h.settle(cx);
+    let choose = |cx: &mut TestAppContext, order, index, label: &str| {
+        choose_table_tab_menu(&h, cx, order, index, label);
     };
     choose(cx, orders[0], 0, "关闭");
     h.update(cx, |view, _, _| {
@@ -3488,6 +3566,101 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
             profiles[1].profile.config.endpoint()
         );
         assert!(!profiles[1].main.connected);
+    });
+}
+
+#[gpui_kit::test]
+fn close_waits_for_alias_writes_and_query_execution(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "active");
+    h.update(cx, |view, window, cx| {
+        view.database.connections[0].browse.index_alias_write = true;
+        view.request_close(window, cx);
+        assert!(!view.saves.busy(), "exit started during alias write");
+        let c = &mut view.database.connections[0];
+        c.browse.index_alias_write = false;
+        let query = c.insert_query(SqlDraft::default());
+        let mut pane = super::CommandPane::new(
+            "active".into(),
+            Some(query),
+            "sql",
+            String::new(),
+            Some(view.database.tab_orders.allocate()),
+            window,
+            cx,
+        );
+        pane.connected = true;
+        pane.busy = true;
+        c.query_tabs.insert(query, pane);
+        view.request_close(window, cx);
+        assert!(!view.saves.busy(), "exit started during query execution");
+        view.database.connections[0]
+            .query_tabs
+            .get_mut(&query)
+            .unwrap()
+            .busy = false;
+        view.request_close(window, cx);
+        assert!(view.saves.busy());
+    });
+    crate::ui::test_support::wait_for_close(cx, h.window.into());
+}
+
+#[gpui_kit::test]
+fn failed_connection_and_group_deletes_keep_the_session_and_drafts(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "member");
+    h.click(cx, ("module", 1usize));
+    h.update(cx, |view, _, cx| {
+        view.database.groups.push(super::ConnectionGroup {
+            id: "group".into(),
+            name: "group".into(),
+            collapsed: false,
+        });
+        let c = &mut view.database.connections[0];
+        c.profile.group = Some("group".into());
+        c.main.connected = true;
+        c.insert_query(SqlDraft {
+            command: "SELECT 1".into(),
+            ..Default::default()
+        });
+        c.saved_queries = c.drafts.clone();
+        view.persist(cx);
+    });
+    h.settle(cx);
+    let path = h.directory.path().join("workspace.sqlite3");
+    let reader = devkit::workspace::Store::at(path.clone());
+    let before = reader.load().unwrap().database;
+    let lock = rusqlite::Connection::open(path).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for label in ["删除连接", "删除分组"] {
+        if label == "删除连接" {
+            h.update(cx, |view, window, cx| {
+                view.confirm_remove_database("member", window, cx)
+            });
+        } else {
+            choose_tree_menu(&h, cx, "database-group-header-0", "删除组");
+        }
+        h.answer_confirmation(cx, label);
+        h.settle(cx);
+        h.update(cx, |view, _, _| {
+            assert!(view.status_error);
+            assert_eq!(view.database.snapshot(), before);
+            assert!(view.database.connections[0].main.connected);
+        });
+        assert_eq!(reader.load().unwrap().database, before);
+    }
+    lock.execute_batch("ROLLBACK").unwrap();
+    choose_tree_menu(&h, cx, "database-group-header-0", "删除组");
+    h.answer_confirmation(cx, "删除分组");
+    h.settle(cx);
+    let saved = reader.load().unwrap().database;
+    assert!(saved.connections.is_empty());
+    assert!(saved.groups.is_empty());
+    assert!(saved.queries.is_empty());
+    assert!(saved.active_connection.is_none());
+    h.update(cx, |view, _, _| {
+        assert!(!view.status_error);
+        assert_eq!(view.database.snapshot(), saved);
     });
 }
 

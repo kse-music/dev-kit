@@ -403,6 +403,51 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
 }
 
 #[gpui_kit::test]
+fn changing_driver_preserves_table_widths_and_invalidates_old_results(cx: &mut TestAppContext) {
+    use devkit::database::{TableColumnWidths, catalog::TableRef};
+    let h = Harness::new(cx, Tool::Base64, "");
+    h.click(cx, ("module", 1usize));
+    choose_tree_menu(&h, cx, "database-tree-blank", "新建连接…");
+    h.click(cx, "database-form-save");
+    let id = h.update(cx, |view, window, cx| {
+        let connection = &mut view.database.connections[0];
+        connection.generation = 1;
+        connection.table_widths.push(TableColumnWidths {
+            table: TableRef {
+                database: "test".into(),
+                schema: None,
+                name: "example".into(),
+            },
+            widths: [("id".into(), 145)].into(),
+        });
+        let id = connection.profile.id.clone();
+        view.open_database_form(Some(&id), None, window, cx);
+        id
+    });
+    h.settle(cx);
+    h.click(
+        cx,
+        ("database-form-driver", ConnectionType::Postgres as usize),
+    );
+    h.click(cx, "database-form-save");
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap();
+    assert!(matches!(
+        saved.database.connections[0].config,
+        ConnectionConfig::Postgres { .. }
+    ));
+    assert_eq!(saved.database.table_widths[&id][0].widths["id"], 145);
+    h.update(cx, |view, _, _| {
+        assert!(view.database.current_connection_mut(&id, 1).is_none());
+        assert_eq!(
+            view.database.connections[0].table_widths,
+            saved.database.table_widths[&id]
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn connection_form_saves_tls_and_cancel_keeps_the_saved_setting(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "");
     h.click(cx, ("module", 1usize));

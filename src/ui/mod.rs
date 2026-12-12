@@ -35,6 +35,7 @@ use std::{
 
 mod about;
 mod api;
+mod close;
 mod database;
 mod dialogs;
 mod display;
@@ -112,7 +113,6 @@ pub struct Workbench {
     release_check: about::ReleaseCheck,
     release_install: about::ReleaseInstall,
     release_settings: about::ReleaseSettings,
-    database_close_prompt: bool,
     worker: mpsc::Sender<Job>,
     document_worker: mpsc::Sender<DocumentJob>,
     focus: FocusHandle,
@@ -315,7 +315,6 @@ impl Workbench {
             release_check: about::ReleaseCheck::default(),
             release_install: about::ReleaseInstall::default(),
             release_settings: about::ReleaseSettings::default(),
-            database_close_prompt: false,
             worker,
             document_worker,
             focus: cx.focus_handle(),
@@ -343,91 +342,6 @@ impl Workbench {
         });
         Ok(this)
     }
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saves.busy()
-            || !self.guard_api_close(window, cx)
-            || !self.guard_database_close(window, cx)
-        {
-            return;
-        }
-        self.flush_before_close(window, cx);
-    }
-
-    fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.history_writes.active {
-            self.status = tr("执行历史正在保存，请稍后退出。").into();
-            self.status_error = false;
-            cx.notify();
-            return;
-        }
-        if self.api.history_writes.pending() {
-            let answer = dialogs::confirm(
-                tr("执行历史尚未保存"),
-                tr("可以继续工作并重试，或放弃尚未写入的历史改动并退出。"),
-                Some("继续编辑"),
-                "放弃历史改动并退出",
-                window,
-                cx,
-            );
-            cx.spawn_in(window, async move |view, cx| {
-                if answer.await == Ok(true) {
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        this.save_and_close(window, cx);
-                    });
-                }
-            })
-            .detach();
-            return;
-        }
-        self.save_and_close(window, cx);
-    }
-
-    fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saves.busy() {
-            return;
-        }
-        if self.store.unavailable() {
-            window.remove_window();
-            return;
-        }
-        let discard_history = self.api.history_writes.pending();
-        self.save_before_exit(window, cx, move |this, result, window, cx| {
-            let Err(error) = result else {
-                if this.saves.pending
-                    || this.saves.timer.is_some()
-                    || this.api.history_writes.active
-                    || (!discard_history && this.api.history_writes.pending())
-                    || this.database_writes_pending()
-                {
-                    this.request_close(window, cx);
-                } else {
-                    window.remove_window();
-                }
-                return;
-            };
-            this.status = format!("关闭前保存工作区失败：{error:#}");
-            this.status_error = true;
-            if error.is::<SaveConflict>() {
-                this.offer_workspace_recovery(window, cx);
-                return;
-            }
-            let answer = dialogs::confirm(
-                "工作区保存失败",
-                this.status.clone(),
-                Some("继续编辑"),
-                "放弃本次更改并退出",
-                window,
-                cx,
-            );
-            cx.spawn_in(window, async move |view, cx| {
-                if answer.await == Ok(true) {
-                    let _ = view.update_in(cx, |_, window, _| window.remove_window());
-                }
-            })
-            .detach();
-        });
-    }
-
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
         self.api_close_overlay();
         if self.database.cancel_group_edit(window, cx) {
@@ -880,7 +794,7 @@ impl Render for Workbench {
                     } else {
                         p.muted
                     })
-                    .child(if self.saves.write.is_some() {
+                    .child(if self.saves.busy() {
                         tr("正在保存工作区…").into()
                     } else if let Some(error) = &self.api.history_writes.error {
                         error.clone()

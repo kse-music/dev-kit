@@ -1,303 +1,14 @@
 use super::*;
 
+mod draft;
 mod mongo_document;
 mod record;
+use draft::DraftRow;
+pub(super) use draft::TableDraft;
 pub(super) use record::row_editable;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct DraftRow {
-    original: Option<Vec<Cell>>,
-    values: Vec<EditValue>,
-    deleted: bool,
-}
-impl DraftRow {
-    fn modified(&self) -> bool {
-        self.deleted
-            || self.original.as_ref().is_none_or(|original| {
-                self.values.iter().zip(original).any(
-                    |(value, original)| !matches!(value,EditValue::Value(cell) if cell == original),
-                )
-            })
-    }
-
-    fn change(&self) -> Option<RowChange> {
-        match &self.original {
-            Some(original) if self.deleted => Some(RowChange::Delete {
-                original: original.clone(),
-            }),
-            Some(original) if self.modified() => Some(RowChange::Update {
-                original: original.clone(),
-                values: self.values.clone(),
-            }),
-            None => Some(RowChange::Insert {
-                values: self.values.clone(),
-            }),
-            _ => None,
-        }
-    }
-}
-pub(super) struct TableDraft {
-    pub(super) metadata: EditMetadata,
-    rows: Vec<DraftRow>,
-    pub(super) kind: DriverKind,
-}
-impl TableDraft {
-    pub(super) fn new(data: &ResultSet, metadata: EditMetadata) -> Self {
-        Self {
-            metadata,
-            kind: DriverKind::Mysql,
-            rows: data
-                .rows
-                .iter()
-                .map(|row| DraftRow {
-                    original: Some(row.clone()),
-                    values: row.iter().cloned().map(EditValue::Value).collect(),
-                    deleted: false,
-                })
-                .collect(),
-        }
-    }
-    pub(super) fn with_kind(mut self, kind: DriverKind) -> Self {
-        self.kind = kind;
-        self
-    }
-    pub(super) fn changes(&self) -> Vec<RowChange> {
-        self.rows.iter().filter_map(DraftRow::change).collect()
-    }
-
-    pub(super) fn restore_pending(&mut self, previous: &Self) -> anyhow::Result<()> {
-        if !previous.pending() {
-            return Ok(());
-        }
-        let keys = &self.metadata.primary_key;
-        anyhow::ensure!(
-            keys == &previous.metadata.primary_key
-                && self
-                    .metadata
-                    .columns
-                    .iter()
-                    .map(|col| &col.name)
-                    .eq(previous.metadata.columns.iter().map(|col| &col.name)),
-            "数据结构已变化，暂存改动仍保留在当前页"
-        );
-        #[derive(serde::Deserialize)]
-        struct MongoId {
-            #[serde(rename = "_id")]
-            id: Value,
-        }
-        let mongo_id = |row: &[Cell]| {
-            let Cell::Text(document) = row.first()? else {
-                return None;
-            };
-            Some(
-                serde_json::from_str::<MongoId>(document)
-                    .ok()?
-                    .id
-                    .to_string(),
-            )
-        };
-        let mongo_indices: std::collections::HashMap<_, _> = if self.kind == DriverKind::Mongodb {
-            self.rows
-                .iter()
-                .enumerate()
-                .filter_map(|(index, row)| Some((mongo_id(row.original.as_deref()?)?, index)))
-                .collect()
-        } else {
-            Default::default()
-        };
-        for draft in previous.rows.iter().filter(|row| row.modified()) {
-            let existing = draft.original.as_ref().and_then(|original| {
-                if self.kind == DriverKind::Mongodb {
-                    mongo_indices.get(&mongo_id(original)?).copied()
-                } else {
-                    self.rows.iter().position(|row| {
-                        row.original.as_ref().is_some_and(|loaded| {
-                            keys.iter().all(|&key| loaded[key] == original[key])
-                        })
-                    })
-                }
-            });
-            if let Some(index) = existing {
-                self.rows[index] = draft.clone();
-            } else {
-                self.rows.push(draft.clone());
-            }
-        }
-        Ok(())
-    }
-    pub(super) fn pending(&self) -> bool {
-        self.rows.iter().any(DraftRow::modified)
-    }
-    pub(super) fn marks(&self) -> Vec<u8> {
-        self.rows
-            .iter()
-            .map(|row| {
-                if row.deleted {
-                    3
-                } else if row.original.is_none() {
-                    1
-                } else if row.modified() {
-                    2
-                } else {
-                    0
-                }
-            })
-            .collect()
-    }
-    pub(super) fn display(&self) -> ResultSet {
-        let visible = self
-            .metadata
-            .columns
-            .len()
-            .saturating_sub(self.metadata.hidden_columns);
-        ResultSet {
-            columns: self
-                .metadata
-                .columns
-                .iter()
-                .take(visible)
-                .map(|column| column.name.clone())
-                .collect(),
-            rows: self
-                .rows
-                .iter()
-                .map(|row| {
-                    row.values
-                        .iter()
-                        .take(visible)
-                        .map(|value| match value {
-                            EditValue::Default => Cell::Text(
-                                if self.kind.language() == "sql" {
-                                    "DEFAULT"
-                                } else {
-                                    "自动"
-                                }
-                                .into(),
-                            ),
-                            EditValue::Value(value) => value.clone(),
-                        })
-                        .collect()
-                })
-                .collect(),
-            row_count: self.rows.len() as u64,
-            ..Default::default()
-        }
-    }
-    pub(super) fn default_cells(&self) -> BTreeSet<(usize, usize)> {
-        self.rows
-            .iter()
-            .enumerate()
-            .flat_map(|(row, draft)| {
-                draft
-                    .values
-                    .iter()
-                    .enumerate()
-                    .filter_map(move |(column, value)| {
-                        matches!(value, EditValue::Default).then_some((row, column))
-                    })
-            })
-            .collect()
-    }
-    pub(super) fn mongo_document(&self, row: usize) -> Option<&str> {
-        if self.kind == DriverKind::Mongodb
-            && let EditValue::Value(Cell::Text(document)) = self.rows.get(row)?.values.first()?
-        {
-            Some(document)
-        } else {
-            None
-        }
-    }
-    pub(super) fn editable(&self, row: usize, column: usize) -> bool {
-        self.metadata.read_only_reason.is_none()
-            && self.rows.get(row).is_some_and(|row| {
-                !row.deleted
-                    && (row.original.is_none()
-                        || (!self.metadata.primary_key.is_empty()
-                            && !self.metadata.immutable_columns.contains(&column)))
-            })
-            && self
-                .metadata
-                .columns
-                .get(column)
-                .is_some_and(|column| !column.generated)
-    }
-
-    pub(super) fn can_delete(&self, row: usize) -> bool {
-        self.metadata.read_only_reason.is_none()
-            && self
-                .rows
-                .get(row)
-                .is_some_and(|row| row.original.is_none() || !self.metadata.primary_key.is_empty())
-    }
-
-    pub(super) fn copy_values(&self, row: usize) -> Option<(&[EditValue], Option<&[Cell]>)> {
-        let row = self.rows.get(row)?;
-        Some((&row.values, row.original.as_deref()))
-    }
-
-    pub(super) fn paste_sql_rows(
-        &mut self,
-        start: Option<usize>,
-        columns: &[usize],
-        rows: Vec<Vec<EditValue>>,
-    ) -> anyhow::Result<usize> {
-        use anyhow::ensure;
-        ensure!(
-            self.kind.language() == "sql" && self.metadata.read_only_reason.is_none(),
-            "表只读"
-        );
-        let count = rows.len();
-        let mut staged = Vec::with_capacity(count);
-        for (offset, row) in rows.into_iter().enumerate() {
-            let target = if let Some(start) = start {
-                let index = start + offset;
-                let target = self
-                    .rows
-                    .get(index)
-                    .context("剪贴板记录超出当前页，请翻页或选择粘贴为新记录")?;
-                ensure!(
-                    self.can_delete(index) && !target.deleted,
-                    "第 {} 行不可修改",
-                    index + 1
-                );
-                Some(target)
-            } else {
-                None
-            };
-            let mut values = target.map_or_else(
-                || vec![EditValue::Default; self.metadata.columns.len()],
-                |row| row.values.clone(),
-            );
-            let mut applied = false;
-            for (&column, value) in columns.iter().zip(row) {
-                if !self.metadata.columns[column].generated
-                    && (target.is_none()
-                        || (!self.metadata.primary_key.contains(&column)
-                            && !self.metadata.immutable_columns.contains(&column)))
-                {
-                    values[column] = value;
-                    applied = true;
-                }
-            }
-            ensure!(applied, "剪贴板没有可粘贴的列");
-            staged.push(values);
-        }
-        if let Some(start) = start {
-            for (row, values) in self.rows[start..].iter_mut().zip(staged) {
-                row.values = values;
-            }
-        } else {
-            self.rows.extend(staged.into_iter().map(|values| DraftRow {
-                original: None,
-                values,
-                deleted: false,
-            }));
-        }
-        Ok(count)
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ValueMode {
     Value,
@@ -412,82 +123,6 @@ impl Workbench {
         table.error = None;
         table.refresh_grid(cx);
         true
-    }
-    pub(in crate::ui) fn database_writes_pending(&self) -> bool {
-        self.database.connections.iter().any(|connection| {
-            connection.browse.changing_table.is_some()
-                || connection
-                    .browse
-                    .catalog_editors
-                    .values()
-                    .any(|editor| editor.busy)
-                || connection
-                    .browse
-                    .tables
-                    .iter()
-                    .any(|table| table.submitting)
-        })
-    }
-    pub(in crate::ui) fn database_close_edits(&self, cx: &App) -> (bool, bool) {
-        let table_edits = self
-            .database
-            .connections
-            .iter()
-            .any(|connection| connection.browse.pending(cx));
-        let query_edits = self.database.connections.iter().any(|connection| {
-            connection
-                .query_tabs
-                .keys()
-                .any(|&query| connection.query_is_dirty(query, cx))
-        });
-        (table_edits, query_edits)
-    }
-    pub(crate) fn guard_database_close(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.database_writes_pending() {
-            self.status = "数据库对象操作正在提交，请等待结果后退出".into();
-            cx.notify();
-            return false;
-        }
-        let (table_edits, query_edits) = self.database_close_edits(cx);
-        if !table_edits && !query_edits {
-            return true;
-        }
-        if self.database_close_prompt {
-            return false;
-        }
-        self.database_close_prompt = true;
-        let answer = dialogs::confirm(
-            match (table_edits, query_edits) {
-                (true, true) => "仍有未保存的查询、对象设计或数据改动",
-                (true, false) => "仍有未保存的对象设计或数据改动",
-                _ => "仍有未保存的查询",
-            },
-            if table_edits {
-                "退出会丢弃未保存的修改。若之前提示提交结果未知，请先核对数据库。"
-            } else {
-                "可继续编辑并手动保存，或丢弃未保存的修改后退出。"
-            },
-            Some("继续编辑"),
-            "丢弃并退出",
-            window,
-            cx,
-        );
-        cx.spawn_in(window, async move |view, cx| {
-            let discard = answer.await.unwrap_or(false);
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.database_close_prompt = false;
-                if discard {
-                    this.flush_before_close(window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        false
     }
     pub(super) fn stage_sql_cell(
         &mut self,
@@ -813,12 +448,12 @@ impl Workbench {
         let Some(draft) = &mut table.draft else {
             return;
         };
-        if draft.metadata.read_only_reason.is_some() || row >= draft.rows.len() {
+        if !draft.can_delete(row) {
             return;
         }
         if draft.rows[row].original.is_none() {
             draft.rows.remove(row);
-        } else if !draft.metadata.primary_key.is_empty() {
+        } else {
             draft.rows[row].deleted = !draft.rows[row].deleted;
         }
         table.grid.update(cx, |grid, cx| grid.clear_selection(cx));
@@ -833,7 +468,7 @@ impl Workbench {
             return;
         }
         if let (Some(draft), Some((data, _, _))) = (&mut table.draft, &table.data) {
-            *draft = TableDraft::new(data, draft.metadata.clone()).with_kind(draft.kind);
+            *draft = TableDraft::new(draft.kind, data, draft.metadata.clone());
         }
         table.editor = None;
         table.error = None;
@@ -1037,12 +672,9 @@ impl Workbench {
         let selected = grid
             .selected_row()
             .or_else(|| grid.selected_cell().map(|(row, _)| row));
-        let selected = selected.and_then(|row| draft?.rows.get(row));
-        let can_modify = selected.is_some_and(|row| {
-            row.original.is_none()
-                || draft.is_some_and(|draft| !draft.metadata.primary_key.is_empty())
-        });
-        let (row_icon, row_action) = if selected.is_some_and(|row| row.deleted) {
+        let selected = draft.zip(selected);
+        let can_modify = selected.is_some_and(|(draft, row)| draft.can_delete(row));
+        let (row_icon, row_action) = if selected.is_some_and(|(draft, row)| draft.is_deleted(row)) {
             (assets::IconName::RotateCcw, "恢复")
         } else {
             (assets::IconName::Minus, "删除")

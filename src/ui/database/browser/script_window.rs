@@ -164,7 +164,7 @@ impl ScriptWindow {
                         .connection(wb)
                         .context("连接已关闭或重新打开，请从目标连接重新运行")?;
                     Session::connect_in_schema(
-                        queries::query_config(&c.profile.config, &target.table.database)?,
+                        c.profile.config.for_query(&target.table.database)?,
                         c.password.clone(),
                         target.table.schema.clone(),
                     )

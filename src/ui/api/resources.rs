@@ -146,7 +146,6 @@ impl Workbench {
         });
         let moving = matches!(form.operation, ResourceOperation::Move(_));
         let renaming = matches!(form.operation, ResourceOperation::Rename(_));
-        let mut next = self.api.snapshot();
         let description = form
             .description
             .as_ref()
@@ -165,6 +164,7 @@ impl Workbench {
                     request.id = api::id();
                     request.name = name.context("请求名称不能为空")?;
                     request.parent = parent;
+                    let mut next = self.api.snapshot();
                     next.request_outputs
                         .insert(request.id.clone(), entry.output.clone());
                     next.requests.push(request);
@@ -192,13 +192,16 @@ impl Workbench {
                 cx.notify();
                 return;
             }
-            ResourceOperation::Create(_) => Ok(api::id()),
+            ResourceOperation::Create(_) => Ok((self.api.snapshot(), api::id())),
             ResourceOperation::Edit(id)
             | ResourceOperation::Move(id)
-            | ResourceOperation::Rename(id) => Ok(id.clone()),
-            ResourceOperation::Copy(id) => next.duplicate_resource(id),
+            | ResourceOperation::Rename(id) => Ok((self.api.snapshot(), id.clone())),
+            ResourceOperation::Copy(id) => {
+                let mut next = self.api.snapshot();
+                next.duplicate_resource(id).map(|id| (next, id))
+            }
         };
-        let result = resource_id.and_then(|resource_id| {
+        let result = resource_id.and_then(|(mut next, resource_id)| {
             if let ResourceOperation::Create(kind) = form.operation {
                 next.containers.push(api::Container {
                     id: resource_id.clone(),
@@ -224,16 +227,18 @@ impl Workbench {
                     next.move_resource(&resource_id, parent)?;
                 }
             }
-            Ok(resource_id)
+            Ok((next, resource_id))
         });
         match result {
-            Ok(id) => self.api_write_requests(next, window, cx, move |this, result, window, cx| {
-                if let Err(error) = result.context("保存资源失败") {
-                    this.api.result(Err(error));
-                    return;
-                }
-                this.api_resource_saved(id, moving, renaming, window, cx);
-            }),
+            Ok((next, id)) => {
+                self.api_write_requests(next, window, cx, move |this, result, window, cx| {
+                    if let Err(error) = result.context("保存资源失败") {
+                        this.api.result(Err(error));
+                        return;
+                    }
+                    this.api_resource_saved(id, moving, renaming, window, cx);
+                })
+            }
             Err(error) => {
                 self.api.result(Err(error));
                 cx.notify();

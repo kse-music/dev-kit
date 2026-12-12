@@ -604,6 +604,12 @@ impl DatabaseConnection {
             || self.query_tabs.values().any(CommandPane::working)
             || self.browse.working()
     }
+    fn has_unsaved_queries(&self, cx: &App) -> bool {
+        self.query_tabs
+            .keys()
+            .any(|&query| self.query_is_dirty(query, cx))
+    }
+
     fn can_manage(&self, cx: &App) -> bool {
         !self.working() && !self.browse.pending(cx)
     }
@@ -777,6 +783,21 @@ impl DatabaseState {
                 .collect(),
         }
     }
+    pub(super) fn submitting(&self) -> bool {
+        self.connections.iter().any(|connection| {
+            connection.browse.submitting()
+                || std::iter::once(&connection.main)
+                    .chain(connection.query_tabs.values())
+                    .any(|pane| pane.connected && pane.busy)
+        })
+    }
+
+    pub(super) fn unsaved_edits(&self, cx: &App) -> (bool, bool) {
+        let objects = self.connections.iter().any(|c| c.browse.pending(cx));
+        let queries = self.connections.iter().any(|c| c.has_unsaved_queries(cx));
+        (objects, queries)
+    }
+
     pub(super) fn can_reload(&self, saved: &SavedDatabase, cx: &App) -> bool {
         !self.working()
             && self.connections.iter().all(|connection| {
@@ -792,8 +813,7 @@ impl DatabaseState {
                                         query.id == id
                                             && query.command
                                                 == pane.editor.read(cx).value().as_ref()
-                                            && query.database == draft.database
-                                            && query.schema == draft.schema
+                                            && query.same_scope(draft)
                                     })
                                 })
                     })

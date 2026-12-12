@@ -1,4 +1,4 @@
-use super::{completion, database_grid_horizontal_scrollbar, query_waits_for_database};
+use super::{completion, database_grid_horizontal_scrollbar};
 use crate::ui::database::*;
 use gpui_kit::component::Selectable;
 use sql_dialect_fmt_formatter::{Dialect, FormatOptions};
@@ -254,7 +254,7 @@ impl Workbench {
         let database = draft
             .map(|d| d.database.clone())
             .unwrap_or_else(|| config.database());
-        let waiting_for_database = query_waits_for_database(kind, &database);
+        let waiting_for_database = kind.query_waits_for_database(&database);
         let chat = pane.chat2db.as_ref().filter(|chat| chat.open);
         let row = || {
             div()

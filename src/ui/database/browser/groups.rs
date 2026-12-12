@@ -191,18 +191,7 @@ impl Workbench {
                     this.remove_database_group(&id, window, cx);
                     return;
                 }
-                db.connections
-                    .retain(|c| c.profile.group.as_ref() != Some(&id));
-                db.groups.retain(|group| group.id != id);
-                if db.index().is_none() {
-                    db.active = db.connections.first().map(|c| c.profile.id.clone());
-                }
-                if db.selected_group.as_ref() == Some(&id) {
-                    db.selected_group = None;
-                }
-                db.focus(window, cx);
-                this.persist(cx);
-                cx.notify();
+                this.save_database_removal(member_ids.into_iter().collect(), Some(id), window, cx);
             });
         })
         .detach();

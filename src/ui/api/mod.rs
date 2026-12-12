@@ -5,7 +5,9 @@ use devkit::api::{
     assertions::{Assertion, Operator, Target, Verdict},
     exchange::{CollectionFormat, ImportReport},
     preview::PreviewKind,
+    raw_header_text, request_address,
     transport::{Session, Step},
+    updated_raw_headers,
 };
 use futures::StreamExt;
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectUp};
@@ -220,14 +222,6 @@ struct RequestEditor {
     form: Vec<Row>,
     assertions: Vec<AssertionRow>,
     _subscriptions: Vec<Subscription>,
-}
-fn request_address(request: &api::Request) -> String {
-    let query = api::query_string(&request.query);
-    if query.is_empty() {
-        request.url.clone()
-    } else {
-        format!("{}?{}", request.url, query)
-    }
 }
 fn body_language(kind: BodyKind) -> &'static str {
     match kind {
@@ -875,21 +869,7 @@ impl ApiState {
         let Some(saved) = self.saved.requests.iter().find(|r| r.id == edited.id) else {
             return false;
         };
-        if edited == saved {
-            return false;
-        }
-        let comparable = |mut request: api::Request| {
-            for field in request
-                .query
-                .iter_mut()
-                .chain(&mut request.headers)
-                .chain(&mut request.body.fields)
-            {
-                field.secret = field.sensitive();
-            }
-            request
-        };
-        comparable(edited.clone()) != comparable(saved.clone())
+        edited.changed_from(saved)
     }
     fn request_parent(&self) -> Option<String> {
         self.selected_container
@@ -1397,40 +1377,6 @@ impl Workbench {
         };
         self.api_create_request(request, Some(history), window, cx);
     }
-}
-fn parse_raw_headers(source: &str) -> Result<Vec<ApiField>> {
-    source
-        .lines()
-        .filter(|s| !s.trim().is_empty())
-        .map(|line| {
-            let (name, value) = line.split_once(':').context("请求头每行需为 Name: Value")?;
-            ensure!(!name.trim().is_empty(), "请求头名称不能为空");
-            Ok(ApiField::new(name.trim(), value.trim()))
-        })
-        .collect()
-}
-fn updated_raw_headers(source: &str, previous: &[ApiField]) -> Result<Vec<ApiField>> {
-    let mut headers = parse_raw_headers(source)?;
-    if source == raw_header_text(previous) {
-        return Ok(previous.to_vec());
-    }
-    for field in &mut headers {
-        if let Some(old) = previous
-            .iter()
-            .find(|h| h.name.eq_ignore_ascii_case(&field.name))
-        {
-            field.secret = old.sensitive();
-        }
-    }
-    Ok(headers)
-}
-fn raw_header_text(headers: &[ApiField]) -> String {
-    headers
-        .iter()
-        .filter(|f| f.enabled)
-        .map(|f| format!("{}: {}", f.name, f.value))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 const HEADER_NAMES: &[&str] = &[
     "Accept",

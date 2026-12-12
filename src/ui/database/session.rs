@@ -426,11 +426,7 @@ impl Workbench {
             return;
         };
         let connection = &self.database.connections[index];
-        if !connection
-            .query_tabs
-            .keys()
-            .any(|&query| connection.query_is_dirty(query, cx))
-        {
+        if !connection.has_unsaved_queries(cx) {
             self.disconnect_database(id, cx);
             return;
         }
@@ -511,16 +507,49 @@ impl Workbench {
         if !self.database.connections[index].can_manage(cx) {
             return;
         }
-        self.database.connections.remove(index);
-        if self.database.active.as_deref() == Some(id) {
-            self.database.active = self
-                .database
-                .connections
-                .first()
-                .map(|connection| connection.profile.id.clone());
+        self.save_database_removal(BTreeSet::from([id.to_owned()]), None, window, cx);
+    }
+
+    pub(super) fn save_database_removal(
+        &mut self,
+        ids: BTreeSet<String>,
+        group: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        snapshot.database.remove_connections(&ids);
+        if let Some(group) = &group {
+            snapshot.database.groups.retain(|g| &g.id != group);
         }
-        self.database.focus(window, cx);
-        self.persist(cx);
-        cx.notify();
+        self.save_workspace(
+            snapshot,
+            WorkspaceWrite::Modal,
+            window,
+            cx,
+            move |this, result, window, cx| {
+                let saved = match result {
+                    Ok(saved) => saved.database,
+                    Err(error) => {
+                        this.status_error = true;
+                        this.status = format!("{}：{error:#}", tr("删除失败"));
+                        return;
+                    }
+                };
+                let db = &mut this.database;
+                db.connections.retain(|c| !ids.contains(&c.profile.id));
+                db.active = saved.active_connection;
+                if let Some(group) = group {
+                    db.groups = saved.groups;
+                    db.search_collapsed_groups.remove(&group);
+                    if db.selected_group.as_ref() == Some(&group) {
+                        db.selected_group = None;
+                    }
+                }
+                db.focus(window, cx);
+                this.status_error = false;
+                this.status.clear();
+            },
+        );
     }
 }

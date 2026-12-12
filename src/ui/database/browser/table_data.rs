@@ -56,7 +56,9 @@ impl Workbench {
                     .tab_to_reveal
                     .set(Some(connection.browse.tables[index].tab_order));
             }
-            self.set_database_table_mode(mode, window, cx);
+            if connection.browse.tables[index].switch_mode(mode, cx) {
+                self.load_database_table(id, object, mode, 0, window, cx);
+            }
             cx.notify();
             return;
         }
@@ -437,8 +439,8 @@ impl Workbench {
                             }
                             None => {}
                         }
-                        let mut draft = TableDraft::new(&result, editing)
-                            .with_kind(connection.profile.config.kind());
+                        let mut draft =
+                            TableDraft::new(connection.profile.config.kind(), &result, editing);
                         if preserve_pending
                             && let Some(previous) = &table.draft
                             && let Err(error) = draft.restore_pending(previous)
@@ -512,55 +514,6 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    fn set_database_table_mode(
-        &mut self,
-        mode: TableMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self.database.index() else {
-            return;
-        };
-        let connection = &mut self.database.connections[index];
-        let Some(table) = connection
-            .browse
-            .active_table()
-            .and_then(|index| connection.browse.tables.get_mut(index))
-        else {
-            return;
-        };
-        if table.busy {
-            return;
-        }
-        if mode == TableMode::Structure && table.transaction.is_some() {
-            table.error = Some("请先提交或回滚表事务，再打开表结构".into());
-            cx.notify();
-            return;
-        }
-        if mode == TableMode::Data && table.design_dirty() {
-            table
-                .error
-                .get_or_insert_with(|| "请先保存设计，或关闭页签时选择“不保存”".into());
-            cx.notify();
-            return;
-        }
-        if mode != table.mode && !table.finish_inline_cell(cx) {
-            return;
-        }
-        table.mode = mode;
-        table.error = None;
-        table.refresh_grid(cx);
-        let missing = match mode {
-            TableMode::Data => table.data.is_none(),
-            TableMode::Structure => table.structure.is_none() && table.designer.is_none(),
-        };
-        let object = table.object.clone();
-        let id = connection.profile.id.clone();
-        if missing {
-            self.load_database_table(id, object, mode, 0, window, cx);
-        }
-        cx.notify();
-    }
     pub(super) fn refresh_database_table(
         &mut self,
         delta: i64,
@@ -615,7 +568,7 @@ impl Workbench {
                 let Some(table) = browse.tables.get_mut(index) else {
                     return;
                 };
-                if table.busy || table.data_pending() || table.transaction.is_some() {
+                if table.close_blocked() {
                     table.error = Some("请先提交或撤销暂存改动，再关闭表标签".into());
                     cx.notify();
                     return;
@@ -645,22 +598,7 @@ impl Workbench {
             _ => unreachable!(),
         };
         if !dirty {
-            if let DatabasePage::Table(index) = page
-                && browse.tables[index].es_find.is_some()
-                && let Some(session) = &browse.session
-            {
-                let table = browse.tables[index].object.clone();
-                if let Ok(response) = session.load(BrowseRequest::ElasticsearchIndex {
-                    table,
-                    request: ElasticsearchIndexRequest::ReleasePaging,
-                }) {
-                    cx.spawn(async move |_, _| {
-                        let _ = response.await;
-                    })
-                    .detach();
-                }
-            }
-            browse.remove_table_or_design_tab(page);
+            browse.remove_table_or_design_tab(page, cx);
             cx.notify();
             return;
         }
@@ -687,12 +625,11 @@ impl Workbench {
                 }
                 let browse = &connection.browse;
                 let page = if let Some(token) = token {
-                    let Some(index) = browse.tables.iter().position(|table| {
-                        table.token == token
-                            && !table.busy
-                            && !table.data_pending()
-                            && table.transaction.is_none()
-                    }) else {
+                    let Some(index) = browse
+                        .tables
+                        .iter()
+                        .position(|table| table.token == token && !table.close_blocked())
+                    else {
                         return;
                     };
                     DatabasePage::Table(index)
@@ -714,7 +651,7 @@ impl Workbench {
                         this.database.active.as_deref() == Some(&id) && browse.page == page;
                     this.database.connections[owner]
                         .browse
-                        .remove_table_or_design_tab(page);
+                        .remove_table_or_design_tab(page, cx);
                     if active {
                         this.database.focus(window, cx);
                     }
@@ -745,5 +682,37 @@ impl Workbench {
             });
         })
         .detach();
+    }
+}
+
+impl TablePage {
+    /// Returns true when the selected view needs to be loaded.
+    fn switch_mode(&mut self, mode: TableMode, cx: &mut Context<Workbench>) -> bool {
+        if self.busy {
+            return false;
+        }
+        if mode == TableMode::Structure && self.transaction.is_some() {
+            self.error = Some("请先提交或回滚表事务，再打开表结构".into());
+            return false;
+        }
+        if mode == TableMode::Data && self.design_dirty() {
+            self.error
+                .get_or_insert_with(|| "请先保存设计，或关闭页签时选择“不保存”".into());
+            return false;
+        }
+        if mode != self.mode && !self.finish_inline_cell(cx) {
+            return false;
+        }
+        self.mode = mode;
+        self.error = None;
+        self.refresh_grid(cx);
+        match mode {
+            TableMode::Data => self.data.is_none(),
+            TableMode::Structure => self.structure.is_none() && self.designer.is_none(),
+        }
+    }
+
+    pub(super) fn close_blocked(&self) -> bool {
+        self.busy || self.data_pending() || self.transaction.is_some()
     }
 }

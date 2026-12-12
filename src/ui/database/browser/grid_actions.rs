@@ -42,7 +42,7 @@ impl Workbench {
                 || (!page.mongo_view && !page.object.name.starts_with("system.")));
         let can_delete = writable && draft.is_some_and(|draft| draft.can_delete(row));
         let row_editable = writable && draft.is_some_and(|draft| editing::row_editable(draft, row));
-        let marked = draft.is_some_and(|draft| draft.marks().get(row) == Some(&3));
+        let marked = draft.is_some_and(|draft| draft.is_deleted(row));
         let cell = column.and_then(|column| values.get(column)).cloned();
         let field = column.and_then(|column| columns.get(column)).cloned();
         let edit_column = column.map(|column| {
@@ -458,14 +458,7 @@ fn sql_for_row(
     let insert = format!("INSERT INTO {table} ({names}) VALUES ({values});");
     let keys = &draft.metadata.primary_key;
     let update = original
-        .filter(|original| {
-            !keys.is_empty()
-                && keys.iter().all(|&i| {
-                    original
-                        .get(i)
-                        .is_some_and(|cell| !matches!(cell, Cell::Null))
-                })
-        })
+        .filter(|original| draft.metadata.has_row_key(original))
         .map(|original| {
             let predicate = keys
                 .iter()

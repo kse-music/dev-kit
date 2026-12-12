@@ -1,7 +1,7 @@
-use super::SavedPassword;
+use super::{SavedPassword, SqlDraft};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -627,6 +627,50 @@ pub struct SavedDatabase {
     pub table_widths: std::collections::BTreeMap<String, Vec<TableColumnWidths>>,
 }
 impl SavedDatabase {
+    pub fn save_connection(
+        &mut self,
+        mut profile: ConnectionProfile,
+        password: Option<SavedPassword>,
+    ) -> ConnectionProfile {
+        if let Some(password) = password {
+            self.passwords.insert(profile.id.clone(), password);
+        } else {
+            self.passwords.remove(&profile.id);
+        }
+        if let Some(existing) = self.connections.iter_mut().find(|c| c.id == profile.id) {
+            profile.group.clone_from(&existing.group);
+            if profile.config.kind() == existing.config.kind() {
+                if let Some(show) = existing.config.system_objects_visibility() {
+                    profile.config.set_system_objects_visibility(show);
+                }
+                if profile.config.kind() == DriverKind::Elasticsearch {
+                    profile.command.clone_from(&existing.command);
+                }
+            }
+            *existing = profile.clone();
+        } else {
+            self.connections.push(profile.clone());
+        }
+        profile
+    }
+
+    pub fn remove_connections(&mut self, ids: &BTreeSet<String>) {
+        self.connections.retain(|c| !ids.contains(&c.id));
+        for id in ids {
+            self.queries.remove(id);
+            self.passwords.remove(id);
+            self.object_column_widths.remove(id);
+            self.table_widths.remove(id);
+        }
+        if self
+            .active_connection
+            .as_ref()
+            .is_some_and(|id| ids.contains(id))
+        {
+            self.active_connection = self.connections.first().map(|c| c.id.clone());
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         let drivers: BTreeMap<_, _> = self
             .connections
@@ -647,19 +691,12 @@ impl SavedDatabase {
         for (id, queries) in &self.queries {
             let driver = drivers.get(id).context("查询缺少对应连接")?;
             for query in queries {
-                match driver {
-                    DriverKind::Oracle | DriverKind::SqlServer => ensure!(
-                        !query.database.is_empty()
-                            && query.schema.as_deref().is_some_and(|s| !s.is_empty()),
-                        "查询缺少数据库或模式"
-                    ),
-                    DriverKind::Dameng => ensure!(
-                        !query.database.is_empty() && query.schema.is_none(),
-                        "达梦查询的模式无效"
-                    ),
-                    _ => (),
-                }
+                query.validate_scope(*driver)?;
             }
+            ensure!(
+                SqlDraft::name_conflicts(queries).is_empty(),
+                "此目录已有同名查询"
+            );
         }
         Ok(())
     }
@@ -669,13 +706,4 @@ impl SavedDatabase {
 pub struct TableColumnWidths {
     pub table: super::catalog::TableRef,
     pub widths: std::collections::BTreeMap<String, u16>,
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SqlDraft {
-    pub id: usize,
-    pub name: Option<String>,
-    pub modified_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub database: String,
-    pub schema: Option<String>,
-    pub command: String,
 }

@@ -424,7 +424,7 @@ impl Workbench {
                     this.offer_workspace_recovery(window, cx);
                 }
                 "安装包已校验。工作区保存失败，处理后可重试安装。"
-            } else if this.saves.pending || this.saves.timer.is_some() {
+            } else if this.saves.queued_draft() {
                 "安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装并重启」。"
             } else if let Some(feedback) = this.install_blocker(cx) {
                 feedback
@@ -456,11 +456,12 @@ impl Workbench {
         if cx.windows().len() > 1 {
             Some("安装包已校验。请关闭 DevKit 的其他窗口，再点击「安装并重启」。")
         } else if self.saves.busy()
+            || self.saves.recovery.is_some()
             || self.api.request_changed()
             || self.api.history_writes.active
             || self.api.history_writes.pending()
-            || self.database_writes_pending()
-            || self.database_close_edits(cx) != (false, false)
+            || self.database.submitting()
+            || self.database.unsaved_edits(cx) != (false, false)
         {
             Some("安装包已校验。请处理未保存的改动或等待后台写入完成，再点击「安装并重启」。")
         } else {

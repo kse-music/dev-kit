@@ -710,9 +710,14 @@ fn deferred_api_outputs_respect_revision_checks_and_follow_disk_on_recovery() {
     local.api.open_tabs.push(id.clone());
     local.api.active_request = Some(id.clone());
     assert!(store.save(&local).unwrap_err().is::<super::SaveConflict>());
+    let mut second = local.clone();
+    second.api.requests[0].name = "pending rename".into();
+    let local = store.accumulate_recovery(&local, &second).unwrap();
+    assert!(local.api.deferred_outputs.contains(&id));
     let recovery = store.prepare_recovery(local).unwrap();
     assert!(!recovery.has_conflicts());
     let (store, merged) = recovery.commit(false, &[]).unwrap();
+    assert_eq!(merged.api.requests[0].name, "pending rename");
     assert_eq!(merged.api.active_request.as_ref(), Some(&id));
     assert_eq!(merged.api.request_outputs[&id], output(201));
 
@@ -784,7 +789,7 @@ fn api_request_definition_and_output_are_independent_and_exports_are_redacted() 
     assert!(startup.api.deferred_outputs.contains(&request.id));
     startup.api.active_request = Some(request.id.clone());
     startup.api.open_tabs.push(request.id.clone());
-    store.prepare_autosave()(&startup, &Default::default()).unwrap();
+    store.autosave(&startup, &Default::default()).unwrap();
     assert_eq!(
         &store.prepare_request_output()(&request.id).unwrap(),
         workspace.api.request_outputs[&request.id].as_ref()
@@ -1186,6 +1191,119 @@ fn query_scope_is_checked_on_both_save_and_load() {
             )
             .unwrap();
         assert!(store.load().is_err());
+    }
+}
+
+#[test]
+fn recovery_keeps_an_incompatible_driver_change_and_query_edit_separate() {
+    use crate::database::{
+        ConnectionConfig, ConnectionProfile, ServerConfig, SqlDraft, SqliteConfig,
+    };
+    for keep_local in [true, false] {
+        let mut initial = Workspace::default();
+        initial.database.connections.push(ConnectionProfile {
+            id: "db".into(),
+            name: "example".into(),
+            config: ConnectionConfig::Sqlite(SqliteConfig {
+                path: "sample.db".into(),
+            }),
+            group: None,
+            command: String::new(),
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.sqlite3"));
+        store.save(&initial).unwrap();
+        let other = Store::at(store.path().to_owned());
+        let mut disk = other.load().unwrap();
+        disk.database.connections[0].config = ConnectionConfig::Oracle {
+            server: ServerConfig {
+                host: "localhost".into(),
+                port: 1234,
+                user: "example".into(),
+                database: "example".into(),
+                tls: false,
+            },
+            show_system_objects: false,
+        };
+        other.save(&disk).unwrap();
+        let mut local = initial;
+        local
+            .database
+            .save_query(
+                "db",
+                SqlDraft {
+                    name: Some("local".into()),
+                    database: "main".into(),
+                    command: "SELECT 1".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let recovery = store.prepare_recovery(local.clone()).unwrap();
+        assert!(recovery.has_conflicts());
+        let (_, merged) = recovery.commit(keep_local, &[]).unwrap();
+        assert_eq!(
+            merged.database,
+            if keep_local {
+                local.database
+            } else {
+                disk.database
+            }
+        );
+    }
+}
+
+#[test]
+fn recovery_resolves_colliding_query_names_without_losing_independent_edits() {
+    use crate::database::{ConnectionConfig, ConnectionProfile, SqlDraft, SqliteConfig};
+    let query = |id, name: &str| SqlDraft {
+        id,
+        database: "main".into(),
+        name: Some(name.into()),
+        command: format!("SELECT {id}"),
+        ..Default::default()
+    };
+    for keep_local in [true, false] {
+        let mut initial = Workspace::default();
+        initial.database.connections.push(ConnectionProfile {
+            id: "db".into(),
+            name: "example".into(),
+            config: ConnectionConfig::Sqlite(SqliteConfig {
+                path: "sample.db".into(),
+            }),
+            group: None,
+            command: String::new(),
+        });
+        for (id, name) in ["one", "two", "three", "four"].into_iter().enumerate() {
+            initial.database.save_query("db", query(id, name)).unwrap();
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.sqlite3"));
+        store.save(&initial).unwrap();
+        let other = Store::at(store.path().to_owned());
+        let mut disk = other.load().unwrap();
+        disk.database.save_query("db", query(1, "shared")).unwrap();
+        disk.database.save_query("db", query(2, "disk")).unwrap();
+        other.save(&disk).unwrap();
+        let mut local = initial;
+        local.database.save_query("db", query(0, "shared")).unwrap();
+        local.database.save_query("db", query(3, "local")).unwrap();
+        let recovery = store.prepare_recovery(local).unwrap();
+        assert!(recovery.has_conflicts());
+        let (_, merged) = recovery.commit(keep_local, &[]).unwrap();
+        let names: Vec<_> = merged.database.queries["db"]
+            .iter()
+            .map(SqlDraft::display_name)
+            .collect();
+        assert_eq!(
+            names,
+            if keep_local {
+                ["shared", "two", "disk", "local"]
+            } else {
+                ["one", "shared", "disk", "local"]
+            }
+        );
+        assert_eq!(other.load().unwrap().database, merged.database);
     }
 }
 

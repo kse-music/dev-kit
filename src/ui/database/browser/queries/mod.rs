@@ -4,117 +4,14 @@ mod completion;
 mod explain_view;
 mod schema_picker;
 mod view;
-use actions::query_name;
 pub(super) use actions::query_object;
 pub(in crate::ui::database) use chat2db::Sidebar as Chat2dbSidebar;
 pub(in crate::ui) use completion::bindings as sql_completion_bindings;
+use devkit::database::DatabaseSwitch;
 pub(in crate::ui::database) use schema_picker::QuerySchemaPicker;
 
 use super::*;
 use gpui_kit::component::WindowExt;
-
-enum DatabaseSwitch {
-    InSession(oneshot::Receiver<Execution>),
-    Reconnect(Session, oneshot::Receiver<anyhow::Result<String>>),
-}
-
-fn query_waits_for_database(kind: DriverKind, database: &str) -> bool {
-    database.is_empty()
-        && matches!(
-            kind,
-            DriverKind::Postgres | DriverKind::Mongodb | DriverKind::Redis
-        )
-}
-
-pub(super) fn query_config(
-    config: &ConnectionConfig,
-    database: &str,
-) -> anyhow::Result<ConnectionConfig> {
-    let mut config = config.clone();
-    match &mut config {
-        ConnectionConfig::Mysql { server, .. }
-        | ConnectionConfig::Mariadb { server, .. }
-        | ConnectionConfig::Postgres { server, .. }
-        | ConnectionConfig::Kingbase { server, .. } => server.database = database.into(),
-        ConnectionConfig::Mongodb(server) => server.database = database.into(),
-        ConnectionConfig::Redis(server) => {
-            server.database = database.parse().context("无效的 Redis 库号")?
-        }
-        ConnectionConfig::Sqlite(_) => {
-            anyhow::ensure!(matches!(database, "" | "main"), "无效的 SQLite 查询目标")
-        }
-        ConnectionConfig::Dameng { server, .. }
-        | ConnectionConfig::SqlServer { server, .. }
-        | ConnectionConfig::Oracle { server, .. } => {
-            if !database.is_empty() {
-                server.database = database.to_owned();
-            }
-        }
-        ConnectionConfig::Elasticsearch(_) => {
-            anyhow::ensure!(database.is_empty(), "无效的 Elasticsearch 查询目标")
-        }
-    }
-    Ok(config)
-}
-
-impl DatabaseSwitch {
-    fn start(
-        config: &ConnectionConfig,
-        password: &str,
-        pane: &CommandPane,
-        target: &str,
-    ) -> anyhow::Result<Self> {
-        match config {
-            ConnectionConfig::Mysql { .. } | ConnectionConfig::Mariadb { .. } => {
-                let command = format!(
-                    "USE {}",
-                    devkit::database::catalog::quote_identifier(DriverKind::Mysql, target)
-                );
-                let session = pane.session.as_ref().context("查询连接已关闭")?;
-                Ok(Self::InSession(session.execute(command)?))
-            }
-            ConnectionConfig::Postgres { .. }
-            | ConnectionConfig::Kingbase { .. }
-            | ConnectionConfig::SqlServer { .. }
-            | ConnectionConfig::Dameng { .. }
-            | ConnectionConfig::Mongodb(_)
-            | ConnectionConfig::Redis(_) => {
-                let (session, ready) =
-                    Session::connect(query_config(config, target)?, password.into())?;
-                Ok(Self::Reconnect(session, ready))
-            }
-            _ => anyhow::bail!("当前驱动不支持切换数据库"),
-        }
-    }
-
-    // A failed replacement leaves the original session usable. A lost in-session
-    // reply leaves the selected database unknown and requires an explicit reconnect.
-    async fn finish(self) -> (anyhow::Result<Option<Session>>, bool) {
-        match self {
-            Self::Reconnect(session, ready) => (
-                ready
-                    .await
-                    .context("查询后台线程退出")
-                    .and_then(|r| r)
-                    .map(|_| Some(session)),
-                false,
-            ),
-            Self::InSession(reply) => match reply.await {
-                Ok(result) => (
-                    match result.error {
-                        Some(error) => Err(anyhow::anyhow!(error)),
-                        None => Ok(None),
-                    },
-                    result.disconnected,
-                ),
-                Err(error) => (
-                    Err(anyhow::Error::new(error).context("查询后台线程退出")),
-                    true,
-                ),
-            },
-        }
-    }
-}
 
 impl DatabaseConnection {
     pub(super) fn refresh_database_pickers(
@@ -349,7 +246,7 @@ impl Workbench {
         };
         if pane.working()
             || !c.main.connected
-            || (!pane.connected && !query_waits_for_database(kind, current))
+            || (!pane.connected && !kind.query_waits_for_database(current))
             || current == &target
         {
             return;
@@ -389,7 +286,12 @@ impl Workbench {
             .detach();
             return;
         }
-        let change = DatabaseSwitch::start(&c.profile.config, &c.password, pane, &target);
+        let change = DatabaseSwitch::start(
+            &c.profile.config,
+            &c.password,
+            pane.session.as_ref(),
+            &target,
+        );
         let change = match change {
             Ok(change) => change,
             Err(error) => {
@@ -480,7 +382,12 @@ impl Workbench {
             return;
         }
         let database = &connection.drafts[&query].database;
-        if query_waits_for_database(connection.profile.config.kind(), database) {
+        if connection
+            .profile
+            .config
+            .kind()
+            .query_waits_for_database(database)
+        {
             pane.message = "请选择数据库后运行查询".into();
             cx.notify();
             return;
@@ -494,9 +401,13 @@ impl Workbench {
             None
         };
         let (session, ready) =
-            match query_config(&connection.profile.config, database).and_then(|config| {
-                Session::connect_in_schema(config, connection.password.clone(), schema)
-            }) {
+            match connection
+                .profile
+                .config
+                .for_query(database)
+                .and_then(|config| {
+                    Session::connect_in_schema(config, connection.password.clone(), schema)
+                }) {
                 Ok(session) => session,
                 Err(error) => {
                     pane.error = true;
@@ -568,7 +479,7 @@ impl Workbench {
         let name = connection
             .saved_queries
             .get(&query)
-            .map_or_else(|| "无标题查询".into(), |draft| query_name(query, draft));
+            .map_or_else(|| "无标题查询".into(), SqlDraft::display_name);
         dialogs::open(
             w,
             cx,
@@ -657,7 +568,7 @@ impl Workbench {
         let palette = Palette::new(self.workspace.dark);
         let draft = &connection.drafts[&query];
         let name = if connection.saved_queries.contains_key(&query) {
-            query_name(query, draft)
+            draft.display_name()
         } else {
             "无标题查询".to_owned()
         };

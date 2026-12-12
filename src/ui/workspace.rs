@@ -10,16 +10,20 @@ pub(super) enum WorkspaceWrite {
 
 #[derive(Default)]
 pub(super) struct WorkspaceSaves {
-    pub(super) timer: Option<Task<()>>,
+    timer: Option<Task<()>>,
     pub(super) draft: Option<Arc<AtomicBool>>,
     pub(super) pending: bool,
     pub(super) write: Option<WorkspaceWrite>,
-    pub(super) recovery: Option<Box<Workspace>>,
+    pub(super) recovery: Option<Arc<Workspace>>,
 }
 
 impl WorkspaceSaves {
     pub(super) fn busy(&self) -> bool {
         self.write.is_some()
+    }
+
+    pub(super) fn queued_draft(&self) -> bool {
+        self.pending || self.timer.is_some()
     }
 
     pub(super) fn moving(&self) -> bool {
@@ -30,17 +34,54 @@ impl WorkspaceSaves {
         self.write == Some(WorkspaceWrite::Request)
     }
 
-    fn begin(&mut self, mode: WorkspaceWrite) {
-        self.timer.take();
+    fn begin(&mut self, mode: WorkspaceWrite) -> bool {
+        let interrupted = self.timer.take().is_some() || self.pending || self.draft.is_some();
         if let Some(save) = self.draft.take() {
             save.store(true, Ordering::Relaxed);
         }
         self.pending = false;
         self.write = Some(mode);
+        interrupted
+    }
+}
+
+struct SnapshotWrite {
+    store: Store,
+    snapshot: Workspace,
+    previous: Option<Arc<Workspace>>,
+}
+
+impl SnapshotWrite {
+    fn run<T>(
+        mut self,
+        write: impl FnOnce(&Store, &mut Workspace) -> anyhow::Result<T>,
+    ) -> (Workspace, anyhow::Result<T>) {
+        let mut result = write(&self.store, &mut self.snapshot);
+        if let Err(error) = &result
+            && error.is::<SaveConflict>()
+            && let Some(previous) = self.previous
+        {
+            match self.store.accumulate_recovery(&previous, &self.snapshot) {
+                Ok(combined) => self.snapshot = combined,
+                Err(cause) => {
+                    self.snapshot = Arc::unwrap_or_clone(previous);
+                    result = result.map_err(|e| e.context(format!("合并待恢复草稿失败：{cause:#}")))
+                }
+            }
+        }
+        (self.snapshot, result)
     }
 }
 
 impl Workbench {
+    fn snapshot_write(&self, snapshot: Workspace) -> SnapshotWrite {
+        SnapshotWrite {
+            store: self.store.shared(),
+            snapshot,
+            previous: self.saves.recovery.clone(),
+        }
+    }
+
     pub(super) fn save_before_exit(
         &mut self,
         window: &mut Window,
@@ -74,6 +115,7 @@ impl Workbench {
         }));
     }
     pub(super) fn persist(&mut self, cx: &mut Context<Self>) {
+        self.saves.timer.take();
         if self.store.unavailable() {
             return;
         }
@@ -84,13 +126,12 @@ impl Workbench {
         self.saves.pending = false;
         let snapshot = self.workspace_snapshot(self.api.snapshot());
 
-        let save = self.store.prepare_autosave();
+        let save = self.snapshot_write(snapshot);
         let superseded = Arc::new(AtomicBool::new(false));
         self.saves.draft = Some(superseded.clone());
         let flag = superseded.clone();
         let job = cx.background_spawn(async move {
-            let result = save(&snapshot, &flag);
-            (snapshot, result)
+            save.run(|store, snapshot| store.autosave(snapshot, &flag))
         });
         cx.spawn(async move |view, cx| {
             let (snapshot, result) = job.await;
@@ -101,7 +142,7 @@ impl Workbench {
                 this.saves.draft = None;
                 if let Err(error) = result {
                     if error.is::<SaveConflict>() {
-                        this.record_workspace_conflict(snapshot);
+                        this.saves.recovery = Some(Arc::new(snapshot));
                     }
                     this.status = format!("保存草稿失败：{error:#}");
                     this.status_error = true;
@@ -149,7 +190,7 @@ impl Workbench {
 
     pub(super) fn submit_workspace<T: Send + 'static>(
         &mut self,
-        mut snapshot: Workspace,
+        snapshot: Workspace,
         mode: WorkspaceWrite,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -167,22 +208,19 @@ impl Workbench {
             cx.notify();
             return;
         }
-        self.saves.begin(mode);
-        let store = self.store.shared();
+        let interrupted = self.saves.begin(mode);
+        let save = self.snapshot_write(snapshot);
         cx.spawn_in(window, async move |view, cx| {
-            let (snapshot, result) = cx
-                .background_spawn(async move {
-                    let result = write(&store, &mut snapshot);
-                    (snapshot, result)
-                })
-                .await;
+            let (snapshot, result) = cx.background_spawn(async move { save.run(write) }).await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.saves.write = None;
                 let result = match result {
                     Ok(value) => Ok((snapshot, value)),
                     Err(error) => {
                         if error.is::<SaveConflict>() {
-                            this.record_workspace_conflict(snapshot);
+                            this.saves.recovery = Some(Arc::new(snapshot));
+                        } else if interrupted {
+                            this.saves.pending = true;
                         }
                         Err(error)
                     }
@@ -198,28 +236,10 @@ impl Workbench {
         cx.notify();
     }
 
-    fn record_workspace_conflict(&mut self, mut draft: Workspace) {
-        if let Some(previous) = &self.saves.recovery {
-            if draft.api == self.api.snapshot() {
-                draft.api = previous.api.clone();
-            }
-            if draft.database == self.database.snapshot() {
-                draft.database = previous.database.clone();
-            }
-            if draft.models == self.workspace.models {
-                draft.models.clone_from(&previous.models);
-            }
-            if draft.shortcuts == self.workspace.shortcuts {
-                draft.shortcuts.clone_from(&previous.shortcuts);
-            }
-        }
-        self.saves.recovery = Some(Box::new(draft));
-    }
-
     pub(super) fn remember_workspace_recovery(&mut self) {
         if self.saves.recovery.is_none() {
             let draft = self.workspace_snapshot(self.api.snapshot());
-            self.saves.recovery = Some(Box::new(draft));
+            self.saves.recovery = Some(Arc::new(draft));
         }
     }
 
@@ -237,15 +257,15 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let mut draft = (**draft).clone();
-        self.remember_tool_drafts();
-        draft.tool_memory.clone_from(&self.workspace.tool_memory);
+        let draft = Arc::clone(draft);
+        let current = self.workspace_snapshot(self.api.snapshot());
         let store = self.store.shared();
         self.saves.begin(WorkspaceWrite::Modal);
         cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let recovery = store.prepare_recovery(draft)?;
+                    let combined = store.accumulate_recovery(&draft, &current)?;
+                    let recovery = store.prepare_recovery(combined)?;
                     let conflicts = recovery.has_conflicts();
                     Ok::<_, anyhow::Error>((recovery, conflicts))
                 })

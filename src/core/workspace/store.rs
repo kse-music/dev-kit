@@ -157,11 +157,8 @@ impl Store {
     }
 
     /// Run draft persistence off the UI thread using the same revision baseline as manual saves.
-    pub fn prepare_autosave(
-        &self,
-    ) -> impl FnOnce(&Workspace, &AtomicBool) -> Result<()> + Send + 'static + use<> {
-        let store = self.shared();
-        move |workspace, superseded| store.save_changes(workspace, &[], Some(superseded))
+    pub fn autosave(&self, workspace: &Workspace, superseded: &AtomicBool) -> Result<()> {
+        self.save_changes(workspace, &[], Some(superseded))
     }
 
     pub fn prepare_request_output(

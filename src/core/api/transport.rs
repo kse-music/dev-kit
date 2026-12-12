@@ -1,5 +1,5 @@
 use super::{
-    BodyKind, Field, Request, Response, SavedApi, Settings,
+    BodyKind, Field, History, Request, RequestOutput, Response, SavedApi, Settings,
     assertions::{self, Verdict},
     expand_variables, references_sensitive_variable,
 };
@@ -466,6 +466,22 @@ pub struct Step {
     pub error: Option<String>,
 }
 impl Step {
+    pub fn history(&self) -> History {
+        History {
+            id: super::id(),
+            timestamp: chrono::Local::now().to_rfc3339(),
+            request: self.request.clone(),
+            output: Arc::new(RequestOutput {
+                response: self.response.clone(),
+                verdicts: self.verdicts.clone(),
+                error: self.error.clone(),
+            }),
+            status: self.response.as_ref().map(|r| r.status),
+            duration_ms: self.response.as_ref().map(|r| r.duration_ms).unwrap_or(0),
+            outcome: if self.passed() { "通过" } else { "失败" }.into(),
+        }
+    }
+
     pub fn passed(&self) -> bool {
         self.error.is_none()
             && self.verdicts.iter().all(|v| v.passed)
@@ -496,30 +512,38 @@ pub fn run_with_progress(
     mut progress: impl FnMut(&Step),
 ) -> Vec<Step> {
     let mut steps = Vec::new();
-    run_each_step(session, api, requests, stop_on_failure, cancel, |step| {
-        progress(&step);
-        steps.push(step);
-        true
-    });
+    run_each_step(
+        session,
+        &api.settings,
+        api.environment_variables(),
+        requests,
+        stop_on_failure,
+        cancel,
+        |step| {
+            progress(&step);
+            steps.push(step);
+            true
+        },
+    );
     steps
 }
 
 /// Deliver completed responses by value. Returning false stops before the next request.
 pub fn run_each_step(
     session: &Session,
-    api: &SavedApi,
+    settings: &Settings,
+    variables: &[Field],
     requests: Vec<Request>,
     stop_on_failure: bool,
     cancel: &AtomicBool,
     mut consume: impl FnMut(Step) -> bool,
 ) {
-    let variables = api.environment_variables();
     let mut transport = HttpTransport::default();
     for request in requests {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let result = transport.execute(session, &request, &api.settings, variables, cancel);
+        let result = transport.execute(session, &request, settings, variables, cancel);
         let step = match result {
             Ok(response) => {
                 let verdicts = assertions::evaluate_all(&request.assertions, &response, variables);

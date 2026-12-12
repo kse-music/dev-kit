@@ -56,10 +56,7 @@ impl DatabaseConnection {
             ),
             DatabasePage::Table(index) => {
                 let table = &self.browse.tables[index];
-                (
-                    table.busy || table.data_pending() || table.transaction.is_some(),
-                    table.design_dirty(),
-                )
+                (table.close_blocked(), table.design_dirty())
             }
             DatabasePage::NewTable(key) => {
                 let draft = &self.browse.designs[&key];
@@ -81,6 +78,43 @@ impl DatabaseConnection {
             CloseState::Unsaved
         } else {
             CloseState::Ready
+        }
+    }
+}
+
+impl ConnectionBrowser {
+    pub(super) fn remove_table_or_design_tab(
+        &mut self,
+        page: DatabasePage,
+        cx: &mut Context<Workbench>,
+    ) {
+        match page {
+            DatabasePage::Table(index) => {
+                let table = &self.tables[index];
+                if table.es_find.is_some()
+                    && let Some(session) = &self.session
+                {
+                    let response = session.load(BrowseRequest::ElasticsearchIndex {
+                        table: table.object.clone(),
+                        request: ElasticsearchIndexRequest::ReleasePaging,
+                    });
+                    cx.spawn(async move |_, _| {
+                        let result = async {
+                            response?.await.context("数据库浏览线程意外退出")??;
+                            Ok::<_, anyhow::Error>(())
+                        }
+                        .await;
+                        if let Err(error) = result {
+                            log::warn!("释放 Elasticsearch 分页资源失败：{error:#}");
+                        }
+                    })
+                    .detach();
+                }
+                self.remove_table_tab(index);
+            }
+            DatabasePage::NewTable(key) => self.remove_design(key),
+            DatabasePage::NewCollection(key) => self.remove_new_collection(key),
+            _ => unreachable!(),
         }
     }
 }
@@ -231,7 +265,7 @@ impl Workbench {
                 | DatabasePage::NewCollection(_) => {
                     self.database.connections[owner]
                         .browse
-                        .remove_table_or_design_tab(page);
+                        .remove_table_or_design_tab(page, cx);
                     cx.notify();
                 }
                 DatabasePage::Objects => unreachable!(),

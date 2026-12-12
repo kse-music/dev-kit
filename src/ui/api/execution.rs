@@ -67,19 +67,7 @@ impl ApiState {
     }
 
     fn record_step(&mut self, step: Step, body: Option<&BatchBody>, passed: usize) -> api::History {
-        let entry = api::History {
-            id: api::id(),
-            timestamp: chrono::Local::now().to_rfc3339(),
-            request: step.request.clone(),
-            output: Arc::new(api::RequestOutput {
-                response: step.response.clone(),
-                verdicts: step.verdicts.clone(),
-                error: step.error.clone(),
-            }),
-            status: step.response.as_ref().map(|r| r.status),
-            duration_ms: step.response.as_ref().map(|r| r.duration_ms).unwrap_or(0),
-            outcome: if step.passed() { "通过" } else { "失败" }.into(),
-        };
+        let entry = step.history();
         if let Some(response) = &step.response {
             if let Some(body) = body {
                 self.batch_responses.insert(
@@ -162,7 +150,8 @@ impl Workbench {
         self.api_refresh_output(window, cx);
         let generation = self.api.execution.generation;
         let cancel = self.api.execution.cancel.clone();
-        let api = self.api.saved.clone();
+        let settings = self.api.saved.settings.clone();
+        let variables = self.api.saved.environment_variables().to_vec();
         let session = self.api.execution.session.clone();
         let batch_body_buffer = self.api.batch_body_buffer.clone();
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
@@ -172,7 +161,8 @@ impl Workbench {
                 let mut spool_error = None;
                 api::transport::run_each_step(
                     &session,
-                    &api,
+                    &settings,
+                    &variables,
                     requests,
                     stop_on_failure,
                     &cancel,

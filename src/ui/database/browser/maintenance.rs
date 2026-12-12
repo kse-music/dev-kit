@@ -286,7 +286,7 @@ impl Workbench {
                     "目标状态已改变，请重新选择"
                 );
                 let c = target.connection(wb).context("连接已关闭")?;
-                let config = queries::query_config(&c.profile.config, &target.table.database)?;
+                let config = c.profile.config.for_query(&target.table.database)?;
                 let session = Session::connect(config, c.password.clone())?;
                 let i = wb.database.connection_index(&target.connection).unwrap();
                 wb.database.connections[i].browse.changing_table = Some(target.table.clone());

@@ -623,17 +623,17 @@ impl Workbench {
             }
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
-                let refresh = this
+                let Some(connection) = this
                     .database
-                    .connection_index(&target.connection)
-                    .map(|i| &mut this.database.connections[i])
-                    .filter(|c| c.generation == target.generation)
-                    .is_some_and(|c| {
-                        c.browse.index_alias_write = false;
-                        c.browse
-                            .selected_index_panel()
-                            .is_some_and(|(panel, _)| panel.token == token)
-                    });
+                    .current_connection_mut(&target.connection, target.generation)
+                else {
+                    return;
+                };
+                connection.browse.index_alias_write = false;
+                let refresh = connection
+                    .browse
+                    .selected_index_panel()
+                    .is_some_and(|(panel, _)| panel.token == token);
                 let status = result.and_then(|reply| {
                     anyhow::ensure!(
                         matches!(reply, BrowseReply::ElasticsearchAliasAdded),

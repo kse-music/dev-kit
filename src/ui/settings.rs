@@ -932,7 +932,6 @@ impl Workbench {
 
     fn save_appearance_slider(&mut self, released: bool, window: &Window, cx: &mut Context<Self>) {
         if released {
-            self.saves.timer = None;
             self.persist(cx);
         } else {
             self.schedule_save(window, cx);

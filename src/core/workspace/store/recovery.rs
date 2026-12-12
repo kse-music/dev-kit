@@ -30,8 +30,22 @@ pub struct Recovery {
 }
 
 impl Store {
-    pub fn prepare_recovery(&self, local: Workspace) -> Result<Recovery> {
-        let base = match &*self.lock_state() {
+    /// Combine uncommitted saves against the same loaded revision. A newer
+    /// edit wins only where the two attempts changed the same object.
+    pub fn accumulate_recovery(
+        &self,
+        previous: &Workspace,
+        latest: &Workspace,
+    ) -> Result<Workspace> {
+        let state = self.lock_state();
+        let State::Ready { workspace, .. } = &*state else {
+            bail!("工作区没有可用于恢复的已加载版本");
+        };
+        Ok(Merge::workspaces(workspace, latest, previous, true).0)
+    }
+
+    pub fn prepare_recovery(&self, mut local: Workspace) -> Result<Recovery> {
+        let mut base = match &*self.lock_state() {
             State::Ready {
                 workspace,
                 opened_outputs,
@@ -55,6 +69,18 @@ impl Store {
             ..Store::at(path)
         };
         let disk = store.load()?;
+        // Unopened responses follow disk. A response opened in this instance
+        // provides a real baseline for detecting subsequent concurrent edits.
+        for id in std::mem::take(&mut local.api.deferred_outputs) {
+            if base.api.deferred_outputs.remove(&id)
+                && let Some(output) = disk.api.request_outputs.get(&id)
+            {
+                base.api.request_outputs.insert(id.clone(), output.clone());
+            }
+            if let Some(output) = base.api.request_outputs.get(&id) {
+                local.api.request_outputs.insert(id, output.clone());
+            }
+        }
         Ok(Recovery {
             store,
             base,
@@ -80,7 +106,22 @@ impl Recovery {
     }
 
     fn merge(&self, keep_local: bool) -> (Workspace, bool) {
-        let (base, local, disk) = (&self.base, &self.local, &self.disk);
+        Merge::workspaces(&self.base, &self.local, &self.disk, keep_local)
+    }
+}
+
+struct Merge {
+    keep_local: bool,
+    conflicts: bool,
+}
+
+impl Merge {
+    fn workspaces(
+        base: &Workspace,
+        local: &Workspace,
+        disk: &Workspace,
+        keep_local: bool,
+    ) -> (Workspace, bool) {
         let mut out = disk.clone();
         let mut merge = Merge {
             keep_local,
@@ -125,7 +166,7 @@ impl Recovery {
             api.open_tabs => String::clone,
             models.remote => |item| item.id.clone(),
         );
-        self.merge_resources(&mut out, &mut merge);
+        merge.resources(base, local, disk, &mut out);
         macro_rules! maps {
             ($($first:ident $(.$rest:ident)*),+ $(,)?) => {$(
                 out.$first$(.$rest)* = merge.map(
@@ -161,14 +202,7 @@ impl Recovery {
             .filter(|id| out.api.environments.iter().any(|env| env.id == *id));
         (out, merge.conflicts)
     }
-}
 
-struct Merge {
-    keep_local: bool,
-    conflicts: bool,
-}
-
-impl Merge {
     fn choose<'a, T: PartialEq>(&mut self, base: &'a T, local: &'a T, disk: &'a T) -> &'a T {
         if local == base || local == disk {
             return disk;

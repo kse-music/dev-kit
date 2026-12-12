@@ -17,6 +17,92 @@ fn history_page(store: &devkit::workspace::Store) -> devkit::workspace::HistoryP
 }
 
 #[gpui_kit::test]
+fn save_as_conflict_cannot_recover_a_copy_without_its_output(cx: &mut TestAppContext) {
+    use devkit::{
+        api::{Container, Request, RequestOutput},
+        workspace::{Store, Workspace},
+    };
+    let mut initial = Workspace::default();
+    let project = Container::default();
+    let request = Request {
+        parent: Some(project.id.clone()),
+        ..Default::default()
+    };
+    let id = request.id.clone();
+    initial.api.request_outputs.insert(
+        id.clone(),
+        RequestOutput {
+            error: Some("synthetic response".into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    initial.api.containers.push(project);
+    initial.api.requests.push(request);
+    let h = Harness::with_workspace(cx, initial);
+    let other = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let mut external = other.load().unwrap();
+    external.dark = !external.dark;
+    other.save(&external).unwrap();
+    h.update(cx, |view, window, cx| {
+        assert!(view.api.needs_saved_output(&id));
+        let parent = view.api.saved.requests[0].parent.clone();
+        view.api_save_request_as(&id, "copy".into(), parent, window, cx)
+            .unwrap();
+    });
+    h.settle(cx);
+    h.update(cx, |view, _, _| {
+        assert!(view.api.error);
+        let draft = &view.saves.recovery.as_ref().unwrap().api;
+        assert_eq!(draft.requests, external.api.requests);
+        assert!(draft.deferred_outputs.contains(&id));
+        assert_eq!(draft.open_tabs, external.api.open_tabs);
+    });
+}
+
+#[gpui_kit::test]
+fn request_save_preserves_a_concurrent_tree_move(cx: &mut TestAppContext) {
+    use devkit::{
+        api::{Container, Request},
+        workspace::{Store, Workspace},
+    };
+    let mut initial = Workspace::default();
+    let source = Container::default();
+    let destination = Container::default();
+    let request = Request {
+        parent: Some(source.id.clone()),
+        ..Default::default()
+    };
+    let id = request.id.clone();
+    let target = destination.id.clone();
+    initial.api.containers = vec![source, destination];
+    initial.api.requests.push(request);
+    initial.api.open_tabs.push(id.clone());
+    initial.api.active_request = Some(id.clone());
+    let h = Harness::with_workspace(cx, initial);
+    h.click(cx, ("module", 2usize));
+    h.update(cx, |view, window, cx| {
+        let name = view.api.editor.as_ref().unwrap().name.clone();
+        name.update(cx, |s, cx| s.replace_all("at click", window, cx));
+        view.api_changed(super::Change::Request(id.clone(), false), window, cx);
+        view.api_save_request(window, cx);
+        assert!(view.saves.saving_request());
+        view.api.move_tree_resource(&id, target.clone()).unwrap();
+        view.persist(cx);
+    });
+    h.settle(cx);
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap();
+    assert_eq!(saved.api.requests[0].name, "at click");
+    assert_eq!(saved.api.requests[0].parent.as_ref(), Some(&target));
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.api.saved.requests, saved.api.requests);
+        assert!(!view.api.request_changed());
+    });
+}
+
+#[gpui_kit::test]
 fn saved_api_outputs_load_on_open_and_save_captures_the_click_state(cx: &mut TestAppContext) {
     use devkit::{
         api::{Container, Request, RequestOutput, Response, assertions::Assertion},

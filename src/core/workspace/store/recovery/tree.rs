@@ -1,7 +1,7 @@
-use super::{Merge, Recovery};
+use super::Merge;
 use crate::{
     api::{Container, Request, RequestOutput},
-    database::{ConnectionGroup, ConnectionProfile, SavedPassword},
+    database::{ConnectionGroup, ConnectionProfile, SavedPassword, SqlDraft},
     workspace::Workspace,
 };
 use std::{
@@ -45,10 +45,16 @@ impl<'a> Node<'a> {
             Self::Container(c) => out.api.containers.push((*c).clone()),
             Self::Request(r, output) => {
                 out.api.requests.push((*r).clone());
-                if let Output::Loaded(Some(value)) = output {
-                    out.api
-                        .request_outputs
-                        .insert(r.id.clone(), Arc::clone(value));
+                match output {
+                    Output::Loaded(Some(value)) => {
+                        out.api
+                            .request_outputs
+                            .insert(r.id.clone(), Arc::clone(value));
+                    }
+                    Output::Deferred => {
+                        out.api.deferred_outputs.insert(r.id.clone());
+                    }
+                    Output::Loaded(None) => (),
                 }
             }
             Self::Group(g) => out.database.groups.push((*g).clone()),
@@ -71,7 +77,7 @@ struct Tree<'a> {
 }
 
 impl<'a> Tree<'a> {
-    fn new(w: &'a Workspace, base: &'a Workspace, local: &Workspace, disk: &'a Workspace) -> Self {
+    fn new(w: &'a Workspace) -> Self {
         let mut nodes = BTreeMap::new();
         let mut order = Vec::new();
         let mut add = |id, node| {
@@ -82,18 +88,10 @@ impl<'a> Tree<'a> {
             add(ResourceId::Api(&c.id), Node::Container(c));
         }
         for r in &w.api.requests {
-            // Unopened outputs follow disk. An explicitly replaced output is a local edit.
-            let output = if !w.api.deferred_outputs.contains(&r.id) {
-                Output::Loaded(w.api.request_outputs.get(&r.id))
-            } else if local.api.deferred_outputs.contains(&r.id) {
-                Output::Loaded(
-                    base.api
-                        .request_outputs
-                        .get(&r.id)
-                        .or_else(|| disk.api.request_outputs.get(&r.id)),
-                )
-            } else {
+            let output = if w.api.deferred_outputs.contains(&r.id) {
                 Output::Deferred
+            } else {
+                Output::Loaded(w.api.request_outputs.get(&r.id))
             };
             add(ResourceId::Api(&r.id), Node::Request(r, output));
         }
@@ -129,6 +127,16 @@ impl<'a> Tree<'a> {
                 }
                 _ => false,
             };
+            // Queries belong to the driver that defined their database and schema.
+            if queries_changed
+                && let Node::Connection(current, _) = node
+                && let Some(Node::Connection(original, _)) = base.nodes.get(&id)
+                && let Some(Node::Connection(remote, _)) = other.nodes.get(&id)
+                && remote.config.kind() != original.config.kind()
+                && remote.config.kind() != current.config.kind()
+            {
+                conflicts.insert(id);
+            }
             if !queries_changed && base.nodes.get(&id) == Some(node) {
                 continue;
             }
@@ -156,19 +164,23 @@ impl<'a> Tree<'a> {
     }
 }
 
-impl Recovery {
-    pub(super) fn merge_resources(&self, out: &mut Workspace, merge: &mut Merge) {
-        let (base, local, disk) = (&self.base, &self.local, &self.disk);
-        let [base_tree, local_tree, disk_tree] =
-            [base, local, disk].map(|w| Tree::new(w, base, local, disk));
+impl Merge {
+    pub(super) fn resources(
+        &mut self,
+        base: &Workspace,
+        local: &Workspace,
+        disk: &Workspace,
+        out: &mut Workspace,
+    ) {
+        let [base_tree, local_tree, disk_tree] = [base, local, disk].map(Tree::new);
         let mut conflicts = BTreeSet::new();
         local_tree.find_conflicts(&base_tree, &disk_tree, &mut conflicts);
         disk_tree.find_conflicts(&base_tree, &local_tree, &mut conflicts);
-        merge.conflicts |= !conflicts.is_empty();
+        self.conflicts |= !conflicts.is_empty();
 
         // A move can put the same request under different deleted parents on each side.
         // Resolve the full path in the chosen tree before merging unrelated nodes.
-        let (chosen, other) = if merge.keep_local {
+        let (chosen, other) = if self.keep_local {
             (&local_tree, &disk_tree)
         } else {
             (&disk_tree, &local_tree)
@@ -183,6 +195,7 @@ impl Recovery {
         out.api.containers.clear();
         out.api.requests.clear();
         out.api.request_outputs.clear();
+        out.api.deferred_outputs.clear();
         out.database.groups.clear();
         out.database.connections.clear();
         out.database.passwords.clear();
@@ -195,7 +208,7 @@ impl Recovery {
             let node = if conflicts.contains(id) {
                 chosen.nodes.get(id)
             } else {
-                *merge.choose(
+                *self.choose(
                     &base_tree.nodes.get(id),
                     &local_tree.nodes.get(id),
                     &disk_tree.nodes.get(id),
@@ -214,7 +227,7 @@ impl Recovery {
                 }
                 continue;
             }
-            let queries = merge.list(
+            let mut queries = self.list(
                 base.database
                     .queries
                     .get(&connection.id)
@@ -230,9 +243,38 @@ impl Recovery {
                     .map_or(&[], Vec::as_slice),
                 |query| query.id,
             );
+            let preferred = chosen.workspace.database.queries.get(&connection.id);
+            self.resolve_query_names(&mut queries, preferred.map_or(&[], Vec::as_slice));
             if !queries.is_empty() {
                 out.database.queries.insert(connection.id.clone(), queries);
             }
+        }
+    }
+
+    // Different IDs can acquire the same name on opposite sides. Restoring
+    // one name can expose another collision in a chain of renames.
+    fn resolve_query_names(&mut self, queries: &mut Vec<SqlDraft>, preferred: &[SqlDraft]) {
+        let mut collisions = SqlDraft::name_conflicts(queries);
+        if collisions.is_empty() {
+            return;
+        }
+        self.conflicts = true;
+        let preferred: BTreeMap<_, _> = preferred.iter().map(|q| (q.id, q)).collect();
+        let mut resolved = BTreeSet::new();
+        while !collisions.is_empty() {
+            queries.retain_mut(|query| {
+                if !collisions.contains(&query.id) {
+                    return true;
+                }
+                resolved.insert(query.id);
+                let Some(replacement) = preferred.get(&query.id) else {
+                    return false;
+                };
+                query.clone_from(replacement);
+                true
+            });
+            collisions = SqlDraft::name_conflicts(queries);
+            collisions.retain(|id| !resolved.contains(id));
         }
     }
 }

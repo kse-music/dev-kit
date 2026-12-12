@@ -146,9 +146,7 @@ impl Workbench {
                     request.name = api::Request::default().name;
                 }
                 let mut saved = self.api.snapshot();
-                saved.requests.push(*request);
-                saved.open_tabs.push(id.clone());
-                saved.active_request = Some(id.clone());
+                saved.open_new_request(*request);
                 if let Some(history) = &history {
                     saved
                         .request_outputs

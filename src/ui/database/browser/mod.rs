@@ -1,6 +1,6 @@
 use super::*;
 use devkit::database::catalog::design::ItemGroup;
-use devkit::database::catalog::edit::{CommitOutcome, EditMetadata, EditValue, RowChange};
+use devkit::database::catalog::edit::{CommitOutcome, EditValue, RowChange};
 use devkit::database::catalog::{
     BrowseReply, BrowseRequest, Browser, CatalogNamespace, ElasticsearchFind,
     ElasticsearchIndexRequest, PgObjectKind, SqlObjectKind, SqliteObjectKind, TABLE_PAGE_SIZE,
@@ -1046,15 +1046,6 @@ pub(super) struct ConnectionBrowser {
     pub(super) page: DatabasePage,
 }
 impl ConnectionBrowser {
-    fn remove_table_or_design_tab(&mut self, page: DatabasePage) {
-        match page {
-            DatabasePage::Table(index) => self.remove_table_tab(index),
-            DatabasePage::NewTable(key) => self.remove_design(key),
-            DatabasePage::NewCollection(key) => self.remove_new_collection(key),
-            _ => unreachable!(),
-        }
-    }
-
     pub(super) fn changing_database(&self, database: &str) -> bool {
         self.changing_table
             .as_ref()
@@ -1094,14 +1085,19 @@ impl ConnectionBrowser {
             || self.new_collections.values().any(|d| d.edited(cx))
             || self.catalog_editors.values().any(|editor| editor.dirty(cx))
     }
-    pub(super) fn working(&self) -> bool {
+    pub(super) fn submitting(&self) -> bool {
         self.changing_table.is_some()
             || self.index_alias_write
+            || self.catalog_editors.values().any(|editor| editor.busy)
+            || self.tables.iter().any(|table| table.submitting)
+    }
+
+    pub(super) fn working(&self) -> bool {
+        self.submitting()
             || self.pg_function_loading
             || self.loading
             || self.nodes.iter().any(Node::loading)
             || self.tables.iter().any(|table| table.busy)
-            || self.catalog_editors.values().any(|editor| editor.busy)
     }
     fn active_table(&self) -> Option<usize> {
         if let DatabasePage::Table(index) = self.page {

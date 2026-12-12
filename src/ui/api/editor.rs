@@ -169,16 +169,7 @@ impl RequestEditor {
             .unwrap_or_else(|| "GET".into());
         if url_changed {
             let previous: Vec<_> = self.query.iter().map(|f| f.read(cx)).collect();
-            r.query.clear();
-            r.set_url(self.url.read(cx).value().as_ref());
-            if api::query_string(&previous) == api::query_string(&r.query) {
-                r.query = previous;
-            } else {
-                for field in &mut r.query {
-                    field.secret = previous
-                        .iter()
-                        .any(|old| old.secret && old.name == field.name);
-                }
+            if r.update_address(self.url.read(cx).value().as_ref(), previous) {
                 let change = Change::Request(self.id.clone(), false);
                 self.query = r
                     .query
@@ -197,12 +188,7 @@ impl RequestEditor {
             }
         } else {
             r.query = self.query.iter().map(|f| f.read(cx)).collect();
-            let query = api::query_string(&r.query);
-            let url = if query.is_empty() {
-                r.url.clone()
-            } else {
-                format!("{}?{query}", r.url)
-            };
+            let url = request_address(r);
             if self.url.read(cx).value().as_ref() != url {
                 self.url.update(cx, |s, cx| s.set_value(url, window, cx));
             }

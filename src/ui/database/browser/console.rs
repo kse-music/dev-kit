@@ -58,7 +58,10 @@ impl Workbench {
         } else {
             format!("{} / {}", c.profile.name, target.table.database)
         };
-        let connection = queries::query_config(&c.profile.config, &target.table.database)
+        let connection = c
+            .profile
+            .config
+            .for_query(&target.table.database)
             .and_then(|config| Session::connect(config, c.password.clone()));
         let bounds = Bounds::centered(None, size(px(680.), px(400.)), cx);
         let result = gpui_kit::open_window(

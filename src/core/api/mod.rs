@@ -11,6 +11,8 @@ use std::{
 pub mod assertions;
 pub mod exchange;
 pub mod preview;
+mod request;
+pub use request::{raw_header_text, request_address, updated_raw_headers};
 pub mod transport;
 
 pub fn id() -> String {
@@ -655,18 +657,25 @@ impl SavedApi {
         Ok(out)
     }
     pub fn move_resource(&mut self, resource: &str, parent: Option<String>) -> Result<()> {
-        let mut next = self.clone();
-        if let Some(r) = next.requests.iter_mut().find(|r| r.id == resource) {
-            r.parent = parent.clone();
-        } else if let Some(c) = next.containers.iter_mut().find(|c| c.id == resource) {
-            c.parent = parent.clone();
-        } else {
-            bail!("资源不存在");
+        let previous = std::mem::replace(self.resource_parent_mut(resource)?, parent);
+        if let Err(error) = self.validate() {
+            *self.resource_parent_mut(resource)? = previous;
+            return Err(error);
         }
-        next.validate()?;
-        *self = next;
         Ok(())
     }
+
+    fn resource_parent_mut(&mut self, id: &str) -> Result<&mut Option<String>> {
+        if let Some(request) = self.requests.iter_mut().find(|request| request.id == id) {
+            return Ok(&mut request.parent);
+        }
+        self.containers
+            .iter_mut()
+            .find(|c| c.id == id)
+            .map(|c| &mut c.parent)
+            .context("资源不存在")
+    }
+
     pub fn duplicate_resource(&mut self, resource: &str) -> Result<String> {
         let mut ids = vec![resource.to_string()];
         for _ in 0..self.containers.len() {

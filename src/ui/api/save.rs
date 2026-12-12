@@ -4,11 +4,11 @@ struct CapturedOutput {
     output: api::RequestOutput,
     deferred: Option<String>,
     batch: Option<BatchResponse>,
-    checks: Option<(Vec<Assertion>, Vec<ApiField>)>,
+    recheck: bool,
 }
 
 impl CapturedOutput {
-    fn write_to(self, saved: &mut SavedApi, target: String, store: &Store) -> Result<()> {
+    fn load(self, store: &Store) -> Result<api::RequestOutput> {
         let mut output = match self.deferred {
             Some(id) => store.prepare_request_output()(&id)?,
             None => self.output,
@@ -16,32 +16,12 @@ impl CapturedOutput {
         if output.response.is_none() {
             output.response = self.batch.as_ref().map(BatchResponse::load).transpose()?;
         }
-        if let Some(((assertions, variables), response)) = self.checks.zip(output.response.as_ref())
-        {
-            output.verdicts = api::assertions::evaluate_all(&assertions, response, &variables);
-        }
-        saved.deferred_outputs.remove(&target);
-        if output == api::RequestOutput::default() {
-            saved.request_outputs.remove(&target);
-        } else {
-            saved.request_outputs.insert(target, Arc::new(output));
-        }
-        Ok(())
+        Ok(output)
     }
 }
 
 impl ApiState {
     fn capture_output(&self, source: &str) -> CapturedOutput {
-        let checks = (self.assertion_checks.contains_key(source)
-            || self.deferred_assertions.contains(source))
-        .then(|| self.request_by_id(source))
-        .flatten()
-        .map(|request| {
-            (
-                request.assertions.clone(),
-                self.saved.environment_variables().to_vec(),
-            )
-        });
         CapturedOutput {
             output: api::RequestOutput {
                 response: self.responses.get(source).cloned(),
@@ -50,16 +30,20 @@ impl ApiState {
             },
             deferred: self.needs_saved_output(source).then(|| source.to_owned()),
             batch: self.batch_responses.get(source).cloned(),
-            checks,
+            recheck: self.assertion_checks.contains_key(source)
+                || self.deferred_assertions.contains(source),
         }
     }
 
-    fn request_saved(&mut self, saved: SavedApi, draft: Option<&api::Request>) -> bool {
-        self.saved.requests = saved.requests;
-        self.saved.request_outputs = saved.request_outputs;
-        self.saved.deferred_outputs = saved.deferred_outputs;
+    fn request_saved(
+        &mut self,
+        saved: SavedApi,
+        target: &str,
+        draft: Option<&api::Request>,
+    ) -> Result<bool> {
+        self.saved.apply_request_save(saved, target)?;
         self.request_tree.get_mut().take();
-        let unchanged = self.edited.as_ref() == draft;
+        let unchanged = self.edited.as_ref() == draft || !self.request_changed();
         self.message = if unchanged {
             self.edited = None;
             tr("请求已保存")
@@ -68,7 +52,7 @@ impl ApiState {
         }
         .into();
         self.error = false;
-        unchanged
+        Ok(unchanged)
     }
 }
 
@@ -97,9 +81,6 @@ impl Workbench {
             }
         }
         let request = self.api.request_by_id(id).context("没有待保存的请求")?;
-        if let Some(headers) = &request.raw_headers {
-            parse_raw_headers(headers)?;
-        }
         Ok(request.clone())
     }
     pub(super) fn api_save_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,14 +104,7 @@ impl Workbench {
                 .id
                 .clone();
             let request = self.api_request_to_save(&id, window, cx)?;
-            ensure!(!request.name.trim().is_empty(), "请求名称不能为空");
-            let mut saved = self.api.snapshot();
-            *saved
-                .requests
-                .iter_mut()
-                .find(|r| r.id == id)
-                .context("请求不存在")? = request;
-            self.api_commit_request_snapshot(saved, &id, &id, after, window, cx)
+            self.api_commit_request_snapshot(&id, request, after, window, cx)
         })();
         self.api.result(result);
         cx.notify();
@@ -144,22 +118,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let mut request = self.api_request_to_save(source, window, cx)?;
-        let target = api::id();
-        request.id = target.clone();
+        request.id = api::id();
         request.name = name;
         request.parent = parent;
-        let mut saved = self.api.snapshot();
-        saved.requests.push(request);
-        saved.open_tabs.push(target.clone());
-        saved.active_request = Some(target.clone());
-        self.api_commit_request_snapshot(
-            saved,
-            source,
-            &target,
-            AfterRequestSave::OpenCopy,
-            window,
-            cx,
-        )
+        self.api_commit_request_snapshot(source, request, AfterRequestSave::OpenCopy, window, cx)
     }
     pub(super) fn api_load_request_output(&mut self, target: &str) {
         if let Some(output) = self.api.saved.request_outputs.get(target).cloned() {
@@ -168,14 +130,26 @@ impl Workbench {
     }
     fn api_commit_request_snapshot(
         &mut self,
-        saved: SavedApi,
         source: &str,
-        target: &str,
+        request: api::Request,
         after: AfterRequestSave,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         ensure!(!self.saves.busy(), "工作区正在保存，请稍后再试");
+        request.validate_for_save()?;
+        let target = request.id.clone();
+        let mut saved = self.api.snapshot();
+        let copy = if target == source {
+            *saved
+                .requests
+                .iter_mut()
+                .find(|r| r.id == source)
+                .context("请求不存在")? = request;
+            None
+        } else {
+            Some(request)
+        };
         let output = self.api.capture_output(source);
         let draft = self
             .api
@@ -183,7 +157,6 @@ impl Workbench {
             .as_ref()
             .filter(|request| request.id == source)
             .cloned();
-        let target = target.to_owned();
         let saved_id = target.clone();
         let snapshot = self.workspace_snapshot(saved);
         self.api.message = tr("正在保存请求…").into();
@@ -194,19 +167,28 @@ impl Workbench {
             window,
             cx,
             move |store, snapshot| {
-                output.write_to(&mut snapshot.api, saved_id, store)?;
+                let recheck = output.recheck;
+                let output = output.load(store)?;
+                // A read conflict must not leave a partial copy in the recovery draft.
+                if let Some(copy) = copy {
+                    snapshot.api.open_new_request(copy);
+                }
+                snapshot
+                    .api
+                    .set_request_output(&saved_id, output, recheck)?;
                 store.save(snapshot)
             },
             move |this, result, window, cx| {
-                let saved = match result.context("保存请求失败") {
-                    Ok((saved, ())) => saved.api,
+                let applied = result.and_then(|(saved, ())| {
+                    this.api.request_saved(saved.api, &target, draft.as_ref())
+                });
+                match applied.context("保存请求失败") {
+                    Ok(true) => (),
+                    Ok(false) => return,
                     Err(error) => {
                         this.api.result(Err(error));
                         return;
                     }
-                };
-                if !this.api.request_saved(saved, draft.as_ref()) {
-                    return;
                 }
                 match after {
                     AfterRequestSave::Stay => (),

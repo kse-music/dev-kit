@@ -630,45 +630,25 @@ impl Workbench {
         if form.testing() {
             return Ok(());
         }
-        let (mut profile, password) = form.values(cx)?;
+        let (profile, password) = form.values(cx)?;
         let index = form
             .editing
             .as_ref()
             .map(|id| self.database.connection_index(id).context("连接已移除"))
             .transpose()?;
-        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
-        let saved = &mut snapshot.database;
         if let Some(index) = index {
             let existing = &self.database.connections[index];
             anyhow::ensure!(existing.can_manage(cx), "请在连接操作结束后保存。");
             anyhow::ensure!(
-                !existing
-                    .query_tabs
-                    .keys()
-                    .any(|&query| existing.query_is_dirty(query, cx)),
+                !existing.has_unsaved_queries(cx),
                 "请先保存或关闭该连接中有未保存修改的查询。"
             );
-            profile.group = existing.profile.group.clone();
-            if profile.config.kind() == existing.profile.config.kind()
-                && let Some(show) = existing.profile.config.system_objects_visibility()
-            {
-                profile.config.set_system_objects_visibility(show);
-            }
-            if profile.config.kind() == DriverKind::Elasticsearch
-                && existing.profile.config.kind() == DriverKind::Elasticsearch
-            {
-                profile.command = existing.profile.command.clone();
-            }
-            saved.connections[index] = profile.clone();
-        } else {
-            saved.connections.push(profile.clone());
         }
+        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
         let saved_password = SavedPassword::new(password.clone());
-        if let Some(password) = &saved_password {
-            saved.passwords.insert(profile.id.clone(), password.clone());
-        } else {
-            saved.passwords.remove(&profile.id);
-        }
+        let profile = snapshot
+            .database
+            .save_connection(profile, saved_password.clone());
         self.save_workspace(
             snapshot,
             WorkspaceWrite::Modal,
@@ -681,7 +661,7 @@ impl Workbench {
                     }
                     return;
                 }
-                this.apply_database_form(profile, password, saved_password, index, window, cx);
+                this.apply_database_form(profile, password, saved_password, window, cx);
             },
         );
         Ok(())
@@ -692,19 +672,20 @@ impl Workbench {
         profile: ConnectionProfile,
         password: String,
         saved_password: Option<SavedPassword>,
-        index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = profile.id.clone();
         let mut reopen = false;
-        if let Some(index) = index {
+        if let Some(index) = self.database.connection_index(&id) {
             let connection = &mut self.database.connections[index];
             reopen = connection.main.connected;
             if profile.config.kind() != connection.profile.config.kind() {
                 let mut replacement = DatabaseConnection::new(profile, window, cx);
                 replacement.object_column_widths =
                     std::mem::take(&mut connection.object_column_widths);
+                replacement.generation = connection.generation;
+                replacement.table_widths = std::mem::take(&mut connection.table_widths);
                 replacement.saved_queries = std::mem::take(&mut connection.saved_queries);
                 replacement.next_query = connection.next_query;
                 *connection = replacement;

@@ -43,6 +43,15 @@ pub enum CommitOutcome {
     Unknown { message: String },
 }
 impl EditMetadata {
+    pub fn has_row_key(&self, original: &[Cell]) -> bool {
+        !self.primary_key.is_empty()
+            && self.primary_key.iter().all(|&index| {
+                original
+                    .get(index)
+                    .is_some_and(|value| !matches!(value, Cell::Null))
+            })
+    }
+
     pub(crate) fn validate(&self, columns: &[String], changes: &[RowChange]) -> Result<()> {
         ensure!(
             self.read_only_reason.is_none(),
@@ -65,12 +74,7 @@ impl EditMetadata {
             if let Some(original) = original {
                 ensure!(!self.primary_key.is_empty(), "无主键表不能安全修改或删除行");
                 ensure!(original.len() == columns.len(), "原始行与表结构不匹配");
-                ensure!(
-                    self.primary_key
-                        .iter()
-                        .all(|&index| !matches!(original[index], Cell::Null)),
-                    "主键值缺失"
-                );
+                ensure!(self.has_row_key(original), "主键值缺失");
             }
             if let Some(values) = values {
                 ensure!(values.len() == columns.len(), "编辑行与表结构不匹配");

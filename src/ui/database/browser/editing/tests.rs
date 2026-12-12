@@ -1,16 +1,17 @@
-use super::{Cell, EditMetadata, EditValue, TableDraft, ValueMode};
+use super::{Cell, EditValue, TableDraft, ValueMode};
 use crate::ui::database::DatabaseConnection;
 use crate::ui::database::test_support::nosql_crud_server;
 use crate::ui::database::test_support::{choose_connection_menu, choose_tree_menu};
 use crate::ui::test_support::Harness;
 use devkit::database::catalog::TableRef;
-use devkit::database::catalog::edit::EditColumn;
-use devkit::database::{ConnectionConfig, ConnectionProfile, ResultSet, ServerConfig, Session};
+use devkit::database::catalog::edit::{EditColumn, EditMetadata};
+use devkit::database::{
+    ConnectionConfig, ConnectionProfile, DriverKind, ResultSet, ServerConfig, Session,
+};
 use futures::executor::block_on;
 use gpui_kit::{AppContext, SharedString, TestAppContext, test::TestWindowExt};
 #[gpui_kit::test]
 fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut TestAppContext) {
-    use devkit::database::DriverKind;
     use nosql_crud_server::*;
     let mongo = MongoFixture::new();
     let redis = RedisFixture::new();
@@ -332,6 +333,42 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
 }
 
 #[test]
+fn incomplete_composite_keys_block_edits_and_keep_a_multirow_paste_atomic() {
+    let data = ResultSet {
+        columns: vec!["tenant".into(), "id".into(), "note".into()],
+        rows: vec![
+            vec![Cell::Text("a".into()), Cell::Text("1".into()), Cell::Null],
+            vec![Cell::Text("a".into()), Cell::Null, Cell::Null],
+        ],
+        ..Default::default()
+    };
+    let metadata = EditMetadata {
+        columns: data
+            .columns
+            .iter()
+            .map(|name| EditColumn {
+                name: name.clone(),
+                generated: false,
+                binary: false,
+                json_type: None,
+            })
+            .collect(),
+        primary_key: vec![0, 1],
+        ..Default::default()
+    };
+    let mut draft = TableDraft::new(DriverKind::Sqlite, &data, metadata);
+    assert!(draft.editable(0, 2));
+    assert!(draft.can_delete(0));
+    assert!(!draft.editable(1, 2));
+    assert!(!draft.can_delete(1));
+    let rows = vec![vec![EditValue::Value(Cell::Text("changed".into()))]; 2];
+    assert!(draft.paste_sql_rows(Some(0), &[2], rows.clone()).is_err());
+    assert!(!draft.pending());
+    assert_eq!(draft.paste_sql_rows(None, &[2], rows).unwrap(), 2);
+    assert_eq!(draft.changes().len(), 2);
+}
+
+#[test]
 fn staging_distinguishes_defaults_null_empty_and_reverts_to_clean() {
     let data = ResultSet {
         columns: vec!["id".into(), "note".into()],
@@ -356,7 +393,7 @@ fn staging_distinguishes_defaults_null_empty_and_reverts_to_clean() {
         primary_key: vec![0],
         ..Default::default()
     };
-    let mut draft = TableDraft::new(&data, metadata);
+    let mut draft = TableDraft::new(DriverKind::Sqlite, &data, metadata);
     assert!(!draft.pending());
     draft.rows[0].values[1] = EditValue::Value(Cell::Text(String::new()));
     assert!(draft.pending());
@@ -961,6 +998,7 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
             cx,
         );
         let mut draft = TableDraft::new(
+            DriverKind::Mysql,
             &ResultSet {
                 columns: vec!["note".into()],
                 rows: vec![vec![Cell::Text("before".into())]],
@@ -1114,7 +1152,8 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         );
         assert!(!saved.contains("UI暂存"));
         h.update(cx, |view, window, cx| {
-            assert!(!view.guard_database_close(window, cx))
+            view.request_close(window, cx);
+            assert!(!view.saves.busy());
         });
         assert!(h.confirmation(cx).is_some());
         h.answer_confirmation(cx, "继续编辑");

@@ -113,6 +113,142 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn failed_manual_write_does_not_drop_scheduled_tool_drafts(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "saved");
+    h.update(cx, |view, window, cx| {
+        view.tabs[0].draft.input = "scheduled".into();
+        view.schedule_save(window, cx);
+        let snapshot = view.workspace_snapshot(view.api.snapshot());
+        view.submit_workspace(
+            snapshot,
+            super::WorkspaceWrite::Request,
+            window,
+            cx,
+            |_, _| Err::<(), _>(anyhow::anyhow!("synthetic output read failed")),
+            |_, result, _, _| assert!(result.is_err()),
+        );
+    });
+    h.settle(cx);
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap();
+    assert_eq!(saved.tool_draft(Tool::Base64).unwrap().input, "scheduled");
+}
+
+#[gpui_kit::test]
+fn conflicting_saves_accumulate_distinct_edits_in_the_same_module(cx: &mut TestAppContext) {
+    use devkit::api::{Container, Request};
+    let mut initial = Workspace::default();
+    let project = Container::default();
+    for name in ["first", "second"] {
+        initial.api.requests.push(Request {
+            name: name.into(),
+            parent: Some(project.id.clone()),
+            ..Default::default()
+        });
+    }
+    initial.api.containers.push(project);
+    let h = Harness::with_workspace(cx, initial);
+    let other = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let mut external = other.load().unwrap();
+    external.api_sidebar_width = 325;
+    other.save(&external).unwrap();
+
+    for index in [0, 1] {
+        h.update(cx, |view, window, cx| {
+            let mut saved = view.api.snapshot();
+            saved.requests[index].name.push_str("-edited");
+            let snapshot = view.workspace_snapshot(saved);
+            view.save_workspace(
+                snapshot,
+                super::WorkspaceWrite::Modal,
+                window,
+                cx,
+                |_, result, _, _| {
+                    assert!(result.unwrap_err().is::<super::SaveConflict>());
+                },
+            );
+        });
+        h.settle(cx);
+    }
+    h.update(cx, |view, window, cx| {
+        view.offer_workspace_recovery(window, cx)
+    });
+    h.settle(cx);
+    h.answer_confirmation(cx, "保留草稿并重新载入");
+    h.settle(cx);
+    let merged = other.load().unwrap();
+    assert_eq!(merged.api.requests[0].name, "first-edited");
+    assert_eq!(merged.api.requests[1].name, "second-edited");
+    assert_eq!(merged.api_sidebar_width, 325);
+}
+
+#[gpui_kit::test]
+fn exit_does_not_silently_drop_an_unapplied_conflicting_save(cx: &mut TestAppContext) {
+    let h = Harness::with_workspace(cx, Workspace::default());
+    h.update(cx, |view, _, cx| view.persist(cx));
+    h.settle(cx);
+    let other = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let mut disk = other.load().unwrap();
+    disk.api_sidebar_width = 317;
+    other.save(&disk).unwrap();
+
+    h.update(cx, |view, window, cx| {
+        let mut snapshot = view.workspace_snapshot(view.api.snapshot());
+        snapshot.database_sidebar_width = 370;
+        view.save_workspace(
+            snapshot,
+            super::WorkspaceWrite::Modal,
+            window,
+            cx,
+            |_, result, _, _| assert!(result.unwrap_err().is::<super::SaveConflict>()),
+        );
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        assert!(view.saves.recovery.is_some());
+        view.request_close(window, cx);
+    });
+    h.settle(cx);
+    assert_eq!(h.confirmation(cx).unwrap().0, "恢复工作区");
+    h.answer_confirmation(cx, "保留草稿并重新载入");
+    h.settle(cx);
+    let saved = other.load().unwrap();
+    assert_eq!(saved.database_sidebar_width, 370);
+    assert_eq!(saved.api_sidebar_width, 317);
+}
+
+#[gpui_kit::test]
+fn recovery_includes_changes_queued_after_the_conflict(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Base64, "initial");
+    let other = Store::at(h.directory.path().join("workspace.sqlite3"));
+    let mut disk = other.load().unwrap();
+    disk.api_sidebar_width = 321;
+    other.save(&disk).unwrap();
+    h.update(cx, |view, _, cx| {
+        view.tabs[0].draft.input = "local edit".into();
+        view.persist(cx);
+    });
+    h.settle(cx);
+    h.update(cx, |view, window, cx| {
+        assert!(view.saves.recovery.is_some());
+        view.workspace.database_sidebar_width = 369;
+        view.schedule_save(window, cx);
+        view.offer_workspace_recovery(window, cx);
+    });
+    h.settle(cx);
+    h.answer_confirmation(cx, "保留草稿并重新载入");
+    h.settle(cx);
+    let restored = other.load().unwrap();
+    assert_eq!(restored.database_sidebar_width, 369);
+    assert_eq!(restored.api_sidebar_width, 321);
+    assert_eq!(
+        restored.tool_draft(Tool::Base64).unwrap().input,
+        "local edit"
+    );
+}
+
+#[gpui_kit::test]
 fn exit_includes_a_draft_queued_during_the_final_save(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "initial");
     h.update(cx, |view, window, cx| {
