@@ -29,14 +29,14 @@ pub(super) fn copy_item(label: &str, text: String, row: Option<RowClipboard>) ->
     })
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn paste_table_rows(
         &mut self,
         token: u64,
         start: Option<usize>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((_, table)) = self.active_data_page(token) else {
+        let Some((_, table)) = self.database.active_data_page(token) else {
             return;
         };
         if table.busy || table.uncertain || table.editor.is_some() {
@@ -49,7 +49,7 @@ impl Workbench {
         let visible = (0..grid.columns_count(cx))
             .map(|i| grid.source_column(i))
             .collect::<Vec<_>>();
-        let table = self.active_database_table_mut().unwrap();
+        let table = self.database.active_database_table_mut().unwrap();
         let Some(draft) = &mut table.draft else {
             return;
         };

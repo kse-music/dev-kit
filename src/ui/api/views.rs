@@ -48,7 +48,8 @@ fn environment_menu_item(
             cx.stop_propagation();
             cx.emit(DismissEvent);
             let _ = view.update(cx, |this, cx| {
-                this.api_confirm_delete_environment(&id, window, cx)
+                this.api_actions()
+                    .confirm_delete_environment(&id, window, cx)
             });
         }))
     };
@@ -444,9 +445,9 @@ fn response_header_rows<'a>(
 fn history_timestamp(timestamp: &str) -> String {
     timestamp.get(..19).unwrap_or(timestamp).replace('T', " ")
 }
-impl Workbench {
-    pub(crate) fn api_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+impl ApiView<'_> {
+    pub(crate) fn api_overlay(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let p = Palette::new(self.dark);
         let collection = matches!(self.api.page, Page::Import | Page::Export)
             && self.api.resource.is_none()
             && self.api.action.is_none();
@@ -542,10 +543,10 @@ impl Workbench {
                                 .tooltip(format!(
                                     "{} · {}",
                                     tr("关闭"),
-                                    self.shortcut_label(Shortcut::Close)
+                                    shortcuts::label(self.shortcuts, Shortcut::Close)
                                 ))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.api_close_overlay();
+                                    this.api_actions().close_overlay();
                                     this.api.focus(window, cx);
                                     cx.notify();
                                 })),
@@ -588,7 +589,7 @@ impl Workbench {
             )
             .into_any_element()
     }
-    fn api_batch_row(plan: &BatchPlan, index: usize, cx: &mut Context<Self>) -> Div {
+    fn api_batch_row(plan: &BatchPlan, index: usize, cx: &mut Context<Workbench>) -> Div {
         let (request, enabled) = &plan.requests[index];
         div()
             .h(ui_px(32.))
@@ -644,7 +645,7 @@ impl Workbench {
             )
     }
 
-    fn api_action_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_action_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let (action, id) = self.api.action.as_ref().unwrap();
         let name = self
             .api
@@ -660,7 +661,8 @@ impl Workbench {
             })
             .or_else(|| {
                 self.api
-                    .history_list
+                    .history
+                    .list
                     .data
                     .entries
                     .iter()
@@ -679,7 +681,8 @@ impl Workbench {
             ResourceAction::ClearHistory => "确认清空全部执行记录？已保存的请求会保留。".into(),
             ResourceAction::ClearHistoryRange => self
                 .api
-                .history_list
+                .history
+                .list
                 .dates
                 .as_ref()
                 .and_then(|dates| dates.applied)
@@ -754,7 +757,7 @@ impl Workbench {
                             .ghost()
                             .label(tr("取消"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.api_close_overlay();
+                                this.api_actions().close_overlay();
                                 this.api.focus(window, cx);
                             })),
                     )
@@ -798,7 +801,7 @@ impl Workbench {
                             dialogs::button("api-close-save")
                                 .label(tr("保存并继续"))
                                 .primary()
-                                .disabled(self.saves.saving_request())
+                                .disabled(self.saving_request)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.api_finish_navigation(true, window, cx);
                                 })),
@@ -807,7 +810,7 @@ impl Workbench {
             )
             .into_any_element()
     }
-    fn api_project_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn api_project_bar(&self, p: Palette, cx: &mut Context<Workbench>) -> impl IntoElement {
         let parent = match self.api.request() {
             Some(request) => request.parent.clone(),
             None => self.api.request_parent(),
@@ -849,7 +852,7 @@ impl Workbench {
                     .icon(Icon::new(assets::IconName::Plus))
                     .label(tr("添加环境"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.api_new_environment(window, cx);
+                        this.api_actions().new_environment(window, cx);
                     })),
             );
         };
@@ -869,8 +872,10 @@ impl Workbench {
                     menu = menu.item(environment_menu_item(env, &view, cx));
                 }
                 menu.separator().item(
-                    menu_item(&view, "添加环境", Workbench::api_new_environment)
-                        .icon(Icon::new(assets::IconName::Plus)),
+                    menu_item(&view, "添加环境", |this, window, cx| {
+                        this.api_actions().new_environment(window, cx)
+                    })
+                    .icon(Icon::new(assets::IconName::Plus)),
                 )
             });
         bar.child(selector).child(
@@ -880,12 +885,12 @@ impl Workbench {
                 .tooltip(tr("环境管理"))
                 .ghost()
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.api_open_page(Page::Environments, window, cx);
+                    this.api_actions().open_page(Page::Environments, window, cx);
                 })),
         )
     }
-    pub(crate) fn api_center(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+    pub(crate) fn api_center(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let p = Palette::new(self.dark);
         let mut root = div()
             .id(("module-workspace", Module::Http as usize))
             .test_support()
@@ -896,7 +901,7 @@ impl Workbench {
             .text_size(ui_px(12.))
             .bg(p.panel);
         let selected = self.api.history_entry();
-        let content = if let Some((detail, entry)) = self.api.history_detail.as_ref().zip(selected)
+        let content = if let Some((detail, entry)) = self.api.history.detail.as_ref().zip(selected)
         {
             self.api_history_detail_view(detail, entry, p, cx)
         } else {
@@ -904,7 +909,7 @@ impl Workbench {
             self.api_request_view(cx)
         };
         root = root.child(div().flex_1().min_h_0().min_w_0().child(content));
-        if self.api.history_load.is_some() {
+        if self.api.history.detail_load.is_some() {
             root = root.child(
                 div()
                     .px_3()
@@ -913,7 +918,7 @@ impl Workbench {
                     .child(tr("正在读取执行历史…")),
             );
         }
-        if !self.api_modal_open() && !self.api.message.is_empty() {
+        if !self.api.modal_open() && !self.api.message.is_empty() {
             root = root.child(
                 div()
                     .id("api-workspace-message")
@@ -934,7 +939,7 @@ impl Workbench {
         }
         root.into_any_element()
     }
-    fn api_resource_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_resource_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let Some(form) = &self.api.resource else {
             return div().into_any_element();
         };
@@ -979,7 +984,7 @@ impl Workbench {
                     .ghost()
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.api_close_overlay();
+                        this.api_actions().close_overlay();
                         this.api.focus(window, cx);
                         cx.notify();
                     })),
@@ -999,11 +1004,11 @@ impl Workbench {
             .child(actions)
             .into_any_element()
     }
-    fn api_environments_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_environments_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let Some(e) = &self.api.environment else {
             return div().into_any_element();
         };
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         div()
             .id("api-environment-detail")
             .test_support()
@@ -1045,10 +1050,12 @@ impl Workbench {
             )
             .into_any_element()
     }
+
     pub(in crate::ui) fn api_settings_view(
         &self,
+        feedback: Option<&(String, bool)>,
         p: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let view_label = tr("默认响应视图");
         settings_card(p)
@@ -1073,75 +1080,48 @@ impl Workbench {
                     .h(ui_px(34.)),
             ))
             .child(
-            div()
-                .p_3()
-                .rounded_md()
-                .bg(p.background)
-                .child(hint(tr("TLS 证书验证始终开启，请求不会自动重试。"), p))
-                .child(hint(
-                    tr("请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。"),
-                    p,
-                )),
-        ).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .children(self.settings_feedback.as_ref().map(|(message, error)| {
-                            div()
-                                .id("api-settings-feedback")
-                                .aria_label(message.clone())
-                                .test_support()
-                                .text_size(ui_px(12.))
-                                .text_color(if *error { p.text } else { p.accent })
-                                .child(message.clone())
-                        })),
-                )
-                .child(
-                    api_button("api-setting-save")
-                        .label(tr("保存"))
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let result = (|| -> Result<api::Settings> {
-                                let methods: Vec<String> = this
-                                    .api
-                                    .setting_methods
-                                    .read(cx)
-                                    .value()
-                                    .split(',')
-                                    .map(|m| m.trim().to_uppercase())
-                                    .filter(|m| !m.is_empty())
-                                    .collect();
-                                ensure!(!methods.is_empty(), "至少保留一个 HTTP 方法");
-                                for method in &methods {
-                                    reqwest::Method::from_bytes(method.as_bytes())
-                                        .context("HTTP 方法名称无效")?;
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .bg(p.background)
+                    .child(hint(tr("TLS 证书验证始终开启，请求不会自动重试。"), p))
+                    .child(hint(
+                        tr("请求保存时会保护敏感值及响应。Cookie 会话和私密环境变量仅在当前会话保留。"),
+                        p,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .children(feedback.map(|(message, error)| {
+                                div()
+                                    .id("api-settings-feedback")
+                                    .aria_label(message.clone())
+                                    .test_support()
+                                    .text_size(ui_px(12.))
+                                    .text_color(if *error { p.text } else { p.accent })
+                                    .child(message.clone())
+                            })),
+                    )
+                    .child(
+                        api_button("api-setting-save")
+                            .label(tr("保存"))
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                match this.api.read_settings(cx) {
+                                    Ok(settings) => this.save_api_settings(settings, window, cx),
+                                    Err(error) => this.api_settings_result(Err(error), cx),
                                 }
-                                let timeout = this
-                                    .api
-                                    .setting_timeout
-                                    .read(cx)
-                                    .value()
-                                    .parse::<u64>()
-                                    .context("超时应为毫秒数")?;
-                                ensure!(timeout > 0, "超时必须大于零");
-                                let mut settings = this.api.saved.settings.clone();
-                                settings.methods = methods;
-                                settings.timeout_ms = timeout;
-                                Ok(settings)
-                            })();
-                            match result {
-                                Ok(settings) => this.save_api_settings(settings, window, cx),
-                                Err(error) => this.api_settings_result(Err(error), cx),
-                            }
-                        })),
-                ),
-        )
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 }

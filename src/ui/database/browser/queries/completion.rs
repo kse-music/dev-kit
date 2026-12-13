@@ -147,7 +147,7 @@ impl QueryCompletion {
             && !pane.switching_database
             && pane.editor.entity_id() == self.editor)
             .then_some(connection)
-            .zip(connection.drafts.get(&self.query))
+            .zip(connection.queries.current.get(&self.query))
     }
 }
 

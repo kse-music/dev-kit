@@ -204,7 +204,7 @@ impl TransferWizard {
             let result = self
                 .owner
                 .update(cx, |owner, cx| {
-                    owner.start_wizard_transfer(
+                    owner.database_actions().start_wizard_transfer(
                         self.target.clone(),
                         self.direction,
                         self.format,
@@ -612,7 +612,7 @@ impl Render for TransferWizard {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn open_transfer_wizard(
         &mut self,
         target: TableTarget,
@@ -620,9 +620,9 @@ impl Workbench {
         kind: DriverKind,
         page: Option<ResultSet>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        let Some(connection) = target.connection(self.database) else {
             return;
         };
         let sqlite_source = match &connection.profile.config {
@@ -658,7 +658,7 @@ impl Workbench {
                 | DriverKind::Mongodb
         );
         let owner = cx.entity().downgrade();
-        let dark = self.workspace.dark;
+        let dark = self.dark;
         let state = cx.new(|_| TransferWizard {
             owner,
             target,

@@ -1,9 +1,9 @@
 use super::*;
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(in crate::ui::database) fn database_table_center(
         &self,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let connection = &self.database.connections[self.database.index().unwrap()];
         let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
@@ -18,7 +18,7 @@ impl Workbench {
         {
             return self.mongo_collection_designer(connection, table, cx);
         }
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         let data_mode = table.mode == TableMode::Data;
         let kind = connection.profile.config.kind();
         let has_filter_bar = kind.has_cell_filters()
@@ -88,7 +88,7 @@ impl Workbench {
                                             )
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_table_find_visible(token, !show, cx);
+                                            this.database_actions().set_table_find_visible(token, !show, cx);
                                         })),
                                 )
                             })
@@ -209,11 +209,13 @@ impl Workbench {
                 .min_w_0()
                 .overflow_hidden()
                 .on_action(cx.listener(|this, _: &NextDatabaseInlineCell, window, cx| {
-                    this.move_inline_database_cell(true, window, cx);
+                    this.database_actions()
+                        .move_inline_database_cell(true, window, cx);
                 }))
                 .on_action(
                     cx.listener(|this, _: &PreviousDatabaseInlineCell, window, cx| {
-                        this.move_inline_database_cell(false, window, cx);
+                        this.database_actions()
+                            .move_inline_database_cell(false, window, cx);
                     }),
                 )
                 .child(
@@ -315,7 +317,8 @@ impl Workbench {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
-                                        this.browse_database_table_page(None, window, cx)
+                                        this.database_actions()
+                                            .browse_database_table_page(None, window, cx)
                                     },
                                 )),
                             )
@@ -328,7 +331,8 @@ impl Workbench {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
-                                        this.refresh_database_table(-1, window, cx)
+                                        this.database_actions()
+                                            .refresh_database_table(-1, window, cx)
                                     },
                                 )),
                             )
@@ -341,7 +345,8 @@ impl Workbench {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
-                                        this.refresh_database_table(1, window, cx)
+                                        this.database_actions()
+                                            .refresh_database_table(1, window, cx)
                                     },
                                 )),
                             ),
@@ -355,7 +360,7 @@ impl Workbench {
         &self,
         connection: &DatabaseConnection,
         table: &TablePage,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Button {
         table_icon_button(
             "database-table-refresh",
@@ -369,11 +374,12 @@ impl Workbench {
             button.tooltip(format!(
                 "{} ({})",
                 tr("刷新"),
-                self.shortcut_label(Shortcut::Refresh)
+                shortcuts::label(self.shortcuts, Shortcut::Refresh)
             ))
         })
         .on_click(cx.listener(|this, _, window, cx| {
-            this.refresh_database_table(0, window, cx);
+            this.database_actions()
+                .refresh_database_table(0, window, cx);
         }))
     }
 
@@ -381,7 +387,7 @@ impl Workbench {
         &self,
         connection: &DatabaseConnection,
         table: &TablePage,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let grid = table.grid.clone();
         let copy_grid = grid.clone();
@@ -423,7 +429,9 @@ impl Workbench {
                     }),
             )
     }
+}
 
+impl Workbench {
     pub(super) fn remember_table_widths(
         &mut self,
         connection: &str,
@@ -480,8 +488,10 @@ impl Workbench {
         }
         self.persist(cx);
     }
+}
 
-    fn database_column_button(&self, table: &TablePage, cx: &mut Context<Self>) -> Button {
+impl DatabaseView<'_> {
+    fn database_column_button(&self, table: &TablePage, cx: &mut Context<Workbench>) -> Button {
         let token = table.token;
         let enabled = !table.busy && !table.grid.read(cx).delegate().data.columns.is_empty();
         Button::new("database-table-columns")
@@ -495,6 +505,7 @@ impl Workbench {
             .disabled(!enabled)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(table) = this
+                    .database
                     .active_database_table_mut()
                     .filter(|table| table.token == token && table.mode == TableMode::Data)
                 {
@@ -508,7 +519,7 @@ impl Workbench {
         &self,
         table: &TablePage,
         palette: Palette,
-        cx: &Context<Self>,
+        cx: &Context<Workbench>,
     ) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let token = table.token;
@@ -543,7 +554,11 @@ impl Workbench {
                             .checked(checked)
                             .disabled(table.busy || (checked && !can_hide))
                             .on_change(cx.listener(move |this, _, _, cx| {
-                                this.toggle_table_column(token, Some(&choice), cx);
+                                this.database_actions().toggle_table_column(
+                                    token,
+                                    Some(&choice),
+                                    cx,
+                                );
                             })),
                     )
                     .context_menu(move |menu, _, _| {
@@ -554,7 +569,7 @@ impl Workbench {
                                 "定位列",
                                 assets::IconName::Table,
                                 move |this, _, cx| {
-                                    this.locate_table_column(token, &column_name, cx)
+                                    this.database.locate_table_column(token, &column_name, cx)
                                 },
                             )
                             .disabled(!can_locate),
@@ -564,7 +579,9 @@ impl Workbench {
                                 &view,
                                 "显示全部列",
                                 assets::IconName::Columns2,
-                                move |this, _, cx| this.toggle_table_column(token, None, cx),
+                                move |this, _, cx| {
+                                    this.database_actions().toggle_table_column(token, None, cx)
+                                },
                             )
                             .disabled(!can_restore),
                         )
@@ -584,8 +601,10 @@ impl Workbench {
             .py_1()
             .children(rows)
     }
+}
 
-    fn locate_table_column(&self, token: u64, name: &str, cx: &mut Context<Self>) {
+impl DatabaseState {
+    fn locate_table_column(&self, token: u64, name: &str, cx: &mut App) {
         let Some((_, table)) = self
             .active_data_page(token)
             .filter(|(_, table)| !table.busy)
@@ -605,9 +624,12 @@ impl Workbench {
             }
         });
     }
+}
 
-    fn toggle_table_column(&mut self, token: u64, name: Option<&str>, cx: &mut Context<Self>) {
+impl DatabaseActions<'_> {
+    fn toggle_table_column(&mut self, token: u64, name: Option<&str>, cx: &mut Context<Workbench>) {
         let Some(table) = self
+            .database
             .active_database_table_mut()
             .filter(|table| table.token == token && table.mode == TableMode::Data && !table.busy)
         else {

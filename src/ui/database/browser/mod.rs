@@ -163,7 +163,8 @@ fn tree_menu(view: &WeakEntity<Workbench>, group: Option<String>, menu: PopupMen
             "新建连接…",
             assets::IconName::Plug,
             move |this, window, cx| {
-                this.open_database_form(None, destination.clone(), window, cx);
+                this.database_actions()
+                    .open_database_form(None, destination.clone(), window, cx);
             },
         ))
         .separator()
@@ -172,7 +173,8 @@ fn tree_menu(view: &WeakEntity<Workbench>, group: Option<String>, menu: PopupMen
             "新建组",
             assets::IconName::FolderPlus,
             |this, window, cx| {
-                this.open_database_group(None, window, cx);
+                this.database_actions()
+                    .open_database_group(None, window, cx);
             },
         ));
     if group.is_some() {
@@ -199,7 +201,8 @@ fn tree_menu(view: &WeakEntity<Workbench>, group: Option<String>, menu: PopupMen
         "刷新",
         assets::IconName::RefreshCw,
         |this, window, cx| {
-            this.refresh_database_tree(None, window, cx);
+            this.database_actions()
+                .refresh_database_tree(None, window, cx);
         },
     ))
 }
@@ -211,10 +214,12 @@ fn connection_menu(
     cx: &App,
 ) -> PopupMenu {
     let item =
-        |label, icon, action: fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>)| {
+        |label,
+         icon,
+         action: fn(&mut DatabaseActions<'_>, &str, &mut Window, &mut Context<Workbench>)| {
             let id = connection.profile.id.clone();
             tree_menu_item(view, label, icon, move |this, window, cx| {
-                action(this, &id, window, cx)
+                action(&mut this.database_actions(), &id, window, cx)
             })
             .disabled(!connection.can_manage(cx))
         };
@@ -222,13 +227,13 @@ fn connection_menu(
         item(
             "关闭连接",
             assets::IconName::Unplug,
-            Workbench::confirm_disconnect_database,
+            |db, id, window, cx| db.confirm_disconnect_database(id, window, cx),
         )
     } else {
         item(
             "打开连接",
             assets::IconName::Plug,
-            Workbench::connect_database,
+            |db, id, window, cx| db.connect_database(id, window, cx),
         )
     };
     let menu = menu
@@ -237,7 +242,7 @@ fn connection_menu(
         .item(item(
             "编辑连接",
             assets::IconName::SquarePen,
-            |this, id, window, cx| this.open_database_form(Some(id), None, window, cx),
+            |db, id, window, cx| db.open_database_form(Some(id), None, window, cx),
         ))
         .item(tree_menu_item(
             view,
@@ -247,8 +252,10 @@ fn connection_menu(
                 let group = connection.profile.group.clone();
                 let kind = connection.profile.config.connection_type();
                 move |this, window, cx| {
-                    this.open_database_form(None, group.clone(), window, cx);
-                    this.select_database_form_type(kind, window, cx);
+                    this.database_actions()
+                        .open_database_form(None, group.clone(), window, cx);
+                    this.database_actions()
+                        .select_database_form_type(kind, window, cx);
                 }
             },
         ))
@@ -256,22 +263,22 @@ fn connection_menu(
             item(
                 "删除连接",
                 assets::IconName::Trash,
-                Workbench::confirm_remove_database,
+                |db, id, window, cx| db.confirm_remove_database(id, window, cx),
             )
             .action(Box::new(DeleteDatabaseConnection)),
         )
         .item(item(
             "复制连接…",
             assets::IconName::Copy,
-            |this, id, window, cx| {
-                let Some(index) = this.database.connection_index(id) else {
+            |db, id, window, cx| {
+                let Some(index) = db.database.connection_index(id) else {
                     return;
                 };
-                let c = &this.database.connections[index];
+                let c = &db.database.connections[index];
                 let group = c.profile.group.clone();
                 let name = format!("{} - 副本", c.profile.name);
-                this.open_database_form(Some(id), group, window, cx);
-                if let Some(form) = this
+                db.open_database_form(Some(id), group, window, cx);
+                if let Some(form) = db
                     .database
                     .form
                     .as_mut()
@@ -689,7 +696,8 @@ impl DatabaseConnection {
                 if c.generation != generation || c.main.working() {
                     return;
                 }
-                this.new_sql_query(&id, &database, window, cx);
+                this.database_actions()
+                    .new_sql_query(&id, &database, window, cx);
             },
         )
         .disabled(disabled)
@@ -734,10 +742,11 @@ impl DatabaseConnection {
             assets::IconName::FileCode,
             move |this, window, cx| {
                 if target
-                    .connection(this)
+                    .connection(&this.database)
                     .is_some_and(|c| c.catalog_scope_ready(scope.as_deref()))
                 {
-                    this.open_sql_script(target.clone(), window, cx);
+                    this.database_actions()
+                        .open_sql_script(target.clone(), window, cx);
                 }
             },
         )
@@ -745,7 +754,8 @@ impl DatabaseConnection {
     }
 
     fn query_nodes(&self, database: &str) -> Vec<Node> {
-        self.saved_queries
+        self.queries
+            .saved
             .iter()
             .filter(|(_, query)| query.database == database && query.schema.is_none())
             .map(|(&i, draft)| Node::query(i, draft))
@@ -950,7 +960,7 @@ impl TablePage {
                 .unwrap_or_default(),
         }
     }
-    fn refresh_grid(&self, cx: &mut Context<Workbench>) {
+    fn refresh_grid(&self, cx: &mut App) {
         let data = self.selected_data();
         self.grid.update(cx, |grid, cx| {
             let visible = data
@@ -1175,21 +1185,24 @@ impl Workbench {
         };
         let connection = &mut self.database.connections[index];
         if !connection.main.connected {
-            self.connect_database(&id, window, cx);
+            self.database_actions().connect_database(&id, window, cx);
         } else {
             connection.browse.expanded = !connection.browse.expanded;
-            self.database.connection_focus.focus(window, cx);
+            self.database.sidebar.connection_focus.focus(window, cx);
         }
         self.persist(cx);
         cx.notify();
     }
+}
+
+impl DatabaseActions<'_> {
     fn select_database_object(
         &mut self,
         id: String,
         object: Object,
         toggle: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.select_connection(&id) else {
             return;
@@ -1216,7 +1229,7 @@ impl Workbench {
         node_id: u64,
         open: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(connection_id) else {
             return;
@@ -1244,7 +1257,7 @@ impl Workbench {
         id: &str,
         page: DatabasePage,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -1261,7 +1274,7 @@ impl Workbench {
         id: &str,
         page: DatabasePage,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         match page {
             DatabasePage::Table(_) | DatabasePage::NewTable(_) | DatabasePage::NewCollection(_) => {
@@ -1289,8 +1302,10 @@ impl Workbench {
             DatabasePage::Objects => {}
         }
     }
+}
 
-    pub(super) fn database_pages(&self, cx: &mut Context<Self>) -> AnyElement {
+impl DatabaseView<'_> {
+    pub(super) fn database_pages(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let page = self
             .database
             .index()
@@ -1302,28 +1317,8 @@ impl Workbench {
             self.collect_database_tabs(connection, &mut tabs, cx);
         }
         tabs.sort_unstable_by_key(|(order, _)| *order);
-        let tab_to_reveal = self
-            .database
-            .tab_to_reveal
-            .take()
-            .and_then(|order| tabs.binary_search_by_key(&order, |(order, _)| *order).ok());
-        if let Some(index) = tab_to_reveal {
-            // The Objects button is the scroll container's first child.
-            self.database.tabs_scroll.scroll_to_item(index + 1);
-        }
-        let last_revealed = &self.database.last_revealed_tab_order;
-        if let Some((order, _)) = tabs.last()
-            && last_revealed.get().is_none_or(|revealed| *order > revealed)
-        {
-            last_revealed.set(Some(*order));
-            if tab_to_reveal.is_none() {
-                // GPUI clamps the offset to the right edge using the new layout width.
-                self.database
-                    .tabs_scroll
-                    .set_offset(point(Pixels::MIN, Pixels::ZERO));
-            }
-        }
-        let palette = Palette::new(self.workspace.dark);
+        self.database.tabs.reveal_active(&tabs);
+        let palette = Palette::new(self.dark);
         let tab_count = tabs.len();
         let view = cx.entity().downgrade();
         div()
@@ -1333,7 +1328,7 @@ impl Workbench {
             .flex_none()
             .min_h(WORKSPACE_HEADER_HEIGHT)
             .overflow_x_scroll()
-            .track_scroll(&self.database.tabs_scroll)
+            .track_scroll(&self.database.tabs.scroll)
             .bg(palette.background)
             .border_b_1()
             .border_color(palette.border)
@@ -1373,7 +1368,7 @@ impl Workbench {
         &self,
         connection: &DatabaseConnection,
         tabs: &mut Vec<(u64, AnyElement)>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         use gpui_kit::ElementId;
 
@@ -1381,7 +1376,7 @@ impl Workbench {
         let active = self.database.active.as_deref() == Some(id.as_ref());
         let browse = &connection.browse;
         let kind = connection.profile.config.kind();
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         tabs.extend(connection.tab_pages().map(|(order, tab)| {
             let (tab_id, close_id, label, pending, icon): (ElementId, ElementId, _, _, _) =
                 match tab {
@@ -1490,19 +1485,45 @@ impl Workbench {
                         .disabled(tab == DatabasePage::Query(None) && connection.main.working())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_database_page(&close, tab, window, cx);
+                            this.database_actions()
+                                .close_database_page(&close, tab, window, cx);
                         })),
                 )
                 .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.is_middle_click() {
                         cx.stop_propagation();
-                        this.close_database_page(&middle_close, tab, window, cx);
+                        this.database_actions()
+                            .close_database_page(&middle_close, tab, window, cx);
                     }
                 }))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.activate_database_page(&select, tab, window, cx);
+                    this.database_actions()
+                        .activate_database_page(&select, tab, window, cx);
                 }));
             (order, element.into_any_element())
         }));
+    }
+}
+
+impl DatabaseTabs {
+    fn reveal_active<T>(&self, tabs: &[(u64, T)]) {
+        let tab_to_reveal = self
+            .reveal
+            .take()
+            .and_then(|order| tabs.binary_search_by_key(&order, |(order, _)| *order).ok());
+        if let Some(index) = tab_to_reveal {
+            // The Objects button is the scroll container's first child.
+            self.scroll.scroll_to_item(index + 1);
+        }
+        let last_revealed = &self.last_revealed;
+        if let Some((order, _)) = tabs.last()
+            && last_revealed.get().is_none_or(|revealed| *order > revealed)
+        {
+            last_revealed.set(Some(*order));
+            if tab_to_reveal.is_none() {
+                // GPUI clamps the offset to the right edge using the new layout width.
+                self.scroll.set_offset(point(Pixels::MIN, Pixels::ZERO));
+            }
+        }
     }
 }

@@ -1,13 +1,13 @@
 use super::*;
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(in crate::ui::database::browser::queries) fn chat2db_sidebar(
         &self,
         connection: &DatabaseConnection,
         query: usize,
         chat: &Sidebar,
         p: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let target = Target::new(connection, query).expect("Chat2DB belongs to a supported query");
         let ready = target.ready(connection);
@@ -39,7 +39,13 @@ impl Workbench {
                         .disabled(pending)
                         .label(tr("新对话"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.new_chat2db_conversation(&target, cx)
+                            if let Some(chat) =
+                                target.active_sidebar(&mut this.database, this.workspace.module)
+                                && chat.pending.is_none()
+                            {
+                                chat.reset_conversation();
+                                cx.notify();
+                            }
                         })),
                 )
             })
@@ -85,9 +91,14 @@ impl Workbench {
             Button::new("chat2db-cancel")
                 .small()
                 .label(tr("取消"))
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.cancel_chat2db(&action_target, cx)),
-                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(chat) =
+                        action_target.active_sidebar(&mut this.database, this.workspace.module)
+                    {
+                        chat.cancel();
+                        cx.notify();
+                    }
+                }))
         } else {
             Button::new("chat2db-send")
                 .small()
@@ -96,7 +107,13 @@ impl Workbench {
                 .tooltip(tr("Enter 发送 · Shift+Enter 换行"))
                 .disabled(!ready || !chat.send_ready())
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.send_chat2db(&action_target, window, cx)
+                    action_target.send(
+                        &mut this.database,
+                        this.workspace.module,
+                        &this.workspace.models.remote,
+                        window,
+                        cx,
+                    )
                 }))
         };
         let footer = div()
@@ -151,7 +168,15 @@ impl Workbench {
             .bg(p.panel)
             .on_action(cx.listener({
                 let target = target.clone();
-                move |this, _: &RunTool, window, cx| this.send_chat2db(&target, window, cx)
+                move |this, _: &RunTool, window, cx| {
+                    target.send(
+                        &mut this.database,
+                        this.workspace.module,
+                        &this.workspace.models.remote,
+                        window,
+                        cx,
+                    )
+                }
             }))
             .child(top)
             .child(context)
@@ -185,8 +210,13 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn chat2db_model(&self, chat: &Sidebar, target: &Target, cx: &mut Context<Self>) -> AnyElement {
-        if self.workspace.models.remote.is_empty() {
+    fn chat2db_model(
+        &self,
+        chat: &Sidebar,
+        target: &Target,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
+        if !self.has_models {
             return Button::new("chat2db-manage-models")
                 .small()
                 .label(tr("模型管理"))
@@ -243,7 +273,7 @@ impl Workbench {
         target: &Target,
         can_execute: bool,
         p: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Div {
         let question = div()
             .flex()

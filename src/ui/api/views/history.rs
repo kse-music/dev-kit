@@ -131,19 +131,19 @@ fn history_assertions(entry: &api::History, p: Palette) -> AnyElement {
         )
         .into_any_element()
 }
-impl Workbench {
+impl ApiView<'_> {
     pub(super) fn api_history_detail_view(
         &self,
         detail: &HistoryDetail,
         entry: &api::History,
         p: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let save_id = entry.id.clone();
         let save_as = api_action_button("api-history-save-as", "另存为", assets::IconName::Save)
             .w(px(112.))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.api_resource_form(
+                this.api_actions().resource_form(
                     ResourceOperation::SaveHistoryAs(save_id.clone()),
                     window,
                     cx,
@@ -202,7 +202,7 @@ impl Workbench {
         detail: &HistoryDetail,
         entry: &api::History,
         p: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let request = &entry.request;
         let (title, action, content) = match detail.section {
@@ -240,7 +240,7 @@ impl Workbench {
                     .min_w(px(84.))
                     .label(tr(if raw { "切换表格" } else { "切换 Raw" }))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(detail) = &mut this.api.history_detail {
+                        if let Some(detail) = &mut this.api.history.detail {
                             detail.show_raw_headers = !detail.show_raw_headers;
                             cx.notify();
                         }
@@ -307,9 +307,9 @@ impl Workbench {
             .child(content)
             .into_any_element()
     }
-    pub(super) fn api_history_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let history = &self.api.history_list;
+    pub(super) fn api_history_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let p = Palette::new(self.dark);
+        let history = &self.api.history.list;
         let view = cx.entity().downgrade();
         let mut body = div()
             .id("api-history")
@@ -337,7 +337,7 @@ impl Workbench {
                             .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.api_open_history_dates(window, cx)
+                                this.api_actions().open_history_dates(window, cx)
                             })),
                     )
                     .child(
@@ -353,7 +353,7 @@ impl Workbench {
                                     "清空历史",
                                     assets::IconName::Trash,
                                     |this, window, cx| {
-                                        this.api_resource_action(
+                                        this.api_actions().resource_action(
                                             ResourceAction::ClearHistory,
                                             String::new(),
                                             window,
@@ -396,7 +396,7 @@ impl Workbench {
                                         .small()
                                         .label(tr("应用日期"))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.api_apply_history_dates(true, window, cx)
+                                            this.api_actions().apply_history_dates(true, window, cx)
                                         })),
                                 )
                                 .child(
@@ -405,7 +405,8 @@ impl Workbench {
                                         .ghost()
                                         .label(tr("清除筛选"))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.api_apply_history_dates(false, window, cx)
+                                            this.api_actions()
+                                                .apply_history_dates(false, window, cx)
                                         })),
                                 ),
                         )
@@ -419,7 +420,7 @@ impl Workbench {
                                     .ghost()
                                     .label(tr("删除所选日期历史"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.api_resource_action(
+                                        this.api_actions().resource_action(
                                             ResourceAction::ClearHistoryRange,
                                             String::new(),
                                             window,
@@ -471,24 +472,9 @@ impl Workbench {
             let history_id = entry.id.clone();
             let view = cx.entity().downgrade();
             let color: Hsla = match entry.status {
-                Some(200..=399) => rgb(if self.workspace.dark {
-                    0x78d9b0
-                } else {
-                    0x16835c
-                })
-                .into(),
-                Some(_) => rgb(if self.workspace.dark {
-                    0xef96a3
-                } else {
-                    0xc3455b
-                })
-                .into(),
-                None => rgb(if self.workspace.dark {
-                    0xe8c078
-                } else {
-                    0x986817
-                })
-                .into(),
+                Some(200..=399) => rgb(if self.dark { 0x78d9b0 } else { 0x16835c }).into(),
+                Some(_) => rgb(if self.dark { 0xef96a3 } else { 0xc3455b }).into(),
+                None => rgb(if self.dark { 0xe8c078 } else { 0x986817 }).into(),
             };
             let status = entry
                 .status
@@ -516,7 +502,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .bg(if self.api.selected_history.as_ref() == Some(&entry.id) {
+                    .bg(if self.api.history.selected.as_ref() == Some(&entry.id) {
                         p.tint
                     } else {
                         p.background
@@ -535,9 +521,10 @@ impl Workbench {
                             .items_center()
                             .gap_2()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.api_load_history_entry(&open, false, window, cx)
+                                this.api_actions()
+                                    .load_history_entry(&open, false, window, cx)
                             }))
-                            .child(method_badge(&entry.method, p, self.workspace.dark))
+                            .child(method_badge(&entry.method, p, self.dark))
                             .child(
                                 div()
                                     .flex_1()
@@ -603,7 +590,8 @@ impl Workbench {
                                     "恢复为新请求",
                                     assets::IconName::RotateCcw,
                                     move |this, window, cx| {
-                                        this.api_load_history_entry(&restore, true, window, cx);
+                                        this.api_actions()
+                                            .load_history_entry(&restore, true, window, cx);
                                     },
                                 ))
                                 .item(icon_menu_item(
@@ -611,7 +599,7 @@ impl Workbench {
                                     "删除记录",
                                     assets::IconName::Trash,
                                     move |this, window, cx| {
-                                        this.api_resource_action(
+                                        this.api_actions().resource_action(
                                             ResourceAction::DeleteHistory,
                                             remove.clone(),
                                             window,
@@ -628,7 +616,7 @@ impl Workbench {
                 tr("正在读取执行历史…").to_owned()
             } else if let Some(error) = &history.error {
                 error.clone()
-            } else if self.api.search.read(cx).value().is_empty() {
+            } else if self.api.browser.search.read(cx).value().is_empty() {
                 tr("暂无请求历史").to_owned()
             } else {
                 tr("没有匹配的历史记录").to_owned()
@@ -661,7 +649,8 @@ impl Workbench {
                             .ghost()
                             .disabled(page == 0 || history.loading())
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.api_history_page(page.saturating_sub(1), window, cx)
+                                this.api_actions()
+                                    .history_page(page.saturating_sub(1), window, cx)
                             })),
                     )
                     .child(
@@ -677,7 +666,7 @@ impl Workbench {
                             .ghost()
                             .disabled(!history.data.has_next || history.loading())
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.api_history_page(page + 1, window, cx)
+                                this.api_actions().history_page(page + 1, window, cx)
                             })),
                     ),
             );

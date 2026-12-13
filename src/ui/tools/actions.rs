@@ -17,15 +17,15 @@ fn is_json_result_action(tool: Tool, action: &str) -> bool {
     tool == Tool::Json && matches!(action, "copy" | "save" | "swap")
 }
 
-impl Workbench {
+impl ToolActions<'_> {
     pub(super) fn drop_tool_file(
         &mut self,
         id: &str,
         paths: &ExternalPaths,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.draft.id == id) else {
+        let Some(tab) = self.tools.tabs.iter_mut().find(|tab| tab.draft.id == id) else {
             return;
         };
         tab.file_load = None;
@@ -42,15 +42,16 @@ impl Workbench {
                 .background_spawn(async move { read_tool_file(&path) })
                 .await;
             let _ = view.update_in(cx, |this, window, cx| {
-                let Some(index) = this.tabs.iter().position(|tab| tab.draft.id == id) else {
+                let Some(index) = this.tools.tabs.iter().position(|tab| tab.draft.id == id) else {
                     return;
                 };
-                let tab = &mut this.tabs[index];
+                let tab = &mut this.tools.tabs[index];
                 tab.file_load = None;
                 match result {
                     Ok(text) => {
                         tab.set_source(false, text, window, cx);
-                        this.refresh_tool_input(index, window, cx);
+                        this.tool_actions().refresh_input(index, window, cx);
+                        this.schedule_save(window, cx);
                     }
                     Err(error) => {
                         tab.file_error = Some(format!("{}：{error:#}", tr("读取文件失败")));
@@ -61,24 +62,56 @@ impl Workbench {
         }));
         cx.notify();
     }
+}
 
-    fn set_option(
-        &mut self,
-        index: usize,
-        key: &str,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.tabs[index]
-            .draft
-            .options
-            .insert(key.into(), value.clone());
-        if let Some(control) = self.tabs[index]
-            .controls
-            .iter()
-            .find(|c| c.field.key == key)
-        {
+impl Tab {
+    fn swap(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let tool = self.draft.tool;
+        let result = self.output_text(cx);
+        if tool != Tool::Diff && result.is_empty() {
+            return false;
+        }
+        let draft = self.draft.clone();
+        if tool == Tool::Config {
+            self.set_option("from", draft.option("to").into(), window, cx);
+            self.set_option("to", draft.option("from").into(), window, cx);
+        }
+        if tool == Tool::Base64 {
+            let mode = draft.option("mode");
+            self.set_option(
+                "mode",
+                match mode {
+                    "encode" => "decode",
+                    _ => "encode",
+                }
+                .into(),
+                window,
+                cx,
+            );
+        }
+        self.set_source(
+            false,
+            if tool == Tool::Diff {
+                draft.secondary.clone()
+            } else {
+                result
+            },
+            window,
+            cx,
+        );
+        if tool == Tool::Diff {
+            self.set_source(true, draft.input, window, cx);
+        }
+        if tool != Tool::Json {
+            self.clear_result(window, cx);
+        }
+        self.input_changed(cx);
+        true
+    }
+
+    fn set_option(&mut self, key: &str, value: String, window: &mut Window, cx: &mut App) {
+        self.draft.options.insert(key.into(), value.clone());
+        if let Some(control) = self.controls.iter().find(|c| c.field.key == key) {
             if let Some((_, label)) = control.field.choices.iter().find(|(v, _)| *v == value) {
                 control.state.update(cx, |state, cx| {
                     state.set_selected_value(&SharedString::from(*label), window, cx)
@@ -90,14 +123,18 @@ impl Workbench {
             }
         }
     }
+}
 
-    pub(super) fn clear_tool_input(
+impl ToolState {
+    pub(super) fn clear_input(
         &mut self,
         secondary: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self.index() else { return };
+        cx: &mut App,
+    ) -> bool {
+        let Some(index) = self.index() else {
+            return false;
+        };
         let tab = &mut self.tabs[index];
         tab.sync_draft(cx);
         tab.set_source(secondary, String::new(), window, cx);
@@ -105,34 +142,26 @@ impl Workbench {
         tab.draft.comparison_cleared = tab.draft.tool == Tool::Diff && tab.has_input();
         tab.error = None;
         if !secondary && tab.draft.tool == Tool::Mermaid {
-            self.set_option(index, "template", String::new(), window, cx);
+            tab.set_option("template", String::new(), window, cx);
         }
-        self.tool_input_changed(index, cx);
-        self.persist(cx);
+        tab.input_changed(cx);
+        true
     }
+}
 
+impl Workbench {
     pub(in crate::ui) fn run_action(
         &mut self,
         action: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.index() else { return };
-        self.tabs[index].sync_draft(cx);
-        let tool = self.tabs[index].draft.tool;
-        let tab = &self.tabs[index];
-        if tab.json_result_stale && is_json_result_action(tool, action) {
-            if tab.busy || tab.live.is_some() {
-                self.dispatch_action(index, action, None, window, cx);
-            }
+        let Some(index) = self.tools.index() else {
             return;
-        }
+        };
         if action == "fullscreen" {
-            self.preview_expanded = !self.preview_expanded;
-            if self.preview_expanded != window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
-            if self.preview_expanded {
+            self.tools.tabs[index].sync_draft(cx);
+            if self.tools.toggle_preview(window) {
                 self.focus.focus(window, cx);
             } else {
                 self.focus_current(window, cx);
@@ -140,36 +169,67 @@ impl Workbench {
             cx.notify();
             return;
         }
+        if self.tool_actions().perform(index, action, window, cx) {
+            self.schedule_save(window, cx);
+        }
+    }
+}
+
+impl ToolState {
+    fn toggle_preview(&mut self, window: &mut Window) -> bool {
+        self.preview_expanded = !self.preview_expanded;
+        if self.preview_expanded != window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.preview_expanded
+    }
+}
+
+impl ToolActions<'_> {
+    /// Returns whether the action changed the draft.
+    fn perform(
+        &mut self,
+        index: usize,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> bool {
+        let tab = &mut self.tools.tabs[index];
+        tab.sync_draft(cx);
+        let tool = tab.draft.tool;
+        if tab.json_result_stale && is_json_result_action(tool, action) {
+            if tab.busy || tab.live.is_some() {
+                self.dispatch(index, action, None, window, cx);
+            }
+            return false;
+        }
         if action == "cancel" {
-            self.tabs[index].live = None;
-            self.tabs[index].cancel.store(true, Ordering::Relaxed);
-            self.tabs[index].generation += 1;
-            self.tabs[index].busy = false;
+            tab.live = None;
+            tab.cancel_job();
             cx.notify();
-            return;
+            return false;
         }
         if action == "copy" {
             let source = matches!(tool, Tool::Markdown | Tool::Mermaid);
             let value = if source {
-                self.tabs[index].draft.input.clone()
+                tab.draft.input.clone()
             } else {
-                self.tabs[index].output_text(cx)
+                tab.output_text(cx)
             };
             if value.is_empty() {
-                return;
+                return false;
             }
             cx.write_to_clipboard(ClipboardItem::new_string(value));
-            return;
+            return false;
         }
         if matches!(action, "save-source" | "save-secondary" | "save") {
-            let tab = &self.tabs[index];
             let value = match action {
                 "save-source" => tab.draft.input.clone(),
                 "save-secondary" => tab.draft.secondary.clone(),
                 _ => tab.output_text(cx),
             };
             if value.is_empty() {
-                return;
+                return false;
             }
             let extension = match tool {
                 Tool::Json | Tool::Jwt => "json",
@@ -183,10 +243,7 @@ impl Workbench {
             let filename = format!(
                 "{}.{}",
                 if matches!(tool, Tool::Markdown | Tool::Mermaid) {
-                    documents::source_filename(&Request::from_draft(
-                        &self.tabs[index].draft,
-                        action,
-                    ))
+                    documents::source_filename(&Request::from_draft(&tab.draft, action))
                 } else if action == "save-secondary" {
                     "revised".into()
                 } else if action == "save-source" {
@@ -197,58 +254,20 @@ impl Workbench {
                 extension
             );
             self.save_file(index, FileAction::Save(value), &filename, window, cx);
-            return;
+            return false;
         }
         if action == "swap" {
-            let result = self.tabs[index].output_text(cx);
-            if tool != Tool::Diff && result.is_empty() {
-                return;
+            if !tab.swap(window, cx) {
+                return false;
             }
-            let draft = self.tabs[index].draft.clone();
-            if tool == Tool::Config {
-                self.set_option(index, "from", draft.option("to").into(), window, cx);
-                self.set_option(index, "to", draft.option("from").into(), window, cx);
-            }
-            if tool == Tool::Base64 {
-                let mode = draft.option("mode");
-                self.set_option(
-                    index,
-                    "mode",
-                    match mode {
-                        "encode" => "decode",
-                        _ => "encode",
-                    }
-                    .into(),
-                    window,
-                    cx,
-                );
-            }
-            self.tabs[index].set_source(
-                false,
-                if tool == Tool::Diff {
-                    draft.secondary.clone()
-                } else {
-                    result
-                },
-                window,
-                cx,
-            );
-            if tool == Tool::Diff {
-                self.tabs[index].set_source(true, draft.input, window, cx);
-            }
-            if tool != Tool::Json {
-                self.tabs[index].clear_result(window, cx);
-            }
-            self.tool_input_changed(index, cx);
-            self.schedule_save(window, cx);
-            self.dispatch_action(index, tool.primary_action(), None, window, cx);
-            return;
+            self.dispatch(index, tool.primary_action(), None, window, cx);
+            return true;
         }
         if matches!(action, "pdf" | "svg" | "png" | "jpeg") {
             let extension = if action == "jpeg" { "jpg" } else { action };
             let filename = format!(
                 "{}.{}",
-                documents::source_filename(&Request::from_draft(&self.tabs[index].draft, action)),
+                documents::source_filename(&Request::from_draft(&tab.draft, action)),
                 extension
             );
             self.save_file(
@@ -258,34 +277,34 @@ impl Workbench {
                 window,
                 cx,
             );
-            return;
+            return false;
         }
-        self.dispatch_action(index, action, None, window, cx);
+        self.dispatch(index, action, None, window, cx);
+        false
     }
+
     fn save_file(
         &mut self,
         index: usize,
         action: FileAction,
         filename: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let selection = dialogs::save_file(filename, cx);
-        let id = self.tabs[index].draft.id.clone();
-        let generation = self.tabs[index].generation;
+        let id = self.tools.tabs[index].draft.id.clone();
+        let generation = self.tools.tabs[index].generation;
         cx.spawn_in(window, async move |view, cx| {
             let selection = selection.await;
             let save = view.update_in(cx, |this, window, cx| {
-                let Some(index) = this.index().filter(|&i| {
-                    this.tabs[i].draft.id == id && this.tabs[i].generation == generation
-                }) else {
-                    return None;
-                };
+                let index = this.tools.index().filter(|&i| {
+                    this.tools.tabs[i].draft.id == id && this.tools.tabs[i].generation == generation
+                })?;
                 let file = match selection {
                     Ok(Some(file)) => file,
                     Ok(None) => return None,
                     Err(error) => {
-                        this.tabs[index].error = Some(format!("文件对话框失败：{error:#}"));
+                        this.tools.tabs[index].error = Some(format!("文件对话框失败：{error:#}"));
                         cx.notify();
                         return None;
                     }
@@ -293,7 +312,8 @@ impl Workbench {
                 match action {
                     FileAction::Save(value) => Some((file, value)),
                     FileAction::Export(action) => {
-                        this.dispatch_action(index, &action, Some(file), window, cx);
+                        this.tool_actions()
+                            .dispatch(index, &action, Some(file), window, cx);
                         None
                     }
                 }
@@ -304,6 +324,7 @@ impl Workbench {
                     .await;
                 let _ = view.update(cx, |this, cx| {
                     if let Some(tab) = this
+                        .tools
                         .tabs
                         .iter_mut()
                         .find(|tab| tab.draft.id == id && tab.generation == generation)
@@ -316,22 +337,21 @@ impl Workbench {
         })
         .detach();
     }
-    pub(super) fn dispatch_action(
+    pub(super) fn dispatch(
         &mut self,
         index: usize,
         action: &str,
         destination: Option<PathBuf>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let tab = &mut self.tabs[index];
+        let tab = &mut self.tools.tabs[index];
         let tool = tab.draft.tool;
         tab.draft.comparison_cleared = false;
         tab.live = None;
         // A preview started for the current input must not invalidate an open save dialog.
         if tab.busy {
-            tab.cancel.store(true, Ordering::Relaxed);
-            tab.generation += 1;
+            tab.cancel_job();
         }
         let cancel = Arc::new(AtomicBool::new(false));
         tab.cancel = cancel.clone();
@@ -346,144 +366,126 @@ impl Workbench {
             action
         };
         let request = Request::from_draft(&tab.draft, request_action);
-        let (sender, receiver) = oneshot::channel();
-        if tool == Tool::Mermaid || action == "pdf" {
-            let directory = self.preview_directory.path().to_owned();
-            let dark = self.workspace.dark;
-            if self
-                .document_worker
-                .send(DocumentJob {
-                    job: Job {
-                        request,
-                        cancel,
-                        response: sender,
-                    },
-                    destination,
-                    directory,
-                    dark,
-                })
-                .is_err()
-            {
-                self.tabs[index].busy = false;
-                self.tabs[index].error = Some("文档处理线程不可用".into());
+        let receiver = match self.tools.submit(request, cancel, destination, self.dark) {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                let tab = &mut self.tools.tabs[index];
+                tab.busy = false;
+                tab.error = Some(format!("{error:#}"));
+                cx.notify();
+                return;
             }
-        } else if self
-            .worker
-            .send(Job {
-                request,
-                cancel,
-                response: sender,
-            })
-            .is_err()
-        {
-            self.tabs[index].busy = false;
-            self.tabs[index].error = Some("工具处理线程不可用".into());
-        }
+        };
         let action = action.to_string();
         cx.spawn_in(window, async move |view, cx| {
-            if let Ok(result) = receiver.await {
-                let _ = view.update_in(cx, |this, window, cx| {
-                    this.apply_result(&id, generation, &action, result, window, cx)
-                });
-            }
+            let result = receiver
+                .await
+                .context("工具处理线程意外退出")
+                .and_then(|result| result);
+            let _ = view.update_in(cx, |this, window, cx| {
+                let Some(index) = this
+                    .tools
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.draft.id == id && tab.generation == generation)
+                else {
+                    return;
+                };
+                let tab = &mut this.tools.tabs[index];
+                let tool = tab.draft.tool;
+                let updated = tab.apply_result(&action, result, this.workspace.dark, window, cx);
+                if updated {
+                    this.schedule_save(window, cx);
+                    if is_json_result_action(tool, &action)
+                        && this.workspace.module == Module::Tools
+                        && this.tools.index() == Some(index)
+                    {
+                        this.run_action(&action, window, cx);
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
         cx.notify();
     }
-    pub(super) fn tool_input_changed(&mut self, index: usize, cx: &mut Context<Self>) {
-        let tab = &mut self.tabs[index];
-        tab.live = None;
-        tab.file_load = None;
-        tab.file_error = None;
-        tab.cancel.store(true, Ordering::Relaxed);
-        tab.generation += 1;
-        tab.busy = false;
-        tab.preview_ready = false;
-        tab.left_marks.set(vec![], cx);
-        tab.right_marks.set(vec![], cx);
-        cx.notify();
+}
+
+impl Tab {
+    pub(super) fn input_changed(&mut self, cx: &mut App) {
+        self.live = None;
+        self.file_load = None;
+        self.file_error = None;
+        self.cancel_job();
+        self.preview_ready = false;
+        self.left_marks.set(vec![], cx);
+        self.right_marks.set(vec![], cx);
     }
+
     fn apply_result(
         &mut self,
-        id: &str,
-        generation: u64,
         action: &str,
         result: anyhow::Result<Output>,
+        dark: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|t| t.draft.id == id && t.generation == generation)
-        else {
-            return;
-        };
-        self.tabs[index].busy = false;
-        let document_export = matches!(self.tabs[index].draft.tool, Tool::Markdown | Tool::Mermaid)
+        cx: &mut App,
+    ) -> bool {
+        self.busy = false;
+        let document_export = matches!(self.draft.tool, Tool::Markdown | Tool::Mermaid)
             && matches!(action, "svg" | "png" | "jpeg" | "pdf");
         match result {
             Err(error) => {
-                let tab = &mut self.tabs[index];
                 let mut message = format!("{error:#}");
                 if action == "preview" {
-                    tab.image = None;
-                    tab.preview_ready = false;
+                    self.image = None;
+                    self.preview_ready = false;
                 }
-                if tab.draft.tool == Tool::Json {
-                    tab.json_result_stale = true;
-                    if tab.has_output(cx) {
+                if self.draft.tool == Tool::Json {
+                    self.json_result_stale = true;
+                    if self.has_output(cx) {
                         message.push(' ');
                         message.push_str(tr("右侧显示上次有效结果。"));
                     }
                 } else if !document_export {
-                    tab.set_output(String::new(), Value::Null, window, cx);
+                    self.set_output(String::new(), Value::Null, window, cx);
                 }
-                tab.error = Some(message);
+                self.error = Some(message);
+                false
             }
             Ok(output) => {
-                self.tabs[index].error = None;
+                self.error = None;
                 if document_export {
-                    cx.notify();
-                    return;
+                    return false;
                 }
-                self.tabs[index].set_output(output.text, output.details, window, cx);
+                self.set_output(output.text, output.details, window, cx);
                 if action == "preview" {
-                    self.tabs[index].image = output.image;
-                    self.tabs[index].preview_ready =
-                        !self.tabs[index].draft.input.trim().is_empty();
+                    self.image = output.image;
+                    self.preview_ready = !self.draft.input.trim().is_empty();
                 }
-                self.apply_highlights(index, cx);
-                self.schedule_save(window, cx);
-                if is_json_result_action(self.tabs[index].draft.tool, action)
-                    && self.workspace.module == Module::Tools
-                    && self.index() == Some(index)
-                {
-                    self.run_action(action, window, cx);
-                }
+                self.apply_highlights(dark, cx);
+                true
             }
         }
-        cx.notify();
     }
-    fn apply_highlights(&mut self, index: usize, cx: &mut Context<Self>) {
-        let tab = &mut self.tabs[index];
-        if tab.draft.tool != Tool::Diff {
+
+    fn apply_highlights(&mut self, dark: bool, cx: &mut App) {
+        if self.draft.tool != Tool::Diff {
             return;
         }
-        let rows = tab.details["rows"]
+        let rows = self.details["rows"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
-        tab.diff_hunks = DiffHunk::collect(rows);
+        self.diff_hunks = DiffHunk::collect(rows);
         for (side, (key, parts_key, editor, marks)) in [
-            ("left", "leftParts", &tab.input, &tab.left_marks),
-            ("right", "rightParts", &tab.secondary, &tab.right_marks),
+            ("left", "leftParts", &self.input, &self.left_marks),
+            ("right", "rightParts", &self.secondary, &self.right_marks),
         ]
         .into_iter()
         .enumerate()
         {
             let text = editor.read(cx).text();
             let length = text.len_utf16();
-            let color = super::diff::word_change_color(side, self.workspace.dark);
+            let color = super::diff::word_change_color(side, dark);
             let mut decorations = Vec::new();
             for row in rows.iter().filter(|row| row["type"] == "changed") {
                 let Some(start) = row[key]["from"].as_u64().map(|start| start as usize) else {

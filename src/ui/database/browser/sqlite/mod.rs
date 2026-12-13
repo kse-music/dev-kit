@@ -48,8 +48,8 @@ impl TableTarget {
             },
             assets::IconName::FileCode,
             move |this, window, cx| {
-                if target.connection(this).is_some() {
-                    this.show_object_definition(
+                if target.connection(&this.database).is_some() {
+                    this.database_actions().show_object_definition(
                         &target.connection,
                         &target.table.label(),
                         BrowseRequest::SqliteDefinition {
@@ -103,7 +103,13 @@ impl DatabaseConnection {
                 label,
                 assets::IconName::FilePlus,
                 move |this, w, cx| {
-                    this.open_sqlite_object_designer(target.clone(), kind, false, w, cx);
+                    this.database_actions().open_sqlite_object_designer(
+                        target.clone(),
+                        kind,
+                        false,
+                        w,
+                        cx,
+                    );
                 },
             )
         };
@@ -132,14 +138,14 @@ impl TablePage {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     fn open_sqlite_object_designer(
         &mut self,
         target: TableTarget,
         kind: SqliteObjectKind,
         existing: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let (group, title) = match kind {
             SqliteObjectKind::Index => (ItemGroup::Index, "新建索引"),
@@ -147,7 +153,7 @@ impl Workbench {
             _ => return,
         };
         let Some(session) = target
-            .connection(self)
+            .connection(self.database)
             .and_then(|c| c.browse.session.as_ref())
         else {
             return;
@@ -177,14 +183,14 @@ impl Workbench {
             }
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
-                if target.connection(this).is_none()
+                if target.connection(&this.database).is_none()
                     || this.database.index() != this.database.connection_index(&target.connection)
                 {
                     return;
                 }
                 match result {
                     Ok(tables) if existing => {
-                        this.open_sqlite_design_part(
+                        this.database_actions().open_sqlite_design_part(
                             &target,
                             &tables[0],
                             (group, name),
@@ -241,13 +247,14 @@ impl Workbench {
                                                         };
                                                         window.close_dialog(cx);
                                                         let _ = owner.update(cx, |this, cx| {
-                                                            this.open_sqlite_design_part(
-                                                                &target,
-                                                                &name,
-                                                                (group, None),
-                                                                window,
-                                                                cx,
-                                                            );
+                                                            this.database_actions()
+                                                                .open_sqlite_design_part(
+                                                                    &target,
+                                                                    &name,
+                                                                    (group, None),
+                                                                    window,
+                                                                    cx,
+                                                                );
                                                         });
                                                     }),
                                             ),
@@ -256,8 +263,8 @@ impl Workbench {
                         );
                     }
                     Err(error) => {
-                        this.status = format!("无法打开 SQLite 对象设计 · {error:#}");
-                        this.status_error = true;
+                        this.status.message = format!("无法打开 SQLite 对象设计 · {error:#}");
+                        this.status.error = true;
                         cx.notify();
                     }
                 }
@@ -272,9 +279,9 @@ impl Workbench {
         name: &str,
         selection: (ItemGroup, Option<String>),
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        if target.connection(self).is_none()
+        if target.connection(self.database).is_none()
             || self.database.index() != self.database.connection_index(&target.connection)
         {
             return;
@@ -287,7 +294,7 @@ impl Workbench {
             window,
             cx,
         );
-        if let Some(page) = self.active_database_table_mut()
+        if let Some(page) = self.database.active_database_table_mut()
             && page.object == table
             && page.mode == TableMode::Structure
             && (!page.busy || page.designer.is_none())
@@ -305,7 +312,7 @@ impl Workbench {
         section: &Section,
         name: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let table = object(name);
         if *section == Section::Views {
@@ -323,14 +330,16 @@ impl Workbench {
             );
         }
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn sqlite_object_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,
         connection: &DatabaseConnection,
         node: &Node,
         tree: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
         let selection = node.object.clone();
@@ -341,7 +350,13 @@ impl Workbench {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if tree {
-                    this.select_database_object(id.clone(), selected.clone(), false, window, cx);
+                    this.database_actions().select_database_object(
+                        id.clone(),
+                        selected.clone(),
+                        false,
+                        window,
+                        cx,
+                    );
                 } else if let Some(i) = this.database.connection_index(&id) {
                     this.database.connections[i].browse.list_selection = Some(selected.clone());
                     this.database.objects_focus.focus(window, cx);
@@ -353,7 +368,7 @@ impl Workbench {
             let Some(entity) = view.upgrade() else {
                 return menu;
             };
-            let Some(connection) = target.connection(entity.read(cx)) else {
+            let Some(connection) = target.connection(&entity.read(cx).database) else {
                 return menu;
             };
             match &selection {
@@ -370,7 +385,13 @@ impl Workbench {
                             label,
                             assets::IconName::SquarePen,
                             move |this, w, cx| {
-                                this.open_sqlite_object_designer(t.clone(), kind, true, w, cx)
+                                this.database_actions().open_sqlite_object_designer(
+                                    t.clone(),
+                                    kind,
+                                    true,
+                                    w,
+                                    cx,
+                                )
                             },
                         ));
                     }
@@ -381,8 +402,8 @@ impl Workbench {
                             "打开视图",
                             assets::IconName::FolderOpen,
                             move |this, w, cx| {
-                                if t.connection(this).is_some() {
-                                    this.open_database_table(
+                                if t.connection(&this.database).is_some() {
+                                    this.database_actions().open_database_table(
                                         t.connection.clone(),
                                         t.table.clone(),
                                         w,
@@ -398,7 +419,13 @@ impl Workbench {
                             "设计视图",
                             assets::IconName::SquarePen,
                             move |wb, w, cx| {
-                                wb.catalog_definition(&t.connection, object.clone(), true, w, cx)
+                                wb.database_actions().catalog_definition(
+                                    &t.connection,
+                                    object.clone(),
+                                    true,
+                                    w,
+                                    cx,
+                                )
                             },
                         ));
                         let t = target.clone();
@@ -409,7 +436,7 @@ impl Workbench {
                                 "删除视图",
                                 assets::IconName::Trash,
                                 move |wb, w, cx| {
-                                    wb.confirm_drop_catalog_object(
+                                    wb.database_actions().confirm_drop_catalog_object(
                                         &t.connection,
                                         object.clone(),
                                         w,

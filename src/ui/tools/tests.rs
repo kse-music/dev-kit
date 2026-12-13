@@ -17,7 +17,7 @@ impl Harness {
 
     fn preview(&self, cx: &mut TestAppContext) -> (String, Option<PathBuf>, Value) {
         self.update(cx, |view, _, cx| {
-            let tab = &view.tabs[0];
+            let tab = &view.tools.tabs[0];
             assert!(tab.error.is_none(), "{:?}", tab.error);
             assert!(tab.preview_ready);
             (
@@ -78,7 +78,7 @@ fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestA
     for (index, tool) in TOOLS.iter().enumerate() {
         h.click(cx, ("tool-nav", index));
         h.update(cx, |view, _, cx| {
-            let tab = &view.tabs[view.index().unwrap()];
+            let tab = &view.tools.tabs[view.tools.index().unwrap()];
             assert!(tab.input.read(cx).value().is_empty(), "{}", tool.name());
             assert!(tab.secondary.read(cx).value().is_empty());
             assert!(tab.output.read(cx).value().is_empty());
@@ -95,14 +95,14 @@ fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestA
     h.select(cx, ("option", 0usize), 1);
     h.settle_live(cx);
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         assert!(tab.preview_ready);
         assert!(tab.input.read(cx).value().starts_with("flowchart TD"));
         assert_eq!(window.find_by_label("图表模板").value(), Some("流程图"));
     });
     h.click(cx, "tool-clear-input");
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         assert!(tab.input.read(cx).value().is_empty());
         assert!(!tab.preview_ready);
         assert!(tab.draft.option("template").is_empty());
@@ -111,17 +111,17 @@ fn every_tool_starts_blank_and_mermaid_loads_templates_on_request(cx: &mut TestA
     h.select(cx, ("option", 0usize), 1);
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         assert!(tab.input.read(cx).value().starts_with("flowchart TD"));
         assert!(tab.preview_ready);
     });
     h.click(cx, "tool-clear-input");
-    let index = h.update(cx, |view, _, _| view.index().unwrap());
+    let index = h.update(cx, |view, _, _| view.tools.index().unwrap());
     h.click(cx, ("close-tab", index));
     h.click(cx, ("tool-nav", mermaid));
     h.update(cx, |view, window, cx| {
         assert!(
-            view.tabs[view.index().unwrap()]
+            view.tools.tabs[view.tools.index().unwrap()]
                 .input
                 .read(cx)
                 .value()
@@ -140,7 +140,7 @@ fn closed_tools_recover_their_drafts_and_editor_widths_after_restart(cx: &mut Te
     let json = TOOLS.iter().position(|tool| *tool == Tool::Json).unwrap();
     let diff = TOOLS.iter().position(|tool| *tool == Tool::Diff).unwrap();
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         tab.input.update(cx, |state, cx| {
             state.replace_all(r#"{"count":3}"#, window, cx)
         });
@@ -166,7 +166,7 @@ fn closed_tools_recover_their_drafts_and_editor_widths_after_restart(cx: &mut Te
 
     h.click(cx, ("tool-nav", diff));
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         tab.input
             .update(cx, |state, cx| state.replace_all("before", window, cx));
         tab.secondary
@@ -187,7 +187,7 @@ fn closed_tools_recover_their_drafts_and_editor_widths_after_restart(cx: &mut Te
     h.click(cx, ("tool-nav", diff));
     assert!((width(&h, cx) - diff_width).abs() <= px(1.));
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         assert_eq!(tab.input.read(cx).value(), "before");
         assert_eq!(tab.secondary.read(cx).value(), "after");
         assert_eq!(tab.output.read(cx).value(), "- before\n+ after");
@@ -195,7 +195,7 @@ fn closed_tools_recover_their_drafts_and_editor_widths_after_restart(cx: &mut Te
     h.click(cx, ("tool-nav", json));
     assert!((width(&h, cx) - json_width).abs() <= px(1.));
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         assert_eq!(tab.input.read(cx).value(), r#"{"count":3}"#);
         assert_eq!(tab.output.read(cx).value(), "{\n  \"count\": 3\n}");
     });
@@ -435,13 +435,16 @@ fn split_diff_swap_follows_the_divider_and_reverses_the_comparison(cx: &mut Test
 
     let h = Harness::new(cx, Tool::Diff, "before");
     h.update(cx, |view, window, cx| {
-        view.tabs[0]
+        view.tools.tabs[0]
             .secondary
             .update(cx, |state, cx| state.replace_all("after", window, cx));
     });
     h.settle_live(cx);
     let divider = h.update(cx, |view, window, cx| {
-        assert_eq!(view.tabs[0].output.read(cx).value(), "- before\n+ after");
+        assert_eq!(
+            view.tools.tabs[0].output.read(cx).value(),
+            "- before\n+ after"
+        );
         window.find("tool-secondary-header").bounds().left()
     });
     cx.update_window(h.window.into(), |_, window, cx| {
@@ -460,7 +463,7 @@ fn split_diff_swap_follows_the_divider_and_reverses_the_comparison(cx: &mut Test
     });
     h.click(cx, "tool-action-swap");
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.input.read(cx).value(), "after");
         assert_eq!(tab.secondary.read(cx).value(), "before");
         assert_eq!(tab.output.read(cx).value(), "- after\n+ before");
@@ -481,7 +484,7 @@ fn diff_paints_change_blocks_and_scrolls_by_matching_lines(cx: &mut TestAppConte
     draft.secondary = format!("start\nkeep 1\nvalue new here\nkeep 2\nadd one\nadd two\n{common}");
     let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         let hunks: Vec<_> = tab
             .diff_hunks
             .iter()
@@ -528,7 +531,7 @@ fn diff_paints_change_blocks_and_scrolls_by_matching_lines(cx: &mut TestAppConte
     };
     let assert_offsets = |cx: &mut TestAppContext, left_lines, right_lines| {
         h.update(cx, |view, _, cx| {
-            let tab = &view.tabs[0];
+            let tab = &view.tools.tabs[0];
             for (editor, lines) in [(&tab.input, left_lines), (&tab.secondary, right_lines)] {
                 let state = editor.read(cx);
                 let expected = -state.line_height().unwrap() * lines;
@@ -563,9 +566,12 @@ fn diff_draft_opens_in_two_panes_and_copies_only_the_current_diff(cx: &mut TestA
         let result = window.within("tool-secondary-header");
         assert!(result.find("tool-copy").visible());
         assert!(result.find("tool-save").visible());
-        assert_eq!(view.tabs[0].output.read(cx).value(), "- REVISED\n+ revised");
+        assert_eq!(
+            view.tools.tabs[0].output.read(cx).value(),
+            "- REVISED\n+ revised"
+        );
         cx.write_to_clipboard(ClipboardItem::new_string("previous copy".into()));
-        view.tabs[0]
+        view.tools.tabs[0]
             .input
             .update(cx, |state, cx| state.replace_all("original", window, cx));
     });
@@ -579,7 +585,7 @@ fn diff_draft_opens_in_two_panes_and_copies_only_the_current_diff(cx: &mut TestA
     h.settle_live(cx);
     h.click(cx, "tool-copy");
     h.update(cx, |view, _, cx| {
-        let output = view.tabs[0].output.read(cx).value();
+        let output = view.tools.tabs[0].output.read(cx).value();
         assert!(output.contains("original") && output.contains("revised"));
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
@@ -589,7 +595,7 @@ fn diff_draft_opens_in_two_panes_and_copies_only_the_current_diff(cx: &mut TestA
     h.click(cx, "tool-action-swap");
     h.update(cx, |view, _, cx| {
         assert_eq!(
-            view.tabs[0].output.read(cx).value(),
+            view.tools.tabs[0].output.read(cx).value(),
             "- revised\n+ original"
         );
     });
@@ -613,7 +619,7 @@ fn clear_input_removes_all_tool_results_and_previews(cx: &mut TestAppContext) {
         };
         h.click(cx, ("tool-nav", index));
         h.update(cx, |view, window, cx| {
-            let tab = &view.tabs[view.index().unwrap()];
+            let tab = &view.tools.tabs[view.tools.index().unwrap()];
             tab.input
                 .update(cx, |state, cx| state.replace_all(source, window, cx));
             if tool == Tool::Diff {
@@ -623,7 +629,7 @@ fn clear_input_removes_all_tool_results_and_previews(cx: &mut TestAppContext) {
         });
         h.settle_live(cx);
         h.update(cx, |view, _, cx| {
-            let tab = &view.tabs[view.index().unwrap()];
+            let tab = &view.tools.tabs[view.tools.index().unwrap()];
             assert!(
                 !tab.output.read(cx).value().is_empty(),
                 "{}: {:?}",
@@ -639,7 +645,7 @@ fn clear_input_removes_all_tool_results_and_previews(cx: &mut TestAppContext) {
         h.click(cx, "tool-clear-input");
         h.settle_live(cx);
         h.update(cx, |view, _, cx| {
-            let tab = &view.tabs[view.index().unwrap()];
+            let tab = &view.tools.tabs[view.tools.index().unwrap()];
             assert!(tab.input.read(cx).value().is_empty(), "{}", tool.name());
             assert!(tab.draft.input.is_empty());
             assert!(tab.output.read(cx).value().is_empty(), "{}", tool.name());
@@ -656,14 +662,14 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
 
     let h = Harness::new(cx, Tool::Diff, "original");
     h.update(cx, |view, window, cx| {
-        view.tabs[0]
+        view.tools.tabs[0]
             .secondary
             .update(cx, |state, cx| state.replace_all("revised", window, cx));
     });
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
         assert_eq!(
-            view.tabs[0].output.read(cx).value(),
+            view.tools.tabs[0].output.read(cx).value(),
             "- original\n+ revised"
         );
     });
@@ -671,7 +677,7 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
     h.click(cx, ("module", Module::Database as usize));
     h.click(cx, ("module", Module::Tools as usize));
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.input.read(cx).value().is_empty());
         assert_eq!(tab.secondary.read(cx).value(), "revised");
         assert!(tab.output.read(cx).value().is_empty());
@@ -679,14 +685,14 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
     });
 
     h.update(cx, |view, window, cx| {
-        view.tabs[0]
+        view.tools.tabs[0]
             .input
             .update(cx, |state, cx| state.replace_all("original", window, cx));
     });
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
         assert_eq!(
-            view.tabs[0].output.read(cx).value(),
+            view.tools.tabs[0].output.read(cx).value(),
             "- original\n+ revised"
         );
     });
@@ -697,7 +703,7 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
     });
     h.settle(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.input.read(cx).value(), "original");
         assert!(tab.secondary.read(cx).value().is_empty());
         assert!(tab.output.read(cx).value().is_empty());
@@ -709,7 +715,7 @@ fn split_diff_clear_preserves_the_other_input_without_restoring_results(cx: &mut
     .unwrap();
     h.settle(cx);
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.tabs[0].output.read(cx).value(), "- original");
+        assert_eq!(view.tools.tabs[0].output.read(cx).value(), "- original");
     });
 }
 
@@ -732,7 +738,7 @@ fn large_json_paste_keeps_the_full_input_editable_and_undoable(cx: &mut TestAppC
 
     paste_tool_text(&h, cx, false, true, source.clone());
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         let input = tab.input.read(cx);
         assert!(input.value() == source, "editor must keep the entire paste");
         assert!(
@@ -749,7 +755,7 @@ fn large_json_paste_keeps_the_full_input_editable_and_undoable(cx: &mut TestAppC
     h.click(cx, "tool-copy");
     h.update(cx, |view, window, cx| {
         assert!(cx.read_from_clipboard().unwrap().text().unwrap() == expected);
-        view.tabs[0]
+        view.tools.tabs[0]
             .input
             .read(cx)
             .focus_handle(cx)
@@ -762,7 +768,7 @@ fn large_json_paste_keeps_the_full_input_editable_and_undoable(cx: &mut TestAppC
     .unwrap();
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.draft.input, original);
         assert_eq!(tab.input.read(cx).language_name(), "json");
         assert_eq!(tab.output_text(cx), "{\n  \"keep\": true\n}");
@@ -798,7 +804,7 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
             .unwrap();
         h.click(cx, ("tool-nav", nav));
         h.update(cx, |view, window, cx| {
-            let tab = &view.tabs[view.index().unwrap()];
+            let tab = &view.tools.tabs[view.tools.index().unwrap()];
             let editor = if secondary {
                 &tab.secondary
             } else {
@@ -808,12 +814,12 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
         });
         h.settle_live(cx);
         let output = h.update(cx, |view, _, cx| {
-            view.tabs[view.index().unwrap()].output_text(cx)
+            view.tools.tabs[view.tools.index().unwrap()].output_text(cx)
         });
         let select = tool != Tool::Config;
         paste_tool_text(&h, cx, secondary, select, oversized);
         h.update(cx, |view, _, cx| {
-            let tab = &view.tabs[view.index().unwrap()];
+            let tab = &view.tools.tabs[view.tools.index().unwrap()];
             let editor = if secondary {
                 &tab.secondary
             } else {
@@ -833,7 +839,7 @@ fn oversized_tool_pastes_stop_before_replacing_editor_content(cx: &mut TestAppCo
     paste_tool_text(&h, cx, true, true, "之后\nupdated".into());
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         assert_eq!(tab.draft.secondary, "之后\nupdated");
         assert_eq!(tab.output_text(cx), "+ 之后\n+ updated");
         assert!(tab.error.is_none());
@@ -848,7 +854,7 @@ fn paste_tool_text(
     value: String,
 ) {
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[view.index().unwrap()];
+        let tab = &view.tools.tabs[view.tools.index().unwrap()];
         let editor = if secondary {
             &tab.secondary
         } else {
@@ -875,7 +881,7 @@ fn json_input_and_result_stop_scrolling_at_the_last_line(cx: &mut TestAppContext
     let source = serde_json::to_string_pretty(&(0..96).collect::<Vec<_>>()).unwrap();
     let h = Harness::new(cx, Tool::Json, &source);
     let editors = h.update(cx, |view, _, _| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         [("input", tab.input.clone()), ("result", tab.output.clone())]
     });
     for (pane, editor) in editors {
@@ -909,6 +915,29 @@ fn json_input_and_result_stop_scrolling_at_the_last_line(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn interrupted_worker_releases_the_tab_and_preserves_the_input(cx: &mut TestAppContext) {
+    let h = Harness::new(cx, Tool::Json, "[42]");
+    let (sender, jobs) = super::mpsc::channel();
+    h.update(cx, |view, window, cx| {
+        view.tools.worker = sender;
+        view.run_action("format", window, cx);
+    });
+    drop(jobs.try_recv().unwrap());
+    cx.run_until_parked();
+    h.update(cx, |view, _, cx| {
+        let tab = &view.tools.tabs[0];
+        assert!(!tab.busy);
+        assert!(
+            tab.error
+                .as_deref()
+                .unwrap()
+                .contains("工具处理线程意外退出")
+        );
+        assert_eq!(tab.input.read(cx).value(), "[42]");
+    });
+}
+
+#[gpui_kit::test]
 fn json_live_edit_keeps_header_controls_stable_and_copies_current_input(cx: &mut TestAppContext) {
     use super::{Engine, Output, Value, mpsc};
     use gpui_kit::{ClipboardItem, ElementId};
@@ -916,7 +945,7 @@ fn json_live_edit_keeps_header_controls_stable_and_copies_current_input(cx: &mut
     let h = Harness::new(cx, Tool::Json, r#"{"name":"synthetic"}"#);
     let (sender, jobs) = mpsc::channel();
     h.update(cx, |view, _, cx| {
-        view.worker = sender;
+        view.tools.worker = sender;
         cx.write_to_clipboard(ClipboardItem::new_string("previous clipboard".into()));
     });
     let controls = [
@@ -942,7 +971,7 @@ fn json_live_edit_keeps_header_controls_stable_and_copies_current_input(cx: &mut
     let initial = snapshot(cx);
 
     h.update(cx, |view, window, cx| {
-        let editor = &view.tabs[0].input;
+        let editor = &view.tools.tabs[0].input;
         editor.read(cx).focus_handle(cx).focus(window, cx);
         editor.update(cx, |state, cx| {
             let end = state.value().rfind('"').unwrap();
@@ -998,7 +1027,7 @@ fn json_live_preview_keeps_text_selection_and_viewport_while_editing(cx: &mut Te
     let before = serde_json::to_string_pretty(&original).unwrap();
     let h = Harness::new(cx, Tool::Json, &original.to_string());
     h.update(cx, |view, _, cx| {
-        view.tabs[0].output.update(cx, |editor, cx| {
+        view.tools.tabs[0].output.update(cx, |editor, cx| {
             let start = before.find("48,").unwrap();
             editor.set_selected_range_with_direction(start..start + 2, true, cx);
             editor.set_scroll_offset(point(px(0.), px(-620.)), cx);
@@ -1006,13 +1035,13 @@ fn json_live_preview_keeps_text_selection_and_viewport_while_editing(cx: &mut Te
     });
     h.settle(cx);
     let (offset, row_height) = h.update(cx, |view, _, cx| {
-        let editor = view.tabs[0].output.read(cx);
+        let editor = view.tools.tabs[0].output.read(cx);
         assert!(editor.scroll_offset().y < px(0.));
         (editor.scroll_offset(), editor.line_height().unwrap())
     });
     let edit = |cx: &mut TestAppContext, source: &str| {
         h.update(cx, |view, window, cx| {
-            view.tabs[0]
+            view.tools.tabs[0]
                 .input
                 .update(cx, |editor, cx| editor.replace_all(source, window, cx));
         });
@@ -1020,7 +1049,7 @@ fn json_live_preview_keeps_text_selection_and_viewport_while_editing(cx: &mut Te
     };
     let assert_preview = |cx: &mut TestAppContext, expected: &str, top| {
         h.update(cx, |view, _, cx| {
-            let editor = view.tabs[0].output.read(cx);
+            let editor = view.tools.tabs[0].output.read(cx);
             assert_eq!(editor.value(), expected);
             assert_eq!(editor.selected_value(), "48");
             assert!(editor.is_selection_reversed());
@@ -1045,7 +1074,7 @@ fn json_live_preview_keeps_text_selection_and_viewport_while_editing(cx: &mut Te
     h.settle_live(cx);
     assert_preview(cx, &after, offset.y);
     h.update(cx, |view, window, _| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(
             tab.error
                 .as_deref()
@@ -1074,7 +1103,7 @@ fn json_live_preview_keeps_text_selection_and_viewport_while_editing(cx: &mut Te
     let after_insertion = serde_json::to_string_pretty(&modified).unwrap();
     assert_preview(cx, &after_insertion, offset.y - row_height);
     h.update(cx, |view, window, _| {
-        assert!(view.tabs[0].error.is_none());
+        assert!(view.tools.tabs[0].error.is_none());
         for id in ["tool-copy", "tool-save", "tool-action-swap"] {
             assert_ne!(window.find(id).disabled(), Some(true));
         }
@@ -1098,10 +1127,10 @@ fn jwt_draft_is_restored_after_restart_only_when_opened(cx: &mut TestAppContext)
     paste_tool_text(&h, cx, false, false, token.into());
     let h = h.reopen(cx);
     h.click(cx, ("module", Module::Tools as usize));
-    h.update(cx, |view, _, _| assert!(view.tabs.is_empty()));
+    h.update(cx, |view, _, _| assert!(view.tools.tabs.is_empty()));
     h.click(cx, ("tool-nav", jwt));
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.input.read(cx).value(), token);
         let payload = tab.jwt_editors.as_ref().unwrap()[1].read(cx).value();
         assert_eq!(
@@ -1115,7 +1144,7 @@ fn jwt_draft_is_restored_after_restart_only_when_opened(cx: &mut TestAppContext)
     h.click(cx, ("module", Module::Tools as usize));
     h.click(cx, ("tool-nav", jwt));
     h.update(cx, |view, _, cx| {
-        assert!(view.tabs[0].input.read(cx).value().is_empty())
+        assert!(view.tools.tabs[0].input.read(cx).value().is_empty())
     });
 }
 
@@ -1144,7 +1173,7 @@ fn jwt_result_cards_show_and_copy_each_json_object(cx: &mut TestAppContext) {
         assert_eq!(first.right(), second.right());
         let viewport = window.find("jwt-result").bounds();
         assert!(second.bottom() < viewport.bottom());
-        for (editor, expected) in view.tabs[0]
+        for (editor, expected) in view.tools.tabs[0]
             .jwt_editors
             .as_ref()
             .unwrap()
@@ -1186,7 +1215,7 @@ fn jwt_result_cards_show_and_copy_each_json_object(cx: &mut TestAppContext) {
     paste_tool_text(&h, cx, false, true, "invalid".into());
     h.settle_live(cx);
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.error.is_some());
         assert!(tab.output_text(cx).is_empty());
         assert!(window.try_find("jwt-summary").is_none());
@@ -1214,7 +1243,7 @@ fn jwt_result_cards_show_and_copy_each_json_object(cx: &mut TestAppContext) {
     paste_tool_text(&h, cx, false, true, token);
     h.settle_live(cx);
     h.update(cx, |view, window, cx| {
-        let payload = view.tabs[0].jwt_editors.as_ref().unwrap()[1].read(cx);
+        let payload = view.tools.tabs[0].jwt_editors.as_ref().unwrap()[1].read(cx);
         window.dispatch_event(
             ScrollEvent {
                 position: payload.input_bounds().center(),
@@ -1227,7 +1256,7 @@ fn jwt_result_cards_show_and_copy_each_json_object(cx: &mut TestAppContext) {
     });
     h.settle(cx);
     h.update(cx, |view, _, cx| {
-        let payload = view.tabs[0].jwt_editors.as_ref().unwrap()[1].read(cx);
+        let payload = view.tools.tabs[0].jwt_editors.as_ref().unwrap()[1].read(cx);
         let content_height =
             payload.line_height().unwrap() * payload.display_map().wrap_row_count() as f32;
         let scroll = payload.scroll_offset().y;
@@ -1319,7 +1348,7 @@ fn oversized_json_draft_and_result_keep_the_complete_text(cx: &mut TestAppContex
     let formatted = format!("{{\n  \"body\": \"{body}\",\n  \"after\": true\n}}");
     let h = Harness::new(cx, Tool::Json, &source);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.input.read(cx).presentation().is_readonly());
         assert_eq!(tab.input.read(cx).value(), editor_preview(&source));
         assert_eq!(tab.output.read(cx).value(), editor_preview(&formatted));
@@ -1343,7 +1372,7 @@ fn oversized_json_draft_and_result_keep_the_complete_text(cx: &mut TestAppContex
 
     h.click(cx, "tool-action-swap");
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.draft.input, formatted);
         assert_eq!(tab.output_text(cx), formatted);
         assert_eq!(tab.input.read(cx).value(), editor_preview(&formatted));
@@ -1352,14 +1381,23 @@ fn oversized_json_draft_and_result_keep_the_complete_text(cx: &mut TestAppContex
 
     h.click(cx, "tool-clear-input");
     h.update(cx, |view, _, cx| {
-        assert!(!view.tabs[0].input.read(cx).presentation().is_readonly());
-        assert!(view.tabs[0].output_text(cx).is_empty());
+        assert!(
+            !view.tools.tabs[0]
+                .input
+                .read(cx)
+                .presentation()
+                .is_readonly()
+        );
+        assert!(view.tools.tabs[0].output_text(cx).is_empty());
     });
     paste_tool_text(&h, cx, false, false, r#"{"small":true}"#.into());
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.tabs[0].output_text(cx), "{\n  \"small\": true\n}");
-        assert!(view.tabs[0].full_output.is_none());
+        assert_eq!(
+            view.tools.tabs[0].output_text(cx),
+            "{\n  \"small\": true\n}"
+        );
+        assert!(view.tools.tabs[0].full_output.is_none());
     });
 }
 
@@ -1372,13 +1410,13 @@ fn swapping_oversized_base64_result_uses_the_complete_result(cx: &mut TestAppCon
     let encoded = "YWJj".repeat(repetitions);
     let h = Harness::new(cx, Tool::Base64, &source);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.output.read(cx).value().len() < encoded.len());
         assert_eq!(tab.output_text(cx), encoded);
     });
     h.click(cx, "tool-action-swap");
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.draft.input, encoded);
         assert!(tab.input.read(cx).presentation().is_readonly());
         assert_eq!(tab.output_text(cx), source);
@@ -1398,7 +1436,7 @@ fn large_markdown_paste_keeps_source_editable_and_bounds_live_preview(cx: &mut T
     paste_tool_text(&h, cx, false, false, source.clone());
     h.settle_live(cx);
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         let input = tab.input.read(cx);
         assert!(input.text() == source.as_str());
         assert!(!input.presentation().is_readonly());
@@ -1413,7 +1451,7 @@ fn large_markdown_paste_keeps_source_editable_and_bounds_live_preview(cx: &mut T
     paste_tool_text(&h, cx, false, true, "# Small Markdown".into());
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.input.read(cx).language_name(), "markdown");
         assert!(tab.full_output.is_none());
         assert!(tab.output_text(cx).contains("<h1>Small Markdown</h1>"));
@@ -1427,7 +1465,7 @@ fn oversized_markdown_output_keeps_pdf_export_available(cx: &mut TestAppContext)
     let source = "&".repeat(EDITOR_MAX_LINE_BYTES / "&amp;".len() + 1);
     let h = Harness::new(cx, Tool::Markdown, &source);
     h.update(cx, |view, window, _| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.full_output.is_some());
         assert!(window.try_find("markdown-document").is_none());
     });
@@ -1446,7 +1484,7 @@ fn large_diff_retains_the_full_export_and_marks_the_last_change(cx: &mut TestApp
     draft.secondary = format!("{common}after");
     let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.full_output.is_some());
         assert!(!tab.input.read(cx).presentation().is_readonly());
         assert!(!tab.secondary.read(cx).presentation().is_readonly());
@@ -1512,7 +1550,7 @@ fn tool_file_drop_loads_json_and_markdown(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_millis(250));
         h.settle(cx);
         h.update(cx, |view, _, cx| {
-            let tab = &view.tabs[0];
+            let tab = &view.tools.tabs[0];
             assert_eq!(tab.input.read(cx).value(), source);
             assert_eq!(tab.draft.input, source);
             assert!(!tab.input.read(cx).presentation().is_readonly());
@@ -1553,7 +1591,7 @@ fn tool_file_drop_preserves_input_and_result_on_read_errors(cx: &mut TestAppCont
         .unwrap();
         h.settle_live(cx);
         h.update(cx, |view, _, cx| {
-            let tab = &view.tabs[0];
+            let tab = &view.tools.tabs[0];
             assert_eq!(tab.input.read(cx).value(), source);
             assert_eq!(tab.output_text(cx), "{\n  \"keep\": true\n}");
         });
@@ -1580,7 +1618,7 @@ fn tool_file_drop_formats_full_text_and_respects_later_input(cx: &mut TestAppCon
     .unwrap();
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.draft.input, source);
         assert_eq!(tab.input.read(cx).value(), editor_preview(&source));
         assert!(tab.input.read(cx).presentation().is_readonly());
@@ -1598,7 +1636,7 @@ fn tool_file_drop_formats_full_text_and_respects_later_input(cx: &mut TestAppCon
     .unwrap();
     h.settle_live(cx);
     let input = h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.input.read(cx).value().is_empty());
         assert!(!tab.input.read(cx).presentation().is_readonly());
         assert!(tab.output_text(cx).is_empty());
@@ -1613,7 +1651,7 @@ fn tool_file_drop_formats_full_text_and_respects_later_input(cx: &mut TestAppCon
     .unwrap();
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.input.read(cx).value(), edited);
         assert_eq!(tab.output_text(cx), "{\n  \"edited\": true\n}");
     });
@@ -1626,18 +1664,21 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     let h = Harness::with_tool_draft(cx, draft);
     h.update(cx, |view, window, cx| {
         assert!(window.try_find("tool-toolbar").is_none());
-        assert_eq!(view.tabs[0].output.read(cx).value(), "{\n  \"中文\": 1\n}");
+        assert_eq!(
+            view.tools.tabs[0].output.read(cx).value(),
+            "{\n  \"中文\": 1\n}"
+        );
     });
     h.click(cx, "tool-action-swap");
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.input.read(cx).value(), "{\n  \"中文\": 1\n}");
         assert_eq!(tab.output.read(cx).value(), tab.input.read(cx).value());
     });
 
     let set_source = |cx: &mut TestAppContext, source: &'static str| {
         h.update(cx, |view, window, cx| {
-            view.tabs[0]
+            view.tools.tabs[0]
                 .input
                 .read(cx)
                 .focus_handle(cx)
@@ -1655,7 +1696,7 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     h.settle(cx);
     h.update(cx, |view, _, cx| {
         assert_eq!(
-            view.tabs[0].output.read(cx).value(),
+            view.tools.tabs[0].output.read(cx).value(),
             "{\n  \"auto\": true\n}"
         );
     });
@@ -1685,7 +1726,7 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     h.click(cx, "tool-save");
     h.save_to(cx, h.directory.path());
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(
             tab.error
                 .as_deref()
@@ -1703,7 +1744,7 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     cx.executor().advance_clock(Duration::from_millis(280));
     h.settle(cx);
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.input.read(cx).value().is_empty());
         assert!(tab.output.read(cx).value().is_empty());
         assert!(tab.error.is_none() && !tab.busy);
@@ -1713,7 +1754,7 @@ fn json_workbench_formats_drafts_and_exports_only_the_current_result(cx: &mut Te
     set_source(cx, "{\n  \"a\":\n}");
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(
             tab.error
                 .as_deref()
@@ -1744,34 +1785,34 @@ fn duplicate_tool_drafts_remain_individually_accessible(cx: &mut TestAppContext)
     h.update(cx, |view, window, cx| {
         let mut draft = Draft::new(Tool::Base64);
         draft.input = "第二份草稿".into();
-        let tab = view.make_tab(draft, window, cx);
-        view.tabs.push(tab);
+        let tab = crate::ui::tools::Tab::new(draft, window, cx);
+        view.tools.tabs.push(tab);
         cx.notify();
     });
     h.click(cx, ("tab", 1usize));
     let second = h.update(cx, |view, _, cx| {
-        let index = view.index().unwrap();
+        let index = view.tools.index().unwrap();
         assert_eq!(index, 1);
-        assert_eq!(view.tabs[index].input.read(cx).value(), "第二份草稿");
-        view.active_tool_tab.clone()
+        assert_eq!(view.tools.tabs[index].input.read(cx).value(), "第二份草稿");
+        view.tools.active.clone()
     });
     let navigation_index = super::TOOLS
         .iter()
         .position(|tool| *tool == Tool::Base64)
         .unwrap();
     h.click(cx, ("tool-nav", navigation_index));
-    h.update(cx, |view, _, _| assert_eq!(view.active_tool_tab, second));
+    h.update(cx, |view, _, _| assert_eq!(view.tools.active, second));
     h.click(cx, ("tab", 0usize));
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.index(), Some(0));
-        assert_eq!(view.tabs[0].input.read(cx).value(), "第一份草稿");
-        assert_eq!(view.tabs[1].input.read(cx).value(), "第二份草稿");
+        assert_eq!(view.tools.index(), Some(0));
+        assert_eq!(view.tools.tabs[0].input.read(cx).value(), "第一份草稿");
+        assert_eq!(view.tools.tabs[1].input.read(cx).value(), "第二份草稿");
     });
     h.click(cx, ("close-tab", 0usize));
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.tabs.len(), 1);
-        assert_eq!(view.active_tool_tab, second);
-        assert_eq!(view.tabs[0].input.read(cx).value(), "第二份草稿");
+        assert_eq!(view.tools.tabs.len(), 1);
+        assert_eq!(view.tools.active, second);
+        assert_eq!(view.tools.tabs[0].input.read(cx).value(), "第二份草稿");
     });
 }
 
@@ -1786,25 +1827,27 @@ fn middle_click_closes_only_the_target_tab_and_preserves_tool_drafts(cx: &mut Te
     h.click(cx, ("tab", 0usize));
     let (ids, cancels, output) = h.update(cx, |view, _, cx| {
         (
-            view.tabs
+            view.tools
+                .tabs
                 .iter()
                 .map(|tab| tab.draft.id.clone())
                 .collect::<Vec<_>>(),
-            view.tabs
+            view.tools
+                .tabs
                 .iter()
                 .map(|tab| tab.cancel.clone())
                 .collect::<Vec<_>>(),
-            view.tabs[0].output.read(cx).value().to_string(),
+            view.tools.tabs[0].output.read(cx).value().to_string(),
         )
     });
     h.click_with_button(cx, ("tab", 1usize), MouseButton::Middle);
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.tabs.len(), 2);
-        assert_eq!(view.tabs[0].draft.id, ids[0]);
-        assert_eq!(view.tabs[1].draft.id, ids[2]);
-        assert_eq!(view.active_tool_tab.as_ref(), Some(&ids[0]));
-        assert_eq!(view.tabs[0].input.read(cx).value(), "保留当前草稿");
-        assert_eq!(view.tabs[0].output.read(cx).value(), output);
+        assert_eq!(view.tools.tabs.len(), 2);
+        assert_eq!(view.tools.tabs[0].draft.id, ids[0]);
+        assert_eq!(view.tools.tabs[1].draft.id, ids[2]);
+        assert_eq!(view.tools.active.as_ref(), Some(&ids[0]));
+        assert_eq!(view.tools.tabs[0].input.read(cx).value(), "保留当前草稿");
+        assert_eq!(view.tools.tabs[0].output.read(cx).value(), output);
     });
     assert!(cancels[1].load(std::sync::atomic::Ordering::Relaxed));
     assert!(!cancels[0].load(std::sync::atomic::Ordering::Relaxed));
@@ -1820,15 +1863,15 @@ fn middle_click_closes_only_the_target_tab_and_preserves_tool_drafts(cx: &mut Te
 
     h.click_with_button(cx, ("tab", 0usize), MouseButton::Middle);
     h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs.len(), 1);
-        assert_eq!(view.active_tool_tab.as_ref(), Some(&ids[2]));
+        assert_eq!(view.tools.tabs.len(), 1);
+        assert_eq!(view.tools.active.as_ref(), Some(&ids[2]));
     });
     assert!(cancels[0].load(std::sync::atomic::Ordering::Relaxed));
 
     h.click_with_button(cx, ("close-tab", 0usize), MouseButton::Middle);
     h.update(cx, |view, _, _| {
-        assert!(view.tabs.is_empty());
-        assert!(view.active_tool_tab.is_none());
+        assert!(view.tools.tabs.is_empty());
+        assert!(view.tools.active.is_none());
     });
     assert!(cancels[2].load(std::sync::atomic::Ordering::Relaxed));
     let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
@@ -1852,7 +1895,8 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
     });
     h.click(cx, ("tab", 0usize));
     let (ids, cancels): (Vec<_>, Vec<_>) = h.update(cx, |view, _, _| {
-        view.tabs
+        view.tools
+            .tabs
             .iter()
             .map(|tab| (tab.draft.id.clone(), tab.cancel.clone()))
             .unzip()
@@ -1866,14 +1910,15 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
         let active = active.map(|index| &ids[index]);
         h.update(cx, |view, _, cx| {
             let open = view
+                .tools
                 .tabs
                 .iter()
                 .map(|tab| &tab.draft.id)
                 .collect::<Vec<_>>();
             assert_eq!(open, expected);
-            assert_eq!(view.active_tool_tab.as_ref(), active);
+            assert_eq!(view.tools.active.as_ref(), active);
             if remaining.contains(&0) {
-                assert_eq!(view.tabs[0].input.read(cx).value(), "保留当前草稿");
+                assert_eq!(view.tools.tabs[0].input.read(cx).value(), "保留当前草稿");
             }
         });
         let saved = store.load().unwrap();
@@ -1895,9 +1940,9 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
         .unwrap();
         h.settle(cx);
         h.update(cx, |view, window, cx| {
-            let focus = view.index().map_or_else(
+            let focus = view.tools.index().map_or_else(
                 || view.focus.clone(),
-                |index| view.tabs[index].input.read(cx).focus_handle(cx),
+                |index| view.tools.tabs[index].input.read(cx).focus_handle(cx),
             );
             assert!(focus.is_focused(window));
         });
@@ -1935,7 +1980,7 @@ fn tool_tab_context_menu_closes_the_requested_tabs(cx: &mut TestAppContext) {
     assert_tabs(cx, &[2], Some(2));
     let reopened_cancel = h.update(cx, |view, window, cx| {
         view.open_tool(Tool::Diff, window, cx);
-        view.tabs.last().unwrap().cancel.clone()
+        view.tools.tabs.last().unwrap().cancel.clone()
     });
     h.click_with_button(cx, ("tab", 0usize), MouseButton::Right);
     choose(cx, "全部关闭");
@@ -1949,7 +1994,7 @@ fn config_conversion_finishes_after_switching_tools_and_can_swap(cx: &mut TestAp
 
     let h = Harness::new(cx, Tool::Config, "count: 1");
     h.update(cx, |view, window, cx| {
-        view.tabs[0].input.update(cx, |state, cx| {
+        view.tools.tabs[0].input.update(cx, |state, cx| {
             state.replace_all("count: 2", window, cx);
             state.replace_all("count: 3", window, cx);
         });
@@ -1958,13 +2003,16 @@ fn config_conversion_finishes_after_switching_tools_and_can_swap(cx: &mut TestAp
     h.click(cx, ("tool-nav", json));
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        assert_ne!(view.index(), Some(0));
-        assert_eq!(view.tabs[0].output.read(cx).value(), "{\n  \"count\": 3\n}");
+        assert_ne!(view.tools.index(), Some(0));
+        assert_eq!(
+            view.tools.tabs[0].output.read(cx).value(),
+            "{\n  \"count\": 3\n}"
+        );
     });
     h.click(cx, ("tab", 0usize));
     h.click(cx, "tool-action-swap");
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.draft.option("from"), "json");
         assert_eq!(tab.draft.option("to"), "yaml");
         assert_eq!(tab.output.read(cx).value(), "count: 3");
@@ -1976,7 +2024,7 @@ fn markdown_previews_saves_source_and_exports_pdf(cx: &mut TestAppContext) {
     let source = "# Markdown 工具验收\r\n\r\n第一行\r\n第二行\r\n\r\n- [x] 已完成\r\n- [ ] 待完成\r\n\r\n| 项目 | 状态 |\r\n| --- | --- |\r\n| MD-PREVIEW-OK | 通过 |\r\n\r\n```rust\r\nlet value = 42;\r\n```\r\n\r\n[验收链接](https://example.test/native-ui)\r\n";
     let h = Harness::new(cx, Tool::Markdown, "");
     h.update(cx, |view, window, cx| {
-        view.tabs[0]
+        view.tools.tabs[0]
             .input
             .update(cx, |state, cx| state.replace_all(source, window, cx));
     });
@@ -1987,7 +2035,7 @@ fn markdown_previews_saves_source_and_exports_pdf(cx: &mut TestAppContext) {
     assert!(preview.0.contains("<h1>Markdown 工具验收</h1>"));
     assert!(preview.0.contains("MD-PREVIEW-OK") && preview.0.contains("☑"));
     h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs[0].draft.input, source)
+        assert_eq!(view.tools.tabs[0].draft.input, source)
     });
     h.save_to(cx, &saved);
     assert_eq!(fs::read_to_string(saved).unwrap(), source);
@@ -2034,15 +2082,15 @@ fn mermaid_template_preview_keeps_workspace_layout_stable(cx: &mut TestAppContex
     };
     let idle = layout(cx);
     h.click(cx, "zoom-in");
-    h.update(cx, |view, _, _| assert!(view.tabs[0].zoom > 1.));
+    h.update(cx, |view, _, _| assert!(view.tools.tabs[0].zoom > 1.));
     h.select(cx, ("option", 0usize), 1);
     h.update(cx, |view, window, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert_eq!(tab.input.read(cx).value(), mermaid_template("sequence"));
         assert_eq!(tab.zoom, 1.);
         assert!(tab.live.is_some());
         view.run_action("preview", window, cx);
-        assert!(view.tabs[0].busy);
+        assert!(view.tools.tabs[0].busy);
     });
     assert_eq!(layout(cx), idle);
     h.update(cx, |_, window, _| {
@@ -2056,7 +2104,7 @@ fn mermaid_template_preview_keeps_workspace_layout_stable(cx: &mut TestAppContex
     h.settle(cx);
     assert_eq!(layout(cx), idle);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.preview_ready);
         assert!(tab.output.read(cx).value().contains("<svg"));
     });
@@ -2084,8 +2132,8 @@ fn mermaid_export_menu_preserves_preview_and_offers_all_formats(cx: &mut TestApp
     assert!(preview.0.contains("Mermaid 导出验收"));
     assert!(preview.1.as_ref().unwrap().is_file());
     h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs[0].draft.input, source);
-        assert_eq!(view.tabs[0].zoom, 1.);
+        assert_eq!(view.tools.tabs[0].draft.input, source);
+        assert_eq!(view.tools.tabs[0].zoom, 1.);
     });
     h.click(cx, "tool-action-fullscreen");
     h.update(cx, |_, window, _| {
@@ -2107,10 +2155,10 @@ fn mermaid_export_menu_preserves_preview_and_offers_all_formats(cx: &mut TestApp
     export(cx, "PDF");
     h.save_to(cx, h.directory.path());
     h.update(cx, |view, _, _| {
-        assert!(view.tabs[0].error.is_some());
-        assert!(view.tabs[0].preview_ready);
-        assert_eq!(view.tabs[0].image, preview.1);
-        assert_eq!(view.tabs[0].details, preview.2);
+        assert!(view.tools.tabs[0].error.is_some());
+        assert!(view.tools.tabs[0].preview_ready);
+        assert_eq!(view.tools.tabs[0].image, preview.1);
+        assert_eq!(view.tools.tabs[0].details, preview.2);
     });
     let pdf = h.artifact("mermaid.pdf");
     export(cx, "PDF");
@@ -2129,7 +2177,7 @@ fn mermaid_export_menu_preserves_preview_and_offers_all_formats(cx: &mut TestApp
     h.click(cx, "tool-clear-input");
     h.settle_live(cx);
     h.update(cx, |view, _, cx| {
-        let tab = &view.tabs[0];
+        let tab = &view.tools.tabs[0];
         assert!(tab.error.is_none(), "{:?}", tab.error);
         assert!(!tab.preview_ready && tab.image.is_none());
         assert!(tab.output.read(cx).value().is_empty());
@@ -2153,9 +2201,9 @@ fn stale_save_dialog_does_not_write_a_previous_draft(cx: &mut TestAppContext) {
     h.settle(cx);
     assert!(!path.exists());
     h.update(cx, |view, _, cx| {
-        assert!(view.tabs[0].draft.input.is_empty());
-        assert!(view.tabs[0].output.read(cx).value().is_empty());
-        assert!(!view.tabs[0].preview_ready && view.tabs[0].error.is_none());
+        assert!(view.tools.tabs[0].draft.input.is_empty());
+        assert!(view.tools.tabs[0].output.read(cx).value().is_empty());
+        assert!(!view.tools.tabs[0].preview_ready && view.tools.tabs[0].error.is_none());
     });
 }
 
@@ -2164,13 +2212,13 @@ fn closing_before_autosave_commits_the_latest_editor_value(cx: &mut TestAppConte
     let h = Harness::new(cx, Tool::Base64, "initial");
     for value in ["first edit", "latest edit"] {
         h.update(cx, |view, window, cx| {
-            view.tabs[0]
+            view.tools.tabs[0]
                 .input
                 .update(cx, |input, cx| input.replace_all(value, window, cx));
         });
     }
     h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs[0].draft.input, "latest edit");
+        assert_eq!(view.tools.tabs[0].draft.input, "latest edit");
         let saved = view.store.load().unwrap();
         assert_eq!(saved.tool_draft(Tool::Base64).unwrap().input, "initial");
     });
@@ -2180,6 +2228,6 @@ fn closing_before_autosave_commits_the_latest_editor_value(cx: &mut TestAppConte
     });
     reopened.settle(cx);
     reopened.update(cx, |view, _, _| {
-        assert_eq!(view.tabs[0].draft.input, "latest edit")
+        assert_eq!(view.tools.tabs[0].draft.input, "latest edit")
     });
 }

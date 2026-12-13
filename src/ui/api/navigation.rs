@@ -8,10 +8,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.request_saving(cx) {
+        if self.api_actions().request_saving(cx) {
             return;
         }
-        self.api.history_load = None;
+        self.api.history.detail_load = None;
         if self.api.request_by_id(id).is_none() {
             if history.is_some() {
                 self.api.message =
@@ -22,8 +22,8 @@ impl Workbench {
             return;
         }
         if history.is_some() && self.api.saved.active_request.as_deref() == Some(id) {
-            self.api.history_detail = None;
-            self.api.selected_history = history.map(str::to_owned);
+            self.api.history.detail = None;
+            self.api.history.selected = history.map(str::to_owned);
             self.api.message.clear();
             self.api.error = false;
             cx.notify();
@@ -31,18 +31,22 @@ impl Workbench {
         }
         let destination = RequestDestination::Open(id.into(), history.map(str::to_owned));
         if self.api.saved.active_request.as_deref() != Some(id) && self.api.request_changed() {
-            self.api_prompt_navigation(destination, window, cx);
+            self.api_actions()
+                .prompt_navigation(destination, window, cx);
         } else {
             self.api_complete_navigation(destination, window, cx);
         }
     }
-    fn api_show_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.api.history_load = None;
+}
+
+impl ApiActions<'_> {
+    fn show_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Workbench>) {
+        self.api.history.detail_load = None;
         if self.api.saved.active_request.as_deref() != Some(id) {
             self.api.edited = None;
         }
         if let Some(r) = self.api.request_by_id(id).cloned() {
-            self.api.selected_container = r.parent.clone();
+            self.api.browser.selected_container = r.parent.clone();
             self.api.editor = Some(RequestEditor::new(
                 &r,
                 &self.api.saved.settings.methods,
@@ -56,14 +60,17 @@ impl Workbench {
             self.api.resource = None;
             self.api.action = None;
             self.api.destination = None;
-            self.api.selected_history = None;
-            self.api.history_detail = None;
+            self.api.history.selected = None;
+            self.api.history.detail = None;
             self.api.page = Page::Requests;
-            self.api_refresh_output(window, cx);
+            self.refresh_output(window, cx);
             self.api.focus(window, cx);
             cx.notify();
         }
     }
+}
+
+impl Workbench {
     pub(super) fn api_new_request(
         &mut self,
         parent: Option<String>,
@@ -73,7 +80,7 @@ impl Workbench {
         let Some(parent) = parent.or_else(|| self.api.request_parent()) else {
             self.api.message = "请先新建项目，再从项目菜单中新建请求".into();
             self.api.error = false;
-            self.api_resource_form(
+            self.api_actions().resource_form(
                 ResourceOperation::Create(ContainerKind::Project),
                 window,
                 cx,
@@ -93,21 +100,25 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.request_saving(cx) {
+        if self.api_actions().request_saving(cx) {
             return;
         }
         let destination = RequestDestination::Create(Box::new(request), history);
         if self.api.request_changed() {
-            self.api_prompt_navigation(destination, window, cx);
+            self.api_actions()
+                .prompt_navigation(destination, window, cx);
         } else {
             self.api_complete_navigation(destination, window, cx);
         }
     }
-    fn api_defer_navigation(
+}
+
+impl ApiActions<'_> {
+    fn defer_navigation(
         &mut self,
         destination: RequestDestination,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> bool {
         if self.request_saving(cx) {
             return true;
@@ -115,19 +126,22 @@ impl Workbench {
         if !self.api.request_changed() {
             return false;
         }
-        self.api_prompt_navigation(destination, window, cx);
+        self.prompt_navigation(destination, window, cx);
         true
     }
-    fn api_prompt_navigation(
+    fn prompt_navigation(
         &mut self,
         destination: RequestDestination,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let id = self.api.edited.as_ref().unwrap().id.clone();
-        self.api_resource_action(ResourceAction::LeaveRequest, id, window, cx);
+        self.resource_action(ResourceAction::LeaveRequest, id, window, cx);
         self.api.destination = Some(destination);
     }
+}
+
+impl Workbench {
     pub(super) fn api_complete_navigation(
         &mut self,
         destination: RequestDestination,
@@ -136,8 +150,8 @@ impl Workbench {
     ) {
         match destination {
             RequestDestination::Open(id, history) => {
-                self.api_show_request(&id, window, cx);
-                self.api.selected_history = history;
+                self.api_actions().show_request(&id, window, cx);
+                self.api.history.selected = history;
                 self.persist(cx);
             }
             RequestDestination::Create(mut request, history) => {
@@ -161,11 +175,11 @@ impl Workbench {
                     this.api.message.clear();
                     this.api.error = false;
                     if let Some(history) = history {
-                        this.api_load_request_output(&id);
-                        this.api_show_request(&id, window, cx);
-                        this.api.selected_history = Some(history.id);
+                        this.api.load_request_output(&id);
+                        this.api_actions().show_request(&id, window, cx);
+                        this.api.history.selected = Some(history.id);
                     } else {
-                        this.api_reveal_request(&id, window, cx);
+                        this.api_actions().reveal_request(&id, window, cx);
                     }
                 });
             }
@@ -173,11 +187,14 @@ impl Workbench {
             RequestDestination::Exit => self.request_close(window, cx),
         }
     }
-    pub(super) fn api_reveal_request(
+}
+
+impl ApiActions<'_> {
+    pub(super) fn reveal_request(
         &mut self,
         id: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let parent = self
             .api
@@ -193,20 +210,24 @@ impl Workbench {
             .iter()
             .find(|c| Some(c.id.as_str()) == parent)
             .and_then(|c| c.parent.as_deref());
-        self.api.collapsed.retain(|container| {
+        self.api.browser.collapsed.retain(|container| {
             let id = Some(container.as_str());
             id != parent && id != project
         });
-        self.api.history_open = false;
-        self.cancel_api_history_loads();
-        if !self.api.search.read(cx).value().is_empty() {
+        self.api.history.open = false;
+        self.api.history.cancel_loads();
+        if !self.api.browser.search.read(cx).value().is_empty() {
             self.api
+                .browser
                 .search
                 .update(cx, |state, cx| state.set_value("", window, cx));
         }
-        self.api.reveal_request.set(true);
-        self.api_show_request(id, window, cx);
+        self.api.browser.reveal_request.set(true);
+        self.show_request(id, window, cx);
     }
+}
+
+impl Workbench {
     pub(in crate::ui) fn guard_api_module_change(
         &mut self,
         module: Module,
@@ -217,9 +238,11 @@ impl Workbench {
             return true;
         }
         if self.api.import.is_some() || self.api.export.is_some() {
-            self.api_close_overlay();
+            self.api_actions().close_overlay();
         }
-        !self.api_defer_navigation(RequestDestination::Module(module), window, cx)
+        !self
+            .api_actions()
+            .defer_navigation(RequestDestination::Module(module), window, cx)
     }
     pub(super) fn api_finish_navigation(
         &mut self,
@@ -227,7 +250,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.request_saving(cx) {
+        if self.api_actions().request_saving(cx) {
             return;
         }
         let Some(id) = self.api.edited.as_ref().map(|request| request.id.clone()) else {
@@ -240,7 +263,7 @@ impl Workbench {
         let Some(destination) = self.api.destination.take() else {
             return;
         };
-        self.api_close_overlay();
+        self.api_actions().close_overlay();
         let changed_assertions = self.api.edited.as_ref().is_some_and(|edited| {
             self.api
                 .saved
@@ -251,7 +274,7 @@ impl Workbench {
         });
         self.api.edited = None;
         if changed_assertions {
-            self.api_revalidate(cx);
+            self.api_actions().revalidate(cx);
         }
         if matches!(
             destination,
@@ -259,40 +282,42 @@ impl Workbench {
                 | RequestDestination::Module(_)
                 | RequestDestination::Exit
         ) {
-            self.api_show_request(&id, window, cx);
+            self.api_actions().show_request(&id, window, cx);
         }
         self.api_complete_navigation(destination, window, cx);
     }
-    pub(super) fn api_reconcile_requests(
+}
+
+impl ApiActions<'_> {
+    pub(super) fn reconcile_requests(
         &mut self,
         active: Option<String>,
         tabs: Vec<String>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let exists = |id: &str| self.api.saved.requests.iter().any(|r| r.id == id);
-        self.api.responses.retain(|id, _| exists(id));
-        self.api.batch_responses.retain(|id, _| exists(id));
-        self.api.verdicts.retain(|id, _| exists(id));
-        self.api.assertion_checks.retain(|id, _| exists(id));
-        self.api.request_errors.retain(|id, _| exists(id));
-        self.api.handled_saved_outputs.retain(|id| exists(id));
-        self.api.deferred_assertions.retain(|id| exists(id));
+        self.api.outputs.retain(exists);
         self.api.saved.open_tabs = tabs.into_iter().filter(|id| exists(id)).collect();
         if active.as_deref().is_some_and(exists) {
             self.api.saved.active_request = active;
         } else {
             self.api.edited = None;
             self.api.editor = None;
-            self.api.selected_history = None;
-            self.api.history_detail = None;
+            self.api.history.selected = None;
+            self.api.history.detail = None;
             self.api.saved.active_request = None;
             if let Some(id) = self.api.saved.open_tabs.last().cloned() {
-                self.api_show_request(&id, window, cx);
+                self.show_request(&id, window, cx);
             }
         }
-        self.api.clear_inactive_batch_response();
+        self.api
+            .outputs
+            .clear_inactive_batch_response(self.api.saved.active_request.as_deref());
     }
+}
+
+impl Workbench {
     pub(in crate::ui) fn guard_api_close(
         &mut self,
         window: &mut Window,
@@ -300,7 +325,8 @@ impl Workbench {
     ) -> bool {
         if self.api.request_changed() {
             self.workspace.module = Module::Http;
-            self.api_prompt_navigation(RequestDestination::Exit, window, cx);
+            self.api_actions()
+                .prompt_navigation(RequestDestination::Exit, window, cx);
             return false;
         }
         true

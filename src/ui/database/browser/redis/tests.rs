@@ -109,7 +109,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     h.update(cx, |view, window, cx| {
         let connection = &view.database.connections[0];
         assert!(window.try_find("database-query-page").is_none());
-        assert_eq!(connection.drafts[&0].database, "15");
+        assert_eq!(connection.queries.current[&0].database, "15");
         let pane = &connection.query_tabs[&0];
         assert!(pane.connected, "{}", pane.message);
         pane.editor
@@ -188,7 +188,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     h.choose_path(cx, &external);
     h.update(cx, |wb, _, cx| {
         let c = &wb.database.connections[0];
-        assert_eq!(c.drafts[&1].database, "0");
+        assert_eq!(c.queries.current[&1].database, "0");
         assert_eq!(c.query_tabs[&1].editor.read(cx).value().as_ref(), "DBSIZE");
         assert!(c.query_tabs[&1].execution.results.is_empty());
         assert!(wb.database.snapshot().queries.is_empty());

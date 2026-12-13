@@ -112,8 +112,8 @@ enum RecordCommit {
     },
 }
 
-impl Workbench {
-    pub(crate) fn cancel_database_cell(&mut self, cx: &mut Context<Self>) -> bool {
+impl DatabaseState {
+    pub(crate) fn cancel_database_cell(&mut self, cx: &mut App) -> bool {
         let Some(table) = self.active_database_table_mut() else {
             return false;
         };
@@ -124,15 +124,18 @@ impl Workbench {
         table.refresh_grid(cx);
         true
     }
+}
+
+impl DatabaseActions<'_> {
     pub(super) fn stage_sql_cell(
         &mut self,
         token: u64,
         row: usize,
         column: usize,
         value: Cell,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(table) = self.active_database_table_mut() else {
+        let Some(table) = self.database.active_database_table_mut() else {
             return;
         };
         if table.token != token
@@ -155,22 +158,27 @@ impl Workbench {
         table.refresh_grid(cx);
         cx.notify();
     }
+}
 
+impl DatabaseState {
     pub(super) fn active_database_table_mut(&mut self) -> Option<&mut TablePage> {
-        let index = self.database.index()?;
-        let connection = self.database.connections.get_mut(index)?;
+        let index = self.index()?;
+        let connection = self.connections.get_mut(index)?;
         let active = connection.browse.active_table()?;
         connection.browse.tables.get_mut(active)
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn finish_inline_cell_on_selection(
         &mut self,
         token: u64,
         selected: Option<(usize, usize)>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(table) = self
+            .database
             .active_database_table_mut()
             .filter(|table| table.token == token)
         else {
@@ -189,9 +197,9 @@ impl Workbench {
         &mut self,
         forward: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(table) = self.active_database_table_mut() else {
+        let Some(table) = self.database.active_database_table_mut() else {
             return;
         };
         let Some(CellEditor { row, column, .. }) = &table.editor else {
@@ -236,9 +244,9 @@ impl Workbench {
         row: usize,
         column: usize,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((_, table)) = self.active_data_page(token) else {
+        let Some((_, table)) = self.database.active_data_page(token) else {
             return;
         };
         if table.busy
@@ -250,7 +258,7 @@ impl Workbench {
         {
             return;
         }
-        let table = self.active_database_table_mut().unwrap();
+        let table = self.database.active_database_table_mut().unwrap();
         if let Some(editor) = &table.editor {
             if (editor.row, editor.column) == (row, column) {
                 editor.focus_handle(cx).focus(window, cx);
@@ -271,7 +279,7 @@ impl Workbench {
         });
         let events = cx.subscribe_in(&value, window, move |this, input, event, window, cx| {
             let active = this.workspace.module == crate::ui::Module::Database
-                && this.active_data_page(token).is_some();
+                && this.database.active_data_page(token).is_some();
             let Some(table) = this
                 .database
                 .connections
@@ -332,19 +340,24 @@ impl Workbench {
         });
         cx.notify();
     }
-    pub(super) fn apply_database_cell(&mut self, cx: &mut Context<Self>) -> bool {
-        self.active_database_table_mut()
+    pub(super) fn apply_database_cell(&mut self, cx: &mut Context<Workbench>) -> bool {
+        self.database
+            .active_database_table_mut()
             .is_some_and(|table| table.finish_inline_cell(cx))
     }
 
-    fn add_database_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(token) = self.active_database_table_mut().map(|table| table.token) {
+    fn add_database_row(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+        if let Some(token) = self
+            .database
+            .active_database_table_mut()
+            .map(|table| table.token)
+        {
             self.open_database_record(token, None, None, window, cx);
         }
     }
 
-    fn delete_database_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.active_database_table_mut().and_then(|table| {
+    fn delete_database_row(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+        let target = self.database.active_database_table_mut().and_then(|table| {
             let grid = table.grid.read(cx);
             grid.selected_row()
                 .or_else(|| grid.selected_cell().map(|(row, _)| row))
@@ -354,7 +367,9 @@ impl Workbench {
             self.confirm_database_row_delete(token, row, window, cx);
         }
     }
+}
 
+impl DatabaseState {
     fn deletable_database_row(&self, token: u64, row: usize) -> Option<(&TablePage, &DraftRow)> {
         let (connection, page) = self.active_data_page(token)?;
         let draft = page.draft.as_ref()?;
@@ -371,15 +386,17 @@ impl Workbench {
         }
         Some((page, &draft.rows[row]))
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn confirm_database_row_delete(
         &mut self,
         token: u64,
         row: usize,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((page, selected)) = self.deletable_database_row(token, row) else {
+        let Some((page, selected)) = self.database.deletable_database_row(token, row) else {
             return;
         };
         if selected.deleted {
@@ -408,27 +425,27 @@ impl Workbench {
                 return;
             }
             let _ = view.update_in(cx, |this, window, cx| {
-                let Some((page, current)) = this.deletable_database_row(token, row) else {
+                let Some((page, current)) = this.database.deletable_database_row(token, row) else {
                     return;
                 };
                 if current != &selected || page.transaction.is_some() != in_transaction {
-                    if let Some(page) = this.active_database_table_mut() {
+                    if let Some(page) = this.database.active_database_table_mut() {
                         page.error = Some(tr("记录已变化，请重新选择后删除。").into());
                     }
                     cx.notify();
                     return;
                 }
                 let Some(original) = selected.original.filter(|_| !in_transaction) else {
-                    this.stage_database_row_delete(row, cx);
+                    this.database_actions().stage_database_row_delete(row, cx);
                     return;
                 };
-                if let Err(error) = this.submit_database_changes(
+                if let Err(error) = this.database_actions().submit_database_changes(
                     vec![RowChange::Delete { original }],
                     Some(RecordCommit::Delete { row }),
                     window,
                     cx,
                 ) {
-                    if let Some(page) = this.active_database_table_mut() {
+                    if let Some(page) = this.database.active_database_table_mut() {
                         page.error = Some(format!("{}：{error:#}", tr("删除失败")));
                     }
                     cx.notify();
@@ -438,8 +455,8 @@ impl Workbench {
         .detach();
     }
 
-    pub(super) fn stage_database_row_delete(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some(table) = self.active_database_table_mut() else {
+    pub(super) fn stage_database_row_delete(&mut self, row: usize, cx: &mut Context<Workbench>) {
+        let Some(table) = self.database.active_database_table_mut() else {
             return;
         };
         if table.busy || table.uncertain || table.editor.is_some() {
@@ -460,8 +477,8 @@ impl Workbench {
         table.refresh_grid(cx);
         cx.notify();
     }
-    fn revert_database_rows(&mut self, cx: &mut Context<Self>) {
-        let Some(table) = self.active_database_table_mut() else {
+    fn revert_database_rows(&mut self, cx: &mut Context<Workbench>) {
+        let Some(table) = self.database.active_database_table_mut() else {
             return;
         };
         if table.busy {
@@ -484,8 +501,9 @@ impl Workbench {
         table.refresh_grid(cx);
         cx.notify();
     }
-    fn submit_database_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit_database_rows(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
         if let Some(token) = self
+            .database
             .active_database_table_mut()
             .filter(|table| table.transaction.is_some())
             .map(|table| table.token)
@@ -516,7 +534,7 @@ impl Workbench {
             return;
         }
         if let Err(error) = self.submit_database_changes(changes, None, window, cx) {
-            if let Some(table) = self.active_database_table_mut() {
+            if let Some(table) = self.database.active_database_table_mut() {
                 table.error = Some(format!("尚未发送提交：{error:#}"));
             }
             cx.notify();
@@ -528,7 +546,7 @@ impl Workbench {
         changes: Vec<RowChange>,
         record: Option<RecordCommit>,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> anyhow::Result<()> {
         let index = self.database.index().context("数据库连接已关闭")?;
         let connection = &mut self.database.connections[index];
@@ -613,9 +631,9 @@ impl Workbench {
                         };
                         table.refresh_grid(cx);
                         if refresh_redis_count {
-                            this.refresh_redis_database_key_count(&id, &object.database, window, cx);
+                            this.database_actions().refresh_redis_database_key_count(&id, &object.database, window, cx);
                         }
-                        this.load_database_table_with_find(id, object, TableMode::Data, page, load, window, cx);
+                        this.database_actions().load_database_table_with_find(id, object, TableMode::Data, page, load, window, cx);
                         cx.notify();
                         return;
                     }
@@ -653,7 +671,10 @@ impl Workbench {
         cx.notify();
         Ok(())
     }
-    pub(super) fn database_edit_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+}
+
+impl DatabaseView<'_> {
+    pub(super) fn database_edit_actions(&self, cx: &mut Context<Workbench>) -> impl IntoElement {
         let connection = &self.database.connections[self.database.index().unwrap()];
         let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
         let draft = table.draft.as_ref();
@@ -694,7 +715,9 @@ impl Workbench {
                     format!("新增{item}"),
                     !disabled,
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.add_database_row(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.database_actions().add_database_row(window, cx)
+                })),
             )
             .child(
                 table_icon_button(
@@ -703,7 +726,9 @@ impl Workbench {
                     format!("{row_action}{item}"),
                     !disabled && can_modify && table.editor.is_none(),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.delete_database_row(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.database_actions().delete_database_row(window, cx)
+                })),
             )
             .child(
                 table_icon_button(
@@ -716,7 +741,9 @@ impl Workbench {
                     },
                     !disabled && (pending != 0 || table.editor.is_some()),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.submit_database_rows(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.database_actions().submit_database_rows(window, cx)
+                })),
             )
             .child(
                 table_icon_button(
@@ -726,7 +753,9 @@ impl Workbench {
                     !table.busy && table.data_pending(),
                 )
                 .tooltip(tr("撤销暂存 · 仅清除本地改动"))
-                .on_click(cx.listener(|this, _, _, cx| this.revert_database_rows(cx))),
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.database_actions().revert_database_rows(cx)),
+                ),
             )
             .when(pending > 0, |actions| {
                 actions.child(

@@ -91,19 +91,17 @@ pub(super) struct Recorder {
     _blur: Subscription,
 }
 
-impl Workbench {
-    pub(super) fn shortcut_label(&self, action: Shortcut) -> String {
-        let stroke = Keystroke::parse_with_os(
-            self.workspace.shortcuts.key(action),
-            OperatingSystem::Unknown,
-        )
+pub(super) fn label(shortcuts: &Shortcuts, action: Shortcut) -> String {
+    let stroke = Keystroke::parse_with_os(shortcuts.key(action), OperatingSystem::Unknown)
         .expect("validated shortcut");
-        Kbd::format(&stroke)
-    }
+    Kbd::format(&stroke)
+}
 
+impl Workbench {
     fn record_shortcut(&mut self, action: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_feedback = None;
+        self.settings.shortcut_error = None;
         if self
+            .settings
             .shortcut_recorder
             .take()
             .is_some_and(|r| r.action == action)
@@ -114,7 +112,7 @@ impl Workbench {
         }
         let focus = cx.focus_handle();
         let capture = cx.listener(|this, event: &KeystrokeEvent, window, cx| {
-            let Some(recorder) = &mut this.shortcut_recorder else {
+            let Some(recorder) = &mut this.settings.shortcut_recorder else {
                 return;
             };
             if !recorder.focus.is_focused(window) {
@@ -127,8 +125,8 @@ impl Workbench {
                 && !matches!(recorder.action, Shortcut::NextCell | Shortcut::PreviousCell)
                 && !(stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform)
             {
-                this.shortcut_recorder = None;
-                this.settings_feedback = None;
+                this.settings.shortcut_recorder = None;
+                this.settings.shortcut_error = None;
                 if stroke.modifiers.shift {
                     window.focus_prev(cx);
                 } else {
@@ -141,8 +139,8 @@ impl Workbench {
                 && !stroke.modifiers.modified()
                 && recorder.action != Shortcut::Close
             {
-                this.shortcut_recorder = None;
-                this.settings_feedback = None;
+                this.settings.shortcut_recorder = None;
+                this.settings.shortcut_error = None;
                 this.focus.focus(window, cx);
                 cx.notify();
             } else if !stroke.is_modifier_key() && recorder.pressed.is_none() {
@@ -150,12 +148,12 @@ impl Workbench {
             }
         });
         let blur = cx.on_blur(&focus, window, |this, _, cx| {
-            this.shortcut_recorder = None;
-            this.settings_feedback = None;
+            this.settings.shortcut_recorder = None;
+            this.settings.shortcut_error = None;
             cx.notify();
         });
         focus.focus(window, cx);
-        self.shortcut_recorder = Some(Recorder {
+        self.settings.shortcut_recorder = Some(Recorder {
             action,
             focus,
             pressed: None,
@@ -166,7 +164,7 @@ impl Workbench {
     }
 
     fn finish_shortcut(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(recorder) = &mut self.shortcut_recorder else {
+        let Some(recorder) = &mut self.settings.shortcut_recorder else {
             return;
         };
         if event.keystroke.is_modifier_key() || !recorder.focus.is_focused(window) {
@@ -191,7 +189,7 @@ impl Workbench {
                     )
                     .into(),
                 };
-                self.settings_feedback = Some((message, true));
+                self.settings.shortcut_error = Some(message);
                 cx.notify();
             }
         }
@@ -203,9 +201,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings_feedback = None;
+        self.settings.shortcut_error = None;
         if shortcuts != self.workspace.shortcuts {
-            let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+            let mut snapshot = self.workspace_snapshot();
             snapshot.shortcuts = shortcuts;
             self.save_workspace(
                 snapshot,
@@ -216,8 +214,8 @@ impl Workbench {
                     match result {
                         Ok(saved) => this.workspace.shortcuts = saved.shortcuts,
                         Err(error) => {
-                            this.settings_feedback =
-                                Some((format!("{} · {error:#}", tr("保存快捷键失败")), true));
+                            this.settings.shortcut_error =
+                                Some(format!("{} · {error:#}", tr("保存快捷键失败")));
                             return;
                         }
                     }
@@ -231,15 +229,22 @@ impl Workbench {
     }
 
     fn finish_shortcut_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shortcut_recorder.take().is_some() {
+        if self.settings.shortcut_recorder.take().is_some() {
             self.focus.focus(window, cx);
         }
         cx.notify();
     }
+}
 
-    pub(super) fn shortcut_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+impl settings::SettingsState {
+    pub(super) fn shortcut_settings(
+        &self,
+        shortcuts: &Shortcuts,
+        p: Palette,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
         let feedback = || {
-            self.settings_feedback.as_ref().map(|(message, _)| {
+            self.shortcut_error.as_ref().map(|message| {
                 div()
                     .id("shortcut-feedback")
                     .test_support()
@@ -254,7 +259,7 @@ impl Workbench {
                 .shortcut_recorder
                 .as_ref()
                 .filter(|r| r.action == action);
-            let key = self.shortcut_label(action);
+            let key = label(shortcuts, action);
             let label = tr(action.label());
             div()
                 .flex_1()
@@ -312,7 +317,7 @@ impl Workbench {
                 panel.children(feedback())
             });
         settings_cards()
-            .capture_key_up(cx.listener(Self::finish_shortcut))
+            .capture_key_up(cx.listener(Workbench::finish_shortcut))
             .child(section(
                 workbench,
                 "settings-workbench-shortcuts",

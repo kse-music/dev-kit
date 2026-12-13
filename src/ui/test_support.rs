@@ -83,7 +83,8 @@ impl Harness {
         loop {
             cx.run_until_parked();
             if !self.update(cx, |view, _, _| {
-                view.tabs
+                view.tools
+                    .tabs
                     .iter()
                     .any(|tab| tab.busy || tab.file_load.is_some())
                     || view.database.working()

@@ -75,8 +75,11 @@ pub(super) fn result_cards(tab: &Tab, p: Palette, cx: &mut Context<Workbench>) -
                                     .label(tr("复制 JSON"))
                                     .accessibility_label(tr(copy_label))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let Some(tab) =
-                                            this.tabs.iter().find(|tab| tab.draft.id == tab_id)
+                                        let Some(tab) = this
+                                            .tools
+                                            .tabs
+                                            .iter()
+                                            .find(|tab| tab.draft.id == tab_id)
                                         else {
                                             return;
                                         };

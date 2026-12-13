@@ -1,17 +1,26 @@
 use super::tab_menu::{TabClose, tab_close_menu};
 use super::*;
+use devkit::{
+    catalog::{Field, TOOLS, Tool},
+    documents,
+    engine::{Engine, Output, Request},
+    workspace::{Draft, ToolMemory},
+};
 use gpui_kit::base::input::RopeExt;
+use std::sync::mpsc;
 
 mod actions;
 mod diff;
 mod json_result;
 mod jwt;
 mod start;
+mod state;
 #[cfg(test)]
 mod tests;
 mod views;
 use actions::mermaid_template;
 use diff::{DiffHunk, DiffScroll};
+pub(super) use state::ToolState;
 
 const EDITOR_MAX_BYTES: usize = 1024 * 1024;
 const EDITOR_MAX_LINE_BYTES: usize = 64 * 1024;
@@ -71,6 +80,17 @@ fn update_source_editor_mode(
     }
 }
 
+pub(super) struct ToolView<'a> {
+    tools: &'a ToolState,
+    dark: bool,
+    memory: &'a BTreeMap<Tool, ToolMemory>,
+}
+
+struct ToolActions<'a> {
+    tools: &'a mut ToolState,
+    dark: bool,
+}
+
 struct Control {
     field: Field,
     state: Entity<ChoiceState>,
@@ -100,25 +120,31 @@ pub(super) struct Tab {
     right_marks: RangeDecorationCollection,
     diff_hunks: Rc<[DiffHunk]>,
     diff_scroll: DiffScroll,
-    pub(super) generation: u64,
-    pub(super) cancel: Arc<AtomicBool>,
+    generation: u64,
+    cancel: Arc<AtomicBool>,
     pub(super) busy: bool,
     live: Option<Task<()>>,
     pub(super) file_load: Option<Task<()>>,
     file_error: Option<String>,
     error: Option<String>,
     details: Value,
-    pub(super) image: Option<PathBuf>,
-    pub(super) preview_ready: bool,
+    image: Option<PathBuf>,
+    preview_ready: bool,
     zoom: f32,
 }
 impl Tab {
+    fn cancel_job(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.generation += 1;
+        self.busy = false;
+    }
+
     fn has_input(&self) -> bool {
         !self.draft.input.is_empty()
             || (self.draft.tool == Tool::Diff && !self.draft.secondary.is_empty())
     }
 
-    pub(super) fn clear_result(&mut self, window: &mut Window, cx: &mut App) {
+    fn clear_result(&mut self, window: &mut Window, cx: &mut App) {
         self.set_output(String::new(), Value::Null, window, cx);
         self.diff_hunks = Rc::default();
         self.diff_scroll.syncing = None;
@@ -213,16 +239,15 @@ impl Tab {
         changed
     }
 }
-impl Workbench {
-    fn make_control(
-        &mut self,
+impl Control {
+    fn new(
         field: Field,
         value: &str,
         id: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
         subscriptions: &mut Vec<Subscription>,
-    ) -> Control {
+    ) -> Self {
         let items = field
             .choices
             .iter()
@@ -245,17 +270,19 @@ impl Workbench {
             move |this, _, event: &SelectEvent<Vec<SharedString>>, window, cx| {
                 let template_confirmed =
                     is_template && matches!(event, SelectEvent::Confirm(Some(_)));
-                this.changed(&tab_id, template_confirmed, window, cx)
+                if this
+                    .tool_actions()
+                    .changed(&tab_id, template_confirmed, window, cx)
+                {
+                    this.schedule_save(window, cx);
+                }
             },
         ));
         Control { field, state }
     }
-    pub(super) fn make_tab(
-        &mut self,
-        mut draft: Draft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Tab {
+}
+impl Tab {
+    pub(super) fn new(mut draft: Draft, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
         let is_diff = draft.tool == Tool::Diff;
         if draft.tool == Tool::Mermaid && draft.input.is_empty() {
             draft.options.remove("template");
@@ -317,7 +344,12 @@ impl Workbench {
             if is_diff {
                 let id = id.clone();
                 subscriptions.push(cx.observe_in(editor, window, move |this, _, _, cx| {
-                    this.sync_diff_scroll(&id, side, cx);
+                    this.tools.sync_diff_scroll(
+                        &id,
+                        side,
+                        this.workspace.module == Module::Tools,
+                        cx,
+                    );
                 }));
             }
             subscriptions.push(cx.subscribe_in(
@@ -331,7 +363,9 @@ impl Workbench {
                                 || text.lines_len() > PREVIEW_MAX_LINES;
                             update_source_editor_mode(state, tool, large, window, cx);
                         });
-                        this.changed(&id, false, window, cx)
+                        if this.tool_actions().changed(&id, false, window, cx) {
+                            this.schedule_save(window, cx);
+                        }
                     }
                 },
             ));
@@ -339,7 +373,7 @@ impl Workbench {
         let mut controls = vec![];
         for field in draft.tool.fields() {
             let value = draft.option(field.key).to_string();
-            controls.push(self.make_control(
+            controls.push(Control::new(
                 field,
                 &value,
                 &draft.id,
@@ -375,51 +409,20 @@ impl Workbench {
             zoom: 1.0,
         }
     }
-    pub(super) fn index(&self) -> Option<usize> {
-        self.active_tool_tab
-            .as_ref()
-            .and_then(|id| self.tabs.iter().position(|tab| &tab.draft.id == id))
-    }
+}
 
-    pub(super) fn tool_draft_tabs(&self) -> BTreeMap<Tool, usize> {
-        let mut tabs = BTreeMap::new();
-        for (index, tab) in self.tabs.iter().enumerate() {
-            tabs.entry(tab.draft.tool).or_insert(index);
-        }
-        if let Some(active) = self.index() {
-            tabs.insert(self.tabs[active].draft.tool, active);
-        }
-        tabs
-    }
-
-    pub(super) fn remember_tool_drafts(&mut self) {
-        for index in self.tool_draft_tabs().into_values() {
-            self.workspace
-                .remember_tool_draft(self.tabs[index].draft.clone());
-        }
-    }
-
-    pub(super) fn new_tool_draft(&self, tool: Tool) -> Draft {
-        let mut draft = Draft::new(tool);
-        if let Some(last) = self.workspace.tool_draft(tool) {
-            draft = Draft {
-                id: draft.id,
-                ..last.clone()
-            };
-        }
-        draft
-    }
+impl ToolActions<'_> {
     fn changed(
         &mut self,
         id: &str,
         template_confirmed: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self.tabs.iter().position(|t| t.draft.id == id) else {
-            return;
+        cx: &mut Context<Workbench>,
+    ) -> bool {
+        let Some(index) = self.tools.tabs.iter().position(|t| t.draft.id == id) else {
+            return false;
         };
-        let tab = &mut self.tabs[index];
+        let tab = &mut self.tools.tabs[index];
         let previous_template = template_confirmed.then(|| tab.draft.option("template").to_owned());
         let mut changed = tab.sync_draft(cx);
         if let Some(previous) = previous_template {
@@ -431,13 +434,14 @@ impl Workbench {
             }
         }
         if !changed {
-            return;
+            return false;
         }
-        self.refresh_tool_input(index, window, cx);
+        self.refresh_input(index, window, cx);
+        true
     }
 
-    fn refresh_tool_input(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = &mut self.tabs[index];
+    fn refresh_input(&mut self, index: usize, window: &mut Window, cx: &mut Context<Workbench>) {
+        let tab = &mut self.tools.tabs[index];
         let tool = tab.draft.tool;
         tab.draft.comparison_cleared = false;
         tab.error = None;
@@ -447,10 +451,10 @@ impl Workbench {
         } else if tool == Tool::Json {
             tab.json_result_stale = true;
         }
-        self.tool_input_changed(index, cx);
-        self.schedule_save(window, cx);
+        tab.input_changed(cx);
+        cx.notify();
         if has_input {
-            let id = self.tabs[index].draft.id.clone();
+            let id = self.tools.tabs[index].draft.id.clone();
             let action = tool.primary_action();
             let timer = cx
                 .background_executor()
@@ -459,39 +463,49 @@ impl Workbench {
                     Tool::Mermaid => 280,
                     _ => 180,
                 }));
-            self.tabs[index].live = Some(cx.spawn_in(window, async move |view, cx| {
+            self.tools.tabs[index].live = Some(cx.spawn_in(window, async move |view, cx| {
                 timer.await;
                 let _ = view.update_in(cx, |this, window, cx| {
-                    if let Some(index) = this.tabs.iter().position(|tab| tab.draft.id == id) {
-                        this.dispatch_action(index, action, None, window, cx);
+                    if let Some(index) = this.tools.tabs.iter().position(|tab| tab.draft.id == id) {
+                        this.tool_actions()
+                            .dispatch(index, action, None, window, cx);
                     }
                 });
             }));
         }
     }
+}
+
+impl Workbench {
+    fn tool_actions(&mut self) -> ToolActions<'_> {
+        ToolActions {
+            tools: &mut self.tools,
+            dark: self.workspace.dark,
+        }
+    }
+
+    pub(super) fn tool_view(&self) -> ToolView<'_> {
+        ToolView {
+            tools: &self.tools,
+            dark: self.workspace.dark,
+            memory: &self.workspace.tool_memory,
+        }
+    }
+
+    pub(super) fn run_active_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tools.index() {
+            self.run_action(
+                self.tools.tabs[index].draft.tool.primary_action(),
+                window,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn open_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.module = Module::Tools;
-        let current = self
-            .index()
-            .filter(|&index| self.tabs[index].draft.tool == tool);
-        if let Some(tab) = current
-            .map(|index| &self.tabs[index])
-            .or_else(|| self.tabs.iter().find(|t| t.draft.tool == tool))
-        {
-            self.active_tool_tab = Some(tab.draft.id.clone());
-        } else {
-            let draft = self.new_tool_draft(tool);
-            self.active_tool_tab = Some(draft.id.clone());
-            let tab = self.make_tab(draft, window, cx);
-            self.tabs.push(tab);
-        }
-        if let Some(index) = self.index() {
-            self.tabs[index]
-                .input
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
-        }
+        self.tools.open(tool, &self.workspace, window, cx);
+        self.tools.focus(window, cx);
         self.persist(cx);
         self.restore_output(window, cx);
         cx.notify();
@@ -500,8 +514,10 @@ impl Workbench {
         if self.workspace.module != Module::Tools {
             return;
         }
-        let Some(index) = self.index() else { return };
-        let tab = &self.tabs[index];
+        let Some(index) = self.tools.index() else {
+            return;
+        };
+        let tab = &self.tools.tabs[index];
         if !tab.has_input()
             || tab.draft.comparison_cleared
             || tab.busy
@@ -519,36 +535,37 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.draft.id == id) else {
+        let Some(active_changed) = self.tools.close(id, close, &mut self.workspace, cx) else {
             return;
         };
-        let range = match close {
-            TabClose::This => index..index + 1,
-            TabClose::Right => index + 1..self.tabs.len(),
-            TabClose::Others | TabClose::All => 0..self.tabs.len(),
-        };
-        let mut active_draft = None;
-        for mut tab in self
-            .tabs
-            .extract_if(range, |tab| close != TabClose::Others || tab.draft.id != id)
-        {
-            tab.cancel.store(true, Ordering::Relaxed);
-            tab.sync_draft(cx);
-            if Some(&tab.draft.id) == self.active_tool_tab.as_ref() {
-                active_draft = Some(tab.draft);
-            } else {
-                self.workspace.remember_tool_draft(tab.draft);
-            }
-        }
-        if let Some(draft) = active_draft {
-            self.workspace.remember_tool_draft(draft);
-        }
-        if self.index().is_none() {
-            self.active_tool_tab = self.tabs.last().map(|t| t.draft.id.clone());
+        if active_changed {
             self.restore_output(window, cx);
         }
         self.focus_current(window, cx);
         self.persist(cx);
         cx.notify();
     }
+}
+
+fn tool_icon_style(tool: Tool) -> (assets::IconName, Hsla) {
+    use assets::IconName;
+
+    let (icon, light, dark) = match tool {
+        Tool::Json => (IconName::Braces, 0x217548, 0x6bd99a),
+        Tool::Jwt => (IconName::KeyRound, 0x945b0a, 0xf2bc63),
+        Tool::Mermaid => (IconName::Workflow, 0xaa3573, 0xf293c4),
+        Tool::Config => (IconName::Repeat, 0x08747a, 0x63d2d5),
+        Tool::Base64 => (IconName::Binary, 0x7146b2, 0xbea3ff),
+        Tool::Diff => (IconName::GitCompare, 0xb04428, 0xff9c81),
+        Tool::Markdown => (IconName::FileText, 0x2868af, 0x8bbfff),
+    };
+    (
+        icon,
+        rgb(if display::is_dark() { dark } else { light }).into(),
+    )
+}
+
+fn tool_icon(tool: Tool) -> Icon {
+    let (icon, color) = tool_icon_style(tool);
+    Icon::new(icon).text_color(color)
 }

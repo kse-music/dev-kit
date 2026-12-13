@@ -124,7 +124,8 @@ fn chat2db_sends_current_database_schema_without_selecting_tables(cx: &mut TestA
     h.click(cx, ("module", Module::Database as usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let query = h.update(cx, |view, window, cx| {
-        view.open_query_text("chat2db-test", "main", None, "SELECT 42".into(), window, cx)
+        view.database_actions()
+            .open_query_text("chat2db-test", "main", None, "SELECT 42".into(), window, cx)
             .unwrap()
     });
     h.settle(cx);
@@ -135,7 +136,7 @@ fn chat2db_sends_current_database_schema_without_selecting_tables(cx: &mut TestA
     h.click(cx, "chat2db-manage-models");
     h.update(cx, |view, _, _| {
         assert_eq!(view.workspace.module, Module::Settings);
-        assert!(view.settings_category == SettingsCategory::Models);
+        assert!(view.settings.category == SettingsCategory::Models);
     });
 
     register_fixture_model(&h, cx, &server);
@@ -275,7 +276,7 @@ fn chat2db_sends_current_database_schema_without_selecting_tables(cx: &mut TestA
         let connection = &view.database.connections[0];
         let pane = &connection.query_tabs[&query];
         assert_eq!(pane.editor.read(cx).value(), "SELECT 42");
-        assert_eq!(connection.drafts[&query].command, "SELECT 42");
+        assert_eq!(connection.queries.current[&query].command, "SELECT 42");
         let execution = &pane.execution;
         assert!(execution.error.is_none(), "{:?}", execution.error);
         assert_eq!(execution.results.len(), 1);
@@ -419,7 +420,8 @@ fn chat2db_sends_current_database_schema_without_selecting_tables(cx: &mut TestA
         );
     });
     let second = h.update(cx, |view, window, cx| {
-        view.open_query_text("chat2db-test", "main", None, String::new(), window, cx)
+        view.database_actions()
+            .open_query_text("chat2db-test", "main", None, String::new(), window, cx)
             .unwrap()
     });
     h.settle(cx);
@@ -471,15 +473,16 @@ fn chat2db_mongo_uses_catalog_metadata_and_confirms_writes(cx: &mut TestAppConte
     h.click(cx, ("module", Module::Database as usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let query = h.update(cx, |view, window, cx| {
-        view.open_query_text(
-            "mongo-chat2db-test",
-            "chat2db",
-            None,
-            source.into(),
-            window,
-            cx,
-        )
-        .unwrap()
+        view.database_actions()
+            .open_query_text(
+                "mongo-chat2db-test",
+                "chat2db",
+                None,
+                source.into(),
+                window,
+                cx,
+            )
+            .unwrap()
     });
     h.settle(cx);
     h.click(cx, "query-toggle-chat2db");
@@ -563,7 +566,7 @@ fn chat2db_mongo_uses_catalog_metadata_and_confirms_writes(cx: &mut TestAppConte
         let connection = &view.database.connections[0];
         let pane = &connection.query_tabs[&query];
         assert_eq!(pane.editor.read(cx).value(), source);
-        assert_eq!(connection.drafts[&query].command, source);
+        assert_eq!(connection.queries.current[&query].command, source);
         assert!(pane.execution.error.is_none(), "{:?}", pane.execution.error);
         assert_eq!(pane.execution.results[0].row_count, 2);
     });
@@ -641,7 +644,8 @@ fn chat2db_elasticsearch_uses_index_mappings_and_confirms_writes(cx: &mut TestAp
     h.click(cx, ("module", Module::Database as usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let query = h.update(cx, |view, window, cx| {
-        view.open_query_text("es-chat2db-test", "", None, source.into(), window, cx)
+        view.database_actions()
+            .open_query_text("es-chat2db-test", "", None, source.into(), window, cx)
             .unwrap()
     });
     h.settle(cx);
@@ -698,7 +702,7 @@ fn chat2db_elasticsearch_uses_index_mappings_and_confirms_writes(cx: &mut TestAp
         let connection = &view.database.connections[0];
         let pane = &connection.query_tabs[&query];
         assert_eq!(pane.editor.read(cx).value(), source);
-        assert_eq!(connection.drafts[&query].command, source);
+        assert_eq!(connection.queries.current[&query].command, source);
         assert!(pane.execution.error.is_none(), "{:?}", pane.execution.error);
         assert_eq!(pane.execution.results[1].row_count, 1);
     });
@@ -750,7 +754,8 @@ fn chat2db_redis_uses_selected_database_and_confirms_writes(cx: &mut TestAppCont
     choose_connection_menu(&h, cx, 0, "打开连接");
     let source = "PING";
     let query = h.update(cx, |view, window, cx| {
-        view.open_query_text("redis-chat2db-test", "2", None, source.into(), window, cx)
+        view.database_actions()
+            .open_query_text("redis-chat2db-test", "2", None, source.into(), window, cx)
             .unwrap()
     });
     h.settle(cx);
@@ -781,8 +786,8 @@ fn chat2db_redis_uses_selected_database_and_confirms_writes(cx: &mut TestAppCont
     h.update(cx, |view, _, cx| {
         let connection = &view.database.connections[0];
         let pane = &connection.query_tabs[&query];
-        assert_eq!(connection.drafts[&query].database, "2");
-        assert_eq!(connection.drafts[&query].command, source);
+        assert_eq!(connection.queries.current[&query].database, "2");
+        assert_eq!(connection.queries.current[&query].command, source);
         assert_eq!(pane.editor.read(cx).value(), source);
         assert!(pane.execution.error.is_none(), "{:?}", pane.execution.error);
         assert_eq!(pane.execution.results[0].rows, vec![vec![Cell::Null]]);

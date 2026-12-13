@@ -109,7 +109,7 @@ impl ConnectionForm {
             .map(|s| s.as_ref())
             .unwrap_or("单机")
     }
-    fn update_default_port(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+    fn update_default_port(&mut self, window: &mut Window, cx: &mut App) {
         let kind = self.connection_type.driver();
         let port = if kind == DriverKind::Redis && self.redis_mode(cx) == "哨兵" {
             26379
@@ -276,13 +276,13 @@ impl ConnectionForm {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui) fn open_database_form(
         &mut self,
         editing: Option<&str>,
         group: Option<String>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.database.group_editor = None;
         let connection = if let Some(id) = editing {
@@ -357,7 +357,7 @@ impl Workbench {
         let input = |value: String,
                      placeholder: &'static str,
                      window: &mut Window,
-                     cx: &mut Context<Self>| {
+                     cx: &mut Context<Workbench>| {
             cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(value)
@@ -538,7 +538,7 @@ impl Workbench {
         &mut self,
         connection_type: ConnectionType,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(form) = &mut self.database.form else {
             return;
@@ -564,7 +564,7 @@ impl Workbench {
         form.name.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
-    fn pick_sqlite_file(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_sqlite_file(&mut self, create: bool, window: &mut Window, cx: &mut Context<Workbench>) {
         let Some(id) = self.database.form.as_ref().map(|f| f.id) else {
             return;
         };
@@ -611,6 +611,9 @@ impl Workbench {
         })
         .detach();
     }
+}
+
+impl Workbench {
     pub(super) fn save_database_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.try_save_database_form(window, cx)
             && let Some(form) = &mut self.database.form
@@ -644,7 +647,7 @@ impl Workbench {
                 "请先保存或关闭该连接中有未保存修改的查询。"
             );
         }
-        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        let mut snapshot = self.workspace_snapshot();
         let saved_password = SavedPassword::new(password.clone());
         let profile = snapshot
             .database
@@ -661,19 +664,27 @@ impl Workbench {
                     }
                     return;
                 }
-                this.apply_database_form(profile, password, saved_password, window, cx);
+                this.database_actions().apply_database_form(
+                    profile,
+                    password,
+                    saved_password,
+                    window,
+                    cx,
+                );
             },
         );
         Ok(())
     }
+}
 
+impl DatabaseActions<'_> {
     fn apply_database_form(
         &mut self,
         profile: ConnectionProfile,
         password: String,
         saved_password: Option<SavedPassword>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let id = profile.id.clone();
         let mut reopen = false;
@@ -686,8 +697,7 @@ impl Workbench {
                     std::mem::take(&mut connection.object_column_widths);
                 replacement.generation = connection.generation;
                 replacement.table_widths = std::mem::take(&mut connection.table_widths);
-                replacement.saved_queries = std::mem::take(&mut connection.saved_queries);
-                replacement.next_query = connection.next_query;
+                replacement.queries = std::mem::take(&mut connection.queries);
                 *connection = replacement;
             } else {
                 connection.profile = profile;
@@ -699,7 +709,7 @@ impl Workbench {
             connection.main.tab_order = None;
             connection.generation += 1;
             connection.query_tabs.clear();
-            connection.drafts = connection.saved_queries.clone();
+            connection.queries.discard_all();
             connection.browse = browser::ConnectionBrowser::default();
             connection.description.clear();
             connection.main.error = false;
@@ -717,7 +727,7 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn test_database_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn test_database_form(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
         let Some(form) = &mut self.database.form else {
             return;
         };
@@ -756,8 +766,11 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    pub(in crate::ui) fn database_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+}
+
+impl DatabaseView<'_> {
+    pub(in crate::ui) fn database_overlay(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let palette = Palette::new(self.dark);
         let form = self.database.form.as_ref().expect("connection form open");
         let testing = form.testing();
         let reconnect = form
@@ -801,7 +814,8 @@ impl Workbench {
                         .child(div().min_w_0().text_ellipsis().child(choice.name())),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_database_form_type(choice, window, cx);
+                    this.database_actions()
+                        .select_database_form_type(choice, window, cx);
                 }))
         });
         let caption = |label| {
@@ -888,7 +902,7 @@ impl Workbench {
                             .label(tr("浏览…"))
                             .disabled(testing)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.pick_sqlite_file(false, window, cx);
+                                this.database_actions().pick_sqlite_file(false, window, cx);
                             })),
                     )
                     .child(
@@ -896,7 +910,7 @@ impl Workbench {
                             .label(tr("新建文件…"))
                             .disabled(testing)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.pick_sqlite_file(true, window, cx);
+                                this.database_actions().pick_sqlite_file(true, window, cx);
                             })),
                     ),
             )
@@ -1121,7 +1135,7 @@ impl Workbench {
         });
         let save_style = ButtonCustomVariant::new(cx)
             .color(palette.accent)
-            .foreground(if self.workspace.dark {
+            .foreground(if self.dark {
                 palette.background
             } else {
                 palette.panel
@@ -1193,7 +1207,7 @@ impl Workbench {
                                     }))
                                     .disabled(testing)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.test_database_form(window, cx)
+                                        this.database_actions().test_database_form(window, cx)
                                     })),
                             )
                             .child(div().flex_1())

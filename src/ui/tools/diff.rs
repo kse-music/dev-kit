@@ -79,10 +79,9 @@ pub(super) struct DiffScroll {
     pub(super) syncing: Option<(usize, Pixels)>,
 }
 
-impl Workbench {
-    pub(super) fn sync_diff_scroll(&mut self, id: &str, side: usize, cx: &mut Context<Self>) {
-        let active =
-            self.workspace.module == Module::Tools && self.active_tool_tab.as_deref() == Some(id);
+impl ToolState {
+    pub(super) fn sync_diff_scroll(&mut self, id: &str, side: usize, visible: bool, cx: &mut App) {
+        let active = visible && self.active.as_deref() == Some(id);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.draft.id == id) else {
             return;
         };

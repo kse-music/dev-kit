@@ -2,12 +2,12 @@ use super::*;
 use crate::ui::dialogs;
 use devkit::database::catalog::transaction::TableTransaction;
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn database_table_transaction_buttons(
         &self,
         connection: &DatabaseConnection,
         table: &TablePage,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let token = table.token;
         let mut actions = div().flex().items_center().gap_1();
@@ -27,7 +27,8 @@ impl Workbench {
                         )
                         .disabled(table.busy || table.uncertain)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.finish_table_transaction(token, true, window, cx);
+                            this.database_actions()
+                                .finish_table_transaction(token, true, window, cx);
                         })),
                 )
                 .child(
@@ -38,11 +39,12 @@ impl Workbench {
                         .icon(action_icon(assets::IconName::Undo2, !table.busy).size(px(14.)))
                         .disabled(table.busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.request_table_rollback(token, window, cx);
+                            this.database_actions()
+                                .request_table_rollback(token, window, cx);
                         })),
                 );
         } else {
-            let enabled = Self::table_transaction_available(connection, table);
+            let enabled = DatabaseState::table_transaction_available(connection, table);
             actions = actions.child(
                 Button::new("database-table-transaction-start")
                     .small()
@@ -51,13 +53,16 @@ impl Workbench {
                     .icon(action_icon(assets::IconName::Play, enabled).size(px(14.)))
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.begin_table_transaction(token, window, cx);
+                        this.database_actions()
+                            .begin_table_transaction(token, window, cx);
                     })),
             );
         }
         actions
     }
+}
 
+impl DatabaseState {
     fn table_transaction_available(connection: &DatabaseConnection, table: &TablePage) -> bool {
         connection.main.connected
             && connection.profile.config.kind().language() == "sql"
@@ -70,8 +75,15 @@ impl Workbench {
                 .as_ref()
                 .is_some_and(|draft| draft.metadata.read_only_reason.is_none())
     }
+}
 
-    fn begin_table_transaction(&mut self, token: u64, window: &mut Window, cx: &mut Context<Self>) {
+impl DatabaseActions<'_> {
+    fn begin_table_transaction(
+        &mut self,
+        token: u64,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         let Some(index) = self.database.index() else {
             return;
         };
@@ -80,7 +92,10 @@ impl Workbench {
             return;
         };
         if connection.browse.tables[index].token != token
-            || !Self::table_transaction_available(connection, &connection.browse.tables[index])
+            || !DatabaseState::table_transaction_available(
+                connection,
+                &connection.browse.tables[index],
+            )
         {
             return;
         }
@@ -108,7 +123,8 @@ impl Workbench {
                 .context("事务会话意外退出")
                 .and_then(|reply| reply);
             let _ = view.update_in(cx, |this, _, cx| {
-                let Some(table) = this.table_for_transaction(&id, generation, token) else {
+                let Some(table) = this.database.table_for_transaction(&id, generation, token)
+                else {
                     return;
                 };
                 table.busy = false;
@@ -127,8 +143,14 @@ impl Workbench {
         cx.notify();
     }
 
-    fn request_table_rollback(&mut self, token: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_table_rollback(
+        &mut self,
+        token: u64,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         let Some(table) = self
+            .database
             .active_database_table_mut()
             .filter(|table| table.token == token && !table.busy && table.transaction.is_some())
         else {
@@ -149,7 +171,8 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             if answer.await.unwrap_or(false) {
                 let _ = view.update_in(cx, |this, window, cx| {
-                    this.finish_table_transaction(token, false, window, cx);
+                    this.database_actions()
+                        .finish_table_transaction(token, false, window, cx);
                 });
             }
         })
@@ -161,14 +184,18 @@ impl Workbench {
         token: u64,
         commit: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        if self.active_database_table_mut().is_none_or(|table| {
-            table.token != token
-                || table.transaction.is_none()
-                || table.busy
-                || (commit && table.uncertain)
-        }) || (commit && !self.apply_database_cell(cx))
+        if self
+            .database
+            .active_database_table_mut()
+            .is_none_or(|table| {
+                table.token != token
+                    || table.transaction.is_none()
+                    || table.busy
+                    || (commit && table.uncertain)
+            })
+            || (commit && !self.apply_database_cell(cx))
         {
             return;
         }
@@ -211,7 +238,8 @@ impl Workbench {
                 message: "事务会话意外退出，请刷新核对结果".into(),
             });
             let _ = view.update_in(cx, |this, window, cx| {
-                let Some(table) = this.table_for_transaction(&id, generation, token) else {
+                let Some(table) = this.database.table_for_transaction(&id, generation, token)
+                else {
                     return;
                 };
                 table.busy = false;
@@ -228,7 +256,14 @@ impl Workbench {
                             "事务已回滚".into()
                         });
                         table.refresh_grid(cx);
-                        this.load_database_table(id, object, TableMode::Data, page, window, cx);
+                        this.database_actions().load_database_table(
+                            id,
+                            object,
+                            TableMode::Data,
+                            page,
+                            window,
+                            cx,
+                        );
                     }
                     CommitOutcome::Rejected { message } => {
                         table.notice = None;
@@ -246,15 +281,16 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+}
 
+impl DatabaseState {
     fn table_for_transaction(
         &mut self,
         id: &str,
         generation: u64,
         token: u64,
     ) -> Option<&mut TablePage> {
-        self.database
-            .current_connection_mut(id, generation)?
+        self.current_connection_mut(id, generation)?
             .browse
             .tables
             .iter_mut()

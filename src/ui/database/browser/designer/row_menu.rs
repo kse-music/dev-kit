@@ -73,7 +73,10 @@ impl Target {
         PopupMenuItem::new(tr(label).to_owned())
             .disabled(!enabled)
             .on_click(move |_, w, cx| {
-                let _ = view.update(cx, |wb, cx| wb.design_menu_command(self, command, w, cx));
+                let _ = view.update(cx, |wb, cx| {
+                    wb.database_actions()
+                        .design_menu_command(self, command, w, cx)
+                });
             })
     }
 }
@@ -154,9 +157,14 @@ impl TableDesigner {
     }
 }
 
-impl Workbench {
-    pub(super) fn toggle_field_key(&mut self, row: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some((tab, _, _)) = self.design_menu_sheet() {
+impl DatabaseActions<'_> {
+    pub(super) fn toggle_field_key(
+        &mut self,
+        row: usize,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        if let Some((tab, _, _)) = self.database.design_menu_sheet() {
             self.design_menu_command(
                 Target {
                     tab,
@@ -169,16 +177,18 @@ impl Workbench {
             );
         }
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn design_row_buttons(
         &self,
         sheet: &TableDesigner,
-        cx: &Context<Self>,
+        cx: &Context<Workbench>,
     ) -> Vec<Button> {
         use Command::*;
         use assets::IconName as I;
         let mut buttons = Vec::new();
-        let Some((tab, _, _)) = self.design_menu_sheet() else {
+        let Some((tab, _, _)) = self.database.design_menu_sheet() else {
             return buttons;
         };
         let group = sheet.item_group();
@@ -209,7 +219,7 @@ impl Workbench {
             ]
         };
         for &(id, verb, icon, command) in actions {
-            let enabled = self.design_command_enabled(target, command, None);
+            let enabled = self.database.design_command_enabled(target, command, None);
             let label = group.map_or_else(|| verb.to_owned(), |g| format!("{verb}{}", g.title()));
             buttons.push(
                 Button::new(id)
@@ -219,15 +229,18 @@ impl Workbench {
                     .label(tr(&label).to_owned())
                     .disabled(!enabled)
                     .on_click(cx.listener(move |wb, _, w, cx| {
-                        wb.design_menu_command(target, command, w, cx)
+                        wb.database_actions()
+                            .design_menu_command(target, command, w, cx)
                     })),
             );
         }
         buttons
     }
+}
 
+impl DatabaseState {
     fn design_menu_sheet(&self) -> Option<(u64, &TableDesigner, bool)> {
-        let c = &self.database.connections[self.database.index()?];
+        let c = &self.connections[self.index()?];
         match c.browse.page {
             DatabasePage::NewTable(k) => {
                 let d = c.browse.designs.get(&k)?;
@@ -297,8 +310,7 @@ impl Workbench {
                     && (cmd != Descending
                         || s.driver == DriverKind::Mysql
                             && object_editor::supports_index_order(
-                                &self.database.connections[self.database.index().unwrap()]
-                                    .description,
+                                &self.connections[self.index().unwrap()].description,
                                 &s.draft.objects.options.engine,
                             ))
             }),
@@ -312,13 +324,15 @@ impl Workbench {
             }),
         }
     }
+}
 
+impl DatabaseActions<'_> {
     fn design_menu_command(
         &mut self,
         target: Target,
         cmd: Command,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         use Command::*;
         let clip = if cmd == Paste {
@@ -326,11 +340,11 @@ impl Workbench {
         } else {
             None
         };
-        if !self.design_command_enabled(target, cmd, clip) {
+        if !self.database.design_command_enabled(target, cmd, clip) {
             return;
         }
         if cmd == Copy {
-            let (_, s, _) = self.design_menu_sheet().unwrap();
+            let (_, s, _) = self.database.design_menu_sheet().unwrap();
             let row = s.row_copy(target.row.unwrap()).unwrap();
             let token = uuid::Uuid::new_v4().to_string();
             cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
@@ -345,7 +359,9 @@ impl Workbench {
             return;
         }
         let copied = clip.map(|c| c.row.clone());
-        let Some(s) = self.active_sheet() else { return };
+        let Some(s) = self.database.active_sheet() else {
+            return;
+        };
         s.select_menu_row(target.row);
         let i = target.row.unwrap_or(0);
         if matches!(cmd, Paste | Duplicate) {
@@ -404,19 +420,21 @@ impl Workbench {
         }
         cx.notify();
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn design_row_menu(
         &self,
         row_element: impl ContextMenuExt + IntoElement + 'static,
         part: usize,
         row: Option<usize>,
-        cx: &Context<Self>,
+        cx: &Context<Workbench>,
     ) -> AnyElement {
         use Command::*;
         if part > 4 {
             return row_element.into_any_element();
         }
-        let Some((tab, _, _)) = self.design_menu_sheet() else {
+        let Some((tab, _, _)) = self.database.design_menu_sheet() else {
             return row_element.into_any_element();
         };
         let target = Target { tab, part, row };
@@ -428,13 +446,14 @@ impl Workbench {
                 };
                 let matches = workbench
                     .read(cx)
+                    .database
                     .design_menu_sheet()
                     .is_some_and(|(id, s, _)| id == tab && s.part == part);
                 if !matches {
                     return menu;
                 }
                 workbench.update(cx, |wb, cx| {
-                    if let Some(s) = wb.active_sheet() {
+                    if let Some(s) = wb.database.active_sheet() {
                         s.select_menu_row(row);
                         cx.notify();
                     }
@@ -446,7 +465,7 @@ impl Workbench {
                         &view,
                         label,
                         cmd,
-                        wb.design_command_enabled(target, cmd, clip),
+                        wb.database.design_command_enabled(target, cmd, clip),
                     )
                 };
                 let title = PARTS[part];
@@ -455,8 +474,8 @@ impl Workbench {
                     .item(item("粘贴", Paste))
                     .separator()
                     .item(item(&format!("添加{title}"), Add));
-                let triggers =
-                    part == 4 && wb.design_menu_sheet().unwrap().1.driver == DriverKind::Mysql;
+                let triggers = part == 4
+                    && wb.database.design_menu_sheet().unwrap().1.driver == DriverKind::Mysql;
                 if part == 0 || triggers {
                     menu = menu.item(item(&format!("插入{title}"), Insert));
                 }
@@ -471,7 +490,13 @@ impl Workbench {
                         ("添加到主键 (降序)", Descending),
                         ("从主键中移除", Unkey),
                     ]
-                    .map(|(label, cmd)| (label, cmd, wb.design_command_enabled(target, cmd, None)));
+                    .map(|(label, cmd)| {
+                        (
+                            label,
+                            cmd,
+                            wb.database.design_command_enabled(target, cmd, None),
+                        )
+                    });
                     let view = view.clone();
                     menu =
                         menu.separator()

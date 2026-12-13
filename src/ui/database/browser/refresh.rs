@@ -92,7 +92,8 @@ impl DatabaseConnection {
                 if let Some(index) = this.database.connection_index(&id)
                     && this.database.connections[index].generation == generation
                 {
-                    this.refresh_catalog(index, scope.as_ref(), window, cx);
+                    this.database_actions()
+                        .refresh_catalog(index, scope.as_ref(), window, cx);
                 }
             },
         )
@@ -100,12 +101,12 @@ impl DatabaseConnection {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui) fn refresh_database_list(
         &mut self,
         _: &RefreshDatabase,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         if self.database.form_open() || window.has_active_dialog(cx) {
             cx.propagate();
@@ -116,8 +117,8 @@ impl Workbench {
             return;
         };
         let browse = &self.database.connections[index].browse;
-        if self.database.tree_focus.is_focused(window)
-            || self.database.connection_focus.is_focused(window)
+        if self.database.sidebar.tree_focus.is_focused(window)
+            || self.database.sidebar.connection_focus.is_focused(window)
             || browse.page == DatabasePage::Objects
         {
             self.refresh_current_catalog(window, cx);
@@ -132,7 +133,11 @@ impl Workbench {
         }
     }
 
-    pub(super) fn refresh_current_catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh_current_catalog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         if let Some(index) = self.database.index() {
             let scope = self.database.connections[index].browse.selected.clone();
             self.refresh_catalog(index, scope.as_ref(), window, cx);
@@ -144,7 +149,7 @@ impl Workbench {
         index: usize,
         scope: Option<&Object>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let connection = &mut self.database.connections[index];
         let Some(target) = connection.catalog_refresh_target(scope) else {

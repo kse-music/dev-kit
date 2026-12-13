@@ -30,14 +30,14 @@ struct ScriptWindow {
     session: Option<Rc<Session>>,
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn open_sql_script(
         &mut self,
         target: TableTarget,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        let Some(connection) = target.connection(self.database) else {
             return;
         };
         let server = connection.profile.name.clone();
@@ -86,8 +86,8 @@ impl Workbench {
             },
         );
         if let Err(error) = result {
-            self.status = format!("无法打开 SQL 文件窗口：{error:#}");
-            self.status_error = true;
+            self.status.message = format!("无法打开 SQL 文件窗口：{error:#}");
+            self.status.error = true;
             cx.notify();
         }
     }
@@ -161,7 +161,7 @@ impl ScriptWindow {
                     .await?;
                 let (session, ready) = owner.update(cx, |wb, _| {
                     let c = target
-                        .connection(wb)
+                        .connection(&wb.database)
                         .context("连接已关闭或重新打开，请从目标连接重新运行")?;
                     Session::connect_in_schema(
                         c.profile.config.for_query(&target.table.database)?,
@@ -195,7 +195,7 @@ impl ScriptWindow {
                         break;
                     }
                     let reply = owner.update(cx, |wb, _| {
-                        target.connection(wb).context("目标连接已关闭")?;
+                        target.connection(&wb.database).context("目标连接已关闭")?;
                         session.execute(command.to_owned())
                     })??;
                     let done = reply

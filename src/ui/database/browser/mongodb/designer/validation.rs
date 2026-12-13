@@ -46,13 +46,13 @@ fn update_schema(
     cx.notify();
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn mongo_schema_actions(
         &self,
         token: u64,
         design: &CollectionDesigner,
         editable: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Div {
         let rule = design.rule.read(cx).value();
         let schema = schema(&rule);
@@ -96,11 +96,15 @@ impl Workbench {
                     .icon(action_icon(icon, enabled))
                     .label(title)
                     .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, window, cx| match id {
-                        "mongo-schema-delete" => {
-                            this.remove_mongo_schema_property(token, window, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        match id {
+                            "mongo-schema-delete" => this
+                                .database_actions()
+                                .remove_mongo_schema_property(token, window, cx),
+                            _ => this
+                                .database_actions()
+                                .prompt_mongo_schema_property(token, id, window, cx),
                         }
-                        _ => this.prompt_mongo_schema_property(token, id, window, cx),
                     })),
             );
         }
@@ -133,7 +137,8 @@ impl Workbench {
                         .label(label)
                         .disabled(!editable || !available)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.move_mongo_schema_property(token, offset, window, cx);
+                            this.database_actions()
+                                .move_mongo_schema_property(token, offset, window, cx);
                         })),
                 );
             }
@@ -147,7 +152,7 @@ impl Workbench {
         design: &CollectionDesigner,
         editable: bool,
         palette: &Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let rule = design.rule.read(cx).value();
         let schema = schema(&rule);
@@ -173,7 +178,7 @@ impl Workbench {
                     .selected(raw == text)
                     .disabled(!text && schema.is_none())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(design) = this.active_collection_design(token) {
+                        if let Some(design) = this.database.active_collection_design(token) {
                             design.schema_text = text;
                             design.schema_selection = None;
                             cx.notify();
@@ -247,12 +252,14 @@ impl Workbench {
                                 ))
                                 .on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
-                                        if let Some(design) = this.active_collection_design(token) {
+                                        if let Some(design) =
+                                            this.database.active_collection_design(token)
+                                        {
                                             design.schema_selection = Some(label.clone());
                                             cx.notify();
                                         }
                                         if editable && event.click_count() == 2 {
-                                            this.prompt_mongo_schema_property(
+                                            this.database_actions().prompt_mongo_schema_property(
                                                 token,
                                                 "mongo-schema-edit",
                                                 window,
@@ -283,15 +290,17 @@ impl Workbench {
             .child(content)
             .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     fn prompt_mongo_schema_property(
         &mut self,
         token: u64,
         action: &'static str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(design) = self.active_collection_design(token) else {
+        let Some(design) = self.database.active_collection_design(token) else {
             return;
         };
         let Some(schema) = schema(&design.rule.read(cx).value()) else {
@@ -348,6 +357,7 @@ impl Workbench {
                     .parse::<bool>()
                     .context("必需须填写 true 或 false")?;
                 let design = this
+                    .database
                     .active_collection_design(token)
                     .context("集合设计已切换")?;
                 let mut schema =
@@ -420,9 +430,9 @@ impl Workbench {
         &mut self,
         token: u64,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(design) = self.active_collection_design(token) else {
+        let Some(design) = self.database.active_collection_design(token) else {
             return;
         };
         let Some(mut schema) = schema(&design.rule.read(cx).value()) else {
@@ -448,9 +458,9 @@ impl Workbench {
         token: u64,
         offset: isize,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(design) = self.active_collection_design(token) else {
+        let Some(design) = self.database.active_collection_design(token) else {
             return;
         };
         let Some(mut schema) = schema(&design.rule.read(cx).value()) else {

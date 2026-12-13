@@ -148,10 +148,10 @@ fn collection_submit(
         .disabled(!enabled)
 }
 
-impl Workbench {
-    pub(super) fn api_import_view(&self, cx: &mut Context<Self>) -> AnyElement {
+impl ApiView<'_> {
+    pub(super) fn api_import_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let form = self.api.import.as_ref().unwrap();
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let busy = form.busy();
         let ready = form.format.is_some()
             && match form.source {
@@ -254,7 +254,7 @@ impl Workbench {
                                 .flex_none()
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.api_file_import(window, cx)
+                                    this.api_actions().file_import(window, cx)
                                 })),
                         ),
                 );
@@ -316,13 +316,13 @@ impl Workbench {
             ready && !busy,
             cx,
         )
-        .on_click(cx.listener(|this, _, window, cx| this.api_import_apply(window, cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.api_actions().import_apply(window, cx)));
         self.api_collection_dialog(body, submit, cx)
     }
 
-    pub(super) fn api_export_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn api_export_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let form = self.api.export.as_ref().unwrap();
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let busy = form.save.is_some();
         let format = form.format;
         let format_picker = collection_format_picker(
@@ -495,7 +495,7 @@ impl Workbench {
             !busy && !form.projects.is_empty(),
             cx,
         )
-        .on_click(cx.listener(|this, _, window, cx| this.api_export_apply(window, cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.api_actions().export_apply(window, cx)));
         self.api_collection_dialog(body, submit, cx)
     }
 
@@ -503,7 +503,7 @@ impl Workbench {
         &self,
         body: Div,
         submit: Button,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let danger = cx.global::<Theme>().danger;
         let body = body.when_some(self.api.transfer_error.as_ref(), |body, error| {
@@ -559,7 +559,7 @@ impl Workbench {
                             .label(tr("取消"))
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.api_close_overlay();
+                                this.api_actions().close_overlay();
                                 this.api.focus(window, cx);
                                 cx.notify();
                             })),

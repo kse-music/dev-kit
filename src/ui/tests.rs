@@ -71,6 +71,78 @@ fn all_modules_share_the_application_runtime_status(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn settings_save_keeps_tool_edits_queries_and_unopened_api_outputs(cx: &mut TestAppContext) {
+    use devkit::{
+        api::{Container, Request, RequestOutput, Response},
+        database::{ConnectionConfig, ConnectionProfile, SqlDraft, SqliteConfig},
+        preferences::{Shortcut, Shortcuts},
+    };
+    let mut initial = Workspace::default();
+    let project = Container::default();
+    let request = Request {
+        parent: Some(project.id.clone()),
+        url: "https://example.test/items".into(),
+        ..Default::default()
+    };
+    initial.api.containers.push(project);
+    initial.api.request_outputs.insert(
+        request.id.clone(),
+        RequestOutput {
+            response: Some(Response {
+                status: 200,
+                body: b"saved response".as_slice().into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .into(),
+    );
+    initial.api.requests.push(request);
+    initial.database.connections.push(ConnectionProfile {
+        id: "local".into(),
+        name: "Local".into(),
+        group: None,
+        config: ConnectionConfig::Sqlite(SqliteConfig {
+            path: "sample.db".into(),
+        }),
+        command: String::new(),
+    });
+    initial.database.active_connection = Some("local".into());
+    initial.database.queries.insert(
+        "local".into(),
+        vec![SqlDraft {
+            id: 1,
+            name: Some("sample".into()),
+            database: "main".into(),
+            command: "SELECT 1".into(),
+            ..Default::default()
+        }],
+    );
+    let h = Harness::with_workspace(cx, initial.clone());
+    h.click(cx, ("quick-tool", Tool::Json as usize));
+    h.update(cx, |view, window, cx| {
+        view.tools.tabs[0]
+            .input
+            .update(cx, |editor, cx| editor.replace_all("[42]", window, cx));
+    });
+    let mut shortcuts = Shortcuts::default();
+    shortcuts
+        .set(Shortcut::Theme, &gpui_kit::Keystroke::parse("f9").unwrap())
+        .unwrap();
+    h.update(cx, |view, window, cx| {
+        view.save_shortcuts(shortcuts.clone(), window, cx);
+    });
+    h.settle(cx);
+    let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
+        .load()
+        .unwrap();
+    assert_eq!(saved.shortcuts, shortcuts);
+    assert_eq!(saved.tool_draft(Tool::Json).unwrap().input, "[42]");
+    assert_eq!(saved.database, initial.database);
+    assert_eq!(saved.api, initial.api);
+}
+
+#[gpui_kit::test]
 fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "initial");
     let path = h.directory.path().join("workspace.sqlite3");
@@ -79,10 +151,10 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
     h.update(cx, |view, _, cx| {
-        view.tabs[0].draft.input = "older".into();
+        view.tools.tabs[0].draft.input = "older".into();
         view.persist(cx);
         assert!(view.saves.draft.is_some());
-        view.tabs[0].draft.input = "newest draft".into();
+        view.tools.tabs[0].draft.input = "newest draft".into();
         view.persist(cx);
         assert!(view.saves.pending);
     });
@@ -94,10 +166,10 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
     assert_eq!(input(&reader.load().unwrap()), "newest draft");
 
     h.update(cx, |view, window, cx| {
-        view.tabs[0].draft.input = "queued draft".into();
+        view.tools.tabs[0].draft.input = "queued draft".into();
         view.persist(cx);
-        view.tabs[0].draft.input = "manual save".into();
-        let snapshot = view.workspace_snapshot(view.api.snapshot());
+        view.tools.tabs[0].draft.input = "manual save".into();
+        let snapshot = view.workspace_snapshot();
         view.save_workspace(
             snapshot,
             super::WorkspaceWrite::Modal,
@@ -116,9 +188,9 @@ fn draft_saves_coalesce_and_cannot_overwrite_a_manual_save(cx: &mut TestAppConte
 fn failed_manual_write_does_not_drop_scheduled_tool_drafts(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "saved");
     h.update(cx, |view, window, cx| {
-        view.tabs[0].draft.input = "scheduled".into();
+        view.tools.tabs[0].draft.input = "scheduled".into();
         view.schedule_save(window, cx);
-        let snapshot = view.workspace_snapshot(view.api.snapshot());
+        let snapshot = view.workspace_snapshot();
         view.submit_workspace(
             snapshot,
             super::WorkspaceWrite::Request,
@@ -158,7 +230,7 @@ fn conflicting_saves_accumulate_distinct_edits_in_the_same_module(cx: &mut TestA
         h.update(cx, |view, window, cx| {
             let mut saved = view.api.snapshot();
             saved.requests[index].name.push_str("-edited");
-            let snapshot = view.workspace_snapshot(saved);
+            let snapshot = view.workspace_snapshot_with_api(saved);
             view.save_workspace(
                 snapshot,
                 super::WorkspaceWrite::Modal,
@@ -194,7 +266,7 @@ fn exit_does_not_silently_drop_an_unapplied_conflicting_save(cx: &mut TestAppCon
     other.save(&disk).unwrap();
 
     h.update(cx, |view, window, cx| {
-        let mut snapshot = view.workspace_snapshot(view.api.snapshot());
+        let mut snapshot = view.workspace_snapshot();
         snapshot.database_sidebar_width = 370;
         view.save_workspace(
             snapshot,
@@ -226,7 +298,7 @@ fn recovery_includes_changes_queued_after_the_conflict(cx: &mut TestAppContext) 
     disk.api_sidebar_width = 321;
     other.save(&disk).unwrap();
     h.update(cx, |view, _, cx| {
-        view.tabs[0].draft.input = "local edit".into();
+        view.tools.tabs[0].draft.input = "local edit".into();
         view.persist(cx);
     });
     h.settle(cx);
@@ -253,7 +325,7 @@ fn exit_includes_a_draft_queued_during_the_final_save(cx: &mut TestAppContext) {
     let h = Harness::new(cx, Tool::Base64, "initial");
     h.update(cx, |view, window, cx| {
         view.request_close(window, cx);
-        view.tabs[0].draft.input = "finished while saving".into();
+        view.tools.tabs[0].draft.input = "finished while saving".into();
         view.persist(cx);
         assert!(view.saves.pending);
     });
@@ -274,7 +346,7 @@ fn close_waits_for_the_final_write_and_can_retry_after_a_lock(cx: &mut TestAppCo
     let lock = rusqlite::Connection::open(&path).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     h.update(cx, |view, window, cx| {
-        view.tabs[0].draft.input = "retained".into();
+        view.tools.tabs[0].draft.input = "retained".into();
         view.request_close(window, cx);
         assert!(view.saves.write.is_some());
     });
@@ -301,11 +373,11 @@ fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
     other.api_sidebar_width = 340;
     store.save(&other).unwrap();
     h.update(cx, |view, window, cx| {
-        view.tabs[0].draft.input = "keep this edit".into();
+        view.tools.tabs[0].draft.input = "keep this edit".into();
         let mut second = super::Draft::new(Tool::Base64);
         second.input = "another draft".into();
-        let tab = view.make_tab(second, window, cx);
-        view.tabs.push(tab);
+        let tab = crate::ui::tools::Tab::new(second, window, cx);
+        view.tools.tabs.push(tab);
         view.request_close(window, cx);
     });
     h.settle(cx);
@@ -313,9 +385,9 @@ fn close_after_a_conflict_recovers_the_editor_and_the_other_instances_changes(
     h.answer_confirmation(cx, "保留草稿并重新载入");
     h.settle(cx);
     h.update(cx, |view, _, _| {
-        assert_eq!(view.tabs[0].draft.input, "keep this edit");
-        assert_eq!(view.tabs[1].draft.input, "another draft");
-        assert_eq!(view.index(), Some(0));
+        assert_eq!(view.tools.tabs[0].draft.input, "keep this edit");
+        assert_eq!(view.tools.tabs[1].draft.input, "another draft");
+        assert_eq!(view.tools.index(), Some(0));
         assert_eq!(view.workspace.api_sidebar_width, 340);
         assert!(view.saves.recovery.is_none());
     });
@@ -376,7 +448,7 @@ fn storage_settings_select_and_switch_workspaces(cx: &mut TestAppContext) {
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert_eq!(view.store.data_directory(), target.path());
-        assert!(!view.storage_feedback.as_ref().unwrap().1);
+        assert!(!view.settings.storage_feedback.as_ref().unwrap().1);
     });
     h.click(cx, "settings-copy-directory-path");
     h.update(cx, |_, _, cx| {
@@ -529,7 +601,7 @@ fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
                     view.workspace.dark, !was_dark,
                     "theme shortcut in {module:?} at {dimensions:?}"
                 );
-                assert!(view.tabs.is_empty());
+                assert!(view.tools.tabs.is_empty());
             });
             let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
                 .load()
@@ -675,7 +747,7 @@ fn settings_rail_opens_categories_and_persists_workspace_preferences(cx: &mut Te
     h.click(cx, ("settings-category", SettingsCategory::About as usize));
     h.update(cx, |view, window, _| {
         assert!(matches!(
-            view.release_check,
+            view.updates.check,
             super::about::ReleaseCheck::Idle
         ));
         assert_eq!(
@@ -716,23 +788,23 @@ fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mu
         assert_tool_start_visible(&h, cx);
         h.update(cx, |view, _, _| {
             assert_eq!(view.workspace.module, Module::Tools);
-            assert!(view.active_tool_tab.is_none());
-            assert!(view.tabs.is_empty());
+            assert!(view.tools.active.is_none());
+            assert!(view.tools.tabs.is_empty());
         });
         let store = Store::at(h.directory.path().join("workspace.sqlite3"));
         assert_eq!(store.load().unwrap(), expected);
         h.click(cx, ("quick-tool", Tool::Json as usize));
         h.update(cx, |view, window, cx| {
             assert_eq!(view.workspace.module, Module::Tools);
-            assert_eq!(view.tabs.len(), 1);
+            assert_eq!(view.tools.tabs.len(), 1);
             assert!(
-                view.tabs[0]
+                view.tools.tabs[0]
                     .output
                     .read(cx)
                     .value()
                     .contains("\"draft\": 2")
             );
-            view.tabs[0].input.update(cx, |input, cx| {
+            view.tools.tabs[0].input.update(cx, |input, cx| {
                 input.replace_all("{\"edited\":true}", window, cx)
             });
         });
@@ -741,8 +813,8 @@ fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mu
         let reopened = h.reopen(cx);
         assert_tool_start_visible(&reopened, cx);
         reopened.update(cx, |view, window, _| {
-            assert!(view.active_tool_tab.is_none());
-            assert!(view.tabs.is_empty());
+            assert!(view.tools.active.is_none());
+            assert!(view.tools.tabs.is_empty());
             assert!(window.try_find(("tab", 0usize)).is_none());
         });
         let json = super::TOOLS
@@ -755,10 +827,13 @@ fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mu
             .unwrap();
         reopened.click(cx, ("tool-nav", json));
         reopened.update(cx, |view, _, cx| {
-            assert_eq!(view.tabs.len(), 1);
-            assert_eq!(view.tabs[0].input.read(cx).value(), "{\"edited\":true}");
+            assert_eq!(view.tools.tabs.len(), 1);
+            assert_eq!(
+                view.tools.tabs[0].input.read(cx).value(),
+                "{\"edited\":true}"
+            );
             assert!(
-                view.tabs[0]
+                view.tools.tabs[0]
                     .output
                     .read(cx)
                     .value()
@@ -767,9 +842,9 @@ fn restart_shows_no_tool_tabs_and_loads_only_the_explicitly_opened_draft(cx: &mu
         });
         reopened.click(cx, ("tool-nav", diff));
         reopened.update(cx, |view, _, cx| {
-            assert_eq!(view.tabs.len(), 2);
-            assert_eq!(view.tabs[1].input.read(cx).value(), "原始文本");
-            assert_eq!(view.tabs[1].draft.secondary, "第一份草稿");
+            assert_eq!(view.tools.tabs.len(), 2);
+            assert_eq!(view.tools.tabs[1].input.read(cx).value(), "原始文本");
+            assert_eq!(view.tools.tabs[1].draft.secondary, "第一份草稿");
         });
     }
 }
@@ -900,8 +975,8 @@ fn start_shortcuts_fit_minimum_window_and_return_after_closing(cx: &mut TestAppC
         });
         h.click(cx, id);
         h.update(cx, |view, window, _| {
-            assert_eq!(view.tabs.len(), 1);
-            assert_eq!(view.tabs[0].draft.tool, tool);
+            assert_eq!(view.tools.tabs.len(), 1);
+            assert_eq!(view.tools.tabs[0].draft.tool, tool);
             assert!(window.try_find("tools-start").is_none());
         });
         h.click(cx, ("close-tab", 0usize));
@@ -984,9 +1059,9 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
     .unwrap();
     let original = h.update(cx, |view, _, cx| {
         (
-            view.active_tool_tab.clone(),
-            view.tabs[0].input.read(cx).value().to_string(),
-            view.tabs[0].output.read(cx).value().to_string(),
+            view.tools.active.clone(),
+            view.tools.tabs[0].input.read(cx).value().to_string(),
+            view.tools.tabs[0].output.read(cx).value().to_string(),
         )
     });
     assert!(
@@ -1028,10 +1103,10 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
         .unwrap();
         h.update(cx, |view, _, cx| {
             assert_eq!(view.workspace.module, module);
-            assert_eq!(view.active_tool_tab, original.0);
-            assert_eq!(view.tabs.len(), 1);
-            assert_eq!(view.tabs[0].input.read(cx).value(), original.1);
-            assert_eq!(view.tabs[0].output.read(cx).value(), original.2);
+            assert_eq!(view.tools.active, original.0);
+            assert_eq!(view.tools.tabs.len(), 1);
+            assert_eq!(view.tools.tabs[0].input.read(cx).value(), original.1);
+            assert_eq!(view.tools.tabs[0].output.read(cx).value(), original.2);
         });
     }
     h.click(cx, ("module", 0usize));
@@ -1044,9 +1119,9 @@ fn module_workspaces_keep_their_navigation_and_tool_drafts_separate(cx: &mut Tes
     })
     .unwrap();
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.active_tool_tab, original.0);
-        assert_eq!(view.tabs[0].input.read(cx).value(), original.1);
-        assert_eq!(view.tabs[0].output.read(cx).value(), original.2);
+        assert_eq!(view.tools.active, original.0);
+        assert_eq!(view.tools.tabs[0].input.read(cx).value(), original.1);
+        assert_eq!(view.tools.tabs[0].output.read(cx).value(), original.2);
     });
     let saved = Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()

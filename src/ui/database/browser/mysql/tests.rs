@@ -218,7 +218,9 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.settle(cx);
     h.update(cx, |wb, _, _| {
         assert_eq!(
-            wb.database.connections[0].drafts[&1].name.as_deref(),
+            wb.database.connections[0].queries.current[&1]
+                .name
+                .as_deref(),
             Some("保留的草稿")
         );
     });
@@ -232,7 +234,10 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.answer_confirmation(cx, "取消");
     h.settle(cx);
     assert_eq!(
-        h.update(cx, |wb, _, _| wb.database.connections[0].drafts.len()),
+        h.update(cx, |wb, _, _| wb.database.connections[0]
+            .queries
+            .current
+            .len()),
         3
     );
     h.click(cx, node.clone());
@@ -242,11 +247,11 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.settle(cx);
     h.update(cx, |wb, _, _| {
         let c = &wb.database.connections[0];
-        assert!(!c.drafts.contains_key(&0) && !c.query_tabs.contains_key(&0));
+        assert!(!c.queries.current.contains_key(&0) && !c.query_tabs.contains_key(&0));
         assert!(Node::find(&c.browse.nodes, &delete).is_none());
         assert!(c.query_tabs[&1].connected && c.query_tabs[&2].connected);
-        assert!(c.drafts[&1].command.contains("(4)"));
-        assert!(c.drafts[&2].command.contains("CALL"));
+        assert!(c.queries.current[&1].command.contains("(4)"));
+        assert!(c.queries.current[&2].command.contains("CALL"));
     });
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "复制查询");
     save_named_query(&h, cx, "查询 4");
@@ -272,8 +277,8 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     choose_tree_menu(&h, cx, ("database-object-list-row", 1usize), "设计查询");
     h.update(cx, |wb, _, cx| {
         let c = &wb.database.connections[0];
-        assert!(!c.drafts.contains_key(&0));
-        assert_eq!(c.drafts[&1].name.as_deref(), Some("保留的草稿"));
+        assert!(!c.queries.current.contains_key(&0));
+        assert_eq!(c.queries.current[&1].name.as_deref(), Some("保留的草稿"));
         assert!(c.query_tabs[&2].editor.read(cx).value().contains("CALL"));
     });
     run(&format!("DROP DATABASE `{database}`"));
@@ -375,7 +380,9 @@ fn mysql_table_files_use_object_list_menus_and_roll_back_errors(cx: &mut TestApp
         choose_tree_menu(&h, cx, source, "导出数据…");
         choose_transfer_format(&h, cx, format);
         save_transfer_export(&h, cx, &path);
-        h.update(cx, |view, _, _| assert_eq!(view.status, "表数据已导出"));
+        h.update(cx, |view, _, _| {
+            assert_eq!(view.status.message, "表数据已导出")
+        });
         assert!(path.is_file());
 
         choose_import(cx, target, format, &path);
@@ -388,7 +395,9 @@ fn mysql_table_files_use_object_list_menus_and_roll_back_errors(cx: &mut TestApp
         }
         finish_transfer(&h, cx);
         h.settle(cx);
-        h.update(cx, |view, _, _| assert_eq!(view.status, "已导入 125 行"));
+        h.update(cx, |view, _, _| {
+            assert_eq!(view.status.message, "已导入 125 行")
+        });
         assert_eq!(scalar("SELECT COUNT(*) FROM import_target"), "125");
         assert_eq!(scalar(
             "SELECT COUNT(*) FROM export_source s JOIN import_target t ON s.id=t.id AND s.label<=>t.label
@@ -405,9 +414,9 @@ fn mysql_table_files_use_object_list_menus_and_roll_back_errors(cx: &mut TestApp
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(
-            view.status_error && view.status.contains("1062"),
+            view.status.error && view.status.message.contains("1062"),
             "{}",
-            view.status
+            view.status.message
         )
     });
     assert_eq!(scalar("SELECT COUNT(*) FROM import_target WHERE id=1"), "0");
@@ -420,9 +429,9 @@ fn mysql_table_files_use_object_list_menus_and_roll_back_errors(cx: &mut TestApp
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(
-            view.status_error && view.status.contains("支持事务的表引擎"),
+            view.status.error && view.status.message.contains("支持事务的表引擎"),
             "{}",
-            view.status
+            view.status.message
         )
     });
     assert_eq!(scalar("SELECT COUNT(*) FROM non_transactional"), "0");
@@ -685,7 +694,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
         let pane = &c.query_tabs[&0];
         assert_eq!(pane.execution.results.len(), 1);
         assert_eq!(pane.execution.results[0].rows[0][0].text(), "2");
-        assert_eq!(c.drafts[&0].command, script);
+        assert_eq!(c.queries.current[&0].command, script);
     });
     sql(format!("DROP DATABASE `{db}`"));
 }

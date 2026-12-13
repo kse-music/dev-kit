@@ -7,9 +7,9 @@ const TOOL_PANEL_HEADER_HEIGHT: Pixels = px(32.);
 const SWAP_BUTTON_SIZE: Pixels = px(24.);
 const SWAP_HEADER_INSET: Pixels = px(20.);
 
-impl Workbench {
-    pub(in crate::ui) fn tool_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+impl ToolView<'_> {
+    pub(in crate::ui) fn tool_explorer(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let p = Palette::new(self.dark);
         let body = div()
             .size_full()
             .flex()
@@ -58,10 +58,10 @@ impl Workbench {
                         .child(tr(group)),
                 );
             }
-            let active = self.workspace.module == Module::Tools
-                && self
-                    .index()
-                    .is_some_and(|i| self.tabs[i].draft.tool == tool);
+            let active = self
+                .tools
+                .index()
+                .is_some_and(|i| self.tools.tabs[i].draft.tool == tool);
             list = list.child(
                 div()
                     .id(("tool-nav", index))
@@ -84,8 +84,8 @@ impl Workbench {
         }
         body.child(list).into_any_element()
     }
-    fn tabbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+    fn tabbar(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let p = Palette::new(self.dark);
         let mut tabs = div()
             .id("workspace-tabs")
             .test_support()
@@ -96,20 +96,19 @@ impl Workbench {
             .bg(p.background)
             .border_b_1()
             .border_color(p.border);
-        let tab_count = self.tabs.len();
-        for (index, tab) in self.tabs.iter().enumerate() {
+        let tab_count = self.tools.tabs.len();
+        for (index, tab) in self.tools.tabs.iter().enumerate() {
             let same_tool = |other: &&Tab| other.draft.tool == tab.draft.tool;
-            let label = if self.tabs.iter().filter(same_tool).count() > 1 {
+            let label = if self.tools.tabs.iter().filter(same_tool).count() > 1 {
                 format!(
                     "{} · {}",
                     tr(tab.draft.tool.name()),
-                    self.tabs[..=index].iter().filter(same_tool).count()
+                    self.tools.tabs[..=index].iter().filter(same_tool).count()
                 )
             } else {
                 tr(tab.draft.tool.name()).to_string()
             };
-            let active = self.workspace.module == Module::Tools
-                && self.active_tool_tab.as_ref() == Some(&tab.draft.id);
+            let active = self.tools.active.as_ref() == Some(&tab.draft.id);
             let id = tab.draft.id.clone();
             let close_id = id.clone();
             let middle_close_id = id.clone();
@@ -157,7 +156,7 @@ impl Workbench {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.workspace.module = Module::Tools;
-                        this.active_tool_tab = Some(id.clone());
+                        this.tools.active = Some(id.clone());
                         this.focus_current(window, cx);
                         this.restore_output(window, cx);
                         this.persist(cx);
@@ -178,10 +177,10 @@ impl Workbench {
     pub(in crate::ui) fn toolbar(
         &self,
         index: usize,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
-        let tab = &self.tabs[index];
-        let p = Palette::new(self.workspace.dark);
+        let tab = &self.tools.tabs[index];
+        let p = Palette::new(self.dark);
         let mermaid = tab.draft.tool == Tool::Mermaid;
         let show_cancel =
             tab.busy && !matches!(tab.draft.tool, Tool::Json | Tool::Mermaid | Tool::Diff);
@@ -202,7 +201,7 @@ impl Workbench {
             .border_b_1()
             .border_color(p.border)
             .when(show_cancel, |bar| bar.child(Self::cancel_tool_job(cx)))
-            .when(!self.preview_expanded, |bar| {
+            .when(!self.tools.preview_expanded, |bar| {
                 bar.children(tab.controls.iter().enumerate().map(|(index, control)| {
                     let label = control.field.label;
                     let field = div().w(px(112.)).child(
@@ -230,7 +229,7 @@ impl Workbench {
         Some(bar)
     }
 
-    fn mermaid_toolbar_actions(&self, tab: &Tab, cx: &mut Context<Self>) -> Div {
+    fn mermaid_toolbar_actions(&self, tab: &Tab, cx: &mut Context<Workbench>) -> Div {
         let view = cx.entity().downgrade();
         div()
             .flex()
@@ -238,12 +237,12 @@ impl Workbench {
             .items_center()
             .gap_2()
             .ml_auto()
-            .when(self.preview_expanded, |group| {
+            .when(self.tools.preview_expanded, |group| {
                 group.child(Self::tool_transfer_buttons(true, true, false, cx))
             })
             .child(
                 Button::new("tool-action-fullscreen")
-                    .label(tr(if self.preview_expanded {
+                    .label(tr(if self.tools.preview_expanded {
                         "退出全屏"
                     } else {
                         "全屏"
@@ -282,7 +281,7 @@ impl Workbench {
             )
     }
 
-    fn cancel_tool_job(cx: &mut Context<Self>) -> Button {
+    fn cancel_tool_job(cx: &mut Context<Workbench>) -> Button {
         Button::new("cancel-job")
             .label(tr("取消"))
             .small()
@@ -293,9 +292,9 @@ impl Workbench {
         &self,
         index: usize,
         p: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<impl Fn() -> Button + 'static + use<>> {
-        let tab = &self.tabs[index];
+        let tab = &self.tools.tabs[index];
         let tool = tab.draft.tool;
         let label = tr(match tool {
             Tool::Json => "用格式化结果替换输入",
@@ -328,7 +327,7 @@ impl Workbench {
         id: &'static str,
         label: &'static str,
         secondary: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Button {
         let label = tr(label);
         Button::new(id)
@@ -337,18 +336,19 @@ impl Workbench {
             .accessibility_label(label)
             .small()
             .ghost()
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.clear_tool_input(secondary, window, cx)
-                }),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.tools.clear_input(secondary, window, cx) {
+                    this.persist(cx);
+                    cx.notify();
+                }
+            }))
     }
 
     fn tool_transfer_buttons(
         source: bool,
         show_labels: bool,
         disabled: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Div {
         let (copy_label, save_label, save_action) = if source {
             ("复制源码", "保存源码", "save-source")
@@ -416,7 +416,7 @@ impl Workbench {
         label: &'static str,
         tab: &Tab,
         p: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement + Styled + ParentElement + FluentBuilder + use<> {
         Self::tool_panel_header(
             "tool-result-header",
@@ -443,8 +443,8 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn source_editor(&self, index: usize, secondary: bool, cx: &mut Context<Self>) -> Editor {
-        let tab = &self.tabs[index];
+    fn source_editor(&self, index: usize, secondary: bool, cx: &mut Context<Workbench>) -> Editor {
+        let tab = &self.tools.tabs[index];
         let state = if secondary {
             &tab.secondary
         } else {
@@ -487,7 +487,7 @@ impl Workbench {
                     .is_some_and(|text| editable_source(text).len() < text.len());
             if too_large {
                 let _ = view.update(cx, |this, cx| {
-                    if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.draft.id == id) {
+                    if let Some(tab) = this.tools.tabs.iter_mut().find(|tab| tab.draft.id == id) {
                         tab.error = Some(format!(
                             "粘贴后会超出编辑器上限（{} KiB、{} 行、单行 {} KiB），请缩小粘贴范围",
                             EDITOR_MAX_BYTES / 1024,
@@ -506,7 +506,7 @@ impl Workbench {
         })
     }
 
-    fn save_full_source_button(secondary: bool, cx: &mut Context<Self>) -> Button {
+    fn save_full_source_button(secondary: bool, cx: &mut Context<Workbench>) -> Button {
         let (id, action, label) = if secondary {
             (
                 "tool-save-secondary",
@@ -525,28 +525,9 @@ impl Workbench {
             .on_click(cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)))
     }
 
-    fn remember_tool_sizes(
-        &mut self,
-        tool: Tool,
-        state: &Entity<ResizableState>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let [first, second] = state.read(cx).sizes().as_slice() else {
-            return;
-        };
-        let sizes = Some([first.as_f32(), second.as_f32()]);
-        let memory = self.workspace.tool_memory_mut(tool);
-        let saved = &mut memory.editor_sizes;
-        if *saved != sizes {
-            *saved = sizes;
-            self.schedule_save(window, cx);
-        }
-    }
-
-    pub(in crate::ui) fn editors(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let tab = &self.tabs[index];
-        let p = Palette::new(self.workspace.dark);
+    pub(in crate::ui) fn editors(&self, index: usize, cx: &mut Context<Workbench>) -> AnyElement {
+        let tab = &self.tools.tabs[index];
+        let p = Palette::new(self.dark);
         let tool = tab.draft.tool;
         let render_editor =
             |editor: Editor| editor.appearance(false).bordered(false).h(relative(1.));
@@ -631,7 +612,7 @@ impl Workbench {
                     let id = tab.draft.id.clone();
                     body.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.tint))
                         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                            this.drop_tool_file(&id, paths, window, cx);
+                            this.tool_actions().drop_tool_file(&id, paths, window, cx);
                         }))
                 })
                 .child(render_editor(self.source_editor(index, false, cx))),
@@ -703,9 +684,10 @@ impl Workbench {
                         .when(tab.busy, |header| header.child(Self::cancel_tool_job(cx)))
                         .child(Button::new("zoom-out").label("−").small().ghost().on_click(
                             cx.listener(|this, _, _, cx| {
-                                if let Some(i) = this.index() {
-                                    this.tabs[i].zoom =
-                                        ((this.tabs[i].zoom * 10. - 1.).round() / 10.).max(0.5);
+                                if let Some(i) = this.tools.index() {
+                                    this.tools.tabs[i].zoom =
+                                        ((this.tools.tabs[i].zoom * 10. - 1.).round() / 10.)
+                                            .max(0.5);
                                 }
                                 cx.notify();
                             }),
@@ -716,17 +698,18 @@ impl Workbench {
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(i) = this.index() {
-                                        this.tabs[i].zoom = 1.;
+                                    if let Some(i) = this.tools.index() {
+                                        this.tools.tabs[i].zoom = 1.;
                                     }
                                     cx.notify();
                                 })),
                         )
                         .child(Button::new("zoom-in").label("+").small().ghost().on_click(
                             cx.listener(|this, _, _, cx| {
-                                if let Some(i) = this.index() {
-                                    this.tabs[i].zoom =
-                                        ((this.tabs[i].zoom * 10. + 1.).round() / 10.).min(2.);
+                                if let Some(i) = this.tools.index() {
+                                    this.tools.tabs[i].zoom =
+                                        ((this.tools.tabs[i].zoom * 10. + 1.).round() / 10.)
+                                            .min(2.);
                                 }
                                 cx.notify();
                             }),
@@ -825,10 +808,10 @@ impl Workbench {
                 p,
             ),
         };
-        if tool == Tool::Mermaid && self.preview_expanded {
+        if tool == Tool::Mermaid && self.tools.preview_expanded {
             return right;
         }
-        let memory = self.workspace.tool_memory(tool);
+        let memory = self.memory.get(&tool);
         let usable = |sizes: &[f32; 2]| sizes.iter().all(|&size| size.is_finite() && size > 0.);
         let editor_sizes = memory.and_then(|memory| memory.editor_sizes).filter(usable);
         let pair = h_resizable(("editors", tool as usize))
@@ -873,12 +856,12 @@ impl Workbench {
             .child(pair)
             .when(
                 tool == Tool::Diff && !tab.diff_hunks.is_empty(),
-                |editors| editors.child(tab.diff_overlay(p, self.workspace.dark)),
+                |editors| editors.child(tab.diff_overlay(p, self.dark)),
             )
             .into_any_element()
     }
-    pub(in crate::ui) fn tool_center(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(index) = self.index() else {
+    pub(in crate::ui) fn tool_center(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let Some(index) = self.tools.index() else {
             return self.tool_start(cx);
         };
         div()
@@ -886,10 +869,31 @@ impl Workbench {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(Palette::new(self.workspace.dark).panel)
+            .bg(Palette::new(self.dark).panel)
             .child(self.tabbar(cx))
             .children(self.toolbar(index, cx))
             .child(div().flex_1().min_h_0().child(self.editors(index, cx)))
             .into_any_element()
+    }
+}
+
+impl Workbench {
+    fn remember_tool_sizes(
+        &mut self,
+        tool: Tool,
+        state: &Entity<ResizableState>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let [first, second] = state.read(cx).sizes().as_slice() else {
+            return;
+        };
+        let sizes = Some([first.as_f32(), second.as_f32()]);
+        let memory = self.workspace.tool_memory_mut(tool);
+        let saved = &mut memory.editor_sizes;
+        if *saved != sizes {
+            *saved = sizes;
+            self.schedule_save(window, cx);
+        }
     }
 }

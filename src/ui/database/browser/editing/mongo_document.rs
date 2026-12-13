@@ -1,6 +1,6 @@
 use super::*;
 
-impl Workbench {
+impl DatabaseState {
     pub(super) fn mongo_document_draft(&self, token: u64) -> Option<&TableDraft> {
         let (_, page) = self.active_data_page(token)?;
         let draft = page.draft.as_ref()?;

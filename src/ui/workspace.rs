@@ -98,7 +98,7 @@ impl Workbench {
                 height: size.height.into(),
             });
         }
-        let snapshot = self.workspace_snapshot(self.api.snapshot());
+        let snapshot = self.workspace_snapshot();
         self.save_workspace(
             snapshot,
             WorkspaceWrite::Modal,
@@ -124,7 +124,7 @@ impl Workbench {
             return;
         }
         self.saves.pending = false;
-        let snapshot = self.workspace_snapshot(self.api.snapshot());
+        let snapshot = self.workspace_snapshot();
 
         let save = self.snapshot_write(snapshot);
         let superseded = Arc::new(AtomicBool::new(false));
@@ -144,8 +144,8 @@ impl Workbench {
                     if error.is::<SaveConflict>() {
                         this.saves.recovery = Some(Arc::new(snapshot));
                     }
-                    this.status = format!("保存草稿失败：{error:#}");
-                    this.status_error = true;
+                    this.status.message = format!("保存草稿失败：{error:#}");
+                    this.status.error = true;
                     cx.notify();
                 }
                 if this.saves.pending {
@@ -158,8 +158,12 @@ impl Workbench {
         .detach();
     }
 
-    pub(super) fn workspace_snapshot(&mut self, api: devkit::api::SavedApi) -> Workspace {
-        self.remember_tool_drafts();
+    pub(super) fn workspace_snapshot(&mut self) -> Workspace {
+        self.workspace_snapshot_with_api(self.api.snapshot())
+    }
+
+    pub(super) fn workspace_snapshot_with_api(&mut self, api: devkit::api::SavedApi) -> Workspace {
+        self.tools.remember_drafts(&mut self.workspace);
         Workspace {
             database: self.database.snapshot(),
             api,
@@ -238,7 +242,7 @@ impl Workbench {
 
     pub(super) fn remember_workspace_recovery(&mut self) {
         if self.saves.recovery.is_none() {
-            let draft = self.workspace_snapshot(self.api.snapshot());
+            let draft = self.workspace_snapshot();
             self.saves.recovery = Some(Arc::new(draft));
         }
     }
@@ -252,13 +256,13 @@ impl Workbench {
             || !self.api.draft_captured_by(&draft.api)
             || !self.database.can_reload(&draft.database, cx)
         {
-            self.status = tr("请先完成当前任务、提交或保存其它编辑，再恢复工作区。").into();
-            self.status_error = true;
+            self.status.message = tr("请先完成当前任务、提交或保存其它编辑，再恢复工作区。").into();
+            self.status.error = true;
             cx.notify();
             return;
         }
         let draft = Arc::clone(draft);
-        let current = self.workspace_snapshot(self.api.snapshot());
+        let current = self.workspace_snapshot();
         let store = self.store.shared();
         self.saves.begin(WorkspaceWrite::Modal);
         cx.spawn_in(window, async move |view, cx| {
@@ -365,22 +369,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         reloaded.workspace.module = self.workspace.module;
-        let remembered = self.tool_draft_tabs();
-        for (index, tab) in self.tabs.iter().enumerate() {
-            let tool = tab.draft.tool;
-            let draft = if remembered[&tool] == index {
-                reloaded.new_tool_draft(tool)
-            } else {
-                tab.draft.clone()
-            };
-            let tab = reloaded.make_tab(draft, window, cx);
-            reloaded.tabs.push(tab);
-        }
-        reloaded.active_tool_tab = self
-            .index()
-            .map(|index| reloaded.tabs[index].draft.id.clone());
-        reloaded.status = tr("工作区已恢复并重新载入。").into();
-        reloaded.api.history_writes = std::mem::take(&mut self.api.history_writes);
+        reloaded
+            .tools
+            .restore_tabs(&self.tools, &reloaded.workspace, window, cx);
+        reloaded.status.message = tr("工作区已恢复并重新载入。").into();
+        reloaded.api.take_history_writes_from(&mut self.api);
         *self = reloaded;
         self.restore_output(window, cx);
         self.retry_history_write(window, cx);
@@ -388,8 +381,8 @@ impl Workbench {
     }
 
     fn workspace_recovery_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
-        self.status = format!("{}：{error:#}", tr("恢复工作区失败"));
-        self.status_error = true;
+        self.status.message = format!("{}：{error:#}", tr("恢复工作区失败"));
+        self.status.error = true;
         cx.notify();
     }
 }

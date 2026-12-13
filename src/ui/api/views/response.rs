@@ -1,12 +1,12 @@
 use super::*;
 
-impl Workbench {
+impl ApiView<'_> {
     pub(super) fn api_response_view(
         &self,
         history: Option<&api::History>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let response = match history {
             Some(entry) => entry.output.response.as_ref(),
             None => self
@@ -14,7 +14,7 @@ impl Workbench {
                 .saved
                 .active_request
                 .as_ref()
-                .and_then(|id| self.api.responses.get(id)),
+                .and_then(|id| self.api.outputs.responses.get(id)),
         };
         let batch = history.is_none() && self.api.execution.batch_run;
         let response_view = self.api.displayed_response().visible_view(response, batch);
@@ -66,7 +66,7 @@ impl Workbench {
                         p.muted
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api_select_response_view(key, window, cx);
+                        this.api_actions().select_response_view(key, window, cx);
                     })),
             );
         }
@@ -93,17 +93,9 @@ impl Workbench {
         {
             let status_text = response.map(|r| r.status_text.as_str()).unwrap_or_default();
             let color = if (200..400).contains(&status) {
-                rgb(if self.workspace.dark {
-                    0x78d9b0
-                } else {
-                    0x16835c
-                })
+                rgb(if self.dark { 0x78d9b0 } else { 0x16835c })
             } else {
-                rgb(if self.workspace.dark {
-                    0xef96a3
-                } else {
-                    0xc3455b
-                })
+                rgb(if self.dark { 0xef96a3 } else { 0xc3455b })
             };
             bar = bar.child(
                 div()
@@ -151,7 +143,9 @@ impl Workbench {
                     .tooltip(tr("复制正文"))
                     .ghost()
                     .disabled(disabled)
-                    .on_click(cx.listener(|this, _, _, cx| this.api_copy_response_body(cx))),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.api_actions().copy_response_body(cx)),
+                    ),
             )
             .child(
                 api_button("api-response-download")
@@ -162,14 +156,14 @@ impl Workbench {
                     .ghost()
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let history = this.api.history_detail.is_some();
+                        let history = this.api.history.detail.is_some();
                         let id = if history {
-                            &this.api.selected_history
+                            &this.api.history.selected
                         } else {
                             &this.api.saved.active_request
                         };
                         if let Some(id) = id.clone() {
-                            this.api_resource_action(
+                            this.api_actions().resource_action(
                                 ResourceAction::DownloadResponse { history },
                                 id,
                                 window,
@@ -189,7 +183,7 @@ impl Workbench {
                         .disabled(disabled)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(id) = this.api.saved.active_request.clone() {
-                                this.api_resource_action(
+                                this.api_actions().resource_action(
                                     ResourceAction::ResponseToBody,
                                     id,
                                     window,
@@ -213,7 +207,7 @@ impl Workbench {
                                 "查看 Hex",
                                 assets::IconName::Binary,
                                 |this, window, cx| {
-                                    this.api_select_response_view("hex", window, cx);
+                                    this.api_actions().select_response_view("hex", window, cx);
                                 },
                             )
                             .checked(response_view == "hex"),
@@ -286,9 +280,9 @@ impl Workbench {
         response_view: &str,
         preview: Option<PreviewKind>,
         history: Option<&api::History>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         if response.is_none() && response_view != "results" {
             let message = if let Some(entry) = history {
                 entry.output.error.as_deref().unwrap_or(tr("未收到响应"))
@@ -297,12 +291,12 @@ impl Workbench {
                     .saved
                     .active_request
                     .as_ref()
-                    .and_then(|id| self.api.request_errors.get(id))
+                    .and_then(|id| self.api.outputs.request_errors.get(id))
                     .map(String::as_str)
                     .unwrap_or(
                         if self.api.execution.busy
-                            || self.api.batch_response_load.is_some()
-                            || self.api.saved_output_load.is_some()
+                            || self.api.outputs.batch_response_load.is_some()
+                            || self.api.outputs.saved_output_load.is_some()
                         {
                             "正在等待本次响应…"
                         } else {
@@ -334,8 +328,10 @@ impl Workbench {
                     |el| {
                         el.child(
                             div().text_size(ui_px(10.)).child(
-                                tr("点击发送或按 {key}，在这里查看响应")
-                                    .replace("{key}", &self.shortcut_label(Shortcut::Run)),
+                                tr("点击发送或按 {key}，在这里查看响应").replace(
+                                    "{key}",
+                                    &shortcuts::label(self.shortcuts, Shortcut::Run),
+                                ),
                             ),
                         )
                     },
@@ -429,7 +425,7 @@ impl Workbench {
                                     TextView::html("api-safe-html", preview.html).on_link_click(
                                         move |url, _, window, cx| {
                                             let _ = weak.update(cx, |this, cx| {
-                                                if this.api.history_detail.is_none() {
+                                                if this.api.history.detail.is_none() {
                                                     this.api_follow_link(url.as_ref(), window, cx);
                                                 }
                                             });
@@ -452,7 +448,7 @@ impl Workbench {
                                             let mut r = request.clone();
                                             r.parent = this.api.request_parent();
                                             if r.parent.is_none() {
-                                                this.api_resource_form(
+                                                this.api_actions().resource_form(
                                                     ResourceOperation::Create(
                                                         ContainerKind::Project,
                                                     ),
@@ -524,9 +520,9 @@ impl Workbench {
         &self,
         response: Option<&api::Response>,
         history: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let display = self.api.displayed_response();
         let mut bar = div()
             .px_2()
@@ -632,7 +628,7 @@ impl Workbench {
                                         window,
                                         cx,
                                     ));
-                                    this.api_changed(change, window, cx);
+                                    this.api_actions().changed(change, window, cx);
                                 }
                                 cx.notify();
                             },
@@ -664,14 +660,16 @@ impl Workbench {
         };
         root.child(content).into_any_element()
     }
+}
 
+impl Workbench {
     pub(in crate::ui::api) fn api_response_to_body(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(r) = self.api.responses.get(id).cloned() {
+        if let Some(r) = self.api.outputs.responses.get(id).cloned() {
             let pretty = self.api.pretty_response_text(id, &r, cx);
             if let Some(request) = self.api.request_mut(&id) {
                 let mime = r.header("content-type");
@@ -706,6 +704,7 @@ impl Workbench {
             let r = self.api.request().context("请先选择请求")?;
             let base = self
                 .api
+                .outputs
                 .responses
                 .get(&r.id)
                 .map(|r| r.url.as_str())

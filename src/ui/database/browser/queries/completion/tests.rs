@@ -67,7 +67,8 @@ fn sqlite_query_editor_sql_completion_uses_catalog_and_keyboard(cx: &mut TestApp
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let query = h.update(cx, |view, window, cx| {
-        view.open_query_text("sql-completion", "main", None, String::new(), window, cx)
+        view.database_actions()
+            .open_query_text("sql-completion", "main", None, String::new(), window, cx)
             .unwrap()
     });
     h.settle(cx);

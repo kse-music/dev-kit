@@ -207,7 +207,7 @@ impl TableTarget {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = self.connection(workbench) else {
+        let Some(connection) = self.connection(&workbench.database) else {
             return;
         };
         if part != SAMPLE_PART && !connection.mongo_collection_can_change(&self.table) {
@@ -215,7 +215,7 @@ impl TableTarget {
         }
         workbench.database.active = Some(self.connection.clone());
         workbench.database.selected_group = None;
-        workbench.open_database_table_mode(
+        workbench.database_actions().open_database_table_mode(
             self.connection.clone(),
             self.table.clone(),
             TableMode::Structure,
@@ -223,6 +223,7 @@ impl TableTarget {
             cx,
         );
         if let Some(table) = workbench
+            .database
             .active_database_table_mut()
             .filter(|table| table.object == self.table && table.mode == TableMode::Structure)
         {
@@ -234,12 +235,10 @@ impl TableTarget {
     }
 }
 
-impl Workbench {
+impl DatabaseState {
     fn active_collection_design(&mut self, token: u64) -> Option<&mut CollectionDesigner> {
-        let i = self
-            .database
-            .connection_index(self.database.active.as_deref()?)?;
-        let browse = &mut self.database.connections[i].browse;
+        let i = self.connection_index(self.active.as_deref()?)?;
+        let browse = &mut self.connections[i].browse;
         if let DatabasePage::NewCollection(key) = browse.page {
             let draft = browse.new_collections.get_mut(&key)?;
             return (key as u64 == token && !draft.saving).then_some(&mut draft.design);
@@ -251,14 +250,16 @@ impl Workbench {
         }
         table.mongo_designer.as_mut()
     }
+}
 
+impl DatabaseActions<'_> {
     fn submit_collection_design(
         &mut self,
         target: TableTarget,
         changes: CollectionDesignChanges,
         close_after_save: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let operation = Operation::SaveCollectionDesign {
             table: target.table.clone(),
@@ -272,7 +273,7 @@ impl Workbench {
             window,
             cx,
         ) {
-            if let Some(table) = self.active_database_table_mut() {
+            if let Some(table) = self.database.active_database_table_mut() {
                 table.error = Some(format!("{error:#}"));
             }
             cx.notify();
@@ -285,9 +286,10 @@ impl Workbench {
         token: u64,
         close_after_save: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(design) = self
+            .database
             .active_collection_design(token)
             .filter(|design| !design.needs_refresh)
         else {
@@ -307,7 +309,8 @@ impl Workbench {
             }
             Ok(_) => {}
             Err(error) => {
-                self.active_database_table_mut().unwrap().error = Some(format!("{error:#}"));
+                self.database.active_database_table_mut().unwrap().error =
+                    Some(format!("{error:#}"));
                 cx.notify();
                 return;
             }
@@ -333,10 +336,14 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             if answer.await.unwrap_or(false) {
                 let _ = view.update_in(cx, |this, window, cx| {
-                    if this.active_collection_design(token).is_some_and(|design| {
-                        !design.needs_refresh && design.changes(cx) == changes
-                    }) {
-                        this.submit_collection_design(
+                    if this
+                        .database
+                        .active_collection_design(token)
+                        .is_some_and(|design| {
+                            !design.needs_refresh && design.changes(cx) == changes
+                        })
+                    {
+                        this.database_actions().submit_collection_design(
                             target,
                             changes,
                             close_after_save,
@@ -349,12 +356,14 @@ impl Workbench {
         })
         .detach();
     }
+}
 
+impl DatabaseView<'_> {
     pub(in crate::ui::database::browser) fn mongo_collection_designer(
         &self,
         connection: &DatabaseConnection,
         table: &TablePage,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         self.mongo_design_center(
             TableTarget::new(connection, &table.object),
@@ -369,12 +378,12 @@ impl Workbench {
         target: TableTarget,
         table: Option<&TablePage>,
         draft: Option<(usize, &NewCollectionDraft)>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         let part = draft.map_or_else(|| table.unwrap().structure_index, |(_, d)| d.part);
         let token = draft.map_or_else(|| table.unwrap().token, |(key, _)| key as u64);
-        let connection = target.connection(self).unwrap();
+        let connection = target.connection(self.database).unwrap();
         let shortcut_target = target.clone();
         let save_target = target.clone();
         let design = draft
@@ -405,11 +414,12 @@ impl Workbench {
                 designer_tab(palette, index, title, index == part).on_click(cx.listener(
                     move |this, _, window, cx| {
                         if let Some(key) = new_key {
-                            let Some(draft) = this.active_new_collection_mut(key) else {
+                            let Some(draft) = this.database.active_new_collection_mut(key) else {
                                 return;
                             };
                             draft.part = index;
                         } else if let Some(table) = this
+                            .database
                             .active_database_table_mut()
                             .filter(|t| t.token == token)
                         {
@@ -433,9 +443,15 @@ impl Workbench {
                     .disabled(!can_save)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(key) = new_key {
-                            this.prompt_new_collection_name(&save_target, key, false, window, cx);
+                            this.database_actions().prompt_new_collection_name(
+                                &save_target,
+                                key,
+                                false,
+                                window,
+                                cx,
+                            );
                         } else {
-                            this.save_collection_design(
+                            this.database_actions().save_collection_design(
                                 save_target.clone(),
                                 token,
                                 false,
@@ -473,9 +489,21 @@ impl Workbench {
             .bg(palette.panel)
             .on_action(cx.listener(move |this, _: &SaveDatabaseQuery, window, cx| {
                 if let Some(key) = new_key {
-                    this.prompt_new_collection_name(&shortcut_target, key, false, window, cx);
+                    this.database_actions().prompt_new_collection_name(
+                        &shortcut_target,
+                        key,
+                        false,
+                        window,
+                        cx,
+                    );
                 } else {
-                    this.save_collection_design(shortcut_target.clone(), token, false, window, cx);
+                    this.database_actions().save_collection_design(
+                        shortcut_target.clone(),
+                        token,
+                        false,
+                        window,
+                        cx,
+                    );
                 }
             }))
             .child(self.database_pages(cx))
@@ -508,7 +536,8 @@ impl Workbench {
                                         .small()
                                         .label(tr("重试"))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.refresh_database_table(0, window, cx);
+                                            this.database_actions()
+                                                .refresh_database_table(0, window, cx);
                                         })),
                                 )
                             },
@@ -643,11 +672,11 @@ impl Workbench {
         design: &CollectionDesigner,
         editable: bool,
         palette: &Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let editable = editable && !system_database(database);
         let field =
-            |level: bool, current: &str, choices: &[&'static str], cx: &mut Context<Self>| {
+            |level: bool, current: &str, choices: &[&'static str], cx: &mut Context<Workbench>| {
                 let view = cx.entity().downgrade();
                 let options = choices.to_vec();
                 let id = if level {
@@ -668,6 +697,7 @@ impl Workbench {
                                 assets::IconName::Check,
                                 move |this, _, cx| {
                                     if let Some(design) = this
+                                        .database
                                         .active_collection_design(token)
                                         .filter(|design| !design.needs_refresh)
                                     {
@@ -709,7 +739,7 @@ impl Workbench {
         token: u64,
         design: &CollectionDesigner,
         writable: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Div {
         let add = Button::new("mongo-create-index")
             .small()
@@ -718,7 +748,8 @@ impl Workbench {
             .label(tr("添加索引"))
             .disabled(!writable)
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.append_mongo_index(token, IndexColumn::Name, window, cx);
+                this.database_actions()
+                    .append_mongo_index(token, IndexColumn::Name, window, cx);
             }));
         let selected = design.selected.clone();
         let can_remove = selected.as_ref().is_some_and(|selection| match selection {
@@ -741,6 +772,7 @@ impl Workbench {
             .disabled(!writable || !can_remove)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(design) = this
+                    .database
                     .active_collection_design(token)
                     .filter(|design| !design.needs_refresh)
                 {
@@ -761,15 +793,18 @@ impl Workbench {
             }));
         div().flex().child(add).child(remove)
     }
+}
 
+impl DatabaseActions<'_> {
     fn append_mongo_index(
         &mut self,
         token: u64,
         column: IndexColumn,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(design) = self
+            .database
             .active_collection_design(token)
             .filter(|d| !d.needs_refresh)
         else {
@@ -793,7 +828,9 @@ impl Workbench {
         design.indexes.push(row);
         cx.notify();
     }
+}
 
+impl DatabaseView<'_> {
     fn mongo_designer_indexes(
         &self,
         token: u64,
@@ -802,7 +839,7 @@ impl Workbench {
         design: &CollectionDesigner,
         writable: bool,
         palette: &Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         use gpui_kit::component::checkbox::Checkbox;
         let name_column =
@@ -830,7 +867,8 @@ impl Workbench {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
-                                if let Some(design) = this.active_collection_design(token) {
+                                if let Some(design) = this.database.active_collection_design(token)
+                                {
                                     design.selected = Some(selection.clone());
                                     design.index_column = IndexColumn::Name;
                                     focus.focus(window, cx);
@@ -877,7 +915,7 @@ impl Workbench {
                 })
                 .child(div().min_w_0().text_ellipsis().child(text))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(design) = this.active_collection_design(token) {
+                    if let Some(design) = this.database.active_collection_design(token) {
                         design.selected = Some(selection.clone());
                         design.index_column = column;
                         if let IndexSelection::Added(index) = selection
@@ -988,7 +1026,8 @@ impl Workbench {
                             .border_color(palette.border)
                             .cursor_text()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.append_mongo_index(token, column, window, cx);
+                                this.database_actions()
+                                    .append_mongo_index(token, column, window, cx);
                             }))
                     })),
             );
@@ -1013,13 +1052,14 @@ impl Workbench {
                           label,
                           checked,
                           field: fn(&mut IndexRow) -> &mut bool,
-                          cx: &mut Context<Self>| {
+                          cx: &mut Context<Workbench>| {
                 Checkbox::new(id)
                     .label(label)
                     .checked(checked)
                     .disabled(!writable)
                     .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                         if let Some(design) = this
+                            .database
                             .active_collection_design(token)
                             .filter(|design| !design.needs_refresh)
                             && let Some(index) = design.indexes.get_mut(position)

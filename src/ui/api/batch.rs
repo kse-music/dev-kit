@@ -177,15 +177,8 @@ impl BatchResponse {
     }
 }
 
-impl ApiState {
-    pub(super) fn clear_response(&mut self, id: &str) {
-        self.responses.remove(id);
-        self.batch_responses.remove(id);
-        self.clear_inactive_batch_response();
-    }
-
-    pub(super) fn clear_inactive_batch_response(&mut self) {
-        let active = self.saved.active_request.as_deref();
+impl RequestOutputs {
+    pub(super) fn clear_inactive_batch_response(&mut self, active: Option<&str>) {
         if self
             .loaded_batch_response
             .as_deref()
@@ -202,44 +195,51 @@ impl ApiState {
     }
 }
 
-impl Workbench {
-    pub(super) fn api_load_active_batch_response(
+impl ApiActions<'_> {
+    pub(super) fn load_active_batch_response(
         &mut self,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        self.api.clear_inactive_batch_response();
+        self.api
+            .outputs
+            .clear_inactive_batch_response(self.api.saved.active_request.as_deref());
         let Some(id) = self.api.saved.active_request.clone() else {
             return;
         };
-        if self.api.responses.contains_key(&id) || self.api.batch_response_load.is_some() {
+        if self.api.outputs.responses.contains_key(&id)
+            || self.api.outputs.batch_response_load.is_some()
+        {
             return;
         }
-        let Some(cached) = self.api.batch_responses.get(&id).cloned() else {
+        let Some(cached) = self.api.outputs.batch_responses.get(&id).cloned() else {
             return;
         };
         let request_id = id.clone();
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx.background_spawn(async move { cached.load() }).await;
             let _ = view.update_in(cx, |this, window, cx| {
-                this.api.batch_response_load = None;
+                this.api.outputs.batch_response_load = None;
                 if this.api.saved.active_request.as_ref() != Some(&request_id) {
                     return;
                 }
                 match result {
                     Ok(response) => {
-                        this.api.responses.insert(request_id.clone(), response);
-                        if this.api.deferred_assertions.remove(&request_id) {
-                            this.api_revalidate(cx);
+                        this.api
+                            .outputs
+                            .responses
+                            .insert(request_id.clone(), response);
+                        if this.api.outputs.deferred_assertions.remove(&request_id) {
+                            this.api_actions().revalidate(cx);
                         }
-                        this.api.loaded_batch_response = Some(request_id);
-                        this.api_refresh_output(window, cx);
+                        this.api.outputs.loaded_batch_response = Some(request_id);
+                        this.api_actions().refresh_output(window, cx);
                     }
                     Err(error) => this.api.result(Err(error)),
                 }
                 cx.notify();
             });
         });
-        self.api.batch_response_load = Some((id, task));
+        self.api.outputs.batch_response_load = Some((id, task));
     }
 }

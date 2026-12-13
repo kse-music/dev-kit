@@ -205,15 +205,15 @@ impl NewCollectionDraft {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn open_new_collection_design(
         &mut self,
         target: &TableTarget,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let database = target.table.database.clone();
-        let Some(connection) = target.connection(self) else {
+        let Some(connection) = target.connection(self.database) else {
             return;
         };
         if !connection.catalog_scope_ready(Some(&database)) {
@@ -225,7 +225,7 @@ impl Workbench {
         let config_inputs = [&design.storage, &design.index_defaults]
             .map(|input| cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()));
         let draft = NewCollectionDraft {
-            tab_order: self.database.tab_orders.allocate(),
+            tab_order: self.database.tabs.allocate(),
             focus: cx.focus_handle(),
             database,
             design,
@@ -243,11 +243,13 @@ impl Workbench {
         browse.page = DatabasePage::NewCollection(key);
         cx.notify();
     }
+}
 
+impl DatabaseView<'_> {
     pub(in crate::ui) fn new_collection_center(
         &self,
         key: usize,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let connection = &self.database.connections
             [self.database.index().expect("active collection connection")];
@@ -255,30 +257,32 @@ impl Workbench {
         let target = TableTarget::new(connection, &mongo_target(&draft.database, ""));
         self.mongo_design_center(target, None, Some((key, draft)), cx)
     }
+}
 
+impl DatabaseState {
     pub(super) fn active_new_collection_mut(
         &mut self,
         key: usize,
     ) -> Option<&mut NewCollectionDraft> {
-        let i = self
-            .database
-            .connection_index(self.database.active.as_deref()?)?;
-        let browse = &mut self.database.connections[i].browse;
+        let i = self.connection_index(self.active.as_deref()?)?;
+        let browse = &mut self.connections[i].browse;
         if browse.page != DatabasePage::NewCollection(key) {
             return None;
         }
         browse.new_collections.get_mut(&key)
     }
+}
 
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn prompt_new_collection_name(
         &mut self,
         target: &TableTarget,
         key: usize,
         close_after_save: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        let Some(connection) = target.connection(self.database) else {
             return;
         };
         if connection.browse.page != DatabasePage::NewCollection(key)
@@ -294,12 +298,13 @@ impl Workbench {
             .plan(cx)
             .and_then(|plan| plan.commands(&draft.preview_target()))
         {
-            self.active_new_collection_mut(key).unwrap().error = Some(format!("{error:#}"));
+            self.database.active_new_collection_mut(key).unwrap().error =
+                Some(format!("{error:#}"));
             cx.notify();
             return;
         }
         let scope = target.clone();
-        self.active_new_collection_mut(key).unwrap().error = None;
+        self.database.active_new_collection_mut(key).unwrap().error = None;
         object_form(
             "保存集合",
             None,
@@ -308,7 +313,9 @@ impl Workbench {
             move |this, names, _, window, cx| {
                 let name = names[0].trim();
                 mongo::collection_name(name)?;
-                let connection = scope.connection(this).context("数据库连接已关闭")?;
+                let connection = scope
+                    .connection(&this.database)
+                    .context("数据库连接已关闭")?;
                 anyhow::ensure!(
                     connection.browse.page == DatabasePage::NewCollection(key),
                     "集合设计页已切换"
@@ -321,7 +328,7 @@ impl Workbench {
                 let table = mongo_target(&scope.table.database, name);
                 let design = draft.plan(cx)?;
                 design.commands(&table)?;
-                this.run_mongo_design_save(
+                this.database_actions().run_mongo_design_save(
                     scope.clone(),
                     Operation::CreateCollectionDesign { table, design },
                     "创建集合",
@@ -334,7 +341,9 @@ impl Workbench {
             cx,
         );
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn mongo_collection_options(
         &self,
         key: Option<usize>,
@@ -344,7 +353,7 @@ impl Workbench {
         existing_preimages: Option<(bool, bool)>,
         editable: bool,
         palette: &Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let capped = draft.map_or(stored["capped"].as_bool().unwrap_or(false), |d| d.capped);
         let cluster = &stored["clusteredIndex"];
@@ -361,14 +370,14 @@ impl Workbench {
             ),
             |d| d.preimages,
         );
-        let toggle = |id, label, kind, checked, enabled: bool, cx: &mut Context<Self>| {
+        let toggle = |id, label, kind, checked, enabled: bool, cx: &mut Context<Workbench>| {
             Checkbox::new(id)
                 .label(label)
                 .checked(checked)
                 .disabled(key.is_none() || !editable || !enabled)
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     if let Some(draft) = key
-                        .and_then(|key| this.active_new_collection_mut(key))
+                        .and_then(|key| this.database.active_new_collection_mut(key))
                         .filter(|draft| !draft.saving)
                     {
                         match kind {
@@ -450,13 +459,15 @@ impl Workbench {
                     .disabled(!editable || (key.is_none() && existing_preimages.is_none()))
                     .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                         if let Some(key) = key {
-                            if let Some(draft) =
-                                this.active_new_collection_mut(key).filter(|d| !d.saving)
+                            if let Some(draft) = this
+                                .database
+                                .active_new_collection_mut(key)
+                                .filter(|d| !d.saving)
                             {
                                 draft.options.preimages = *checked;
                             }
                         } else if existing_preimages.is_some()
-                            && let Some(design) = this.active_collection_design(token)
+                            && let Some(design) = this.database.active_collection_design(token)
                             && let Some((_, enabled)) = &mut design.preimages
                         {
                             *enabled = *checked;
@@ -474,7 +485,7 @@ impl Workbench {
         collation: &Value,
         editable: bool,
         palette: &Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let locale = draft.map(|d| d.locale.read(cx).value());
         let custom = locale
@@ -526,7 +537,9 @@ impl Workbench {
                                         assets::IconName::Check,
                                         move |this, window, cx| {
                                             if let Some(draft) = key
-                                                .and_then(|key| this.active_new_collection_mut(key))
+                                                .and_then(|key| {
+                                                    this.database.active_new_collection_mut(key)
+                                                })
                                                 .filter(|draft| !draft.saving)
                                             {
                                                 draft.options.locale.update(cx, |input, cx| {
@@ -573,7 +586,9 @@ impl Workbench {
                                 assets::IconName::Check,
                                 move |this, _, cx| {
                                     if let Some(draft) = key
-                                        .and_then(|key| this.active_new_collection_mut(key))
+                                        .and_then(|key| {
+                                            this.database.active_new_collection_mut(key)
+                                        })
                                         .filter(|draft| !draft.saving)
                                     {
                                         if value.is_empty() {

@@ -80,13 +80,15 @@ impl TableTarget {
                 design,
                 assets::IconName::SquarePen,
                 move |wb, w, cx| {
-                    wb.mysql_object_query(edit.clone(), kind, false, w, cx);
+                    wb.database_actions()
+                        .mysql_object_query(edit.clone(), kind, false, w, cx);
                 },
             ))
             .item(self.mysql_definition_item(view, kind))
             .item(
                 tree_menu_item(view, delete, assets::IconName::Trash, move |wb, w, cx| {
-                    wb.confirm_drop_mysql_object(target.clone(), kind, w, cx);
+                    wb.database_actions()
+                        .confirm_drop_mysql_object(target.clone(), kind, w, cx);
                 })
                 .disabled(!self.can_drop_mysql_object(c, kind)),
             )
@@ -100,7 +102,8 @@ impl TableTarget {
                 run,
                 assets::IconName::Play,
                 move |wb, w, cx| {
-                    wb.mysql_object_query(target.clone(), kind, true, w, cx);
+                    wb.database_actions()
+                        .mysql_object_query(target.clone(), kind, true, w, cx);
                 },
             ))
         };
@@ -113,11 +116,11 @@ impl TableTarget {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn mysql_delete_shortcut(
         &mut self,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> bool {
         if !self.database.objects_focus.is_focused(w) {
             return false;
@@ -163,9 +166,9 @@ impl Workbench {
         kind: DefinitionKind,
         run: bool,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(c) = target.connection(self) else {
+        let Some(c) = target.connection(self.database) else {
             return;
         };
         let object = target.mysql_object(kind).1;
@@ -205,7 +208,7 @@ impl Workbench {
                 ))
             }.await;
             let _ = view.update_in(cx, |wb, w, cx| {
-                if target.connection(wb).is_none() { return; }
+                if target.connection(&wb.database).is_none() { return; }
                 let index = wb.database.connection_index(&target.connection).unwrap();
                 let browse = &mut wb.database.connections[index].browse;
                 browse.pg_function_loading = false;
@@ -216,12 +219,12 @@ impl Workbench {
                 match result {
                     Ok(sql) if !run => {
                         let class = if kind == DefinitionKind::View { CatalogClass::View } else { CatalogClass::Function };
-                        wb.open_catalog_draft(&target.connection, &target.table.database, None, class, sql, w, cx);
+                        wb.database_actions().open_catalog_draft(&target.connection, &target.table.database, None, class, sql, w, cx);
                     }
-                    Ok(sql) => wb.new_database_query_with_text(&target.connection, &target.table.database, None, sql, w, cx),
+                    Ok(sql) => wb.database_actions().new_database_query_with_text(&target.connection, &target.table.database, None, sql, w, cx),
                     Err(error) => {
-                        wb.status = format!("读取对象失败 · {error:#}");
-                        wb.status_error = true;
+                        wb.status.message = format!("读取对象失败 · {error:#}");
+                        wb.status.error = true;
                         cx.notify();
                     }
                 }
@@ -234,11 +237,11 @@ impl Workbench {
         target: TableTarget,
         kind: DefinitionKind,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         if self.database.table_change_prompt
             || !target
-                .connection(self)
+                .connection(self.database)
                 .is_some_and(|c| target.can_drop_mysql_object(c, kind))
         {
             return;
@@ -252,7 +255,8 @@ impl Workbench {
             let _ = view.update_in(cx, |wb, w, cx| {
                 wb.database.table_change_prompt = false;
                 if confirmed {
-                    wb.drop_mysql_object(target, kind, label, w, cx);
+                    wb.database_actions()
+                        .drop_mysql_object(target, kind, label, w, cx);
                 }
                 cx.notify();
             });
@@ -266,11 +270,11 @@ impl Workbench {
         kind: DefinitionKind,
         label: &'static str,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let result = (|| {
             let c = target
-                .connection(self)
+                .connection(self.database)
                 .filter(|c| target.can_drop_mysql_object(c, kind))
                 .context("目标状态已改变，请重新选择")?;
             c.browse
@@ -285,8 +289,8 @@ impl Workbench {
         let response = match result {
             Ok(response) => response,
             Err(e) => {
-                self.status = format!("{label}失败 · {e:#}");
-                self.status_error = true;
+                self.status.message = format!("{label}失败 · {e:#}");
+                self.status.error = true;
                 cx.notify();
                 return;
             }
@@ -299,7 +303,7 @@ impl Workbench {
                 .context("浏览会话退出，删除结果未确认，请刷新核对")
                 .and_then(|r| r);
             let _ = view.update_in(cx, |wb, w, cx| {
-                if target.connection(wb).is_none() {
+                if target.connection(&wb.database).is_none() {
                     return;
                 }
                 let index = wb.database.connection_index(&target.connection).unwrap();
@@ -317,17 +321,22 @@ impl Workbench {
                         {
                             browse.remove_table_tab(tab);
                         }
-                        wb.status = format!("{label}成功");
-                        wb.status_error = false;
-                        wb.load_database_catalog(target.connection.clone(), Some(folder), w, cx);
+                        wb.status.message = format!("{label}成功");
+                        wb.status.error = false;
+                        wb.database_actions().load_database_catalog(
+                            target.connection.clone(),
+                            Some(folder),
+                            w,
+                            cx,
+                        );
                     }
                     other => {
                         let message = match other {
                             Err(error) => format!("{error:#}"),
                             _ => "数据库返回了不匹配的结果，请刷新核对".into(),
                         };
-                        wb.status = format!("{label}失败 · {message}");
-                        wb.status_error = true;
+                        wb.status.message = format!("{label}失败 · {message}");
+                        wb.status.error = true;
                     }
                 }
                 cx.notify();

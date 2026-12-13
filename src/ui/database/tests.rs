@@ -393,7 +393,8 @@ fn connection_form_switches_driver_fields_defaults_and_fits_small_windows(cx: &m
     h.settle(cx);
     h.update(cx, |view, window, cx| {
         let id = view.database.connections.last().unwrap().profile.id.clone();
-        view.open_database_form(Some(&id), None, window, cx);
+        view.database_actions()
+            .open_database_form(Some(&id), None, window, cx);
         let form = view.database.form.as_ref().unwrap();
         assert_eq!(form.redis_mode(cx), "哨兵");
         assert_eq!(form.redis_nodes.read(cx).value(), "[::1]:26380");
@@ -421,7 +422,8 @@ fn changing_driver_preserves_table_widths_and_invalidates_old_results(cx: &mut T
             widths: [("id".into(), 145)].into(),
         });
         let id = connection.profile.id.clone();
-        view.open_database_form(Some(&id), None, window, cx);
+        view.database_actions()
+            .open_database_form(Some(&id), None, window, cx);
         id
     });
     h.settle(cx);
@@ -471,7 +473,8 @@ fn connection_form_saves_tls_and_cancel_keeps_the_saved_setting(cx: &mut TestApp
     let store = Store::at(h.directory.path().join("workspace.sqlite3"));
     let id = store.load().unwrap().database.connections[0].id.clone();
     h.update(cx, |view, window, cx| {
-        view.open_database_form(Some(&id), None, window, cx);
+        view.database_actions()
+            .open_database_form(Some(&id), None, window, cx);
         assert!(view.database.form.as_ref().unwrap().tls);
     });
     h.settle(cx);
@@ -524,7 +527,8 @@ fn sql_server_connection_form_remembers_explicit_certificate_trust(cx: &mut Test
         matches!(&profile.config, ConnectionConfig::SqlServer {server, trust_server_certificate: true, ..} if server.tls)
     );
     h.update(cx, |v, w, cx| {
-        v.open_database_form(Some(&profile.id), None, w, cx)
+        v.database_actions()
+            .open_database_form(Some(&profile.id), None, w, cx)
     });
     h.settle(cx);
     h.update(cx, |v, _, _| {
@@ -592,7 +596,8 @@ fn dameng_form_restores_custom_endpoint_schema_and_saved_password(cx: &mut TestA
         .unwrap();
     assert_eq!(plaintext, password.as_str());
     h.update(cx, |view, window, cx| {
-        view.open_database_form(Some(&profile.id), None, window, cx);
+        view.database_actions()
+            .open_database_form(Some(&profile.id), None, window, cx);
         let (edited, secret) = view.database.form.as_ref().unwrap().values(cx).unwrap();
         assert_eq!(edited.config, profile.config);
         assert_eq!(secret, "SYNTHETIC_DM_PASSWORD");
@@ -1246,7 +1251,7 @@ fn connection_form_validates_before_saving_and_cancel_preserves_tools(cx: &mut T
     h.update(cx, |view, _, cx| {
         assert!(!view.database.form_open());
         assert!(view.database.connections.is_empty());
-        assert_eq!(view.tabs[0].input.read(cx).value(), "工具草稿保留");
+        assert_eq!(view.tools.tabs[0].input.read(cx).value(), "工具草稿保留");
     });
     let contents =
         crate::ui::test_support::workspace_bytes_text(h.directory.path().join("workspace.sqlite3"));
@@ -1375,7 +1380,7 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
         h.click(cx, "database-execute");
         h.click(cx, ("module", 0usize));
         h.update(cx, |view, _, cx| {
-            assert_eq!(view.tabs[0].input.read(cx).value(), "工具区内容")
+            assert_eq!(view.tools.tabs[0].input.read(cx).value(), "工具区内容")
         });
         h.click(cx, ("module", 1usize));
         h.update(cx, |view, _, cx| {
@@ -1408,7 +1413,10 @@ fn database_buttons_use_real_connections_results_and_clipboard(cx: &mut TestAppC
             assert!(!connection.main.connected);
             assert!(connection.saved_password() == password);
             assert!(connection.main.execution.results.is_empty());
-            assert_eq!(connection.drafts[&0].command, "SELECT 99 AS recovered");
+            assert_eq!(
+                connection.queries.current[&0].command,
+                "SELECT 99 AS recovered"
+            );
             assert!(connection.query_tabs.is_empty());
         });
         {

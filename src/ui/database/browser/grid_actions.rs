@@ -2,9 +2,9 @@ use super::*;
 use crate::ui::dialogs;
 use devkit::database::catalog::quote_identifier;
 
-impl Workbench {
+impl DatabaseState {
     pub(super) fn active_data_page(&self, token: u64) -> Option<(&DatabaseConnection, &TablePage)> {
-        let connection = self.database.connections.get(self.database.index()?)?;
+        let connection = self.connections.get(self.index()?)?;
         let page = connection
             .browse
             .tables
@@ -12,7 +12,9 @@ impl Workbench {
         (connection.main.connected && page.mode == TableMode::Data && page.token == token)
             .then_some((connection, page))
     }
+}
 
+impl DatabaseView<'_> {
     pub(in crate::ui::database) fn table_grid_menu(
         view: &WeakEntity<Workbench>,
         token: u64,
@@ -25,7 +27,7 @@ impl Workbench {
         let Some(entity) = view.upgrade() else {
             return menu;
         };
-        let Some((connection, page)) = entity.read(cx).active_data_page(token) else {
+        let Some((connection, page)) = entity.read(cx).database.active_data_page(token) else {
             return menu;
         };
         let kind = connection.profile.config.kind();
@@ -106,7 +108,13 @@ impl Workbench {
                             label,
                             assets::IconName::SquarePen,
                             move |this, _, cx| {
-                                this.stage_sql_cell(token, row, column, value.clone(), cx)
+                                this.database_actions().stage_sql_cell(
+                                    token,
+                                    row,
+                                    column,
+                                    value.clone(),
+                                    cx,
+                                )
                             },
                         )
                         .disabled(!editable || !enabled),
@@ -118,7 +126,8 @@ impl Workbench {
                     assets::IconName::SquarePen,
                     move |this, _, cx| {
                         let value = Cell::Text(uuid::Uuid::new_v4().to_string());
-                        this.stage_sql_cell(token, row, column, value, cx);
+                        this.database_actions()
+                            .stage_sql_cell(token, row, column, value, cx);
                     },
                 )
                 .disabled(!editable || binary);
@@ -133,7 +142,8 @@ impl Workbench {
                     "添加文档…",
                     assets::IconName::Plus,
                     move |this, window, cx| {
-                        this.open_database_record(token, None, None, window, cx);
+                        this.database_actions()
+                            .open_database_record(token, None, None, window, cx);
                     },
                 )
                 .disabled(!writable),
@@ -149,7 +159,13 @@ impl Workbench {
                 },
                 assets::IconName::SquarePen,
                 move |this, window, cx| {
-                    this.open_database_record(token, Some(row), column, window, cx);
+                    this.database_actions().open_database_record(
+                        token,
+                        Some(row),
+                        column,
+                        window,
+                        cx,
+                    );
                 },
             )
             .disabled(!row_editable),
@@ -175,7 +191,8 @@ impl Workbench {
                     },
                     assets::IconName::Trash,
                     move |this, window, cx| {
-                        this.confirm_database_row_delete(token, row, window, cx);
+                        this.database_actions()
+                            .confirm_database_row_delete(token, row, window, cx);
                     },
                 )
                 .disabled(!can_delete),
@@ -216,7 +233,10 @@ impl Workbench {
                             view,
                             "粘贴整行",
                             assets::IconName::Copy,
-                            move |this, _, cx| this.paste_table_rows(token, Some(row), cx),
+                            move |this, _, cx| {
+                                this.database_actions()
+                                    .paste_table_rows(token, Some(row), cx)
+                            },
                         )
                         .disabled(!can_delete || marked),
                     )
@@ -225,7 +245,9 @@ impl Workbench {
                             view,
                             "粘贴为新记录",
                             assets::IconName::Plus,
-                            move |this, _, cx| this.paste_table_rows(token, None, cx),
+                            move |this, _, cx| {
+                                this.database_actions().paste_table_rows(token, None, cx)
+                            },
                         )
                         .disabled(!writable),
                     );
@@ -244,6 +266,7 @@ impl Workbench {
                             assets::IconName::Table,
                             move |this, _, cx| {
                                 if let Some(table) = this
+                                    .database
                                     .active_database_table_mut()
                                     .filter(|table| table.token == token)
                                 {
@@ -270,7 +293,13 @@ impl Workbench {
                             if let Some(value) =
                                 cx.read_from_clipboard().and_then(|item| item.text())
                             {
-                                this.stage_sql_cell(token, row, column, Cell::Text(value), cx);
+                                this.database_actions().stage_sql_cell(
+                                    token,
+                                    row,
+                                    column,
+                                    Cell::Text(value),
+                                    cx,
+                                );
                             }
                         },
                     )
@@ -287,7 +316,7 @@ impl Workbench {
                     "保存数据为…",
                     assets::IconName::Download,
                     move |this, window, cx| {
-                        this.save_grid_bytes(
+                        this.database_actions().save_grid_bytes(
                             if binary { "cell.bin" } else { "cell.txt" },
                             bytes.clone(),
                             window,
@@ -302,7 +331,10 @@ impl Workbench {
                     view,
                     "显示/隐藏筛选及排序",
                     assets::IconName::Search,
-                    move |this, _, cx| this.set_table_find_visible(token, !show_find, cx),
+                    move |this, _, cx| {
+                        this.database_actions()
+                            .set_table_find_visible(token, !show_find, cx)
+                    },
                 ));
             }
             if kind.has_cell_filters() {
@@ -317,22 +349,26 @@ impl Workbench {
                 "刷新",
                 assets::IconName::RefreshCw,
                 move |this, window, cx| {
-                    if this.active_data_page(token).is_some() {
-                        this.refresh_database_table(0, window, cx);
+                    if this.database.active_data_page(token).is_some() {
+                        this.database_actions()
+                            .refresh_database_table(0, window, cx);
                     }
                 },
             )
             .disabled(refresh_locked),
         )
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn set_table_find_visible(
         &mut self,
         token: u64,
         visible: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         if let Some(table) = self
+            .database
             .active_database_table_mut()
             .filter(|table| table.token == token)
         {
@@ -346,7 +382,7 @@ impl Workbench {
         filename: &str,
         bytes: Vec<u8>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let prompt = dialogs::save_file(filename, cx);
         cx.spawn_in(window, async move |view, cx| {
@@ -368,12 +404,12 @@ impl Workbench {
             let _ = view.update_in(cx, |this, _, cx| {
                 match result {
                     Ok(true) => {
-                        this.status = "已保存数据".into();
-                        this.status_error = false;
+                        this.status.message = "已保存数据".into();
+                        this.status.error = false;
                     }
                     Err(error) => {
-                        this.status = format!("保存数据失败 · {error:#}");
-                        this.status_error = true;
+                        this.status.message = format!("保存数据失败 · {error:#}");
+                        this.status.error = true;
                     }
                     Ok(false) => return,
                 }

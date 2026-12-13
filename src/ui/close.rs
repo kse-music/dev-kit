@@ -15,8 +15,8 @@ impl Workbench {
 
     fn guard_database_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.database.submitting() {
-            self.status = tr("数据库操作正在提交或执行，请等待结果后退出").into();
-            self.status_error = false;
+            self.status.message = tr("数据库操作正在提交或执行，请等待结果后退出").into();
+            self.status.error = false;
             cx.notify();
             return false;
         }
@@ -50,13 +50,13 @@ impl Workbench {
     }
 
     fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.api.history_writes.active {
-            self.status = tr("执行历史正在保存，请稍后退出。").into();
-            self.status_error = false;
+        if self.api.history_writes().active {
+            self.status.message = tr("执行历史正在保存，请稍后退出。").into();
+            self.status.error = false;
             cx.notify();
             return;
         }
-        if self.api.history_writes.pending() {
+        if self.api.history_writes().pending() {
             let answer = dialogs::confirm(
                 tr("执行历史尚未保存"),
                 tr("可以继续工作并重试，或放弃尚未写入的历史改动并退出。"),
@@ -86,12 +86,12 @@ impl Workbench {
             window.remove_window();
             return;
         }
-        let discard_history = self.api.history_writes.pending();
+        let discard_history = self.api.history_writes().pending();
         self.save_before_exit(window, cx, move |this, result, window, cx| {
             let Err(error) = result else {
                 if this.saves.queued_draft()
-                    || this.api.history_writes.active
-                    || (!discard_history && this.api.history_writes.pending())
+                    || this.api.history_writes().active
+                    || (!discard_history && this.api.history_writes().pending())
                     || this.database.submitting()
                 {
                     this.request_close(window, cx);
@@ -103,15 +103,15 @@ impl Workbench {
                 }
                 return;
             };
-            this.status = format!("关闭前保存工作区失败：{error:#}");
-            this.status_error = true;
+            this.status.message = format!("关闭前保存工作区失败：{error:#}");
+            this.status.error = true;
             if error.is::<SaveConflict>() {
                 this.offer_workspace_recovery(window, cx);
                 return;
             }
             let answer = dialogs::confirm(
                 "工作区保存失败",
-                this.status.clone(),
+                this.status.message.clone(),
                 Some("继续编辑"),
                 "放弃本次更改并退出",
                 window,

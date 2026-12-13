@@ -206,14 +206,15 @@ pub(super) fn find_surface(palette: &Palette) -> Div {
         .bg(palette.background)
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     fn change_sql_panel(
         &mut self,
         token: u64,
-        cx: &mut Context<Self>,
-        update: impl FnOnce(&mut SqlFindPanel, &mut Context<Self>),
+        cx: &mut Context<Workbench>,
+        update: impl FnOnce(&mut SqlFindPanel, &mut Context<Workbench>),
     ) {
         if let Some(table) = self
+            .database
             .active_database_table_mut()
             .filter(|table| table.token == token && !table.busy && !table.data_pending())
         {
@@ -227,16 +228,16 @@ impl Workbench {
         token: u64,
         enabled: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((_, table)) = self.mysql_active_page(token) else {
+        let Some((_, table)) = self.database.mysql_active_page(token) else {
             return;
         };
         if table.busy || table.data_pending() || table.sql_find_panel.editors.is_some() == enabled {
             return;
         }
         let columns = table.grid.read(cx).delegate().data.columns.clone();
-        let table = self.active_database_table_mut().unwrap();
+        let table = self.database.active_database_table_mut().unwrap();
         let panel = &mut table.sql_find_panel;
         if enabled {
             let editors = FindEditors::new("sql", window, cx);
@@ -268,9 +269,15 @@ impl Workbench {
         }
         cx.notify();
     }
+}
 
-    pub(super) fn sql_find_panel(&self, table: &TablePage, cx: &mut Context<Self>) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+impl DatabaseView<'_> {
+    pub(super) fn sql_find_panel(
+        &self,
+        table: &TablePage,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
+        let palette = Palette::new(self.dark);
         let view = cx.entity().downgrade();
         let token = table.token;
         let panel = &table.sql_find_panel;
@@ -299,16 +306,17 @@ impl Workbench {
                 .accessibility_label(tr("添加筛选条件"))
                 .disabled(add_disabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.change_sql_panel(token, cx, |panel, cx| {
-                        panel.rules.push(Condition::new(
-                            default_field.clone(),
-                            Operator::Equal,
-                            Cell::Text(String::new()),
-                            window,
-                            cx,
-                        ));
-                        panel.criteria_scroll.scroll_to_item(panel.rules.len() - 1);
-                    });
+                    this.database_actions()
+                        .change_sql_panel(token, cx, |panel, cx| {
+                            panel.rules.push(Condition::new(
+                                default_field.clone(),
+                                Operator::Equal,
+                                Cell::Text(String::new()),
+                                window,
+                                cx,
+                            ));
+                            panel.criteria_scroll.scroll_to_item(panel.rules.len() - 1);
+                        });
                 })),
         );
         let mut filters = div()
@@ -334,9 +342,10 @@ impl Workbench {
                             .checked(rule.enabled)
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, enabled, _, cx| {
-                                this.change_sql_panel(token, cx, |panel, _| {
-                                    panel.rules[index].enabled = *enabled
-                                });
+                                this.database_actions()
+                                    .change_sql_panel(token, cx, |panel, _| {
+                                        panel.rules[index].enabled = *enabled
+                                    });
                             })),
                     )
                     .child(
@@ -356,9 +365,11 @@ impl Workbench {
                                         column,
                                         assets::IconName::Table,
                                         move |this, _, cx| {
-                                            this.change_sql_panel(token, cx, |panel, _| {
-                                                panel.rules[index].field = field.clone()
-                                            })
+                                            this.database_actions().change_sql_panel(
+                                                token,
+                                                cx,
+                                                |panel, _| panel.rules[index].field = field.clone(),
+                                            )
                                         },
                                     ));
                                 }
@@ -383,9 +394,11 @@ impl Workbench {
                                         compare.label(),
                                         assets::IconName::Search,
                                         move |this, _, cx| {
-                                            this.change_sql_panel(token, cx, |panel, _| {
-                                                panel.rules[index].compare = compare
-                                            })
+                                            this.database_actions().change_sql_panel(
+                                                token,
+                                                cx,
+                                                |panel, _| panel.rules[index].compare = compare,
+                                            )
                                         },
                                     ));
                                 }
@@ -428,9 +441,11 @@ impl Workbench {
                                     })
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.change_sql_panel(token, cx, |panel, _| {
-                                            panel.match_any = !panel.match_any
-                                        });
+                                        this.database_actions().change_sql_panel(
+                                            token,
+                                            cx,
+                                            |panel, _| panel.match_any = !panel.match_any,
+                                        );
                                     })),
                             )
                         },
@@ -444,9 +459,10 @@ impl Workbench {
                             .tooltip(tr("移除条件"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_sql_panel(token, cx, |panel, _| {
-                                    panel.rules.remove(index);
-                                });
+                                this.database_actions()
+                                    .change_sql_panel(token, cx, |panel, _| {
+                                        panel.rules.remove(index);
+                                    });
                             })),
                     ),
             );
@@ -504,9 +520,11 @@ impl Workbench {
                                         option,
                                         assets::IconName::Table,
                                         move |this, _, cx| {
-                                            this.change_sql_panel(token, cx, |panel, _| {
-                                                panel.order[index].0 = field.clone()
-                                            })
+                                            this.database_actions().change_sql_panel(
+                                                token,
+                                                cx,
+                                                |panel, _| panel.order[index].0 = field.clone(),
+                                            )
                                         },
                                     ));
                                 }
@@ -520,9 +538,10 @@ impl Workbench {
                             .label(if descending { "降序" } else { "升序" })
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_sql_panel(token, cx, |panel, _| {
-                                    panel.order[index].1 = !descending
-                                })
+                                this.database_actions()
+                                    .change_sql_panel(token, cx, |panel, _| {
+                                        panel.order[index].1 = !descending
+                                    })
                             })),
                     )
                     .child(
@@ -533,9 +552,10 @@ impl Workbench {
                             .tooltip(tr("移除排序"))
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_sql_panel(token, cx, |panel, _| {
-                                    panel.order.remove(index);
-                                });
+                                this.database_actions()
+                                    .change_sql_panel(token, cx, |panel, _| {
+                                        panel.order.remove(index);
+                                    });
                             })),
                     ),
             );
@@ -627,9 +647,10 @@ impl Workbench {
                         .disabled(disabled || default_sort.is_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(field) = &default_sort {
-                                this.change_sql_panel(token, cx, |panel, _| {
-                                    panel.order.push((field.clone(), false))
-                                });
+                                this.database_actions()
+                                    .change_sql_panel(token, cx, |panel, _| {
+                                        panel.order.push((field.clone(), false))
+                                    });
                             }
                         })),
                 )
@@ -645,7 +666,7 @@ impl Workbench {
         let source_columns = columns.clone();
         let can_clear =
             dirty || !panel.rules.is_empty() || table.mysql_find != MysqlFind::default();
-        let action_color = if self.workspace.dark {
+        let action_color = if self.dark {
             palette.background
         } else {
             palette.panel
@@ -694,7 +715,7 @@ impl Workbench {
                                     .selected_index(Some(usize::from(text_mode)))
                                     .disabled(disabled)
                                     .on_change(cx.listener(move |this, selected, window, cx| {
-                                        this.set_filter_text_mode(
+                                        this.database_actions().set_filter_text_mode(
                                             token,
                                             *selected == 1,
                                             window,
@@ -723,7 +744,7 @@ impl Workbench {
                             .label(tr("应用筛选 & 排序"))
                             .disabled(disabled || columns.is_empty())
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some((_, table)) = this.mysql_active_page(token) {
+                                if let Some((_, table)) = this.database.mysql_active_page(token) {
                                     let panel = &table.sql_find_panel;
                                     let find = if let Some(editors) = &panel.editors {
                                         let values = editors.read(cx);
@@ -732,9 +753,13 @@ impl Workbench {
                                         Ok(panel.find(cx))
                                     };
                                     match find {
-                                        Ok(find) => this.apply_mysql_find(token, find, window, cx),
+                                        Ok(find) => this
+                                            .database_actions()
+                                            .apply_mysql_find(token, find, window, cx),
                                         Err(error) => {
-                                            if let Some(table) = this.active_database_table_mut() {
+                                            if let Some(table) =
+                                                this.database.active_database_table_mut()
+                                            {
                                                 table.error = Some(format!("{error:#}"));
                                                 cx.notify();
                                             }
@@ -761,15 +786,24 @@ impl Workbench {
                                 .label(tr("清除"))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.change_sql_panel(token, cx, |panel, cx| {
-                                        panel.rules.clear();
-                                        panel.order.clear();
-                                        panel.match_any = false;
-                                        if let Some(editors) = &panel.editors {
-                                            editors.set("", "", window, cx);
-                                        }
-                                    });
-                                    this.apply_mysql_find(token, MysqlFind::default(), window, cx);
+                                    this.database_actions().change_sql_panel(
+                                        token,
+                                        cx,
+                                        |panel, cx| {
+                                            panel.rules.clear();
+                                            panel.order.clear();
+                                            panel.match_any = false;
+                                            if let Some(editors) = &panel.editors {
+                                                editors.set("", "", window, cx);
+                                            }
+                                        },
+                                    );
+                                    this.database_actions().apply_mysql_find(
+                                        token,
+                                        MysqlFind::default(),
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         )
                     }),

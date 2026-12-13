@@ -91,7 +91,7 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     press(&h, cx, "enter");
     h.update(cx, |v, _, _| {
         assert!(v.database.connections[0].browse.rename.is_none());
-        assert!(!v.status_error);
+        assert!(!v.status.error);
     });
     choose_tree_menu(&h, cx, first, "重命名表");
     h.update(cx, |_, w, _| {
@@ -109,7 +109,7 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     assert!(!h.confirmation(cx).is_some());
     press(&h, cx, "enter");
     h.update(cx, |v, w, _| {
-        assert!(v.status_error);
+        assert!(v.status.error);
         assert!(w.find(edit).visible());
     });
     press(&h, cx, "escape");
@@ -356,7 +356,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             let b = &v.database.connections[0].browse;
-            assert!(b.designs.is_empty(), "{}", v.status);
+            assert!(b.designs.is_empty(), "{}", v.status.message);
             assert!(b.page == super::super::DatabasePage::Table(0));
             assert_eq!(b.tables[0].object, new_ref);
             assert!(b.tables[0].mode == TableMode::Structure);
@@ -468,7 +468,9 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
             .unwrap();
         h.settle(cx);
         submit_name(&h, cx, &copy);
-        h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
+        h.update(cx, |v, _, _| {
+            assert!(!v.status.error, "{}", v.status.message)
+        });
         let dest = qualified(&copy);
         let data = sql(format!("SELECT doubled FROM {dest} ORDER BY id"))
             .results
@@ -487,7 +489,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
             .unwrap();
         h.settle(cx);
         submit_name(&h, cx, &copy);
-        h.update(cx, |v, _, _| assert!(v.status_error));
+        h.update(cx, |v, _, _| assert!(v.status.error));
         assert_eq!(
             sql(format!("SELECT COUNT(*) FROM {dest}")).results[0].rows[0][0].text(),
             "3"
@@ -537,7 +539,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             let t = &v.database.connections[0].browse.tables[0];
-            assert!(t.error.is_none(), "{:?} {}", t.error, v.status);
+            assert!(t.error.is_none(), "{:?} {}", t.error, v.status.message);
         });
         sql(format!("SELECT extra FROM {dest}"));
         h.click(cx, ("database-structure-part", 0usize));
@@ -548,7 +550,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             let t = &v.database.connections[0].browse.tables[0];
-            assert!(t.error.is_none(), "{:?} {}", t.error, v.status);
+            assert!(t.error.is_none(), "{:?} {}", t.error, v.status.message);
         });
         let inspected = if postgres {
             format!(
@@ -597,14 +599,14 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
             .unwrap();
         press(&h, cx, "enter");
         h.update(cx, |v, w, _| {
-            assert!(v.status_error);
+            assert!(v.status.error);
             assert!(w.find("database-table-rename-input").visible());
             assert_eq!(v.database.connections[0].browse.tables[0].object.name, copy);
         });
         enter_name(&h, cx, "database-table-rename-input", &renamed);
         press(&h, cx, "enter");
         h.update(cx, |v, _, _| {
-            assert!(!v.status_error, "{}", v.status);
+            assert!(!v.status.error, "{}", v.status.message);
             assert_eq!(
                 v.database.connections[0].browse.tables[0].object.name,
                 renamed

@@ -40,7 +40,7 @@ impl TableTarget {
                             label,
                             assets::IconName::Database,
                             move |wb, w, cx| {
-                                wb.confirm_maintenance(
+                                wb.database_actions().confirm_maintenance(
                                     target.clone(),
                                     label,
                                     command.clone(),
@@ -247,8 +247,8 @@ impl TableTarget {
         )
     }
 
-    fn maintenance_ready(&self, wb: &Workbench, changes: bool, cx: &App) -> bool {
-        self.connection(wb).is_some_and(|c| {
+    fn maintenance_ready(&self, database: &DatabaseState, changes: bool, cx: &App) -> bool {
+        self.connection(database).is_some_and(|c| {
             let db = &self.table.database;
             let table = !self.table.name.is_empty();
             c.catalog_scope_ready((!db.is_empty()).then_some(db.as_str()))
@@ -262,7 +262,7 @@ impl TableTarget {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     fn confirm_maintenance(
         &mut self,
         target: TableTarget,
@@ -270,9 +270,9 @@ impl Workbench {
         command: String,
         changes: bool,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        if !target.maintenance_ready(self, changes, cx) {
+        if !target.maintenance_ready(self.database, changes, cx) {
             return;
         }
         let answer = dialogs::confirm(label, command.clone(), Some("取消"), "执行", w, cx);
@@ -282,16 +282,16 @@ impl Workbench {
             }
             let started = view.update(cx, |wb, cx| -> anyhow::Result<_> {
                 anyhow::ensure!(
-                    target.maintenance_ready(wb, changes, cx),
+                    target.maintenance_ready(&wb.database, changes, cx),
                     "目标状态已改变，请重新选择"
                 );
-                let c = target.connection(wb).context("连接已关闭")?;
+                let c = target.connection(&wb.database).context("连接已关闭")?;
                 let config = c.profile.config.for_query(&target.table.database)?;
                 let session = Session::connect(config, c.password.clone())?;
                 let i = wb.database.connection_index(&target.connection).unwrap();
                 wb.database.connections[i].browse.changing_table = Some(target.table.clone());
-                wb.status = format!("正在执行 {label}");
-                wb.status_error = false;
+                wb.status.message = format!("正在执行 {label}");
+                wb.status.error = false;
                 cx.notify();
                 Ok(session)
             });
@@ -332,8 +332,8 @@ impl Workbench {
                     Ok(data) => (format!("{label} · 执行结果"), data),
                     Err(e) => (format!("{label} · 执行失败"), format!("{e:#}")),
                 };
-                wb.status_error = heading.ends_with("失败");
-                wb.status = heading.clone();
+                wb.status.error = heading.ends_with("失败");
+                wb.status.message = heading.clone();
                 let _answer = dialogs::confirm(
                     heading,
                     if detail.is_empty() {

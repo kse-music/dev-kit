@@ -17,9 +17,11 @@ use std::collections::BTreeSet;
 mod browser;
 mod explain;
 mod form;
+mod query_drafts;
 mod session;
 pub(super) use browser::sql_completion_bindings;
 use explain::{ExplainPlan, PlanView, QueryReport, QueryReportPage};
+use query_drafts::QueryDrafts;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -203,7 +205,7 @@ impl ResultGrid {
                     return menu;
                 };
                 let columns = data.columns.clone();
-                Workbench::table_grid_menu(
+                DatabaseView::table_grid_menu(
                     &view,
                     token,
                     (row, column),
@@ -426,9 +428,7 @@ struct DatabaseConnection {
     _object_search_subscription: Subscription,
     object_column_widths: BTreeMap<String, u16>,
     table_widths: Vec<TableColumnWidths>,
-    drafts: BTreeMap<usize, SqlDraft>,
-    saved_queries: BTreeMap<usize, SqlDraft>,
-    next_query: usize,
+    queries: QueryDrafts,
     query_tabs: BTreeMap<usize, CommandPane>,
 }
 struct CommandPane {
@@ -481,7 +481,7 @@ impl CommandPane {
                     let text = editor.read(cx).value().to_string();
                     match query {
                         Some(i) => {
-                            if let Some(draft) = connection.drafts.get_mut(&i) {
+                            if let Some(draft) = connection.queries.current.get_mut(&i) {
                                 draft.command = text;
                             }
                             cx.notify();
@@ -576,9 +576,7 @@ impl DatabaseConnection {
             _object_search_subscription: object_search_subscription,
             object_column_widths: BTreeMap::new(),
             table_widths: Vec::new(),
-            drafts: BTreeMap::new(),
-            saved_queries: BTreeMap::new(),
-            next_query: 0,
+            queries: QueryDrafts::default(),
             query_tabs: BTreeMap::new(),
         }
     }
@@ -615,11 +613,13 @@ impl DatabaseConnection {
     }
 }
 #[derive(Default)]
-struct TabOrders {
+struct DatabaseTabs {
     next: u64,
+    scroll: ScrollHandle,
+    last_revealed: std::cell::Cell<Option<u64>>,
+    reveal: std::cell::Cell<Option<u64>>,
 }
-
-impl TabOrders {
+impl DatabaseTabs {
     fn allocate(&mut self) -> u64 {
         let order = self.next;
         self.next += 1;
@@ -627,30 +627,100 @@ impl TabOrders {
     }
 }
 
-pub(super) struct DatabaseState {
-    pub(super) sidebar_auto_hide: bool,
-    pub(super) sidebar_open: bool,
-    pub(super) sidebar_focus: FocusHandle,
+pub(super) struct DatabaseView<'a> {
+    database: &'a DatabaseState,
+    dark: bool,
+    shortcuts: &'a Shortcuts,
+    es_index_details_width: u16,
+    chat2db_width: u16,
+    has_models: bool,
+}
+
+pub(super) struct DatabaseActions<'a> {
+    database: &'a mut DatabaseState,
+    status: &'a mut WorkbenchStatus,
+    focus: &'a FocusHandle,
+    dark: bool,
+}
+
+impl Workbench {
+    pub(super) fn database_actions(&mut self) -> DatabaseActions<'_> {
+        DatabaseActions {
+            database: &mut self.database,
+            status: &mut self.status,
+            focus: &self.focus,
+            dark: self.workspace.dark,
+        }
+    }
+
+    pub(super) fn database_view(&self) -> DatabaseView<'_> {
+        DatabaseView {
+            database: &self.database,
+            dark: self.workspace.dark,
+            shortcuts: &self.workspace.shortcuts,
+            es_index_details_width: self.workspace.es_index_details_width,
+            chat2db_width: self.workspace.chat2db_width,
+            has_models: !self.workspace.models.remote.is_empty(),
+        }
+    }
+}
+
+pub(super) struct DatabaseSidebar {
+    pub(super) auto_hide: bool,
+    pub(super) open: bool,
+    pub(super) focus: FocusHandle,
     search: Entity<InputState>,
     _search_subscription: Subscription,
     search_collapsed_groups: BTreeSet<String>,
+    tree_focus: FocusHandle,
+    connection_focus: FocusHandle,
+    group_focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl DatabaseSidebar {
+    fn new(auto_hide: bool, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索连接、分组、地址或用户…")));
+        let search_subscription = cx.subscribe(&search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.database.sidebar.search_collapsed_groups.clear();
+                this.database.sidebar.scroll.set_offset(Point::default());
+                cx.notify();
+            }
+        });
+        Self {
+            auto_hide,
+            open: false,
+            focus: cx.focus_handle(),
+            search,
+            _search_subscription: search_subscription,
+            search_collapsed_groups: BTreeSet::new(),
+            tree_focus: cx.focus_handle(),
+            connection_focus: cx.focus_handle(),
+            group_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn toggle_pin(&mut self) {
+        self.auto_hide = !self.auto_hide;
+        self.open = false;
+    }
+}
+
+pub(super) struct DatabaseState {
+    pub(super) sidebar: DatabaseSidebar,
+    tabs: DatabaseTabs,
     connections: Vec<DatabaseConnection>,
     active: Option<String>,
     form: Option<ConnectionForm>,
     groups: Vec<ConnectionGroup>,
     selected_group: Option<String>,
     objects_focus: FocusHandle,
-    tree_focus: FocusHandle,
-    connection_focus: FocusHandle,
     group_editor: Option<browser::GroupEditor>,
-    group_focus: FocusHandle,
-    tree_scroll: ScrollHandle,
     objects_scroll: ScrollHandle,
     object_column_resize_origin: Option<(Pixels, Pixels)>,
-    tabs_scroll: ScrollHandle,
-    tab_orders: TabOrders,
-    last_revealed_tab_order: std::cell::Cell<Option<u64>>,
-    tab_to_reveal: std::cell::Cell<Option<u64>>,
     group_delete_prompt: bool,
     table_change_prompt: bool,
 }
@@ -661,15 +731,7 @@ impl DatabaseState {
         cx: &mut Context<Workbench>,
     ) -> Self {
         let groups = saved.groups;
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索连接、分组、地址或用户…")));
-        let search_subscription = cx.subscribe(&search, |this, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.database.search_collapsed_groups.clear();
-                this.database.tree_scroll.set_offset(Point::default());
-                cx.notify();
-            }
-        });
+        let sidebar = DatabaseSidebar::new(saved.sidebar_auto_hide, window, cx);
         let connections: Vec<_> = saved
             .connections
             .into_iter()
@@ -686,12 +748,7 @@ impl DatabaseState {
                     .table_widths
                     .remove(&connection.profile.id)
                     .unwrap_or_default();
-                connection.drafts = drafts.into_iter().map(|draft| (draft.id, draft)).collect();
-                connection.saved_queries = connection.drafts.clone();
-                connection.next_query = connection
-                    .drafts
-                    .last_key_value()
-                    .map_or(0, |(&id, _)| id + 1);
+                connection.queries = QueryDrafts::new(drafts);
                 connection
             })
             .collect();
@@ -701,36 +758,24 @@ impl DatabaseState {
                 .map(|connection| connection.profile.id.clone())
         });
         Self {
-            sidebar_auto_hide: saved.sidebar_auto_hide,
-            sidebar_open: false,
-            sidebar_focus: cx.focus_handle(),
-            search,
-            _search_subscription: search_subscription,
-            search_collapsed_groups: BTreeSet::new(),
+            sidebar,
+            tabs: DatabaseTabs::default(),
             connections,
             active,
             form: None,
             groups,
             selected_group: None,
             objects_focus: cx.focus_handle(),
-            tree_focus: cx.focus_handle(),
-            connection_focus: cx.focus_handle(),
             group_editor: None,
-            group_focus: cx.focus_handle(),
-            tree_scroll: ScrollHandle::new(),
             objects_scroll: ScrollHandle::new(),
             object_column_resize_origin: None,
-            tabs_scroll: ScrollHandle::new(),
-            tab_orders: TabOrders::default(),
-            last_revealed_tab_order: std::cell::Cell::default(),
-            tab_to_reveal: std::cell::Cell::default(),
             group_delete_prompt: false,
             table_change_prompt: false,
         }
     }
     pub(super) fn snapshot(&self) -> SavedDatabase {
         SavedDatabase {
-            sidebar_auto_hide: self.sidebar_auto_hide,
+            sidebar_auto_hide: self.sidebar.auto_hide,
             connections: self
                 .connections
                 .iter()
@@ -773,11 +818,11 @@ impl DatabaseState {
             queries: self
                 .connections
                 .iter()
-                .filter(|c| !c.saved_queries.is_empty())
+                .filter(|c| !c.queries.saved.is_empty())
                 .map(|c| {
                     (
                         c.profile.id.clone(),
-                        c.saved_queries.values().cloned().collect(),
+                        c.queries.saved.values().cloned().collect(),
                     )
                 })
                 .collect(),
@@ -808,7 +853,7 @@ impl DatabaseState {
                                 .queries
                                 .get(&connection.profile.id)
                                 .is_some_and(|queries| {
-                                    let draft = &connection.drafts[&id];
+                                    let draft = &connection.queries.current[&id];
                                     queries.iter().any(|query| {
                                         query.id == id
                                             && query.command
@@ -872,7 +917,7 @@ impl DatabaseState {
             return false;
         }
         if self.selected_group.is_some() {
-            self.group_focus.focus(window, cx);
+            self.sidebar.group_focus.focus(window, cx);
         } else {
             self.focus(window, cx);
         }
@@ -924,11 +969,11 @@ enum ConnectionFeedback {
     TestError(String),
     FormError(String),
 }
-impl Workbench {
-    pub(super) fn database_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
+impl DatabaseView<'_> {
+    pub(super) fn database_explorer(&self, cx: &mut Context<Workbench>) -> AnyElement {
         self.database_tree(cx)
     }
-    pub(super) fn database_center(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn database_center(&self, cx: &mut Context<Workbench>) -> AnyElement {
         match self
             .database
             .index()

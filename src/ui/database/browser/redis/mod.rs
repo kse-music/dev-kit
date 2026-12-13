@@ -107,7 +107,8 @@ impl DatabaseConnection {
                     "打开键列表",
                     assets::IconName::KeyRound,
                     move |this, window, cx| {
-                        this.open_redis_keys(&open_keys, window, cx);
+                        this.database_actions()
+                            .open_redis_keys(&open_keys, window, cx);
                     },
                 )
                 .disabled(loading),
@@ -117,13 +118,13 @@ impl DatabaseConnection {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn refresh_redis_database_key_count(
         &mut self,
         id: &str,
         database: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -169,13 +170,15 @@ impl Workbench {
         })
         .detach();
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn redis_keys_folder_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,
         connection: &DatabaseConnection,
         object: &Object,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let Object::Folder { database, .. } = object else {
             return row.into_any_element();
@@ -194,7 +197,7 @@ impl Workbench {
             let Some(workbench) = view.upgrade() else {
                 return menu;
             };
-            let Some(connection) = target.connection(workbench.read(cx)) else {
+            let Some(connection) = target.connection(&workbench.read(cx).database) else {
                 return menu;
             };
             let open = target.clone();
@@ -203,36 +206,40 @@ impl Workbench {
                 "打开键列表",
                 assets::IconName::KeyRound,
                 move |this, window, cx| {
-                    this.open_redis_keys(&open, window, cx);
+                    this.database_actions().open_redis_keys(&open, window, cx);
                 },
             ))
             .item(connection.catalog_list_refresh_item(&view, Some(scope.clone())))
         })
         .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     fn open_redis_keys(
         &mut self,
         target: &TableTarget,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        if target.connection(self).is_none() {
+        if target.connection(self.database).is_none() {
             return;
         }
         self.database.select_connection(&target.connection);
         self.open_database_table(target.connection.clone(), target.table.clone(), window, cx);
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn redis_filter_bar(
         &self,
         table: &TablePage,
         controls: &RedisFilterControls,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let token = table.token;
         let disabled = table.busy || table.data_pending();
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         find_panel::find_surface(&palette)
             .child(
                 find_panel::find_section("键筛选", &palette).child(
@@ -258,14 +265,17 @@ impl Workbench {
                                 .label(tr("应用筛选"))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let Some((connection, table)) = this.redis_active_table(token)
+                                    let Some((connection, table)) =
+                                        this.database.redis_active_table(token)
                                     else {
                                         return;
                                     };
                                     let filter = table.redis_filter.as_ref().unwrap().read(cx);
-                                    this.load_database_table_with_find(
-                                        connection.profile.id.clone(),
-                                        table.object.clone(),
+                                    let id = connection.profile.id.clone();
+                                    let object = table.object.clone();
+                                    this.database_actions().load_database_table_with_find(
+                                        id,
+                                        object,
                                         TableMode::Data,
                                         0,
                                         TableLoad::Filter(TableFind::Redis(filter)),
@@ -278,9 +288,11 @@ impl Workbench {
             )
             .into_any_element()
     }
+}
 
+impl DatabaseState {
     fn redis_active_table(&self, token: u64) -> Option<(&DatabaseConnection, &TablePage)> {
-        let connection = self.database.connections.get(self.database.index()?)?;
+        let connection = self.connections.get(self.index()?)?;
         let table = connection
             .browse
             .tables

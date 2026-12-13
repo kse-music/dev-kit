@@ -2,7 +2,7 @@ use super::*;
 use anyhow::{Context as _, Result};
 use devkit::models::{
     ModelCatalog, RemoteConfig, RemoteEdit, RemoteModel, TestReceipt,
-    local::{Source, Status},
+    local::{Authorization, Source, Status},
 };
 use std::{cmp::Reverse, future::Future};
 use zeroize::Zeroizing;
@@ -33,7 +33,7 @@ mod tests {
         h.click(cx, ("settings-category", SettingsCategory::Models as usize));
         h.click(cx, "models-register");
         h.update(cx, |view, window, cx| {
-            let form = view.model_settings.form.as_ref().unwrap();
+            let form = view.settings.models.form.as_ref().unwrap();
             assert_eq!(form.context.read(cx).value(), "256000");
             assert_eq!(form.output.read(cx).value(), "8192");
             assert!(form.key.read(cx).presentation().is_masked());
@@ -44,8 +44,8 @@ mod tests {
         h.click(cx, "model-cancel");
         h.click(cx, ("models-tab", 1usize));
         h.update(cx, |view, window, _| {
-            assert!(view.model_settings.form.is_none());
-            assert!(view.model_settings.local_tab);
+            assert!(view.settings.models.form.is_none());
+            assert!(view.settings.models.local_tab);
             assert!(window.find(("cli-setup", 0usize)).visible());
             assert!(window.find(("cli-setup", 1usize)).visible());
         });
@@ -136,7 +136,8 @@ impl ModelForm {
                 move |this, _, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change)
                         && let Some(form) = this
-                            .model_settings
+                            .settings
+                            .models
                             .form
                             .as_mut()
                             .filter(|form| form.ticket == ticket)
@@ -219,18 +220,31 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.select_module(Module::Settings, window, cx);
-        self.settings_category = SettingsCategory::Models;
-        self.model_settings.local_tab = false;
+        self.settings.category = SettingsCategory::Models;
+        self.settings.models.local_tab = false;
     }
+}
 
-    pub(super) fn refresh_model_localization(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.model_settings.search.update(cx, |input, cx| {
+impl ModelSettings {
+    pub(super) fn refresh_localization(&mut self, window: &mut Window, cx: &mut App) {
+        self.search.update(cx, |input, cx| {
             input.set_placeholder(tr("搜索模型 ID、名称或连接地址"), window, cx)
         });
+    }
+}
+
+impl Workbench {
+    fn reload_models(&mut self, cx: &mut Context<Self>) {
+        match self.store.load() {
+            Ok(workspace) => {
+                self.workspace.models = workspace.models;
+                self.database
+                    .reconcile_chat2db_models(&self.workspace.models.remote);
+                self.settings.models.feedback = None;
+            }
+            Err(error) => self.settings.models.feedback = Some((error.to_string(), true)),
+        }
+        cx.notify();
     }
 
     fn change_catalog(
@@ -240,7 +254,7 @@ impl Workbench {
         cx: &mut Context<Self>,
         finish: impl FnOnce(&mut Self, Result<()>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        let mut snapshot = self.workspace_snapshot();
         change(&mut snapshot.models);
         self.save_workspace(
             snapshot,
@@ -250,16 +264,24 @@ impl Workbench {
             move |this, result, window, cx| {
                 let result = result.map(|saved| {
                     this.workspace.models = saved.models;
-                    this.reconcile_chat2db_models();
+                    this.database
+                        .reconcile_chat2db_models(&this.workspace.models.remote);
                 });
                 finish(this, result.context("保存模型配置失败"), window, cx);
             },
         );
     }
+}
 
-    pub(super) fn models_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let state = &self.model_settings;
-        if let Some(form) = &state.form {
+impl ModelSettings {
+    pub(super) fn render(
+        &self,
+        models: &ModelCatalog,
+        saving: bool,
+        p: Palette,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
+        if let Some(form) = &self.form {
             return self.model_form(form, p, cx);
         }
         let controls = settings_card(p)
@@ -270,41 +292,47 @@ impl Workbench {
                         .map(|(local, name)| {
                             Button::new(("models-tab", usize::from(local)))
                                 .label(tr(name))
-                                .selected(state.local_tab == local)
+                                .selected(self.local_tab == local)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.model_settings.local_tab = local;
-                                    this.model_settings.feedback = None;
+                                    this.settings.models.local_tab = local;
+                                    this.settings.models.feedback = None;
                                     if local
                                         && this
-                                            .model_settings
+                                            .settings
+                                            .models
                                             .local_statuses
                                             .iter()
                                             .all(Option::is_none)
                                     {
-                                        this.refresh_cli(window, cx);
+                                        this.settings.models.refresh_cli(
+                                            this.store.local_tools_directory(),
+                                            this.workspace.models.local,
+                                            window,
+                                            cx,
+                                        );
                                     }
                                     cx.notify();
                                 }))
                         }),
                 ),
             )
-            .children(feedback(state.feedback.as_ref(), p));
-        if state.local_tab {
-            self.local_models(controls, p, cx)
+            .children(feedback(self.feedback.as_ref(), p));
+        if self.local_tab {
+            self.local_models(controls, models.local, p, cx)
         } else {
-            self.remote_models(controls, p, cx)
+            self.remote_models(controls, &models.remote, saving, p, cx)
         }
     }
 
-    fn remote_models(&self, controls: Div, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let catalog = &self.workspace.models.remote;
-        let search = self
-            .model_settings
-            .search
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
+    fn remote_models(
+        &self,
+        controls: Div,
+        catalog: &[RemoteModel],
+        saving: bool,
+        p: Palette,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
+        let search = self.search.read(cx).value().trim().to_lowercase();
         let mut models: Vec<_> = catalog
             .iter()
             .filter(|model| {
@@ -322,29 +350,18 @@ impl Workbench {
                     .items_center()
                     .gap_2()
                     .child(
-                        Input::new(&self.model_settings.search)
+                        Input::new(&self.search)
                             .id("models-search")
                             .flex_1()
                             .min_w(px(140.)),
                     )
                     .child(
                         Button::new("models-refresh")
-                            .disabled(self.saves.busy() || self.saves.draft.is_some())
+                            .disabled(saving)
                             .small()
                             .label(tr("刷新"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                match this.store.load() {
-                                    Ok(workspace) => {
-                                        this.workspace.models = workspace.models;
-                                        this.reconcile_chat2db_models();
-                                        this.model_settings.feedback = None;
-                                    }
-                                    Err(error) => {
-                                        this.model_settings.feedback =
-                                            Some((error.to_string(), true))
-                                    }
-                                }
-                                cx.notify();
+                                this.reload_models(cx);
                             })),
                     )
                     .child(
@@ -353,7 +370,12 @@ impl Workbench {
                             .primary()
                             .label(tr("注册模型"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_model_form(None, window, cx)
+                                this.settings.models.open_model_form(
+                                    &this.workspace.models,
+                                    None,
+                                    window,
+                                    cx,
+                                )
                             })),
                     ),
             )
@@ -406,7 +428,12 @@ impl Workbench {
                                             .small()
                                             .label(tr("编辑"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_model_form(Some(&id), window, cx)
+                                                this.settings.models.open_model_form(
+                                                    &this.workspace.models,
+                                                    Some(&id),
+                                                    window,
+                                                    cx,
+                                                )
                                             })),
                                     )
                                     .child(
@@ -454,27 +481,27 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn open_model_form(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_model_form(
+        &mut self,
+        catalog: &ModelCatalog,
+        id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         let previous = id
-            .and_then(|id| {
-                self.workspace
-                    .models
-                    .remote
-                    .iter()
-                    .find(|model| model.id == id)
-            })
+            .and_then(|id| catalog.remote.iter().find(|model| model.id == id))
             .cloned();
         if id.is_some() && previous.is_none() {
             return;
         }
         let form = ModelForm::new(previous, window, cx);
         form.name.read(cx).focus_handle(cx).focus(window, cx);
-        self.model_settings.form = Some(form);
-        self.model_settings.feedback = None;
+        self.form = Some(form);
+        self.feedback = None;
         cx.notify();
     }
 
-    fn model_form(&self, form: &ModelForm, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn model_form(&self, form: &ModelForm, p: Palette, cx: &mut Context<Workbench>) -> AnyElement {
         let testing = form.testing.is_some();
         let has_key = form.previous.as_ref().is_some_and(RemoteModel::has_key);
         let test_valid = form.receipt.as_ref().is_some_and(TestReceipt::valid);
@@ -531,7 +558,7 @@ impl Workbench {
                             .selected(form.clear_key)
                             .toggled(form.clear_key)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(form) = &mut this.model_settings.form {
+                                if let Some(form) = &mut this.settings.models.form {
                                     form.clear_key = !form.clear_key;
                                     form.receipt = None;
                                     form.key
@@ -575,16 +602,16 @@ impl Workbench {
                                 "测试连接"
                             }))
                             .disabled(testing)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.test_model(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settings.models.test_model(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("model-cancel")
                             .small()
                             .label(tr("取消"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.model_settings.form = None;
+                                this.settings.models.form = None;
                                 cx.notify();
                             })),
                     )
@@ -602,8 +629,8 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn test_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.model_settings.form.as_mut() else {
+    fn test_model(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+        let Some(form) = self.form.as_mut() else {
             return;
         };
         if form.testing.is_some() {
@@ -636,7 +663,8 @@ impl Workbench {
             let result = task.await;
             let _ = view.update_in(cx, |this, _, cx| {
                 if let Some(form) = this
-                    .model_settings
+                    .settings
+                    .models
                     .form
                     .as_mut()
                     .filter(|form| form.ticket == ticket)
@@ -663,12 +691,14 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+}
 
+impl Workbench {
     fn save_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saves.moving() {
             return;
         }
-        let Some(form) = self.model_settings.form.as_ref() else {
+        let Some(form) = self.settings.models.form.as_mut() else {
             return;
         };
         if form.testing.is_some() {
@@ -680,8 +710,7 @@ impl Workbench {
         let model = match result {
             Ok(model) => model,
             Err(error) => {
-                self.model_settings.form.as_mut().unwrap().feedback =
-                    Some((tr(&error.to_string()).into(), true));
+                form.feedback = Some((tr(&error.to_string()).into(), true));
                 cx.notify();
                 return;
             }
@@ -702,11 +731,11 @@ impl Workbench {
             cx,
             |this, result, _, _| match result {
                 Ok(()) => {
-                    this.model_settings.form = None;
-                    this.model_settings.feedback = Some((tr("模型已保存").into(), false));
+                    this.settings.models.form = None;
+                    this.settings.models.feedback = Some((tr("模型已保存").into(), false));
                 }
                 Err(error) => {
-                    if let Some(form) = &mut this.model_settings.form {
+                    if let Some(form) = &mut this.settings.models.form {
                         form.feedback = Some((tr(&error.to_string()).into(), true));
                     }
                 }
@@ -740,7 +769,7 @@ impl Workbench {
                         window,
                         cx,
                         |this, result, _, _| {
-                            this.model_settings.feedback = Some(match result {
+                            this.settings.models.feedback = Some(match result {
                                 Ok(()) => (tr("模型已删除").into(), false),
                                 Err(error) => (tr(&error.to_string()).into(), true),
                             });
@@ -751,13 +780,16 @@ impl Workbench {
         })
         .detach();
     }
+}
 
-    fn cli_root(&self) -> PathBuf {
-        self.store.local_tools_directory()
-    }
-
-    fn local_models(&self, controls: Div, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let state = &self.model_settings;
+impl ModelSettings {
+    fn local_models(
+        &self,
+        controls: Div,
+        authorization: Authorization,
+        p: Palette,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
         let controls = controls.child(
             div()
                 .flex()
@@ -773,19 +805,26 @@ impl Workbench {
                 .child(
                     Button::new("models-refresh-cli")
                         .small()
-                        .label(tr(if state.refreshing {
+                        .label(tr(if self.refreshing {
                             "正在检测本地工具…"
                         } else {
                             "刷新"
                         }))
-                        .disabled(state.refreshing || state.installing.is_some())
-                        .on_click(cx.listener(|this, _, window, cx| this.refresh_cli(window, cx))),
+                        .disabled(self.refreshing || self.installing.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.settings.models.refresh_cli(
+                                this.store.local_tools_directory(),
+                                this.workspace.models.local,
+                                window,
+                                cx,
+                            )
+                        })),
                 ),
         );
         settings_cards()
             .child(controls)
             .children(Source::ALL.into_iter().enumerate().map(|(index, source)| {
-                let status = state.local_statuses[index].as_ref();
+                let status = self.local_statuses[index].as_ref();
                 let model_status = match status {
                     Some(Ok(Status::Missing)) => "未安装",
                     Some(Ok(Status::Unauthorized)) => "未授权",
@@ -794,9 +833,9 @@ impl Workbench {
                     Some(Err(_)) => "检测失败",
                     None => "等待状态检测",
                 };
-                let installing = state.installing == Some(source);
+                let installing = self.installing == Some(source);
                 let missing = matches!(status, Some(Ok(Status::Missing)));
-                let authorized = self.workspace.models.local.allows(source);
+                let authorized = authorization.allows(source);
                 settings_card(p)
                     .child(
                         div()
@@ -833,12 +872,14 @@ impl Workbench {
                                         .small()
                                         .label(tr("复制登录命令"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            match source.login_command(&this.cli_root()) {
+                                            match source
+                                                .login_command(&this.store.local_tools_directory())
+                                            {
                                                 Ok(command) => cx.write_to_clipboard(
                                                     ClipboardItem::new_string(command),
                                                 ),
                                                 Err(error) => {
-                                                    this.model_settings.feedback =
+                                                    this.settings.models.feedback =
                                                         Some((tr(&error.to_string()).into(), true))
                                                 }
                                             }
@@ -862,11 +903,14 @@ impl Workbench {
                                             .small()
                                             .primary()
                                             .label(tr("下载安装"))
-                                            .disabled(
-                                                state.refreshing || state.installing.is_some(),
-                                            )
+                                            .disabled(self.refreshing || self.installing.is_some())
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.install_cli(source, window, cx)
+                                                this.settings.models.install_cli(
+                                                    source,
+                                                    this.store.local_tools_directory(),
+                                                    window,
+                                                    cx,
+                                                )
                                             })),
                                     )
                                 },
@@ -876,9 +920,9 @@ impl Workbench {
                                     Button::new("cli-cancel-download")
                                         .small()
                                         .label(tr("取消下载"))
-                                        .disabled(state.install_cancel.is_none())
+                                        .disabled(self.install_cancel.is_none())
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.model_settings.install_cancel = None;
+                                            this.settings.models.install_cancel = None;
                                             cx.notify();
                                         })),
                                 )
@@ -892,7 +936,7 @@ impl Workbench {
                                         } else {
                                             "授权使用"
                                         }))
-                                        .disabled(state.refreshing || state.installing.is_some())
+                                        .disabled(self.refreshing || self.installing.is_some())
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.authorize_cli(source, window, cx)
                                         })),
@@ -903,13 +947,17 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn refresh_cli(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model_settings.refreshing || self.model_settings.installing.is_some() {
+    fn refresh_cli(
+        &mut self,
+        directory: PathBuf,
+        authorization: Authorization,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        if self.refreshing || self.installing.is_some() {
             return;
         }
-        self.model_settings.refreshing = true;
-        let directory = self.cli_root();
-        let authorization = self.workspace.models.local;
+        self.refreshing = true;
         let task = run_task(
             async move {
                 let (codex, claude) = tokio::join!(
@@ -923,15 +971,15 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |this, _, cx| {
-                this.model_settings.refreshing = false;
+                this.settings.models.refreshing = false;
                 match result {
                     Ok(statuses) => {
-                        this.model_settings.local_statuses = statuses.map(|status| {
+                        this.settings.models.local_statuses = statuses.map(|status| {
                             Some(status.map_err(|error| tr(&error.to_string()).into()))
                         })
                     }
                     Err(error) => {
-                        this.model_settings.feedback = Some((tr(&error.to_string()).into(), true))
+                        this.settings.models.feedback = Some((tr(&error.to_string()).into(), true))
                     }
                 }
                 cx.notify();
@@ -940,7 +988,9 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+}
 
+impl Workbench {
     fn authorize_cli(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         let was_authorized = self.workspace.models.local.allows(source);
         if was_authorized {
@@ -981,23 +1031,35 @@ impl Workbench {
             window,
             cx,
             |this, result, window, cx| match result {
-                Ok(()) => this.refresh_cli(window, cx),
+                Ok(()) => this.settings.models.refresh_cli(
+                    this.store.local_tools_directory(),
+                    this.workspace.models.local,
+                    window,
+                    cx,
+                ),
                 Err(error) => {
-                    this.model_settings.feedback = Some((tr(&error.to_string()).into(), true))
+                    this.settings.models.feedback = Some((tr(&error.to_string()).into(), true))
                 }
             },
         );
     }
+}
 
-    fn install_cli(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model_settings.installing.is_some() || self.model_settings.refreshing {
+impl ModelSettings {
+    fn install_cli(
+        &mut self,
+        source: Source,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        if self.installing.is_some() || self.refreshing {
             return;
         }
-        let root = self.cli_root();
         let (cancel, cancelled) = oneshot::channel();
-        self.model_settings.installing = Some(source);
-        self.model_settings.install_cancel = Some(cancel);
-        self.model_settings.feedback = None;
+        self.installing = Some(source);
+        self.install_cancel = Some(cancel);
+        self.feedback = None;
         let task = run_task(
             async move {
                 tokio::select! {
@@ -1010,14 +1072,19 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                this.model_settings.installing = None;
-                this.model_settings.install_cancel = None;
-                this.model_settings.feedback = Some(match result {
+                this.settings.models.installing = None;
+                this.settings.models.install_cancel = None;
+                this.settings.models.feedback = Some(match result {
                     Ok(true) => (tr("CLI 安装完成").into(), false),
                     Ok(false) => (tr("已取消下载").into(), false),
                     Err(error) => (tr(&error.to_string()).into(), true),
                 });
-                this.refresh_cli(window, cx);
+                this.settings.models.refresh_cli(
+                    this.store.local_tools_directory(),
+                    this.workspace.models.local,
+                    window,
+                    cx,
+                );
             });
         })
         .detach();

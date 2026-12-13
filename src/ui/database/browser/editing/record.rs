@@ -46,7 +46,11 @@ impl RecordEditor {
         }
         let result = self.values(cx).and_then(|values| {
             self.owner
-                .update(cx, |owner, cx| owner.apply_record(self, values, window, cx))
+                .update(cx, |owner, cx| {
+                    owner
+                        .database_actions()
+                        .apply_record(self, values, window, cx)
+                })
                 .context(tr("数据页已关闭"))?
         });
         match result {
@@ -317,16 +321,16 @@ pub(in crate::ui::database::browser) fn row_editable(draft: &TableDraft, row: us
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn open_database_record(
         &mut self,
         token: u64,
         row: Option<usize>,
         column: Option<usize>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((_, page)) = self.active_data_page(token) else {
+        let Some((_, page)) = self.database.active_data_page(token) else {
             return;
         };
         let Some(draft) = page.draft.as_ref() else {
@@ -335,10 +339,11 @@ impl Workbench {
         if page.busy || page.uncertain || draft.metadata.read_only_reason.is_some() {
             return;
         }
-        if draft.kind == DriverKind::Mongodb && self.mongo_document_draft(token).is_none() {
+        if draft.kind == DriverKind::Mongodb && self.database.mongo_document_draft(token).is_none()
+        {
             return;
         }
-        let page = self.active_database_table_mut().unwrap();
+        let page = self.database.active_database_table_mut().unwrap();
         if !page.finish_inline_cell(cx) {
             return;
         }
@@ -501,9 +506,10 @@ impl Workbench {
         editor: &RecordEditor,
         mut values: Vec<EditValue>,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Result<RecordApply> {
         let (connection, table) = self
+            .database
             .active_data_page(editor.token)
             .context(tr("数据页已关闭"))?;
         let draft = table
@@ -580,7 +586,7 @@ impl Workbench {
             }
             values = edited.values;
         }
-        let table = self.active_database_table_mut().unwrap();
+        let table = self.database.active_database_table_mut().unwrap();
         let draft = table.draft.as_mut().unwrap();
         let row = if let Some((row, _)) = &editor.row {
             draft.rows[*row].values = values;

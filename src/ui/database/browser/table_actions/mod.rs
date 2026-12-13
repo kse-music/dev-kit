@@ -26,9 +26,11 @@ impl TableTarget {
             table: table.clone(),
         }
     }
-    pub(super) fn connection<'a>(&self, view: &'a Workbench) -> Option<&'a DatabaseConnection> {
-        let connection =
-            &view.database.connections[view.database.connection_index(&self.connection)?];
+    pub(super) fn connection<'a>(
+        &self,
+        database: &'a DatabaseState,
+    ) -> Option<&'a DatabaseConnection> {
+        let connection = &database.connections[database.connection_index(&self.connection)?];
         (connection.main.connected && connection.generation == self.generation)
             .then_some(connection)
     }
@@ -57,7 +59,7 @@ impl TableTarget {
         row.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
-                if target.connection(this).is_none() {
+                if target.connection(&this.database).is_none() {
                     return;
                 }
                 let object = Object::Table(target.table.clone());
@@ -74,7 +76,7 @@ impl TableTarget {
             let Some(entity) = view.upgrade() else {
                 return menu;
             };
-            let Some(connection) = self.connection(entity.read(cx)) else {
+            let Some(connection) = self.connection(&entity.read(cx).database) else {
                 return menu;
             };
             let kind = connection.profile.config.kind();
@@ -112,9 +114,9 @@ impl TableTarget {
                     label,
                     icon,
                     move |this, window, cx| {
-                        if target.connection(this).is_some() {
+                        if target.connection(&this.database).is_some() {
                             this.database.active = Some(target.connection.clone());
-                            this.open_database_table_mode(
+                            this.database_actions().open_database_table_mode(
                                 target.connection.clone(),
                                 target.table.clone(),
                                 mode,
@@ -133,7 +135,10 @@ impl TableTarget {
                         &view,
                         "重命名表",
                         assets::IconName::SquarePen,
-                        move |this, window, cx| this.start_table_rename(target.clone(), window, cx),
+                        move |this, window, cx| {
+                            this.database_actions()
+                                .start_table_rename(target.clone(), window, cx)
+                        },
                     )
                     .action(Box::new(RenameDatabaseTable))
                     .disabled(disabled),
@@ -168,7 +173,7 @@ impl TableTarget {
                             action_label(kind, &change),
                             icon,
                             move |this, window, cx| {
-                                this.prompt_table_change(
+                                this.database_actions().prompt_table_change(
                                     target.clone(),
                                     change.clone(),
                                     window,
@@ -234,7 +239,7 @@ impl TableTarget {
                                         } else {
                                             TableChange::Copy(name)
                                         };
-                                        this.prompt_table_change(
+                                        this.database_actions().prompt_table_change(
                                             target.clone(),
                                             change,
                                             window,
@@ -322,12 +327,12 @@ impl ConnectionBrowser {
     }
 }
 
-impl Workbench {
+impl DatabaseState {
     fn focused_changeable_table(&self, window: &Window, cx: &App) -> Option<TableTarget> {
-        if !self.database.objects_focus.is_focused(window) {
+        if !self.objects_focus.is_focused(window) {
             return None;
         }
-        let connection = &self.database.connections[self.database.index()?];
+        let connection = &self.connections[self.index()?];
         if !connection.main.connected {
             return None;
         }
@@ -342,15 +347,25 @@ impl Workbench {
         }
         Some(TableTarget::new(connection, table))
     }
+}
 
-    pub(super) fn rename_selected_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.focused_changeable_table(window, cx) {
+impl DatabaseActions<'_> {
+    pub(super) fn rename_selected_table(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        if let Some(target) = self.database.focused_changeable_table(window, cx) {
             self.start_table_rename(target, window, cx);
         }
     }
 
-    pub(super) fn delete_selected_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.focused_changeable_table(window, cx) {
+    pub(super) fn delete_selected_table(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        if let Some(target) = self.database.focused_changeable_table(window, cx) {
             self.prompt_table_change(target, TableChange::Drop, window, cx);
         }
     }
@@ -359,9 +374,9 @@ impl Workbench {
         &mut self,
         target: TableTarget,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        let Some(connection) = target.connection(self.database) else {
             return;
         };
         let object = Object::Table(target.table.clone());
@@ -408,12 +423,19 @@ impl Workbench {
                     if let Err(error) =
                         change.validate(connection.profile.config.kind(), &target.table)
                     {
-                        this.status = error.to_string();
-                        this.status_error = true;
+                        this.status.message = error.to_string();
+                        this.status.error = true;
                         cx.notify();
                         return;
                     }
-                    this.run_table_change(target.clone(), change, None, false, window, cx);
+                    this.database_actions().run_table_change(
+                        target.clone(),
+                        change,
+                        None,
+                        false,
+                        window,
+                        cx,
+                    );
                 }
                 InputEvent::Blur => {
                     this.database.connections[index].browse.rename = None;
@@ -433,12 +455,14 @@ impl Workbench {
         });
         cx.notify();
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn table_name_editor(
         &self,
         connection: &DatabaseConnection,
         object: &Object,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
         let edit = connection.browse.rename.as_ref()?;
         if !matches!(object, Object::Table(table) if table == &edit.table) {
@@ -468,15 +492,20 @@ impl Workbench {
                 .into_any_element(),
         )
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn prompt_table_change(
         &mut self,
         target: TableTarget,
         change: TableChange,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = target.connection(self).filter(|c| target.can_change(c)) else {
+        let Some(connection) = target
+            .connection(self.database)
+            .filter(|c| target.can_change(c))
+        else {
             return;
         };
         let kind = connection.profile.config.kind();
@@ -512,7 +541,8 @@ impl Workbench {
                     let _ = view.update_in(cx, |this, window, cx| {
                         this.database.table_change_prompt = false;
                         if confirmed {
-                            this.run_table_change(target, change, None, false, window, cx)
+                            this.database_actions()
+                                .run_table_change(target, change, None, false, window, cx)
                         }
                     });
                 })
@@ -580,7 +610,14 @@ impl Workbench {
                         return false;
                     }
                     let _ = view.update(cx, |this, cx| {
-                        this.run_table_change(target.clone(), change, None, false, window, cx)
+                        this.database_actions().run_table_change(
+                            target.clone(),
+                            change,
+                            None,
+                            false,
+                            window,
+                            cx,
+                        )
                     });
                     true
                 })
@@ -594,12 +631,12 @@ impl Workbench {
         design: Option<usize>,
         close_after_save: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let result =
             (|| -> anyhow::Result<_> {
                 let c = target
-                    .connection(self)
+                    .connection(self.database)
                     .context("连接已关闭或已重新打开，请重新选择表")?;
                 anyhow::ensure!(
                     c.profile.config.kind() != DriverKind::Mongodb
@@ -623,7 +660,7 @@ impl Workbench {
         let response = match result {
             Ok(response) => response,
             Err(error) => {
-                self.status = error.to_string();
+                self.status.message = error.to_string();
                 if let Some(draft) =
                     self.database
                         .connection_index(&target.connection)
@@ -634,9 +671,9 @@ impl Workbench {
                                 .get_mut(&design?)
                         })
                 {
-                    draft.error = Some(self.status.clone());
+                    draft.error = Some(self.status.message.clone());
                 }
-                self.status_error = true;
+                self.status.error = true;
                 cx.notify();
                 return;
             }
@@ -652,8 +689,8 @@ impl Workbench {
         } else if let Some(tab) = browse.tables.iter_mut().find(|t| t.object == target.table) {
             tab.busy = true;
         }
-        self.status = format!("正在{label} · {}", target.table.label());
-        self.status_error = false;
+        self.status.message = format!("正在{label} · {}", target.table.label());
+        self.status.error = false;
         cx.spawn_in(window, async move |view, cx| {
             let result = response
                 .await
@@ -687,8 +724,9 @@ impl Workbench {
                     browse.tables[i].busy = false;
                 }
                 if let Err(error) = result {
-                    this.status = format!("{} · {} · {error:#}", label, target.table.label());
-                    this.status_error = true;
+                    this.status.message =
+                        format!("{} · {} · {error:#}", label, target.table.label());
+                    this.status.error = true;
                     let partial =
                         error.downcast_ref::<devkit::database::catalog::design::PartialDesign>();
                     if let Some(draft) = design.and_then(|id| browse.designs.get_mut(&id)) {
@@ -696,7 +734,7 @@ impl Workbench {
                             draft.sheet.recover(partial);
                         }
                         draft.saving = false;
-                        draft.error = Some(this.status.clone());
+                        draft.error = Some(this.status.message.clone());
                     }
                     if let Some(i) = tab {
                         if let Some(partial) = partial {
@@ -708,7 +746,7 @@ impl Workbench {
                             tab.structure = None;
                             tab.draft = None;
                         }
-                        browse.tables[i].error = Some(this.status.clone());
+                        browse.tables[i].error = Some(this.status.message.clone());
                     }
                     if partial.is_some() {
                         let folder = match &target.table.schema {
@@ -721,7 +759,7 @@ impl Workbench {
                                 section: Section::Tables,
                             },
                         };
-                        this.load_database_catalog(
+                        this.database_actions().load_database_catalog(
                             target.connection.clone(),
                             Some(folder),
                             window,
@@ -767,9 +805,14 @@ impl Workbench {
                             node.expanded = true;
                         }
                     }
-                    this.load_database_catalog(target.connection.clone(), Some(parent), window, cx);
+                    this.database_actions().load_database_catalog(
+                        target.connection.clone(),
+                        Some(parent),
+                        window,
+                        cx,
+                    );
                     if !close_after_save {
-                        this.open_database_table_at(
+                        this.database_actions().open_database_table_at(
                             target.connection,
                             target.table,
                             TableMode::Structure,
@@ -783,8 +826,8 @@ impl Workbench {
                     } else if active_connection && previous == DatabasePage::NewTable(key) {
                         this.database.focus(window, cx);
                     }
-                    this.status = "已创建表".into();
-                    this.status_error = false;
+                    this.status.message = "已创建表".into();
+                    this.status.error = false;
                     cx.notify();
                     return;
                 }
@@ -841,14 +884,26 @@ impl Workbench {
                 {
                     browse.selected = Some(parent.clone());
                 }
-                this.status = format!("{label}完成 · {}", target.table.label());
+                this.status.message = format!("{label}完成 · {}", target.table.label());
                 if restore_list_focus {
                     this.database.objects_focus.focus(window, cx);
                 }
-                this.status_error = false;
-                this.load_database_catalog(target.connection.clone(), Some(parent), window, cx);
+                this.status.error = false;
+                this.database_actions().load_database_catalog(
+                    target.connection.clone(),
+                    Some(parent),
+                    window,
+                    cx,
+                );
                 if let Some((table, mode)) = reload {
-                    this.load_database_table(target.connection, table, mode, 0, window, cx);
+                    this.database_actions().load_database_table(
+                        target.connection,
+                        table,
+                        mode,
+                        0,
+                        window,
+                        cx,
+                    );
                 }
                 if closed_active_tab {
                     this.database.focus(window, cx);

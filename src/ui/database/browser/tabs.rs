@@ -119,10 +119,9 @@ impl ConnectionBrowser {
     }
 }
 
-impl Workbench {
+impl DatabaseState {
     fn database_tab_by_order(&self, order: u64) -> Option<(usize, DatabasePage)> {
-        self.database
-            .connections
+        self.connections
             .iter()
             .enumerate()
             .find_map(|(index, connection)| {
@@ -131,9 +130,11 @@ impl Workbench {
                     .find_map(|(candidate, page)| (candidate == order).then_some((index, page)))
             })
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn database_tab_menu(
-        view: &WeakEntity<Self>,
+        view: &WeakEntity<Workbench>,
         menu: PopupMenu,
         order: u64,
         index: usize,
@@ -144,13 +145,14 @@ impl Workbench {
             return menu;
         };
         let workbench = entity.read(cx);
-        let Some((owner, page)) = workbench.database_tab_by_order(order) else {
+        let Some((owner, page)) = workbench.database.database_tab_by_order(order) else {
             return menu;
         };
         let target = view.clone();
         let menu = tab_close_menu(menu, index, tab_count, move |close, window, cx| {
             let _ = target.update(cx, |this, cx| {
-                this.close_database_tabs(order, close, window, cx);
+                this.database_actions()
+                    .close_database_tabs(order, close, window, cx);
             });
         });
         if let DatabasePage::Query(Some(query)) = page {
@@ -159,15 +161,17 @@ impl Workbench {
             menu
         }
     }
+}
 
+impl DatabaseActions<'_> {
     fn close_database_tabs(
         &mut self,
         order: u64,
         close: TabClose,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((owner, page)) = self.database_tab_by_order(order) else {
+        let Some((owner, page)) = self.database.database_tab_by_order(order) else {
             return;
         };
         if close == TabClose::This {
@@ -222,7 +226,8 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             if answer.await == Ok(true) {
                 let _ = view.update_in(cx, |this, window, cx| {
-                    this.finish_database_tab_batch(targets, 0, window, cx);
+                    this.database_actions()
+                        .finish_database_tab_batch(targets, 0, window, cx);
                 });
             }
         })
@@ -234,12 +239,12 @@ impl Workbench {
         targets: Vec<(u64, CloseState)>,
         mut blocked: usize,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let mut closed_active = false;
         for (order, original_state) in targets {
             // Table indices shift as preceding tabs close. Resolve the stable order each time.
-            let Some((owner, page)) = self.database_tab_by_order(order) else {
+            let Some((owner, page)) = self.database.database_tab_by_order(order) else {
                 continue;
             };
             let connection = &self.database.connections[owner];

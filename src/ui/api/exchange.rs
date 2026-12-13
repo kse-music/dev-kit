@@ -1,7 +1,7 @@
 use super::*;
 
-impl Workbench {
-    pub(super) fn api_file_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+impl ApiActions<'_> {
+    pub(super) fn file_import(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
         let Some(form) = &mut self.api.import else {
             return;
         };
@@ -31,7 +31,7 @@ impl Workbench {
         }));
         cx.notify();
     }
-    pub(super) fn api_import_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn import_apply(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
         let Some(form) = &mut self.api.import else {
             return;
         };
@@ -106,6 +106,9 @@ impl Workbench {
         }));
         cx.notify();
     }
+}
+
+impl Workbench {
     fn api_commit_import(
         &mut self,
         report: ImportReport,
@@ -133,8 +136,9 @@ impl Workbench {
                 return;
             }
             this.api.execution.cancel();
-            this.api_close_overlay();
-            this.api_reconcile_requests(active, tabs, window, cx);
+            this.api_actions().close_overlay();
+            this.api_actions()
+                .reconcile_requests(active, tabs, window, cx);
             this.api.focus(window, cx);
             this.api.message = tr("导入成功").into();
             if !warnings.is_empty() {
@@ -144,7 +148,10 @@ impl Workbench {
         });
         Ok(())
     }
-    pub(super) fn api_export_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+}
+
+impl ApiActions<'_> {
+    pub(super) fn export_apply(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
         let Some(form) = &mut self.api.export else {
             return;
         };
@@ -177,7 +184,7 @@ impl Workbench {
                     .context(tr("保存导出文件失败"));
                 match result {
                     Ok(Some(())) => {
-                        this.api_close_overlay();
+                        this.api_actions().close_overlay();
                         this.api.focus(window, cx);
                         this.api.message = tr("导出成功").into();
                     }
@@ -189,12 +196,12 @@ impl Workbench {
         }));
         cx.notify();
     }
-    pub(super) fn api_save_bytes(
+    pub(super) fn save_bytes(
         &mut self,
         bytes: impl AsRef<[u8]> + Send + 'static,
         name: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let prompt = dialogs::save_file(name, cx);
         cx.spawn_in(window, async move |view, cx| {
@@ -227,11 +234,11 @@ impl Workbench {
         })
         .detach();
     }
-    pub(super) fn api_pick_upload(
+    pub(super) fn pick_upload(
         &mut self,
         index: Option<usize>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let generation = self.api.execution.generation;
         let Some(request_id) = self.api.saved.active_request.clone() else {
@@ -258,7 +265,11 @@ impl Workbench {
                             r.body.path = Some(path);
                             r.body.binary = None;
                         }
-                        this.api_changed(Change::Request(request_id.clone(), false), window, cx);
+                        this.api_actions().changed(
+                            Change::Request(request_id.clone(), false),
+                            window,
+                            cx,
+                        );
                     }
                     Ok(())
                 })();

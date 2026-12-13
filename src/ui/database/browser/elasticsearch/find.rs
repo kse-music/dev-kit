@@ -56,17 +56,17 @@ impl ElasticsearchFindControls {
     }
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(in crate::ui::database::browser) fn elasticsearch_find_bar(
         &self,
         connection: &DatabaseConnection,
         table: &TablePage,
         controls: &ElasticsearchFindControls,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let token = table.token;
         let disabled = !TableTarget::new(connection, &table.object).can_change(connection);
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         find_panel::find_surface(&palette)
             .id("es-find-panel")
             .test_support()
@@ -100,22 +100,25 @@ impl Workbench {
                             .when(clear, |button| button.ghost())
                             .when(!clear, |button| button.primary())
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.apply_elasticsearch_find(token, clear, window, cx);
+                                this.database_actions()
+                                    .apply_elasticsearch_find(token, clear, window, cx);
                             }))
                     }),
                 ),
             )
             .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     fn apply_elasticsearch_find(
         &mut self,
         token: u64,
         clear: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((connection, table)) = self.active_data_page(token) else {
+        let Some((connection, table)) = self.database.active_data_page(token) else {
             return;
         };
         let Some(controls) = &table.es_find else {
@@ -131,7 +134,7 @@ impl Workbench {
             controls.read(cx)
         };
         if let Err(error) = find.search() {
-            if let Some(table) = self.active_database_table_mut() {
+            if let Some(table) = self.database.active_database_table_mut() {
                 table.error = Some(format!("{error:#}"));
                 cx.notify();
             }

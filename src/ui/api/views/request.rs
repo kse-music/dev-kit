@@ -1,8 +1,8 @@
 use super::*;
 
-impl Workbench {
-    pub(super) fn api_request_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+impl ApiView<'_> {
+    pub(super) fn api_request_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let p = Palette::new(self.dark);
         let root = div()
             .size_full()
             .min_w_0()
@@ -74,7 +74,7 @@ impl Workbench {
                                         .label(tr("新建项目"))
                                         .primary()
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.api_resource_form(
+                                            this.api_actions().resource_form(
                                                 ResourceOperation::Create(ContainerKind::Project),
                                                 window,
                                                 cx,
@@ -86,7 +86,7 @@ impl Workbench {
                                         .icon(Icon::new(assets::IconName::Upload))
                                         .label(tr("导入集合"))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.api_open_page(Page::Import, window, cx);
+                                            this.api_actions().open_page(Page::Import, window, cx);
                                         })),
                                 ),
                         )
@@ -107,8 +107,12 @@ impl Workbench {
             .child(self.api_request_panels(content, None, cx))
             .into_any_element()
     }
-    pub(super) fn api_request_sections(&self, selected: &str, cx: &Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+    pub(super) fn api_request_sections(
+        &self,
+        selected: &str,
+        cx: &Context<Workbench>,
+    ) -> AnyElement {
+        let p = Palette::new(self.dark);
         let mut nav = div()
             .id("api-request-sections")
             .test_support()
@@ -142,7 +146,7 @@ impl Workbench {
                         p.muted
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(detail) = &mut this.api.history_detail {
+                        if let Some(detail) = &mut this.api.history.detail {
                             detail.section = section;
                         } else {
                             this.api.section = section;
@@ -153,11 +157,11 @@ impl Workbench {
         }
         nav.into_any_element()
     }
-    fn api_request_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_request_toolbar(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let (Some(e), Some(r)) = (&self.api.editor, self.api.request()) else {
             return div().into_any_element();
         };
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let menu_request = r.id.clone();
         let button_width = px(112.);
         let view = cx.entity().downgrade();
@@ -170,7 +174,7 @@ impl Workbench {
             .button(
                 api_action_button("api-save-request", tr("保存"), assets::IconName::Save)
                     .tooltip(tr("保存当前请求和响应到请求库"))
-                    .disabled(self.saves.saving_request())
+                    .disabled(self.saving_request)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.api_save_request(window, cx);
                     })),
@@ -180,7 +184,7 @@ impl Workbench {
                 let curl = menu_request.clone();
                 menu.min_w(button_width)
                     .item(menu_item(&view, "另存为", move |this, window, cx| {
-                        this.api_resource_form(
+                        this.api_actions().resource_form(
                             ResourceOperation::SaveAs(save_as.clone()),
                             window,
                             cx,
@@ -190,7 +194,7 @@ impl Workbench {
                         &view,
                         "复制为 cURL",
                         move |this, window, cx| {
-                            this.api_resource_action(
+                            this.api_actions().resource_action(
                                 ResourceAction::Curl,
                                 curl.clone(),
                                 window,
@@ -215,7 +219,7 @@ impl Workbench {
                 .tooltip(format!(
                     "{} · {}",
                     tr("发送请求"),
-                    self.shortcut_label(Shortcut::Run)
+                    shortcuts::label(self.shortcuts, Shortcut::Run)
                 ))
                 .on_click(cx.listener(|this, _, window, cx| this.run_api(window, cx)))
         };
@@ -264,7 +268,7 @@ impl Workbench {
             ))
             .into_any_element()
     }
-    fn api_request_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_request_pane(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let Some(e) = &self.api.editor else {
             return div().into_any_element();
         };
@@ -279,7 +283,7 @@ impl Workbench {
         &self,
         content: AnyElement,
         history: Option<&api::History>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         div()
             .id("api-request-response")
@@ -309,7 +313,7 @@ impl Workbench {
             )
             .into_any_element()
     }
-    fn api_add_field_button(&self, kind: &'static str, cx: &Context<Self>) -> Button {
+    fn api_add_field_button(&self, kind: &'static str, cx: &Context<Workbench>) -> Button {
         let label = match kind {
             "query" => "添加查询参数",
             "headers" => "添加请求头",
@@ -320,15 +324,19 @@ impl Workbench {
         api_button(format!("api-add-{kind}"))
             .label(label)
             .icon(Icon::new(assets::IconName::Plus).size(px(14.)))
-            .on_click(cx.listener(move |this, _, window, cx| this.api_add_row(kind, window, cx)))
+            .on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.api_actions().add_row(kind, window, cx)
+                }),
+            )
     }
     pub(super) fn api_rows_view(
         &self,
         kind: &'static str,
         rows: &[Row],
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let mut list = request_section_list(format!("api-row-scroll-{kind}"));
         let mut path_count = 0;
         if kind == "query"
@@ -415,9 +423,9 @@ impl Workbench {
         kind: &'static str,
         i: usize,
         r: &Row,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let field = r.read(cx);
         let name_id = SharedString::from(format!("api-row-name-{kind}-{i}"));
         let value_id = SharedString::from(format!("api-row-value-{kind}-{i}"));
@@ -441,7 +449,7 @@ impl Workbench {
                 .accessibility_label(label)
                 .selected(selected)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.api_edit_row(kind, i, action, window, cx)
+                    this.api_actions().edit_row(kind, i, action, window, cx)
                 }))
         };
         let name = div()
@@ -478,7 +486,7 @@ impl Workbench {
                         .selected(field.file)
                         .tooltip(tr("切换字段类型"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api_edit_row(kind, i, "file", window, cx)
+                            this.api_actions().edit_row(kind, i, "file", window, cx)
                         })),
                 )
             });
@@ -500,13 +508,15 @@ impl Workbench {
                         .selected(field.sensitive())
                         .tooltip(tr("私密值仅在当前会话保留"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api_edit_row(kind, i, "secret", window, cx)
+                            this.api_actions().edit_row(kind, i, "secret", window, cx)
                         })),
                 )
             })
             .child(
                 request_row_delete(format!("api-{kind}-delete-{i}")).on_click(cx.listener(
-                    move |this, _, window, cx| this.api_edit_row(kind, i, "delete", window, cx),
+                    move |this, _, window, cx| {
+                        this.api_actions().edit_row(kind, i, "delete", window, cx)
+                    },
                 )),
             );
         div()
@@ -521,7 +531,7 @@ impl Workbench {
                 kind == "environment",
                 request_row_toggle(format!("api-{kind}-enabled-{i}"), field.enabled).on_click(
                     cx.listener(move |this, _, window, cx| {
-                        this.api_edit_row(kind, i, "enabled", window, cx)
+                        this.api_actions().edit_row(kind, i, "enabled", window, cx)
                     }),
                 ),
                 name,
@@ -538,7 +548,7 @@ impl Workbench {
         i: usize,
         r: &Row,
         field: &ApiField,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let filename = field
             .path
@@ -560,7 +570,7 @@ impl Workbench {
                     api_list_button(("api-form-pick", i), filename)
                         .w_full()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.api_pick_upload(Some(i), window, cx)
+                            this.api_actions().pick_upload(Some(i), window, cx)
                         })),
                 )),
             )
@@ -578,7 +588,7 @@ impl Workbench {
         id: SharedString,
         input: &Entity<InputState>,
         suggestions: &'static [&'static str],
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let control = api_input(input).id(id);
         if suggestions.is_empty() {
@@ -591,7 +601,7 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    this.api_show_header_suggestions(input_id);
+                    this.api.show_header_suggestions(input_id);
                     cx.notify();
                 }),
             );
@@ -618,7 +628,7 @@ impl Workbench {
             return popup.into_any_element();
         }
 
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let count = matches.len();
         let keyboard_input = input.clone();
         let mut list = div()
@@ -649,7 +659,8 @@ impl Workbench {
                     .ghost()
                     .selected(menu.selected == Some(index))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.api_choose_header_suggestion(&input, hint, window, cx);
+                        this.api_actions()
+                            .choose_header_suggestion(&input, hint, window, cx);
                     })),
             );
         }
@@ -670,7 +681,12 @@ impl Workbench {
             .on_action(cx.listener(move |this, _: &Confirm, window, cx| {
                 if let Some(menu) = &this.api.header_suggestions {
                     let candidate = matches[menu.selected.unwrap_or_default().min(count - 1)];
-                    this.api_choose_header_suggestion(&keyboard_input, candidate, window, cx);
+                    this.api_actions().choose_header_suggestion(
+                        &keyboard_input,
+                        candidate,
+                        window,
+                        cx,
+                    );
                 }
             }))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
@@ -680,14 +696,14 @@ impl Workbench {
             .content(list)
             .into_any_element()
     }
-    fn api_headers_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_headers_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let Some(e) = &self.api.editor else {
             return div().into_any_element();
         };
         if !e.raw {
             return self.api_rows_view("headers", &e.headers, cx);
         }
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         div()
             .size_full()
             .flex()
@@ -704,7 +720,7 @@ impl Workbench {
             ))
             .into_any_element()
     }
-    fn api_headers_toggle(&self, cx: &mut Context<Self>) -> Button {
+    fn api_headers_toggle(&self, cx: &mut Context<Workbench>) -> Button {
         api_button("api-toggle-raw-headers")
             .min_w(px(84.))
             .label(tr(if self.api.editor.as_ref().is_some_and(|e| e.raw) {
@@ -755,16 +771,17 @@ impl Workbench {
                         e.raw = true;
                     }
                     let id = e.id.clone();
-                    this.api_changed(Change::Request(id, false), window, cx);
+                    this.api_actions()
+                        .changed(Change::Request(id, false), window, cx);
                 }
                 cx.notify();
             }))
     }
-    fn api_body_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_body_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let (Some(e), Some(r)) = (&self.api.editor, self.api.request()) else {
             return div().into_any_element();
         };
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let form = matches!(r.body.kind, BodyKind::Urlencoded | BodyKind::Multipart);
         let text = matches!(
             r.body.kind,
@@ -854,7 +871,7 @@ impl Workbench {
                                     .max_w(px(300.))
                                     .self_start()
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.api_pick_upload(None, window, cx)
+                                        this.api_actions().pick_upload(None, window, cx)
                                     })),
                             )
                             .child(hint(tr("保存时保留所选文件的路径"), p)),
@@ -888,11 +905,11 @@ impl Workbench {
             .child(content)
             .into_any_element()
     }
-    fn api_assertions_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_assertions_view(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let Some(e) = &self.api.editor else {
             return div().into_any_element();
         };
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let mut list = request_section_list("api-assertions-scroll");
         if e.assertions.is_empty() {
             list = list.child(hint(tr("暂无断言"), p).px_2().py_3());
@@ -902,9 +919,10 @@ impl Workbench {
         for (i, a) in e.assertions.iter().enumerate() {
             let verdict = self
                 .api
+                .outputs
                 .verdicts
                 .get(&e.id)
-                .filter(|_| !self.api.assertion_checks.contains_key(&e.id))
+                .filter(|_| !self.api.outputs.assertion_checks.contains_key(&e.id))
                 .and_then(|v| v.get(e.assertions[..i].iter().filter(|a| a.value.enabled).count()));
             let mut row = div()
                 .flex_none()
@@ -919,7 +937,8 @@ impl Workbench {
                             if let Some(e) = &mut this.api.editor {
                                 e.assertions[i].value.enabled = !e.assertions[i].value.enabled;
                                 let id = e.id.clone();
-                                this.api_changed(Change::Request(id, false), window, cx);
+                                this.api_actions()
+                                    .changed(Change::Request(id, false), window, cx);
                             }
                         }),
                     ),
@@ -950,7 +969,8 @@ impl Workbench {
                             if let Some(e) = &mut this.api.editor {
                                 e.assertions.remove(i);
                                 let id = e.id.clone();
-                                this.api_changed(Change::Request(id, false), window, cx);
+                                this.api_actions()
+                                    .changed(Change::Request(id, false), window, cx);
                             }
                         },
                     )),

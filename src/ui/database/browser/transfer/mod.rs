@@ -38,7 +38,12 @@ impl TableTarget {
                 "导出数据…",
                 assets::IconName::Download,
                 move |wb, w, cx| {
-                    wb.choose_transfer_format(target.clone(), Direction::Export, w, cx)
+                    wb.database_actions().choose_transfer_format(
+                        target.clone(),
+                        Direction::Export,
+                        w,
+                        cx,
+                    )
                 },
             )
             .disabled(!self.can_change(connection)),
@@ -69,7 +74,10 @@ impl TableTarget {
                         &view,
                         label,
                         assets::IconName::Download,
-                        move |wb, w, cx| wb.export_sql(target.clone(), data, w, cx),
+                        move |wb, w, cx| {
+                            wb.database_actions()
+                                .export_sql(target.clone(), data, w, cx)
+                        },
                     )
                     .disabled(!enabled),
                 );
@@ -92,7 +100,12 @@ impl TableTarget {
             let target = self.clone();
             menu = menu.item(
                 tree_menu_item(view, label, icon, move |this, window, cx| {
-                    this.choose_transfer_format(target.clone(), direction, window, cx);
+                    this.database_actions().choose_transfer_format(
+                        target.clone(),
+                        direction,
+                        window,
+                        cx,
+                    );
                 })
                 .disabled(if direction == Direction::Import {
                     !self.can_change(connection)
@@ -106,11 +119,11 @@ impl TableTarget {
 
     fn transfer_connection<'a>(
         &self,
-        view: &'a Workbench,
+        database: &'a DatabaseState,
         direction: Direction,
     ) -> anyhow::Result<&'a DatabaseConnection> {
         let connection = self
-            .connection(view)
+            .connection(database)
             .context("连接已关闭或重新打开，请重新选择表")?;
         let table = Object::Table(self.table.clone());
         let nodes = &connection.browse.nodes;
@@ -176,12 +189,12 @@ impl TableTarget {
     }
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn database_table_transfer_buttons(
         &self,
         connection: &DatabaseConnection,
         table: &TablePage,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let target = TableTarget::new(connection, &table.object);
         let kind = connection.profile.config.kind();
@@ -227,9 +240,14 @@ impl Workbench {
                     .disabled(!import_enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if mongo {
-                            this.choose_mongo_format(import.clone(), true, window, cx);
+                            this.database_actions().choose_mongo_format(
+                                import.clone(),
+                                true,
+                                window,
+                                cx,
+                            );
                         } else {
-                            this.choose_transfer_format(
+                            this.database_actions().choose_transfer_format(
                                 import.clone(),
                                 Direction::Import,
                                 window,
@@ -251,7 +269,7 @@ impl Workbench {
                     .disabled(!export_enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let data = grid.read(cx).delegate().visible_data(cx);
-                        this.open_transfer_wizard(
+                        this.database_actions().open_transfer_wizard(
                             target.clone(),
                             Direction::Export,
                             kind,
@@ -262,23 +280,26 @@ impl Workbench {
                     })),
             )
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn export_sql_view(
         &mut self,
         target: TableTarget,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.choose_transfer_format(target, Direction::Export, w, cx);
     }
+
     fn export_sql(
         &mut self,
         target: TableTarget,
         data: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        let Some(connection) = target.connection(self.database) else {
             return;
         };
         let kind = connection.profile.config.kind();
@@ -302,7 +323,7 @@ impl Workbench {
             let path = prompt.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 let result = match path {
-                    Ok(Some(path)) => this.run_transfer_request(
+                    Ok(Some(path)) => this.database_actions().run_transfer_request(
                         target.clone(),
                         if matches!(
                             kind,
@@ -344,20 +365,22 @@ impl Workbench {
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {
-                    this.transfer_error(Direction::Export, &error, cx);
+                    this.database_actions()
+                        .transfer_error(Direction::Export, &error, cx);
                 }
             });
         })
         .detach();
     }
+
     pub(super) fn choose_transfer_format(
         &mut self,
         target: TableTarget,
         direction: Direction,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        match target.transfer_connection(self, direction) {
+        match target.transfer_connection(self.database, direction) {
             Ok(connection) => self.open_transfer_wizard(
                 target,
                 direction,
@@ -375,9 +398,9 @@ impl Workbench {
         target: TableTarget,
         import: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        if target.connection(self).is_some_and(|connection| {
+        if target.connection(self.database).is_some_and(|connection| {
             target.can_change(connection)
                 && (!import || connection.mongo_collection_can_change(&target.table))
         }) {
@@ -404,7 +427,7 @@ impl Workbench {
         path: PathBuf,
         wizard: WeakEntity<TransferWizard>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> anyhow::Result<()> {
         let format = match format {
             TransferFormat::Sql(format) => format,
@@ -420,7 +443,7 @@ impl Workbench {
                 );
             }
         };
-        let connection = target.transfer_connection(self, direction)?;
+        let connection = target.transfer_connection(self.database, direction)?;
         let transfer = match direction {
             Direction::Import => Transfer::Import { path, format },
             Direction::Export => Transfer::Export { path, format },
@@ -444,7 +467,7 @@ impl Workbench {
         direction: Direction,
         wizard: Option<WeakEntity<TransferWizard>>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> anyhow::Result<()> {
         let connection = if matches!(
             &request,
@@ -454,7 +477,7 @@ impl Workbench {
                 | BrowseRequest::PgDump { .. }
         ) {
             target
-                .connection(self)
+                .connection(self.database)
                 .filter(|c| {
                     c.catalog_scope_ready(Some(&target.table.database))
                         && (target.table.name.is_empty()
@@ -463,7 +486,7 @@ impl Workbench {
                 })
                 .context("请重新打开目标库后再转储")?
         } else {
-            target.transfer_connection(self, direction)?
+            target.transfer_connection(self.database, direction)?
         };
         let response = connection
             .browse
@@ -481,8 +504,8 @@ impl Workbench {
         {
             table.busy = true;
         }
-        self.status = format!("正在{}…", direction.title());
-        self.status_error = false;
+        self.status.message = format!("正在{}…", direction.title());
+        self.status.error = false;
         cx.spawn_in(window, async move |view, cx| {
             let reply = response
                 .await
@@ -514,9 +537,9 @@ impl Workbench {
                         | BrowseReply::PgImported(count)
                         | BrowseReply::SqliteImported(count),
                     ) => {
-                        this.status = format!("已导入 {count} 行");
-                        this.status_error = false;
-                        this.load_database_table(
+                        this.status.message = format!("已导入 {count} 行");
+                        this.status.error = false;
+                        this.database_actions().load_database_table(
                             target.connection,
                             target.table,
                             TableMode::Data,
@@ -530,17 +553,19 @@ impl Workbench {
                         | BrowseReply::PgExported
                         | BrowseReply::SqliteExported,
                     ) => {
-                        this.status = "表数据已导出".into();
-                        this.status_error = false;
+                        this.status.message = "表数据已导出".into();
+                        this.status.error = false;
                     }
-                    Err(error) => this.transfer_error(direction, &error, cx),
-                    _ => this.transfer_error(
+                    Err(error) => this
+                        .database_actions()
+                        .transfer_error(direction, &error, cx),
+                    _ => this.database_actions().transfer_error(
                         direction,
                         &anyhow::anyhow!("数据库返回了不匹配的结果"),
                         cx,
                     ),
                 }
-                wizard_finished(wizard.as_ref(), this.status_error, &this.status, cx);
+                wizard_finished(wizard.as_ref(), this.status.error, &this.status.message, cx);
                 cx.notify();
             });
         })
@@ -553,10 +578,10 @@ impl Workbench {
         &mut self,
         direction: Direction,
         error: &anyhow::Error,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        self.status = format!("{}失败 · {error}", direction.title());
-        self.status_error = true;
+        self.status.message = format!("{}失败 · {error}", direction.title());
+        self.status.error = true;
         cx.notify();
     }
 }

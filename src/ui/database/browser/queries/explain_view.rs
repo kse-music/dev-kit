@@ -6,7 +6,7 @@ const MIN_ZOOM: u16 = 50;
 const MAX_ZOOM: u16 = 200;
 const ZOOM_STEP: u16 = 25;
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn query_overview(
         &self,
         report: &QueryReport,
@@ -115,7 +115,7 @@ impl Workbench {
         query: Option<usize>,
         plan: &ExplainPlan,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         div()
             .id("database-explain-tabs")
@@ -151,6 +151,7 @@ impl Workbench {
                         .selected(plan.view == view)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(plan) = this
+                                .database
                                 .active_command_pane(query)
                                 .and_then(|pane| pane.query_report.as_mut())
                                 .and_then(|report| report.plan.as_mut())
@@ -170,7 +171,7 @@ impl Workbench {
         plan: &ExplainPlan,
         pane: &CommandPane,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         match plan.view {
             PlanView::Visual => self
@@ -246,7 +247,7 @@ impl Workbench {
         query: Option<usize>,
         plan: &ExplainPlan,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let selected = plan.nodes.get(plan.selected_node);
         div()
@@ -336,7 +337,7 @@ impl Workbench {
         query: Option<usize>,
         zoom: u16,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let controls = [
             (
@@ -376,6 +377,7 @@ impl Workbench {
                     .disabled(target == zoom)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(plan) = this
+                            .database
                             .active_command_pane(query)
                             .and_then(|pane| pane.query_report.as_mut())
                             .and_then(|report| report.plan.as_mut())
@@ -392,7 +394,7 @@ impl Workbench {
         query: Option<usize>,
         plan: &ExplainPlan,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let scale = plan.zoom as f32 / 100.;
         let scaled = |value| px(value * scale);
@@ -508,6 +510,7 @@ impl Workbench {
                                         .selected(selected)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(plan) = this
+                                                .database
                                                 .active_command_pane(query)
                                                 .and_then(|pane| pane.query_report.as_mut())
                                                 .and_then(|report| report.plan.as_mut())

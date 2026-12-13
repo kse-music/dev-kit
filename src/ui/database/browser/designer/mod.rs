@@ -347,7 +347,7 @@ impl TableDesigner {
         }
     }
 }
-impl Workbench {
+impl DatabaseView<'_> {
     fn design_column_width(&self, part: usize, column: usize, default: f32) -> f32 {
         let browse = &self.database.connections[self.database.index().unwrap()].browse;
         browse
@@ -364,48 +364,44 @@ impl Workbench {
         label: &'static str,
         width: f32,
         selected: bool,
-        cx: &Context<Self>,
+        cx: &Context<Workbench>,
     ) -> impl IntoElement {
         let connection = &self.database.connections[self.database.index().unwrap()];
-        designer_header(
-            Palette::new(self.workspace.dark),
-            column,
-            label,
-            width,
-            selected,
-        )
-        .relative()
-        .border_r_0()
-        .child(
-            resize_handle(("design-column-resize", column), Axis::Horizontal)
-                .inside(HandleEdge::Trailing)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                        if let Some(index) = this.database.index() {
-                            this.database.connections[index]
-                                .browse
-                                .design_column_resize_origin = Some(event.position.x);
-                        }
-                    }),
-                )
-                .on_drag(
-                    DesignColumnDrag {
-                        connection: connection.profile.id.clone(),
-                        part,
-                        column,
-                        width,
-                    },
-                    |_, _, _, cx| cx.new(|_| Empty),
-                ),
-        )
+        designer_header(Palette::new(self.dark), column, label, width, selected)
+            .relative()
+            .border_r_0()
+            .child(
+                resize_handle(("design-column-resize", column), Axis::Horizontal)
+                    .inside(HandleEdge::Trailing)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            if let Some(index) = this.database.index() {
+                                this.database.connections[index]
+                                    .browse
+                                    .design_column_resize_origin = Some(event.position.x);
+                            }
+                        }),
+                    )
+                    .on_drag(
+                        DesignColumnDrag {
+                            connection: connection.profile.id.clone(),
+                            part,
+                            column,
+                            width,
+                        },
+                        |_, _, _, cx| cx.new(|_| Empty),
+                    ),
+            )
     }
+}
 
+impl DatabaseActions<'_> {
     fn resize_design_column(
         &mut self,
         part: usize,
         event: &DragMoveEvent<DesignColumnDrag>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.index() else {
             return;
@@ -434,10 +430,12 @@ impl Workbench {
             cx.notify();
         }
     }
+}
 
+impl DatabaseState {
     fn active_sheet(&mut self) -> Option<&mut TableDesigner> {
-        let i = self.database.index()?;
-        let b = &mut self.database.connections[i].browse;
+        let i = self.index()?;
+        let b = &mut self.connections[i].browse;
         match b.page {
             DatabasePage::NewTable(k) => b
                 .designs
@@ -453,12 +451,15 @@ impl Workbench {
             _ => None,
         }
     }
+}
+
+impl DatabaseActions<'_> {
     fn edit_design_cell(
         &mut self,
         row: usize,
         kind: CellKind,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.index() else {
             return;
@@ -468,7 +469,9 @@ impl Workbench {
             self.open_design_picker(index, row, kind, pick, window, cx);
             return;
         }
-        let Some(s) = self.active_sheet() else { return };
+        let Some(s) = self.database.active_sheet() else {
+            return;
+        };
         match kind {
             CellKind::Object(group, _) => s.item_selection[group as usize] = Some(row),
             CellKind::Option(_) | CellKind::TableComment => {}
@@ -491,7 +494,7 @@ impl Workbench {
             });
             let sub = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
-                    && let Some(s) = this.active_sheet()
+                    && let Some(s) = this.database.active_sheet()
                     && s.cell.as_ref().is_some_and(
                         |c| matches!(&c.control,Control::Sql(active) if *active==state),
                     )
@@ -543,7 +546,7 @@ impl Workbench {
                 &state,
                 move |this, state, event: &SelectEvent<Vec<SharedString>>, cx| {
                     if let SelectEvent::Confirm(Some(v)) = event
-                        && let Some(s) = this.active_sheet()
+                        && let Some(s) = this.database.active_sheet()
                         && s.cell.as_ref().is_some_and(
                             |c| matches!(&c.control,Control::Choice(active) if *active==state),
                         )
@@ -576,7 +579,9 @@ impl Workbench {
             });
             let sub =
                 cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
-                    let Some(s) = this.active_sheet() else { return };
+                    let Some(s) = this.database.active_sheet() else {
+                        return;
+                    };
                     if !s.cell.as_ref().is_some_and(
                         |c| matches!(&c.control,Control::Text(active) if *active==input),
                     ) {
@@ -608,11 +613,12 @@ impl Workbench {
         });
         cx.notify();
     }
+
     pub(super) fn save_design_page(
         &mut self,
         close_after_save: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(i) = self.database.index() else {
             return;
@@ -673,7 +679,14 @@ impl Workbench {
                 let _ = v.update_in(cx, |this, w, cx| {
                     this.database.table_change_prompt = false;
                     if yes {
-                        this.run_table_change(target, change, design, close_after_save, w, cx)
+                        this.database_actions().run_table_change(
+                            target,
+                            change,
+                            design,
+                            close_after_save,
+                            w,
+                            cx,
+                        )
                     }
                 });
             })
@@ -682,7 +695,9 @@ impl Workbench {
             self.run_table_change(target, change, design, close_after_save, window, cx);
         }
     }
+}
 
+impl DatabaseView<'_> {
     fn field_input(
         &self,
         s: &TableDesigner,
@@ -691,9 +706,9 @@ impl Workbench {
         id: impl Into<ElementId>,
         width: f32,
         busy: bool,
-        cx: &Context<Self>,
+        cx: &Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let active = s.cell.as_ref().filter(|c| c.row == row && c.kind == kind);
         let highlight = match kind {
             CellKind::Object(group, attr) => {
@@ -757,9 +772,9 @@ impl Workbench {
                 d.child(action_icon(assets::IconName::ChevronDown, !busy).size(px(12.)))
             })
             .when(!busy, |el| {
-                el.on_click(
-                    cx.listener(move |this, _, w, cx| this.edit_design_cell(row, kind, w, cx)),
-                )
+                el.on_click(cx.listener(move |this, _, w, cx| {
+                    this.database_actions().edit_design_cell(row, kind, w, cx)
+                }))
             })
             .into_any_element()
     }
@@ -768,9 +783,9 @@ impl Workbench {
         s: &TableDesigner,
         kind: DriverKind,
         busy: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let sqlite = kind == DriverKind::Sqlite;
         let part = s.part;
         let widths: [f32; FIELD_HEADERS.len()] = std::array::from_fn(|column| {
@@ -838,7 +853,7 @@ impl Workbench {
                         .disabled(disabled || busy)
                         .on_click(cx.listener(
                             move |this, value, _, cx| {
-                                if let Some(s) = this.active_sheet() {
+                                if let Some(s) = this.database.active_sheet() {
                                     s.selected = Some(i);
                                     s.cell = None;
                                     if j == 4 {
@@ -870,7 +885,7 @@ impl Workbench {
                         .border_color(p.border)
                         .when(selected, |d| d.bg(p.tint))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = this.active_sheet() {
+                            if let Some(s) = this.database.active_sheet() {
                                 s.selected = Some(i);
                                 s.cell = None;
                                 cx.notify();
@@ -951,7 +966,7 @@ impl Workbench {
                         })
                         .when(!busy && (!sqlite || f.generated.is_none()), |el| {
                             el.on_click(cx.listener(move |this, _, w, cx| {
-                                this.toggle_field_key(i, w, cx);
+                                this.database_actions().toggle_field_key(i, w, cx);
                             }))
                         }),
                 )
@@ -994,9 +1009,10 @@ impl Workbench {
             .overflow_x_scroll()
             .lock_scroll_axis()
             .track_scroll(&s.field_scroll)
-            .on_drag_move(
-                cx.listener(move |this, event, _, cx| this.resize_design_column(part, event, cx)),
-            )
+            .on_drag_move(cx.listener(move |this, event, _, cx| {
+                this.database_actions()
+                    .resize_design_column(part, event, cx)
+            }))
             .child(
                 div()
                     .w(px(width))
@@ -1028,7 +1044,7 @@ impl Workbench {
     pub(super) fn table_designer_center(
         &self,
         page: DatabasePage,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let c = &self.database.connections[self.database.index().unwrap()];
         let kind = c.profile.config.kind();
@@ -1036,7 +1052,7 @@ impl Workbench {
             DatabasePage::Table(i) if kind == DriverKind::Sqlite => Some(&c.browse.tables[i]),
             _ => None,
         };
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let root = div()
             .id(("module-workspace", Module::Database as usize))
             .test_support()
@@ -1068,7 +1084,8 @@ impl Workbench {
                                             .small()
                                             .label(tr("重试"))
                                             .on_click(cx.listener(|this, _, w, cx| {
-                                                this.refresh_database_table(0, w, cx)
+                                                this.database_actions()
+                                                    .refresh_database_table(0, w, cx)
                                             })),
                                     )
                                 }),
@@ -1097,7 +1114,9 @@ impl Workbench {
                 .icon(action_icon(assets::IconName::Save, can_save))
                 .label(tr("保存"))
                 .disabled(!can_save)
-                .on_click(cx.listener(|this, _, w, cx| this.save_design_page(false, w, cx))),
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.database_actions().save_design_page(false, w, cx)
+                })),
         );
         if s.part == 0 || s.item_group().is_some() {
             bar = bar.children(self.design_row_buttons(s, cx));
@@ -1112,11 +1131,11 @@ impl Workbench {
         let tabs = designer_tabs(p).children(parts.iter().copied().map(|i| {
             designer_tab(p, i, PARTS[i], i == s.part).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    if let Some(s) = this.active_sheet() {
+                    if let Some(s) = this.database.active_sheet() {
                         s.part = i;
                         s.cell = None;
                         if s.sqlite_existing()
-                            && let Some(table) = this.active_database_table_mut()
+                            && let Some(table) = this.database.active_database_table_mut()
                         {
                             table.structure_index = i;
                             table.refresh_grid(cx);
@@ -1273,7 +1292,7 @@ impl Workbench {
                                         .checked(s.draft.fields[i].sqlite_virtual)
                                         .disabled(busy)
                                         .on_click(cx.listener(move |this, value, _, cx| {
-                                            if let Some(s) = this.active_sheet() {
+                                            if let Some(s) = this.database.active_sheet() {
                                                 s.draft.fields[i].sqlite_virtual = *value;
                                                 cx.notify();
                                             }

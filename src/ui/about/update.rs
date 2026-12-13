@@ -373,8 +373,8 @@ mod tests {
         h.click(cx, ("settings-category", SettingsCategory::About as usize));
         h.update(cx, |view, window, cx| {
             assert!(window.try_find("settings-about-install").is_none());
-            view.release_check = ReleaseCheck::Finished(candidate());
-            view.release_settings.executable = Some(PathBuf::from("fixture/devkit.exe"));
+            view.updates.check = ReleaseCheck::Finished(candidate());
+            view.updates.executable = Some(PathBuf::from("fixture/devkit.exe"));
             cx.notify();
         });
         h.settle(cx);
@@ -383,7 +383,7 @@ mod tests {
                 window.find("settings-about-install").label(),
                 Some("下载更新")
             );
-            view.release_install = ReleaseInstall::Downloading {
+            view.updates.install = ReleaseInstall::Downloading {
                 percent: 43,
                 _task: cx.spawn(async |_, _| std::future::pending().await),
             };
@@ -397,13 +397,13 @@ mod tests {
         });
         h.click(cx, "settings-about-cancel-download");
         h.update(cx, |view, window, cx| {
-            assert!(matches!(view.release_install, ReleaseInstall::Idle));
+            assert!(matches!(view.updates.install, ReleaseInstall::Idle));
             assert_eq!(
                 window.find("settings-about-install").label(),
                 Some("下载更新")
             );
             let directory = tempfile::tempdir().unwrap();
-            view.release_install = ReleaseInstall::Ready {
+            view.updates.install = ReleaseInstall::Ready {
                 package: DownloadedInstaller {
                     path: directory.path().join(NAME),
                     directory,
@@ -418,7 +418,7 @@ mod tests {
                 Some("安装并重启")
             );
             assert!(matches!(
-                view.release_install,
+                view.updates.install,
                 ReleaseInstall::Ready { feedback: "", .. }
             ));
             assert!(window.try_find("confirm-action").is_none());
@@ -427,7 +427,7 @@ mod tests {
         h.click(cx, "confirm-cancel");
         h.update(cx, |view, _, _| {
             assert!(matches!(
-                view.release_install,
+                view.updates.install,
                 ReleaseInstall::Ready { feedback: "", .. }
             ));
         });
@@ -443,7 +443,7 @@ mod tests {
                 window.find("settings-about-install").label(),
                 Some("安装并重启")
             );
-            let ReleaseInstall::Ready { feedback, .. } = view.release_install else {
+            let ReleaseInstall::Ready { feedback, .. } = view.updates.install else {
                 panic!("the verified installer should remain available");
             };
             assert!(feedback.contains("后台写入"));
@@ -461,7 +461,7 @@ mod tests {
         let h = Harness::with_workspace(cx, Workspace::default());
         h.update(cx, |view, window, cx| {
             assert!(UpdatePreferences::load(&view.store).unwrap().auto_check);
-            view.release_settings.executable = Some(PathBuf::from("fixture/devkit.exe"));
+            view.updates.executable = Some(PathBuf::from("fixture/devkit.exe"));
             view.finish_release_check(Ok(candidate()), true, window, cx);
         });
         h.update(cx, |view, window, cx| {
@@ -469,7 +469,7 @@ mod tests {
                 window.find("update-notice-action").label(),
                 Some("下载更新")
             );
-            view.release_install = ReleaseInstall::Downloading {
+            view.updates.install = ReleaseInstall::Downloading {
                 percent: 67,
                 _task: cx.spawn(async |_, _| std::future::pending().await),
             };
@@ -489,7 +489,7 @@ mod tests {
             assert_eq!(settings.ignored_version.as_deref(), Some(TAG));
             assert!(settings.last_checked_at.is_some());
             view.finish_release_check(Ok(candidate()), true, window, cx);
-            assert!(matches!(view.release_check, ReleaseCheck::Finished(_)));
+            assert!(matches!(view.updates.check, ReleaseCheck::Finished(_)));
         });
         h.update(cx, |_, window, _| {
             assert!(window.try_find("update-notice-action").is_none());

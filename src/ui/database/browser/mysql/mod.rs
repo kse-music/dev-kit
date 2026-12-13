@@ -8,12 +8,12 @@ use gpui_kit::component::WindowExt;
 mod tests;
 use devkit::database::catalog::mysql_catalog::{Operator, system_database};
 
-impl Workbench {
+impl DatabaseState {
     pub(super) fn mysql_active_page(
         &self,
         token: u64,
     ) -> Option<(&DatabaseConnection, &TablePage)> {
-        let connection = self.database.connections.get(self.database.index()?)?;
+        let connection = self.connections.get(self.index()?)?;
         let page = connection
             .browse
             .tables
@@ -24,15 +24,17 @@ impl Workbench {
             && page.mode == TableMode::Data)
             .then_some((connection, page))
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn apply_mysql_find(
         &mut self,
         token: u64,
         find: MysqlFind,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        if let Some((connection, page)) = self.mysql_active_page(token) {
+        if let Some((connection, page)) = self.database.mysql_active_page(token) {
             let id = connection.profile.id.clone();
             let object = page.object.clone();
             self.set_table_find_visible(token, true, cx);
@@ -54,9 +56,9 @@ impl Workbench {
         field: String,
         value: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some((_, page)) = self.mysql_active_page(token) else {
+        let Some((_, page)) = self.database.mysql_active_page(token) else {
             return;
         };
         let columns: Vec<SharedString> = page
@@ -148,13 +150,16 @@ impl Workbench {
                     let mut find = find.clone();
                     find.filters.push((field, op, value));
                     let _ = view.update(cx, |this, cx| {
-                        this.apply_mysql_find(token, find, window, cx)
+                        this.database_actions()
+                            .apply_mysql_find(token, find, window, cx)
                     });
                     true
                 })
         });
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn sql_cell_find_menu(
         view: &WeakEntity<Workbench>,
         token: u64,
@@ -166,7 +171,7 @@ impl Workbench {
         let Some(entity) = view.upgrade() else {
             return menu;
         };
-        let Some((connection, page)) = entity.read(cx).mysql_active_page(token) else {
+        let Some((connection, page)) = entity.read(cx).database.mysql_active_page(token) else {
             return menu;
         };
         let disabled =
@@ -192,7 +197,12 @@ impl Workbench {
                         op.label(),
                         assets::IconName::Search,
                         move |this, window, cx| {
-                            this.apply_mysql_find(token, next.clone(), window, cx)
+                            this.database_actions().apply_mysql_find(
+                                token,
+                                next.clone(),
+                                window,
+                                cx,
+                            )
                         },
                     )
                     .disabled(unavailable),
@@ -209,7 +219,13 @@ impl Workbench {
                     "自定义筛选…",
                     assets::IconName::SquarePen,
                     move |this, window, cx| {
-                        this.mysql_filter_dialog(token, field.clone(), value.clone(), window, cx)
+                        this.database_actions().mysql_filter_dialog(
+                            token,
+                            field.clone(),
+                            value.clone(),
+                            window,
+                            cx,
+                        )
                     },
                 )
                 .disabled(disabled),
@@ -220,7 +236,8 @@ impl Workbench {
                     "移除此字段筛选",
                     assets::IconName::Eraser,
                     move |this, window, cx| {
-                        this.apply_mysql_find(token, cleared.clone(), window, cx)
+                        this.database_actions()
+                            .apply_mysql_find(token, cleared.clone(), window, cx)
                     },
                 )
                 .disabled(disabled || !removed),
@@ -236,7 +253,12 @@ impl Workbench {
                         label,
                         assets::IconName::Table,
                         move |this, window, cx| {
-                            this.apply_mysql_find(token, next.clone(), window, cx)
+                            this.database_actions().apply_mysql_find(
+                                token,
+                                next.clone(),
+                                window,
+                                cx,
+                            )
                         },
                     )
                     .disabled(disabled),
@@ -252,7 +274,12 @@ impl Workbench {
                     "移除所有筛选和排序",
                     assets::IconName::Eraser,
                     move |this, window, cx| {
-                        this.apply_mysql_find(token, MysqlFind::default(), window, cx)
+                        this.database_actions().apply_mysql_find(
+                            token,
+                            MysqlFind::default(),
+                            window,
+                            cx,
+                        )
                     },
                 )
                 .disabled(disabled || !has_find),
@@ -278,7 +305,7 @@ impl DatabaseConnection {
             && !self
                 .query_tabs
                 .keys()
-                .any(|i| self.drafts[i].database.eq_ignore_ascii_case(name))
+                .any(|i| self.queries.current[i].database.eq_ignore_ascii_case(name))
     }
 
     pub(super) fn mysql_menu(
@@ -307,7 +334,8 @@ impl DatabaseConnection {
                 "新建数据库…",
                 assets::IconName::FilePlus,
                 move |this, window, cx| {
-                    this.mysql_database_form(create.clone(), None, window, cx);
+                    this.database_actions()
+                        .mysql_database_form(create.clone(), None, window, cx);
                 },
             )
             .disabled(!self.main.connected || !self.can_manage(cx)),
@@ -322,7 +350,7 @@ impl DatabaseConnection {
                         "编辑数据库…",
                         assets::IconName::SquarePen,
                         move |this, window, cx| {
-                            this.mysql_database_request(
+                            this.database_actions().mysql_database_request(
                                 edit.clone(),
                                 MysqlRequest::DatabaseOptions(edit.table.database.clone()),
                                 window,
@@ -339,7 +367,7 @@ impl DatabaseConnection {
                         assets::IconName::Trash,
                         move |this, window, cx| {
                             if !drop
-                                .connection(this)
+                                .connection(&this.database)
                                 .is_some_and(|c| c.mysql_drop_available(&drop.table.database, cx))
                             {
                                 return;
@@ -356,7 +384,7 @@ impl DatabaseConnection {
                             cx.spawn_in(window, async move |view, cx| {
                                 if answer.await.unwrap_or(false) {
                                     let _ = view.update_in(cx, |this, window, cx| {
-                                        this.mysql_database_request(
+                                        this.database_actions().mysql_database_request(
                                             target.clone(),
                                             MysqlRequest::DropDatabase(
                                                 target.table.database.clone(),
@@ -412,9 +440,9 @@ impl DatabaseConnection {
                 "打开视图",
                 assets::IconName::FolderOpen,
                 move |this, window, cx| {
-                    if open.connection(this).is_some() {
+                    if open.connection(&this.database).is_some() {
                         this.database.select_connection(&open.connection);
-                        this.open_database_table(
+                        this.database_actions().open_database_table(
                             open.connection.clone(),
                             open.table.clone(),
                             window,
@@ -445,8 +473,8 @@ impl TableTarget {
             },
             assets::IconName::FileCode,
             move |this, window, cx| {
-                if target.connection(this).is_some() {
-                    this.show_object_definition(
+                if target.connection(&this.database).is_some() {
+                    this.database_actions().show_object_definition(
                         &target.connection,
                         &target.table.label(),
                         BrowseRequest::Mysql(MysqlRequest::Definition {
@@ -462,14 +490,14 @@ impl TableTarget {
     }
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn mysql_folder_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,
         connection: &DatabaseConnection,
         node: &Node,
         tree: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let Object::Folder { database, section } = &node.object else {
             return row.into_any_element();
@@ -485,7 +513,7 @@ impl Workbench {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if tree {
-                    this.select_database_object(
+                    this.database_actions().select_database_object(
                         selection_id.clone(),
                         selection.clone(),
                         false,
@@ -507,7 +535,9 @@ impl Workbench {
         })
         .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn open_mysql_item(
         &mut self,
         id: &str,
@@ -516,7 +546,7 @@ impl Workbench {
         procedure: bool,
         name: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let object = TableRef {
             database: db.into(),
@@ -549,9 +579,9 @@ impl Workbench {
         target: TableTarget,
         options: Option<(String, String)>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        if target.connection(self).is_none() {
+        if target.connection(self.database).is_none() {
             return;
         }
         let create = options.is_none();
@@ -592,7 +622,7 @@ impl Workbench {
                     "请输入有效的非系统数据库名"
                 );
                 let [charset, collation] = values.try_into().unwrap();
-                this.mysql_database_request(
+                this.database_actions().mysql_database_request(
                     target.clone(),
                     MysqlRequest::SaveDatabase {
                         name,
@@ -615,9 +645,9 @@ impl Workbench {
         target: TableTarget,
         request: MysqlRequest,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
-        let Some(connection) = target.connection(self) else {
+        let Some(connection) = target.connection(self.database) else {
             return;
         };
         let name = match &request {
@@ -630,8 +660,8 @@ impl Workbench {
             || (matches!(request, MysqlRequest::DropDatabase(_))
                 && !connection.mysql_drop_available(&name, cx))
         {
-            self.status = "请先完成当前操作，删除库前请关闭该库的表和查询标签。".into();
-            self.status_error = true;
+            self.status.message = "请先完成当前操作，删除库前请关闭该库的表和查询标签。".into();
+            self.status.error = true;
             cx.notify();
             return;
         }
@@ -641,8 +671,8 @@ impl Workbench {
         let response = match browser.load(BrowseRequest::Mysql(request)) {
             Ok(r) => r,
             Err(e) => {
-                self.status = format!("{e:#}");
-                self.status_error = true;
+                self.status.message = format!("{e:#}");
+                self.status.error = true;
                 cx.notify();
                 return;
             }
@@ -660,7 +690,7 @@ impl Workbench {
                 .context("会话退出，请刷新数据库目录核对结果")
                 .and_then(|r| r);
             let _ = view.update_in(cx, |this, window, cx| {
-                if target.connection(this).is_none() {
+                if target.connection(&this.database).is_none() {
                     return;
                 }
                 let index = this.database.connection_index(&target.connection).unwrap();
@@ -669,7 +699,7 @@ impl Workbench {
                     Ok(BrowseReply::Names(v)) if v.len() == 2 => {
                         if this.database.active.as_ref() == Some(&target.connection) {
                             let [charset, collation] = v.try_into().unwrap();
-                            this.mysql_database_form(
+                            this.database_actions().mysql_database_form(
                                 target,
                                 Some((charset, collation)),
                                 window,
@@ -678,16 +708,21 @@ impl Workbench {
                         }
                     }
                     Ok(BrowseReply::TableChanged) => {
-                        this.status = format!("已更新数据库目录 · {name}");
-                        this.status_error = false;
-                        this.load_database_catalog(target.connection, None, window, cx);
+                        this.status.message = format!("已更新数据库目录 · {name}");
+                        this.status.error = false;
+                        this.database_actions().load_database_catalog(
+                            target.connection,
+                            None,
+                            window,
+                            cx,
+                        );
                     }
                     r => {
-                        this.status = r.err().map_or_else(
+                        this.status.message = r.err().map_or_else(
                             || "数据库返回了不匹配的结果".into(),
                             |e| format!("{e:#}"),
                         );
-                        this.status_error = true;
+                        this.status.error = true;
                     }
                 }
                 cx.notify();

@@ -68,7 +68,13 @@ impl Sidebar {
                         .as_ref()
                         .is_some_and(|chat| &chat.question == input)
                 {
-                    view.send_chat2db(&target, window, cx);
+                    target.send(
+                        &mut view.database,
+                        view.workspace.module,
+                        &view.workspace.models.remote,
+                        window,
+                        cx,
+                    );
                 }
             },
         );
@@ -124,7 +130,7 @@ struct Target {
 impl Target {
     fn new(connection: &DatabaseConnection, query: usize) -> Option<Self> {
         let pane = connection.query_tabs.get(&query)?;
-        let draft = connection.drafts.get(&query)?;
+        let draft = connection.queries.current.get(&query)?;
         let kind = connection.profile.config.kind();
         chat2db::supports(kind).then(|| Self {
             connection: connection.profile.id.clone(),
@@ -150,10 +156,9 @@ impl Target {
         })
     }
 
-    fn index(&self, view: &Workbench) -> Option<usize> {
-        let index = view.database.connection_index(&self.connection)?;
-        (Self::new(&view.database.connections[index], self.query).as_ref() == Some(self))
-            .then_some(index)
+    fn index(&self, state: &DatabaseState) -> Option<usize> {
+        let index = state.connection_index(&self.connection)?;
+        (Self::new(&state.connections[index], self.query).as_ref() == Some(self)).then_some(index)
     }
 
     fn ready(&self, connection: &DatabaseConnection) -> bool {
@@ -166,17 +171,20 @@ impl Target {
                 .is_some_and(|pane| pane.connected && !pane.switching_database)
     }
 
-    fn active_index(&self, view: &Workbench) -> Option<usize> {
-        let index = self.index(view)?;
-        (view.workspace.module == Module::Database
-            && view.database.index() == Some(index)
-            && view.database.connections[index].browse.page
-                == DatabasePage::Query(Some(self.query)))
+    fn active_index(&self, state: &DatabaseState, module: Module) -> Option<usize> {
+        let index = self.index(state)?;
+        (module == Module::Database
+            && state.index() == Some(index)
+            && state.connections[index].browse.page == DatabasePage::Query(Some(self.query)))
         .then_some(index)
     }
 
-    fn sidebar_mut<'a>(&self, view: &'a mut Workbench, index: usize) -> Option<&'a mut Sidebar> {
-        view.database.connections[index]
+    fn sidebar_mut<'a>(
+        &self,
+        state: &'a mut DatabaseState,
+        index: usize,
+    ) -> Option<&'a mut Sidebar> {
+        state.connections[index]
             .query_tabs
             .get_mut(&self.query)?
             .chat2db
@@ -184,9 +192,9 @@ impl Target {
     }
 }
 
-impl Workbench {
-    pub(in crate::ui) fn reconcile_chat2db_models(&mut self) {
-        for connection in &mut self.database.connections {
+impl DatabaseState {
+    pub(in crate::ui) fn reconcile_chat2db_models(&mut self, models: &[RemoteModel]) {
+        for connection in &mut self.connections {
             for chat in connection
                 .query_tabs
                 .values_mut()
@@ -195,7 +203,7 @@ impl Workbench {
                 if chat
                     .model
                     .as_ref()
-                    .is_some_and(|selected| !self.workspace.models.remote.contains(selected))
+                    .is_some_and(|selected| !models.contains(selected))
                 {
                     chat.cancel();
                     chat.model = None;
@@ -205,7 +213,9 @@ impl Workbench {
             }
         }
     }
+}
 
+impl Workbench {
     pub(super) fn toggle_chat2db(
         &mut self,
         query: usize,
@@ -216,7 +226,7 @@ impl Workbench {
             return;
         };
         if Target::new(&self.database.connections[index], query)
-            .and_then(|target| target.active_index(self))
+            .and_then(|target| target.active_index(&self.database, self.workspace.module))
             .is_none()
         {
             return;
@@ -252,7 +262,7 @@ impl Workbench {
     }
 
     fn choose_chat2db_model(&mut self, target: &Target, id: &str, cx: &mut Context<Self>) {
-        let Some(index) = target.active_index(self) else {
+        let Some(index) = target.active_index(&self.database, self.workspace.module) else {
             return;
         };
         let Some(model) = self
@@ -265,7 +275,7 @@ impl Workbench {
         else {
             return;
         };
-        if let Some(chat) = target.sidebar_mut(self, index)
+        if let Some(chat) = target.sidebar_mut(&mut self.database, index)
             && chat.open
             && chat.pending.is_none()
         {
@@ -280,30 +290,38 @@ impl Workbench {
             cx.notify();
         }
     }
-
-    fn send_chat2db(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = target.active_index(self) else {
+}
+impl Target {
+    fn send(
+        &self,
+        state: &mut DatabaseState,
+        module: Module,
+        models: &[RemoteModel],
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let Some(index) = self.active_index(state, module) else {
             return;
         };
-        let connection = &self.database.connections[index];
-        let pane = &connection.query_tabs[&target.query];
+        let connection = &state.connections[index];
+        let pane = &connection.query_tabs[&self.query];
         let Some(chat) = pane.chat2db.as_ref() else {
             return;
         };
-        if !chat.send_ready() || !target.ready(connection) {
+        if !chat.send_ready() || !self.ready(connection) {
             return;
         }
         let Some(model) = chat
             .model
             .as_ref()
-            .filter(|model| self.workspace.models.remote.contains(model))
+            .filter(|model| models.contains(model))
             .cloned()
         else {
             return;
         };
         let question = chat.question.read(cx).value().trim().to_owned();
         if question.is_empty() {
-            target.sidebar_mut(self, index).unwrap().status = Some(("请输入查询问题".into(), true));
+            self.sidebar_mut(state, index).unwrap().status = Some(("请输入查询问题".into(), true));
             cx.notify();
             return;
         }
@@ -319,8 +337,8 @@ impl Workbench {
                 _ => None,
             })
             .collect();
-        let kind = target.kind;
-        let database = target.database.clone();
+        let kind = self.kind;
+        let database = self.database.clone();
         let catalog_reply = (kind != DriverKind::Redis).then(|| {
             connection
                 .browse
@@ -330,7 +348,7 @@ impl Workbench {
                 .and_then(|browser| {
                     browser.load(
                         if kind == DriverKind::Oracle
-                            && let Some(schema) = &target.schema
+                            && let Some(schema) = &self.schema
                         {
                             BrowseRequest::SchemaChat {
                                 database: database.clone(),
@@ -344,10 +362,10 @@ impl Workbench {
                     )
                 })
         });
-        let schema = target.schema.clone();
+        let schema = self.schema.clone();
         let (cancel, cancelled) = oneshot::channel();
         let ask = question.clone();
-        let chat = target.sidebar_mut(self, index).unwrap();
+        let chat = self.sidebar_mut(state, index).unwrap();
         let turn_index = chat.turns.len();
         chat.turns.push(ChatTurn {
             question,
@@ -397,20 +415,20 @@ impl Workbench {
                 let _ = reply.send(result);
             });
         if let Err(error) = worker {
-            target.sidebar_mut(self, index).unwrap().turns[turn_index].reply =
+            self.sidebar_mut(state, index).unwrap().turns[turn_index].reply =
                 Reply::Failed(format!("{}: {error}", tr("无法启动模型后台任务")));
             cx.notify();
             return;
         }
-        let request_target = target.clone();
+        let request_target = self.clone();
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = outcome
                 .await
                 .context("模型后台线程意外退出")
                 .and_then(|result| result);
             let _ = view.update_in(cx, |this, _, cx| {
-                if let Some(index) = request_target.index(this)
-                    && let Some(chat) = request_target.sidebar_mut(this, index)
+                if let Some(index) = request_target.index(&this.database)
+                    && let Some(chat) = request_target.sidebar_mut(&mut this.database, index)
                     && let Some(turn) = chat.turns.get_mut(turn_index)
                     && matches!(turn.reply, Reply::Waiting)
                 {
@@ -428,7 +446,7 @@ impl Workbench {
                 }
             });
         });
-        let chat = target.sidebar_mut(self, index).unwrap();
+        let chat = self.sidebar_mut(state, index).unwrap();
         chat.pending = Some(Pending {
             _cancel: cancel,
             _task: task,
@@ -436,31 +454,26 @@ impl Workbench {
         cx.notify();
     }
 
-    fn cancel_chat2db(&mut self, target: &Target, cx: &mut Context<Self>) {
-        if let Some(index) = target.active_index(self)
-            && let Some(chat) = target.sidebar_mut(self, index)
-        {
-            chat.cancel();
-            cx.notify();
-        }
+    fn active_sidebar<'a>(
+        &self,
+        state: &'a mut DatabaseState,
+        module: Module,
+    ) -> Option<&'a mut Sidebar> {
+        let index = self.active_index(state, module)?;
+        self.sidebar_mut(state, index)
     }
 
-    fn new_chat2db_conversation(&mut self, target: &Target, cx: &mut Context<Self>) {
-        if let Some(index) = target.active_index(self)
-            && let Some(chat) = target.sidebar_mut(self, index)
-            && chat.pending.is_none()
-        {
-            chat.reset_conversation();
-            cx.notify();
-        }
-    }
-
-    fn chat2db_command(&self, target: &Target, turn: usize) -> Option<&str> {
-        let index = target.active_index(self)?;
-        let connection = &self.database.connections[index];
-        let pane = &connection.query_tabs[&target.query];
+    fn command<'a>(
+        &self,
+        state: &'a DatabaseState,
+        module: Module,
+        turn: usize,
+    ) -> Option<&'a str> {
+        let index = self.active_index(state, module)?;
+        let connection = &state.connections[index];
+        let pane = &connection.query_tabs[&self.query];
         let chat = pane.chat2db.as_ref()?;
-        if !target.ready(connection) || pane.working() || !chat.open {
+        if !self.ready(connection) || pane.working() || !chat.open {
             return None;
         }
         match &chat.turns.get(turn)?.reply {
@@ -468,7 +481,9 @@ impl Workbench {
             _ => None,
         }
     }
+}
 
+impl Workbench {
     fn execute_chat2db_command(
         &mut self,
         target: &Target,
@@ -476,7 +491,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(command) = self.chat2db_command(target, turn).map(str::to_owned) else {
+        let Some(command) = target
+            .command(&self.database, self.workspace.module, turn)
+            .map(str::to_owned)
+        else {
             return;
         };
         let (read_only, title) = match target.kind {
@@ -523,7 +541,9 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             if confirmed.await.unwrap_or(false) {
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if view.chat2db_command(&target, turn) == Some(command.as_str()) {
+                    if target.command(&view.database, view.workspace.module, turn)
+                        == Some(command.as_str())
+                    {
                         view.run_database_command(QueryAction::RunGenerated(command), window, cx);
                     }
                 });

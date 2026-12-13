@@ -39,7 +39,7 @@ pub(super) enum ReleaseStatus {
 }
 
 #[derive(Default)]
-pub(super) enum ReleaseInstall {
+enum ReleaseInstall {
     #[default]
     Idle,
     Downloading {
@@ -54,7 +54,9 @@ pub(super) enum ReleaseInstall {
 }
 
 #[derive(Default)]
-pub(super) struct ReleaseSettings {
+pub(super) struct Updates {
+    pub(super) check: ReleaseCheck,
+    install: ReleaseInstall,
     executable: Option<PathBuf>,
     preferences: UpdatePreferences,
     error: Option<&'static str>,
@@ -197,62 +199,18 @@ fn release_job<T: Send + 'static>(
     Ok((cancel, result))
 }
 
-impl Workbench {
-    pub(super) fn initialize_release_updates(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.release_settings.executable = update::installed_executable();
-        if self.release_settings.executable.is_none() {
-            return;
-        }
-        match UpdatePreferences::load(&self.store) {
-            Ok(preferences) => self.release_settings.preferences = preferences,
-            Err(error) => {
-                log::warn!("读取 DevKit 更新设置失败: {error:#}");
-                self.release_settings.error = Some("无法读取更新设置。");
-                return;
-            }
-        }
-        if self.release_settings.preferences.auto_check {
-            let timer = cx.background_executor().timer(Duration::from_secs(3));
-            cx.spawn_in(window, async move |view, cx| {
-                timer.await;
-                let _ = view.update_in(cx, |this, window, cx| {
-                    if this.release_settings.preferences.auto_check
-                        && matches!(this.release_check, ReleaseCheck::Idle)
-                    {
-                        this.check_for_release(true, window, cx);
-                    }
-                });
-            })
-            .detach();
-        }
-    }
-
-    fn save_update_preferences(&mut self, preferences: UpdatePreferences) -> bool {
-        match preferences.save(&self.store) {
-            Ok(()) => {
-                self.release_settings.preferences = preferences;
-                self.release_settings.error = None;
-                true
-            }
-            Err(error) => {
-                log::warn!("保存 DevKit 更新设置失败: {error:#}");
-                self.release_settings.error = Some("无法保存更新设置。");
-                false
-            }
-        }
-    }
-
-    fn check_for_release(&mut self, automatic: bool, window: &Window, cx: &mut Context<Self>) {
-        if matches!(self.release_check, ReleaseCheck::Checking { .. })
+impl Updates {
+    fn check_for_release(&mut self, automatic: bool, window: &Window, cx: &mut Context<Workbench>) {
+        if matches!(self.check, ReleaseCheck::Checking { .. })
             || matches!(
-                self.release_install,
+                self.install,
                 ReleaseInstall::Downloading { .. } | ReleaseInstall::Ready { .. }
             )
         {
             return;
         }
-        self.release_install = ReleaseInstall::Idle;
-        self.release_check = match release_job("devkit-release-check", latest_release()) {
+        self.install = ReleaseInstall::Idle;
+        self.check = match release_job("devkit-release-check", latest_release()) {
             Ok((cancel, result)) => ReleaseCheck::Checking {
                 _task: cx.spawn_in(window, async move |view, cx| {
                     let _cancel_on_drop = cancel;
@@ -270,45 +228,9 @@ impl Workbench {
         cx.notify();
     }
 
-    fn finish_release_check(
-        &mut self,
-        result: Result<ReleaseStatus>,
-        automatic: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut show_notice = false;
-        self.release_check = match result {
-            Ok(status) => {
-                if self.release_settings.executable.is_some()
-                    && self.release_settings.error.is_none()
-                {
-                    let mut preferences = self.release_settings.preferences.clone();
-                    preferences.last_checked_at = Some(chrono::Utc::now());
-                    self.save_update_preferences(preferences);
-                }
-                show_notice = automatic
-                    && matches!(&status, ReleaseStatus::Available { tag, installer: Some(_), .. }
-                    if self.release_settings.preferences.ignored_version.as_ref() != Some(tag));
-                ReleaseCheck::Finished(status)
-            }
-            Err(error) => {
-                log::warn!("检查 DevKit 更新失败: {error:#}");
-                ReleaseCheck::Failed(error.to_string())
-            }
-        };
-        if show_notice {
-            self.open_update_notice(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn download_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.release_settings.executable.is_none()
-            || !matches!(
-                self.release_install,
-                ReleaseInstall::Idle | ReleaseInstall::Failed
-            )
+    fn download_release(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+        if self.executable.is_none()
+            || !matches!(self.install, ReleaseInstall::Idle | ReleaseInstall::Failed)
         {
             return;
         }
@@ -316,7 +238,7 @@ impl Workbench {
             tag,
             installer: Some(installer),
             ..
-        }) = &self.release_check
+        }) = &self.check
         else {
             return;
         };
@@ -333,7 +255,7 @@ impl Workbench {
                 })
                 .await
         });
-        self.release_install = match job {
+        self.install = match job {
             Ok((cancel, mut result)) => ReleaseInstall::Downloading {
                 percent: 0,
                 _task: cx.spawn_in(window, async move |view, cx| {
@@ -345,7 +267,7 @@ impl Workbench {
                             Ok(()) = updates.changed() => {
                                 let latest = *updates.borrow_and_update();
                                 let _ = view.update_in(cx, |this, window, cx| {
-                                    if let ReleaseInstall::Downloading { percent, .. } = &mut this.release_install {
+                                    if let ReleaseInstall::Downloading { percent, .. } = &mut this.updates.install {
                                         *percent = latest;
                                         window.refresh();
                                         cx.notify();
@@ -355,7 +277,7 @@ impl Workbench {
                         }
                     };
                     let _ = view.update_in(cx, |this, window, cx| {
-                        this.release_install = match result {
+                        this.updates.install = match result {
                             Ok(package) => ReleaseInstall::Ready { package, feedback: "" },
                             Err(error) => {
                                 log::warn!("下载 DevKit 更新失败: {error:#}");
@@ -376,18 +298,95 @@ impl Workbench {
         cx.notify();
     }
 
-    fn cancel_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.release_install, ReleaseInstall::Downloading { .. }) {
-            self.release_install = ReleaseInstall::Idle;
-        } else if matches!(self.release_check, ReleaseCheck::Checking { .. }) {
-            self.release_check = ReleaseCheck::Idle;
+    fn cancel_release(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+        if matches!(self.install, ReleaseInstall::Downloading { .. }) {
+            self.install = ReleaseInstall::Idle;
+        } else if matches!(self.check, ReleaseCheck::Checking { .. }) {
+            self.check = ReleaseCheck::Idle;
         }
         window.refresh();
         cx.notify();
     }
+}
+
+impl Workbench {
+    pub(super) fn initialize_release_updates(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.updates.executable = update::installed_executable();
+        if self.updates.executable.is_none() {
+            return;
+        }
+        match UpdatePreferences::load(&self.store) {
+            Ok(preferences) => self.updates.preferences = preferences,
+            Err(error) => {
+                log::warn!("读取 DevKit 更新设置失败: {error:#}");
+                self.updates.error = Some("无法读取更新设置。");
+                return;
+            }
+        }
+        if self.updates.preferences.auto_check {
+            let timer = cx.background_executor().timer(Duration::from_secs(3));
+            cx.spawn_in(window, async move |view, cx| {
+                timer.await;
+                let _ = view.update_in(cx, |this, window, cx| {
+                    if this.updates.preferences.auto_check
+                        && matches!(this.updates.check, ReleaseCheck::Idle)
+                    {
+                        this.updates.check_for_release(true, window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn save_update_preferences(&mut self, preferences: UpdatePreferences) -> bool {
+        match preferences.save(&self.store) {
+            Ok(()) => {
+                self.updates.preferences = preferences;
+                self.updates.error = None;
+                true
+            }
+            Err(error) => {
+                log::warn!("保存 DevKit 更新设置失败: {error:#}");
+                self.updates.error = Some("无法保存更新设置。");
+                false
+            }
+        }
+    }
+
+    fn finish_release_check(
+        &mut self,
+        result: Result<ReleaseStatus>,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut show_notice = false;
+        self.updates.check = match result {
+            Ok(status) => {
+                if self.updates.executable.is_some() && self.updates.error.is_none() {
+                    let mut preferences = self.updates.preferences.clone();
+                    preferences.last_checked_at = Some(chrono::Utc::now());
+                    self.save_update_preferences(preferences);
+                }
+                show_notice = automatic
+                    && matches!(&status, ReleaseStatus::Available { tag, installer: Some(_), .. }
+                    if self.updates.preferences.ignored_version.as_ref() != Some(tag));
+                ReleaseCheck::Finished(status)
+            }
+            Err(error) => {
+                log::warn!("检查 DevKit 更新失败: {error:#}");
+                ReleaseCheck::Failed(error.to_string())
+            }
+        };
+        if show_notice {
+            self.open_update_notice(window, cx);
+        }
+        cx.notify();
+    }
 
     fn confirm_release_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.release_install, ReleaseInstall::Ready { .. }) {
+        if !matches!(self.updates.install, ReleaseInstall::Ready { .. }) {
             return;
         }
         let answer = dialogs::confirm(
@@ -409,7 +408,7 @@ impl Workbench {
     }
 
     fn launch_release_installer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.release_settings.executable.is_none() {
+        if self.updates.executable.is_none() {
             return;
         }
         if let Some(feedback) = self.install_blocker(cx) {
@@ -418,8 +417,8 @@ impl Workbench {
         }
         self.save_before_exit(window, cx, |this, result, window, cx| {
             let feedback = if let Err(error) = result {
-                this.status = format!("关闭前保存工作区失败：{error:#}");
-                this.status_error = true;
+                this.status.message = format!("关闭前保存工作区失败：{error:#}");
+                this.status.error = true;
                 if error.is::<SaveConflict>() {
                     this.offer_workspace_recovery(window, cx);
                 }
@@ -430,7 +429,7 @@ impl Workbench {
                 feedback
             } else {
                 let (Some(executable), ReleaseInstall::Ready { package, .. }) =
-                    (&this.release_settings.executable, &mut this.release_install)
+                    (&this.updates.executable, &mut this.updates.install)
                 else {
                     return;
                 };
@@ -458,8 +457,8 @@ impl Workbench {
         } else if self.saves.busy()
             || self.saves.recovery.is_some()
             || self.api.request_changed()
-            || self.api.history_writes.active
-            || self.api.history_writes.pending()
+            || self.api.history_writes().active
+            || self.api.history_writes().pending()
             || self.database.submitting()
             || self.database.unsaved_edits(cx) != (false, false)
         {
@@ -477,7 +476,7 @@ impl Workbench {
     ) {
         if let ReleaseInstall::Ready {
             feedback: message, ..
-        } = &mut self.release_install
+        } = &mut self.updates.install
         {
             *message = feedback;
         }

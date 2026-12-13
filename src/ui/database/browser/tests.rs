@@ -147,9 +147,10 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
     }
     add_connection(&h, cx, "offline");
     h.update(cx, |view, window, cx| {
-        view.database.active = Some(view.database.connections[1].profile.id.clone());
-        view.open_database_table(
-            view.database.active.clone().unwrap(),
+        let id = view.database.connections[1].profile.id.clone();
+        view.database.active = Some(id.clone());
+        view.database_actions().open_database_table(
+            id,
             super::TableRef {
                 database: "indices".into(),
                 schema: None,
@@ -161,7 +162,7 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
     });
     h.settle(cx);
     let token = h.update(cx, |view, _, cx| {
-        view.stage_database_row_delete(0, cx);
+        view.database_actions().stage_database_row_delete(0, cx);
         for connection in &mut view.database.connections[..2] {
             connection.browse.nodes.clear();
         }
@@ -583,7 +584,8 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
     });
     let select = |cx: &mut TestAppContext, object| {
         h.update(cx, |v, w, cx| {
-            v.select_database_object(id.into(), object, true, w, cx)
+            v.database_actions()
+                .select_database_object(id.into(), object, true, w, cx)
         });
         h.settle(cx);
     };
@@ -658,7 +660,8 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
             .object
             .clone();
         c.browse.list_selection = Some(function);
-        v.open_list_selection(TableMode::Data, w, cx);
+        v.database_actions()
+            .open_list_selection(TableMode::Data, w, cx);
     });
     h.settle(cx);
     h.update(cx, |_, w, _| {
@@ -719,9 +722,9 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
     choose_schema(cx, "guest");
     h.update(cx, |v, _, cx| {
         let c = &v.database.connections[0];
-        assert_eq!(c.drafts[&1].schema.as_deref(), Some("guest"));
+        assert_eq!(c.queries.current[&1].schema.as_deref(), Some("guest"));
         assert!(c.query_is_dirty(1, cx));
-        assert_eq!(c.saved_queries[&1].schema.as_deref(), Some("sys"));
+        assert_eq!(c.queries.saved[&1].schema.as_deref(), Some("sys"));
         let pane = &c.query_tabs[&1];
         assert_eq!(pane.editor.read(cx).value().as_ref(), sql);
         assert_eq!(pane.execution.results[0].rows[0][1].text(), spid);
@@ -763,7 +766,9 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
 
     // Switching databases must also list schemas when the target tree node is closed.
     let other = if db == "tempdb" { "master" } else { "tempdb" };
-    h.update(cx, |v, w, cx| v.open_sql_query(0, 1, w, cx));
+    h.update(cx, |v, w, cx| {
+        v.database_actions().open_sql_query(0, 1, w, cx)
+    });
     h.settle(cx);
     cx.update_window(h.window.into(), |_, w, cx| {
         w.within("query-database-picker").click("input", cx)
@@ -779,21 +784,27 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
     choose_schema(cx, "INFORMATION_SCHEMA");
     h.update(cx, |v, _, _| {
         let c = &v.database.connections[0];
-        assert_eq!(c.drafts[&1].database, other);
-        assert_eq!(c.drafts[&1].schema.as_deref(), Some("INFORMATION_SCHEMA"));
+        assert_eq!(c.queries.current[&1].database, other);
+        assert_eq!(
+            c.queries.current[&1].schema.as_deref(),
+            Some("INFORMATION_SCHEMA")
+        );
         assert!(
             !Node::find(&c.browse.nodes, &Object::Database(other.into()))
                 .unwrap()
                 .loaded
         );
-        assert_eq!(c.saved_queries[&1].schema.as_deref(), Some("guest"));
+        assert_eq!(c.queries.saved[&1].schema.as_deref(), Some("guest"));
     });
     choose_connection_menu(&h, cx, 0, "显示系统对象");
     h.update(cx, |v, w, cx| {
         let c = &v.database.connections[0];
         assert!(matches!(c.browse.page, super::DatabasePage::Query(Some(1))));
-        assert_eq!(c.drafts[&1].database, other);
-        assert_eq!(c.drafts[&1].schema.as_deref(), Some("INFORMATION_SCHEMA"));
+        assert_eq!(c.queries.current[&1].database, other);
+        assert_eq!(
+            c.queries.current[&1].schema.as_deref(),
+            Some("INFORMATION_SCHEMA")
+        );
         assert_eq!(c.query_tabs[&1].editor.read(cx).value().as_ref(), sql);
         assert_eq!(
             w.find_by_label("选择模式").value(),
@@ -850,15 +861,16 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
             ..Default::default()
         };
         c.password = var("PASSWORD");
-        c.drafts.insert(4, scoped_query.clone());
-        c.saved_queries.insert(4, scoped_query);
+        c.queries.current.insert(4, scoped_query.clone());
+        c.queries.saved.insert(4, scoped_query);
         wb.database.connections.push(c);
     });
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let select = |cx: &mut TestAppContext, object| {
         h.update(cx, |wb, w, cx| {
-            wb.select_database_object("oracle".into(), object, true, w, cx)
+            wb.database_actions()
+                .select_database_object("oracle".into(), object, true, w, cx)
         });
         h.settle(cx);
     };
@@ -872,7 +884,7 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
             c.browse.error
         );
         assert_eq!(c.browse.nodes.len(), 1);
-        c.saved_queries[&4].schema.clone().unwrap()
+        c.queries.saved[&4].schema.clone().unwrap()
     });
     select(cx, db.clone());
     let owner = Object::Schema {
@@ -976,7 +988,7 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
     h.settle(cx);
     h.update(cx, |wb, _, _| {
         let c = &wb.database.connections[0];
-        assert_eq!(c.drafts[&0].schema.as_deref(), Some(other));
+        assert_eq!(c.queries.current[&0].schema.as_deref(), Some(other));
         assert_eq!(
             c.query_tabs[&0].execution.results[0].rows[0][0].text(),
             schema
@@ -992,7 +1004,7 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
     save_named_query(&h, cx, "模式查询");
     let reopened = h.reopen(cx);
     reopened.update(cx, |wb, _, _| {
-        let saved = &wb.database.connections[0].saved_queries;
+        let saved = &wb.database.connections[0].queries.saved;
         assert_eq!(saved[&0].schema.as_deref(), Some(other));
         assert_eq!(saved[&4].command, "SELECT 1 FROM DUAL");
     });
@@ -1033,9 +1045,13 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
             ..Default::default()
         };
         connection
-            .saved_queries
+            .queries
+            .saved
             .insert(scoped_query.id, scoped_query.clone());
-        connection.drafts.insert(scoped_query.id, scoped_query);
+        connection
+            .queries
+            .current
+            .insert(scoped_query.id, scoped_query);
         connection.password = setting("PASSWORD");
         view.database.connections.push(connection);
         cx.notify();
@@ -1061,10 +1077,10 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
     choose_connection_menu(&h, cx, 0, "显示系统对象");
     let schema_row = h.update(cx, |view, window, _| {
         let connection = &view.database.connections[0];
-        let saved = &connection.saved_queries[&90];
+        let saved = &connection.queries.saved[&90];
         assert_eq!(saved.database, "SYS");
         assert_eq!(saved.command, "SELECT 1 FROM DUAL");
-        assert_eq!(saved, &connection.drafts[&90]);
+        assert_eq!(saved, &connection.queries.current[&90]);
         let browse = &view.database.connections[0].browse;
         assert!(browse.error.is_none(), "{:?}", browse.error);
         if !initial_schema.is_empty() {
@@ -1436,7 +1452,7 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
                 node.children[1].system = true;
                 connection.browse.nodes.push(node);
             }
-            connection.insert_query(SqlDraft {
+            connection.queries.insert(SqlDraft {
                 database: connection.profile.config.database(),
                 schema: match kind {
                     DriverKind::Postgres => Some("public".into()),
@@ -1451,21 +1467,21 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
                 Some(0),
                 kind.language(),
                 String::new(),
-                Some(view.database.tab_orders.allocate()),
+                Some(view.database.tabs.allocate()),
                 window,
                 cx,
             );
             pane.connected = true;
             connection.query_tabs.insert(0, pane);
             view.database.connections.push(connection);
-            view.open_sql_query(index, 0, window, cx);
+            view.database_actions().open_sql_query(index, 0, window, cx);
         });
         h.settle(cx);
         if kind == DriverKind::SqlServer {
             h.select(cx, "query-schema-picker", 1);
             h.update(cx, |view, _, _| {
                 assert_eq!(
-                    view.database.connections[index].drafts[&0]
+                    view.database.connections[index].queries.current[&0]
                         .schema
                         .as_deref(),
                     Some("sales")
@@ -1540,7 +1556,7 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
         h.update(cx, |view, window, _| {
             let connection = &view.database.connections[index];
             assert_eq!(
-                connection.drafts[&0].command,
+                connection.queries.current[&0].command,
                 match kind {
                     DriverKind::Oracle | DriverKind::Dameng => "SELECT 1 AS N FROM DUAL;",
                     DriverKind::SqlServer => "SELECT DB_NAME() AS database_name;",
@@ -1591,7 +1607,8 @@ fn open_test_mongo_query(
             "{}",
             view.database.connections[0].main.message
         );
-        view.open_query_text(id, "test", None, source.into(), window, cx)
+        view.database_actions()
+            .open_query_text(id, "test", None, source.into(), window, cx)
             .unwrap()
     });
     h.settle(cx);
@@ -1705,7 +1722,7 @@ fn mongo_query_editor_completes_and_formats_with_undo(cx: &mut TestAppContext) {
     h.click(cx, "query-format-mongo");
     assert_eq!(value(cx), invalid);
     h.update(cx, |view, _, _| {
-        assert!(view.status.contains("美化脚本失败"))
+        assert!(view.status.message.contains("美化脚本失败"))
     });
 }
 
@@ -1970,7 +1987,11 @@ fn elasticsearch_new_query_runs_in_its_own_tab_and_reopens_after_refresh(cx: &mu
     h.update(cx, |v, w, cx| {
         let pane = &v.database.connections[0].query_tabs[&0];
         assert!(pane.connected, "{}", pane.message);
-        assert!(v.database.connections[0].drafts[&0].database.is_empty());
+        assert!(
+            v.database.connections[0].queries.current[&0]
+                .database
+                .is_empty()
+        );
         pane.editor
             .update(cx, |s, cx| s.set_value("GET /items/_search", w, cx));
     });
@@ -2048,13 +2069,13 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
     h.update(cx, |view, window, cx| {
         let connection = &mut view.database.connections[0];
         connection.main.connected = true;
-        connection.insert_query(SqlDraft {
+        connection.queries.insert(SqlDraft {
             schema: None,
             database: "test-only".into(),
             command: "SELECT 42".into(),
             ..SqlDraft::default()
         });
-        connection.saved_queries = connection.drafts.clone();
+        connection.queries.saved = connection.queries.current.clone();
         connection.query_tabs.insert(
             0,
             CommandPane::new(
@@ -2062,13 +2083,13 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
                 Some(0),
                 "sql",
                 "SELECT 42".into(),
-                Some(view.database.tab_orders.allocate()),
+                Some(view.database.tabs.allocate()),
                 window,
                 cx,
             ),
         );
         for database in ["test", archive] {
-            view.open_database_table(
+            view.database_actions().open_database_table(
                 "tabs".into(),
                 TableRef {
                     database: database.into(),
@@ -2142,7 +2163,7 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
         let connection = &view.database.connections[0];
         assert!(window.find("database-objects").visible());
         assert!(connection.query_tabs.is_empty());
-        assert_eq!(connection.drafts[&0].command, "SELECT 42");
+        assert_eq!(connection.queries.current[&0].command, "SELECT 42");
     });
 }
 
@@ -2183,10 +2204,17 @@ fn opening_existing_table_targets_its_own_connection(cx: &mut TestAppContext) {
     };
     h.update(cx, |view, window, cx| {
         for id in ["target", "active"] {
-            view.open_database_table(id.into(), table.clone(), window, cx);
+            view.database_actions()
+                .open_database_table(id.into(), table.clone(), window, cx);
         }
         assert_eq!(view.database.active.as_deref(), Some("active"));
-        view.open_database_table_mode("target".into(), table, TableMode::Structure, window, cx);
+        view.database_actions().open_database_table_mode(
+            "target".into(),
+            table,
+            TableMode::Structure,
+            window,
+            cx,
+        );
         assert!(view.database.connections[0].browse.tables[0].mode == TableMode::Structure);
         assert!(view.database.connections[1].browse.tables[0].mode == TableMode::Data);
     });
@@ -2209,7 +2237,7 @@ fn closing_all_tabs_releases_elasticsearch_paging(cx: &mut TestAppContext) {
         });
         c.main.connected = true;
         c.browse.session = Some(Browser::new(c.profile.config.clone(), String::new()).unwrap());
-        view.open_database_table(
+        view.database_actions().open_database_table(
             "search".into(),
             TableRef {
                 database: "indices".into(),
@@ -2269,7 +2297,7 @@ fn database_tab_menu_closes_targets_in_cross_connection_display_order(cx: &mut T
             let index = view.database.connection_index(id).unwrap();
             view.database.connections[index].main.connected = true;
             view.database.active = Some(id.into());
-            view.open_database_table(
+            view.database_actions().open_database_table(
                 id.into(),
                 TableRef {
                     database: "test-only".into(),
@@ -2337,19 +2365,19 @@ fn query_save_keeps_edits_during_a_locked_write_and_retries_the_click_snapshot(
     let editor = h.update(cx, |view, window, cx| {
         let connection = &mut view.database.connections[0];
         connection.main.connected = true;
-        let query = connection.insert_query(SqlDraft {
+        let query = connection.queries.insert(SqlDraft {
             command: "SELECT 1".into(),
             name: Some("snapshot".into()),
             ..SqlDraft::default()
         });
         assert_eq!(query, 0);
-        connection.saved_queries = connection.drafts.clone();
+        connection.queries.saved = connection.queries.current.clone();
         let pane = CommandPane::new(
             "queries".into(),
             Some(query),
             "sql",
             "SELECT 2".into(),
-            Some(view.database.tab_orders.allocate()),
+            Some(view.database.tabs.allocate()),
             window,
             cx,
         );
@@ -2368,7 +2396,7 @@ fn query_save_keeps_edits_during_a_locked_write_and_retries_the_click_snapshot(
             view.save_query("queries", 0, true, window, cx);
             assert!(view.saves.write.is_some());
             assert_eq!(
-                view.database.connections[0].saved_queries[&0].command,
+                view.database.connections[0].queries.saved[&0].command,
                 "SELECT 1"
             );
             editor.update(cx, |state, cx| state.replace_all(next, window, cx));
@@ -2376,8 +2404,13 @@ fn query_save_keeps_edits_during_a_locked_write_and_retries_the_click_snapshot(
         h.settle(cx);
         h.update(cx, |view, _, cx| {
             let connection = &view.database.connections[0];
-            assert_eq!(view.status_error, expected == "SELECT 1", "{}", view.status);
-            assert_eq!(connection.saved_queries[&0].command, expected);
+            assert_eq!(
+                view.status.error,
+                expected == "SELECT 1",
+                "{}",
+                view.status.message
+            );
+            assert_eq!(connection.queries.saved[&0].command, expected);
             assert!(connection.query_is_dirty(0, cx));
             assert_eq!(
                 connection.query_tabs[&0].editor.read(cx).value().as_ref(),
@@ -2402,11 +2435,11 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
     h.update(cx, |view, window, cx| {
         let connection = &mut view.database.connections[0];
         connection.main.connected = true;
-        connection.insert_query(SqlDraft {
+        connection.queries.insert(SqlDraft {
             command: "SELECT 1".into(),
             ..SqlDraft::default()
         });
-        connection.saved_queries = connection.drafts.clone();
+        connection.queries.saved = connection.queries.current.clone();
         connection.query_tabs.insert(
             0,
             CommandPane::new(
@@ -2414,13 +2447,13 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
                 Some(0),
                 "sql",
                 "SELECT 2".into(),
-                Some(view.database.tab_orders.allocate()),
+                Some(view.database.tabs.allocate()),
                 window,
                 cx,
             ),
         );
         for name in ["clean", "protected"] {
-            view.open_database_table(
+            view.database_actions().open_database_table(
                 "tabs".into(),
                 TableRef {
                     database: "test-only".into(),
@@ -2473,8 +2506,8 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
     h.update(cx, |view, _, _| {
         let connection = &view.database.connections[0];
         assert!(connection.query_tabs.is_empty());
-        assert_eq!(connection.drafts[&0].command, "SELECT 1");
-        assert_eq!(connection.saved_queries[&0].command, "SELECT 1");
+        assert_eq!(connection.queries.current[&0].command, "SELECT 1");
+        assert_eq!(connection.queries.saved[&0].command, "SELECT 1");
         assert_eq!(connection.browse.tables.len(), 1);
         assert_eq!(connection.browse.tables[0].object.name, "protected");
         assert!(connection.browse.tables[0].uncertain);
@@ -3437,7 +3470,7 @@ fn database_name_menu_closes_only_the_clicked_database(cx: &mut TestAppContext) 
             });
         let connection = &view.database.connections[0];
         assert!(window.try_find("database-query-page").is_none());
-        assert!(connection.drafts[&0].database.is_empty());
+        assert!(connection.queries.current[&0].database.is_empty());
         assert_eq!(
             connection.query_tabs[&0].editor.read(cx).value().as_ref(),
             r#"{"ping":1}"#
@@ -3449,7 +3482,7 @@ fn database_name_menu_closes_only_the_clicked_database(cx: &mut TestAppContext) 
     h.update(cx, |view, _, _| {
         let connection = &view.database.connections[0];
         let query = &connection.query_tabs[&0];
-        assert_eq!(connection.drafts[&0].database, "test");
+        assert_eq!(connection.queries.current[&0].database, "test");
         assert!(!query.error, "{}", query.message);
         assert!(!query.execution.results.is_empty());
     });
@@ -3579,13 +3612,13 @@ fn close_waits_for_alias_writes_and_query_execution(cx: &mut TestAppContext) {
         assert!(!view.saves.busy(), "exit started during alias write");
         let c = &mut view.database.connections[0];
         c.browse.index_alias_write = false;
-        let query = c.insert_query(SqlDraft::default());
+        let query = c.queries.insert(SqlDraft::default());
         let mut pane = super::CommandPane::new(
             "active".into(),
             Some(query),
             "sql",
             String::new(),
-            Some(view.database.tab_orders.allocate()),
+            Some(view.database.tabs.allocate()),
             window,
             cx,
         );
@@ -3619,11 +3652,11 @@ fn failed_connection_and_group_deletes_keep_the_session_and_drafts(cx: &mut Test
         let c = &mut view.database.connections[0];
         c.profile.group = Some("group".into());
         c.main.connected = true;
-        c.insert_query(SqlDraft {
+        c.queries.insert(SqlDraft {
             command: "SELECT 1".into(),
             ..Default::default()
         });
-        c.saved_queries = c.drafts.clone();
+        c.queries.saved = c.queries.current.clone();
         view.persist(cx);
     });
     h.settle(cx);
@@ -3635,7 +3668,8 @@ fn failed_connection_and_group_deletes_keep_the_session_and_drafts(cx: &mut Test
     for label in ["删除连接", "删除分组"] {
         if label == "删除连接" {
             h.update(cx, |view, window, cx| {
-                view.confirm_remove_database("member", window, cx)
+                view.database_actions()
+                    .confirm_remove_database("member", window, cx)
             });
         } else {
             choose_tree_menu(&h, cx, "database-group-header-0", "删除组");
@@ -3643,7 +3677,7 @@ fn failed_connection_and_group_deletes_keep_the_session_and_drafts(cx: &mut Test
         h.answer_confirmation(cx, label);
         h.settle(cx);
         h.update(cx, |view, _, _| {
-            assert!(view.status_error);
+            assert!(view.status.error);
             assert_eq!(view.database.snapshot(), before);
             assert!(view.database.connections[0].main.connected);
         });
@@ -3659,7 +3693,7 @@ fn failed_connection_and_group_deletes_keep_the_session_and_drafts(cx: &mut Test
     assert!(saved.queries.is_empty());
     assert!(saved.active_connection.is_none());
     h.update(cx, |view, _, _| {
-        assert!(!view.status_error);
+        assert!(!view.status.error);
         assert_eq!(view.database.snapshot(), saved);
     });
 }
@@ -3692,7 +3726,7 @@ fn delete_key_removes_only_the_focused_connection_after_confirmation(cx: &mut Te
     press(&h, cx, "delete");
     assert!(h.confirmation(cx).is_none());
     h.update(cx, |view, _, cx| {
-        assert!(view.database.search.read(cx).value().is_empty())
+        assert!(view.database.sidebar.search.read(cx).value().is_empty())
     });
 
     h.click(cx, ("database-connection", 1usize));
@@ -4208,14 +4242,15 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
     add_connection(&h, cx, "second");
     h.update(cx, |view, _, _| {
         for connection in &mut view.database.connections {
-            let id = connection.insert_query(SqlDraft {
+            let id = connection.queries.insert(SqlDraft {
                 database: "test-only".into(),
                 command: format!("SELECT '{}' AS draft", connection.profile.id),
                 ..Default::default()
             });
             connection
-                .saved_queries
-                .insert(id, connection.drafts[&id].clone());
+                .queries
+                .saved
+                .insert(id, connection.queries.current[&id].clone());
         }
     });
     h.click(cx, ("module", 1usize));
@@ -4229,7 +4264,7 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
         assert_eq!(connection.password, "SYNTHETIC_GROUP_SESSION_PASSWORD");
         assert_eq!(connection.generation, 0);
         assert_eq!(
-            connection.saved_queries[&0].command,
+            connection.queries.saved[&0].command,
             "SELECT 'first' AS draft"
         );
         group.id.clone()
@@ -4345,10 +4380,10 @@ fn groups_support_native_drag_rename_remove_and_persistence_without_losing_sessi
         assert!(view.database.connections[0].profile.group.is_none());
         assert_eq!(view.database.active.as_deref(), Some("second"));
         assert_eq!(
-            view.database.connections[0].saved_queries[&0].command,
+            view.database.connections[0].queries.saved[&0].command,
             "SELECT 'second' AS draft"
         );
-        assert_eq!(view.tabs[0].input.read(cx).value(), "原工具草稿");
+        assert_eq!(view.tools.tabs[0].input.read(cx).value(), "原工具草稿");
     });
     let saved = super::super::Store::at(h.directory.path().join("workspace.sqlite3"))
         .load()
@@ -4483,7 +4518,8 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
             let mut c = DatabaseConnection::new(profile, w, cx);
             c.password = value("PASSWORD");
             v.database.connections.push(c);
-            v.open_database_form(Some("scope"), None, w, cx);
+            v.database_actions()
+                .open_database_form(Some("scope"), None, w, cx);
             let form = v.database.form.as_ref().unwrap();
             assert_eq!(
                 form.values(cx).unwrap().0.config.database(),
@@ -4606,7 +4642,10 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
             h.answer_confirmation(cx, "取消");
             h.settle(cx);
             h.update(cx, |v, _, _| {
-                assert_eq!(v.database.connections[0].drafts[&0].database, original)
+                assert_eq!(
+                    v.database.connections[0].queries.current[&0].database,
+                    original
+                )
             });
             choose_query_database(&h, cx, &other);
             h.answer_confirmation(cx, "切换数据库");
@@ -4616,7 +4655,7 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
         h.update(cx, |v, w, cx| {
             let c = &mut v.database.connections[0];
             let pane = &c.query_tabs[&0];
-            assert_eq!(c.drafts[&0].database, other, "{}", pane.message);
+            assert_eq!(c.queries.current[&0].database, other, "{}", pane.message);
             assert_eq!(pane.editor.read(cx).value().as_ref(), inspect);
             assert!(pane.execution.results.is_empty());
             // Simulate a database removed on the server after its name was listed.
@@ -4661,10 +4700,13 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
         h.update(cx, |v, _, _| {
             let c = &v.database.connections[0];
             assert_eq!(
-                c.drafts[&1].database,
+                c.queries.current[&1].database,
                 if postgres { original.as_str() } else { "" }
             );
-            assert_eq!(c.drafts[&1].schema.as_deref(), postgres.then_some("public"));
+            assert_eq!(
+                c.queries.current[&1].schema.as_deref(),
+                postgres.then_some("public")
+            );
             assert_eq!(c.profile.config.database(), original);
         });
         if !postgres {
@@ -4704,11 +4746,15 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
                 assert_eq!(c.query_tabs[&1].editor.read(cx).value().as_ref(), draft_sql);
             });
             // Restore the assigned tab as well after the simulated workspace restart.
-            h.update(cx, |v, w, cx| v.open_sql_query(0, 0, w, cx));
+            h.update(cx, |v, w, cx| {
+                v.database_actions().open_sql_query(0, 0, w, cx)
+            });
             h.settle(cx);
         }
         h.click(cx, ("sql-query-close", 0usize));
-        h.update(cx, |v, w, cx| v.open_sql_query(0, 0, w, cx));
+        h.update(cx, |v, w, cx| {
+            v.database_actions().open_sql_query(0, 0, w, cx)
+        });
         h.settle(cx);
         h.click(cx, "database-execute");
         h.update(cx, |v, _, _| {
@@ -4749,14 +4795,15 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
                 group: None,
             };
             let mut connection = DatabaseConnection::new(profile, window, cx);
-            let query = connection.insert_query(SqlDraft {
+            let query = connection.queries.insert(SqlDraft {
                 database: value("DATABASE"),
                 command: "SELECT 37 AS untouched".into(),
                 ..Default::default()
             });
             connection
-                .saved_queries
-                .insert(query, connection.drafts[&query].clone());
+                .queries
+                .saved
+                .insert(query, connection.queries.current[&query].clone());
             connection.password = value("PASSWORD");
             view.database.connections.push(connection);
             view.database.active = Some("catalog-connection".into());
@@ -4874,7 +4921,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
             assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 100);
             assert_eq!(table.grid.read(cx).delegate().data.rows[0][0].text(), "1");
             assert_eq!(
-                connection.saved_queries[&saved_query].command,
+                connection.queries.saved[&saved_query].command,
                 "SELECT 37 AS untouched"
             );
         });
@@ -4952,7 +4999,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
         h.click(cx, folder);
         let query_name = h.update(cx, |view, _, _| {
             let connection = &view.database.connections[0];
-            super::query_object(saved_query, &connection.saved_queries[&saved_query])
+            super::query_object(saved_query, &connection.queries.saved[&saved_query])
                 .name()
                 .to_owned()
         });

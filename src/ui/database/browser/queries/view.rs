@@ -133,18 +133,20 @@ fn context_field(
         )
 }
 
-impl Workbench {
+impl DatabaseState {
     pub(super) fn active_command_pane(&mut self, query: Option<usize>) -> Option<&mut CommandPane> {
-        let index = self.database.index()?;
-        self.database.connections[index].pane_mut(query)
+        let index = self.index()?;
+        self.connections[index].pane_mut(query)
     }
+}
 
+impl DatabaseView<'_> {
     fn query_snippets(
         &self,
         pane: &CommandPane,
         kind: DriverKind,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let editor = &pane.editor;
         div()
@@ -226,9 +228,9 @@ impl Workbench {
     pub(in crate::ui::database) fn database_query_center(
         &self,
         query: Option<usize>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let body = div()
             .id(("module-workspace", Module::Database as usize))
             .test_support()
@@ -250,7 +252,7 @@ impl Workbench {
         };
         let config = &connection.profile.config;
         let kind = config.kind();
-        let draft = query.map(|i| &connection.drafts[&i]);
+        let draft = query.map(|i| &connection.queries.current[&i]);
         let database = draft
             .map(|d| d.database.clone())
             .unwrap_or_else(|| config.database());
@@ -282,7 +284,7 @@ impl Workbench {
                 .tooltip(format!(
                     "{} · {}",
                     tr("保存查询"),
-                    self.shortcut_label(Shortcut::SaveQuery)
+                    shortcuts::label(self.shortcuts, Shortcut::SaveQuery)
                 ))
                 .on_click(cx.listener(|this, _, w, cx| this.save_active_query(w, cx))),
             )
@@ -312,7 +314,7 @@ impl Workbench {
                         true,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let Some(pane) = this.active_command_pane(query) else {
+                        let Some(pane) = this.database.active_command_pane(query) else {
                             return;
                         };
                         let editor = pane.editor.clone();
@@ -339,7 +341,7 @@ impl Workbench {
                         true,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let Some(pane) = this.active_command_pane(query) else {
+                        let Some(pane) = this.database.active_command_pane(query) else {
                             return;
                         };
                         let formatted = pane.editor.update(cx, |state, cx| {
@@ -369,12 +371,12 @@ impl Workbench {
                 .selected(pane.show_snippets && chat.is_none())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(query) = query
-                        && let Some(pane) = this.active_command_pane(Some(query))
+                        && let Some(pane) = this.database.active_command_pane(Some(query))
                         && pane.chat2db.as_ref().is_some_and(|chat| chat.open)
                     {
                         pane.show_snippets = true;
                         this.toggle_chat2db(query, window, cx);
-                    } else if let Some(pane) = this.active_command_pane(query) {
+                    } else if let Some(pane) = this.database.active_command_pane(query) {
                         pane.show_snippets = !pane.show_snippets;
                         cx.notify();
                     }
@@ -396,7 +398,7 @@ impl Workbench {
                         .accessibility_label(label)
                         .selected(pane.side_by_side == side)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(pane) = this.active_command_pane(query) {
+                            if let Some(pane) = this.database.active_command_pane(query) {
                                 pane.side_by_side = side;
                                 cx.notify();
                             }
@@ -408,7 +410,7 @@ impl Workbench {
         let execute = tool_button("database-execute", assets::IconName::Play, "运行", can_run)
             .tooltip(format!(
                 "{} · {}",
-                self.shortcut_label(Shortcut::Run),
+                shortcuts::label(self.shortcuts, Shortcut::Run),
                 kind.command_hint()
             ))
             .on_click(cx.listener(|this, _, window, cx| this.run_database(window, cx)));
@@ -418,7 +420,9 @@ impl Workbench {
             "停止",
             can_stop,
         )
-        .on_click(cx.listener(|this, _, window, cx| this.cancel_database(window, cx)));
+        .on_click(
+            cx.listener(|this, _, window, cx| this.database_actions().cancel_database(window, cx)),
+        );
         let explain = kind.supports_explain().then(|| {
             tool_button("database-explain", assets::IconName::List, "解释", can_run)
                 .tooltip(tr("查看执行计划"))
@@ -550,7 +554,8 @@ impl Workbench {
                             .label(tr("连接查询"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(index) = this.database.index() {
-                                    this.connect_sql_query(index, i, window, cx);
+                                    this.database_actions()
+                                        .connect_sql_query(index, i, window, cx);
                                 }
                             })),
                     )
@@ -603,7 +608,7 @@ impl Workbench {
                 .child(resizable_panel().child(content))
                 .child(
                     resizable_panel()
-                        .size(px(f32::from(self.workspace.chat2db_width)))
+                        .size(px(f32::from(self.chat2db_width)))
                         .size_range(px(f32::from(min))..px(f32::from(max)))
                         .fixed()
                         .child(self.chat2db_sidebar(connection, query, chat, p, cx)),
@@ -660,7 +665,7 @@ impl Workbench {
                             .max_h(px(86.))
                             .overflow_y_scroll()
                             .when(pane.error, |status| {
-                                status.text_color(if self.workspace.dark {
+                                status.text_color(if self.dark {
                                     rgb(0xf299a7)
                                 } else {
                                     rgb(0xab3446)
@@ -682,7 +687,7 @@ impl Workbench {
         query: Option<usize>,
         pane: &CommandPane,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let report = pane.query_report.as_ref();
         let explaining = report.is_some_and(|report| report.explain);
@@ -708,7 +713,7 @@ impl Workbench {
                         report.page == QueryReportPage::Messages
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(pane) = this.active_command_pane(query) {
+                        if let Some(pane) = this.database.active_command_pane(query) {
                             pane.selected_result = None;
                             if let Some(report) = &mut pane.query_report {
                                 report.page = QueryReportPage::Messages;
@@ -725,7 +730,7 @@ impl Workbench {
                         .label(tr("摘要"))
                         .selected(report.page == QueryReportPage::Summary)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(pane) = this.active_command_pane(query)
+                            if let Some(pane) = this.database.active_command_pane(query)
                                 && let Some(report) = &mut pane.query_report
                             {
                                 report.page = QueryReportPage::Summary;
@@ -745,7 +750,7 @@ impl Workbench {
                             .label(tr("查询预览"))
                             .selected(report.page == QueryReportPage::Preview)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(pane) = this.active_command_pane(query)
+                                if let Some(pane) = this.database.active_command_pane(query)
                                     && let Some(report) = &mut pane.query_report
                                     && report.preview_rows.is_some()
                                 {

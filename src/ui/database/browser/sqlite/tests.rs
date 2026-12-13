@@ -87,14 +87,14 @@ fn sqlite_object_toolbar_targets_the_filtered_table(cx: &mut TestAppContext) {
     h.click(cx, ("database-object-list-row", 0usize));
     h.click(cx, "object-open-table");
     h.update(cx, |view, _, _| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert!(page.mode == TableMode::Data);
         assert_eq!(page.object.name, "Second");
     });
     h.click(cx, "database-objects-page");
     h.click(cx, "object-design-table");
     h.update(cx, |view, _, _| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert!(page.mode == TableMode::Structure);
         assert_eq!(page.object.name, "Second");
     });
@@ -293,14 +293,15 @@ fn database_tab_strip_reveals_new_tabs_and_scrolls_with_the_wheel(cx: &mut TestA
     open_table(cx, "early");
     h.update(cx, |view, window, cx| {
         for _ in 0..16 {
-            view.new_sql_query("overflow", "main", window, cx);
+            view.database_actions()
+                .new_sql_query("overflow", "main", window, cx);
         }
     });
     h.settle(cx);
 
     let assert_right = |cx: &mut TestAppContext, query| {
         h.update(cx, |view, window, _| {
-            let scroll = &view.database.tabs_scroll;
+            let scroll = &view.database.tabs.scroll;
             assert!(scroll.max_offset().x > px(0.));
             assert_eq!(scroll.offset().x, -scroll.max_offset().x);
             let strip = window.find("database-pages").bounds();
@@ -313,7 +314,7 @@ fn database_tab_strip_reveals_new_tabs_and_scrolls_with_the_wheel(cx: &mut TestA
     };
     let right = assert_right(cx, 15usize);
     let offset =
-        |cx: &mut TestAppContext| h.update(cx, |view, _, _| view.database.tabs_scroll.offset().x);
+        |cx: &mut TestAppContext| h.update(cx, |view, _, _| view.database.tabs.scroll.offset().x);
     let wheel = |cx: &mut TestAppContext, lines| {
         cx.update_window(h.window.into(), |_, window, cx| {
             window.scroll("database-pages", ScrollDelta::Lines(point(0., lines)), cx);
@@ -459,7 +460,7 @@ fn database_tabs_follow_opening_order_across_connections(cx: &mut TestAppContext
     let assert_table = |cx: &mut TestAppContext, id, value| {
         h.update(cx, |view, _, cx| {
             assert_eq!(view.database.active.as_deref(), Some(id));
-            let table = view.active_database_table_mut().unwrap();
+            let table = view.database.active_database_table_mut().unwrap();
             assert_eq!(table.object.name, "sample");
             assert_eq!(table.grid.read(cx).delegate().data.rows[0][0].text(), value);
         });
@@ -582,7 +583,8 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开表");
     let ids = |cx: &mut TestAppContext| {
         h.update(cx, |wb, _, cx| {
-            wb.active_database_table_mut()
+            wb.database
+                .active_database_table_mut()
                 .unwrap()
                 .grid
                 .read(cx)
@@ -664,7 +666,8 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
     assert_eq!(ids(cx), ["2", "1"]);
     h.update(cx, |wb, _, _| {
         assert!(
-            wb.active_database_table_mut()
+            wb.database
+                .active_database_table_mut()
                 .unwrap()
                 .error
                 .as_deref()
@@ -748,9 +751,9 @@ fn sqlite_filter_panel_and_file_wizards_apply_only_on_confirmation(cx: &mut Test
     assert_eq!(count(), 4);
     h.update(cx, |wb, _, _| {
         assert!(
-            wb.status_error && wb.status.contains("回滚"),
+            wb.status.error && wb.status.message.contains("回滚"),
             "{}",
-            wb.status
+            wb.status.message
         )
     });
 }
@@ -923,7 +926,7 @@ fn f5_refreshes_the_visible_data_page_without_discarding_edits(cx: &mut TestAppC
 
     let first_record = |cx: &mut TestAppContext| {
         h.update(cx, |view, _, cx| {
-            let table = view.active_database_table_mut().unwrap();
+            let table = view.database.active_database_table_mut().unwrap();
             let page = table.data.as_ref().unwrap().1;
             let grid = &table.grid.read(cx).delegate().data;
             (
@@ -963,14 +966,21 @@ fn f5_refreshes_the_visible_data_page_without_discarding_edits(cx: &mut TestAppC
     press(&h, cx, "f5");
     assert_eq!(first_record(cx), (1, "2".into(), "reopened".into()));
 
-    h.update(cx, |view, _, cx| view.stage_database_row_delete(0, cx));
+    h.update(cx, |view, _, cx| {
+        view.database_actions().stage_database_row_delete(0, cx)
+    });
     h.settle(cx);
     fixture
         .execute("UPDATE sample SET label = 'outside edit' WHERE id = 2", [])
         .unwrap();
     press(&h, cx, "f5");
     h.update(cx, |view, window, _| {
-        assert!(view.active_database_table_mut().unwrap().data_pending());
+        assert!(
+            view.database
+                .active_database_table_mut()
+                .unwrap()
+                .data_pending()
+        );
         assert_eq!(window.find("database-table-refresh").disabled(), Some(true));
     });
     assert_eq!(first_record(cx), (1, "2".into(), "reopened".into()));
@@ -1075,7 +1085,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     let panel_id = h.update(cx, |wb, w, _| {
         let id = (
             "database-table-column-panel",
-            wb.active_database_table_mut().unwrap().token,
+            wb.database.active_database_table_mut().unwrap().token,
         );
         assert!(w.try_find(id).is_none());
         id
@@ -1099,7 +1109,12 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
             w.find(("database-table-column", 1usize)).checked(),
             Some(false)
         );
-        let grid = wb.active_database_table_mut().unwrap().grid.read(cx);
+        let grid = wb
+            .database
+            .active_database_table_mut()
+            .unwrap()
+            .grid
+            .read(cx);
         assert_eq!(
             grid.delegate().visible_columns.as_deref(),
             Some(&[0, 2][..])
@@ -1150,6 +1165,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     h.settle(cx);
     h.update(cx, |wb, _, _| {
         let draft = wb
+            .database
             .active_database_table_mut()
             .unwrap()
             .draft
@@ -1177,13 +1193,23 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
             w.find(("database-table-column", 1usize)).checked(),
             Some(true)
         );
-        let grid = wb.active_database_table_mut().unwrap().grid.read(cx);
+        let grid = wb
+            .database
+            .active_database_table_mut()
+            .unwrap()
+            .grid
+            .read(cx);
         assert!(grid.delegate().visible_columns.is_none());
     });
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("替换".into())));
     choose_tree_menu(&h, cx, ("mysql-grid-cell", 4usize), "粘贴");
     h.update(cx, |wb, _, cx| {
-        let grid = wb.active_database_table_mut().unwrap().grid.read(cx);
+        let grid = wb
+            .database
+            .active_database_table_mut()
+            .unwrap()
+            .grid
+            .read(cx);
         assert_eq!(grid.delegate().data.rows[1][1].text(), "替换");
     });
     assert_eq!(
@@ -1197,7 +1223,8 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     h.click(cx, "database-table-transaction-start");
     h.update(cx, |wb, w, _| {
         assert!(
-            wb.active_database_table_mut()
+            wb.database
+                .active_database_table_mut()
                 .unwrap()
                 .transaction
                 .is_some()
@@ -1207,7 +1234,12 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     choose_tree_menu(&h, cx, ("database-grid-row-menu", 0usize), "复制");
     choose_tree_menu(&h, cx, ("database-grid-row-menu", 1usize), "粘贴整行");
     h.update(cx, |wb, _, cx| {
-        let grid = wb.active_database_table_mut().unwrap().grid.read(cx);
+        let grid = wb
+            .database
+            .active_database_table_mut()
+            .unwrap()
+            .grid
+            .read(cx);
         assert_eq!(
             grid.delegate().data.rows[1],
             [
@@ -1228,7 +1260,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     h.answer_confirmation(cx, "回滚事务");
     h.settle(cx);
     h.update(cx, |wb, _, cx| {
-        let table = wb.active_database_table_mut().unwrap();
+        let table = wb.database.active_database_table_mut().unwrap();
         assert!(table.transaction.is_none());
         assert_eq!(
             table.grid.read(cx).delegate().data.rows[1][1].text(),
@@ -1244,7 +1276,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     });
     choose_tree_menu(&h, cx, ("database-grid-row-menu", 1usize), "粘贴整行");
     h.update(cx, |wb, _, cx| {
-        let table = wb.active_database_table_mut().unwrap();
+        let table = wb.database.active_database_table_mut().unwrap();
         assert!(table.error.as_deref().unwrap().contains("第 2 行"));
         assert_eq!(
             table.grid.read(cx).delegate().data.rows[1][1].text(),
@@ -1269,7 +1301,8 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
 
     let width = |cx: &mut TestAppContext| {
         h.update(cx, |wb, _, cx| {
-            wb.active_database_table_mut()
+            wb.database
+                .active_database_table_mut()
                 .unwrap()
                 .grid
                 .read(cx)
@@ -1328,7 +1361,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     };
     assert_eq!(labels(), ["first", "more\tdata"]);
     h.update(cx, |view, _, cx| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
         assert_eq!(page.grid.read(cx).delegate().data.rows[0][1].text(), "");
     });
@@ -1344,7 +1377,7 @@ fn table_toolbar_and_grid_menus_act_on_the_clicked_data(cx: &mut TestAppContext)
     h.settle(cx);
     assert_eq!(labels(), ["first", "changed elsewhere"]);
     h.update(cx, |view, _, _| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert!(page.error.as_ref().unwrap().contains("删除失败"));
         assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
     });
@@ -1443,7 +1476,7 @@ fn wide_table_scrollbar_reaches_last_column_and_stays_above_paging(cx: &mut Test
     let panel_id = h.update(cx, |wb, _, _| {
         (
             "database-table-column-panel",
-            wb.active_database_table_mut().unwrap().token,
+            wb.database.active_database_table_mut().unwrap().token,
         )
     });
     cx.update_window(h.window.into(), |_, w, cx| {
@@ -1503,7 +1536,8 @@ fn sqlite_query_formats_the_editor_and_shows_run_reports(cx: &mut TestAppContext
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let query = h.update(cx, |view, window, cx| {
-        view.open_query_text("query-report", "main", None, source.into(), window, cx)
+        view.database_actions()
+            .open_query_text("query-report", "main", None, source.into(), window, cx)
             .unwrap()
     });
     h.settle(cx);
@@ -1609,7 +1643,8 @@ fn wide_query_result_scrollbar_reaches_the_last_column(cx: &mut TestAppContext) 
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     h.update(cx, |view, window, cx| {
-        view.new_sql_query("wide-query", "main", window, cx)
+        view.database_actions()
+            .new_sql_query("wide-query", "main", window, cx)
     });
     h.settle(cx);
 
@@ -1869,7 +1904,7 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
     h.click(cx, ("sql-query-close", 0usize));
     h.click(cx, "query-close-discard");
     h.update(cx, |wb, _, _| {
-        assert!(!wb.database.connections[0].drafts.contains_key(&0))
+        assert!(!wb.database.connections[0].queries.current.contains_key(&0))
     });
 
     open(cx);
@@ -1902,7 +1937,9 @@ fn query_tabs_only_persist_explicitly_saved_text(cx: &mut TestAppContext) {
     assert_eq!(read_saved(), "SELECT 2;");
     h.click(cx, ("sql-query-close", 1usize));
     h.click(cx, "query-close-discard");
-    h.update(cx, |wb, w, cx| wb.open_sql_query(0, 1, w, cx));
+    h.update(cx, |wb, w, cx| {
+        wb.database_actions().open_sql_query(0, 1, w, cx)
+    });
     h.settle(cx);
     h.update(cx, |wb, _, cx| {
         assert_eq!(
@@ -2201,7 +2238,7 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
     h.update(cx, |v, _, _| {
         let c = &v.database.connections[0];
         assert_eq!(c.query_tabs[&0].execution.results[0].rows[0][0].text(), "2");
-        assert_eq!(c.drafts[&0].database, "main");
+        assert_eq!(c.queries.current[&0].database, "main");
         assert!(
             v.database.snapshot().queries.is_empty(),
             "执行查询不能保存草稿"
@@ -2212,7 +2249,7 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
     h.update(cx, |v, w, _| {
         assert!(w.try_find(query_arrow).is_none());
         assert_eq!(
-            v.database.connections[0].saved_queries[&0].name.as_deref(),
+            v.database.connections[0].queries.saved[&0].name.as_deref(),
             Some("统计条数")
         );
     });
@@ -2305,7 +2342,7 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
     click(cx, "script-browse");
     h.choose_path(cx, &script);
     h.update(cx, |v, _, _| {
-        assert_eq!(v.database.connections[0].drafts.len(), 1)
+        assert_eq!(v.database.connections[0].queries.current.len(), 1)
     });
     let wait_log = |cx: &mut TestAppContext, expected: &str| {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2357,7 +2394,7 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
     h.update(cx, |v, _, _| {
         let c = &v.database.connections[0];
         assert!(c.main.connected && c.query_tabs[&1].connected);
-        assert!(c.drafts[&1].command.is_empty());
+        assert!(c.queries.current[&1].command.is_empty());
     });
     choose_connection_menu(&h, cx, 0, "编辑连接");
     let created = h.directory.path().join("新建.sqlite3");
@@ -2545,7 +2582,7 @@ fn sqlite_new_table_menus_open_visual_designer_and_save_to_main(cx: &mut TestApp
     h.click(cx, "new-table-save");
     h.settle(cx);
     h.update(cx, |view, window, _| {
-        assert!(!view.status_error, "{}", view.status);
+        assert!(!view.status.error, "{}", view.status.message);
         let c = &view.database.connections[0];
         assert!(c.browse.designs.is_empty() && c.query_tabs.is_empty());
         let created = super::object("new items");
@@ -2623,7 +2660,7 @@ fn sqlite_new_table_menus_open_visual_designer_and_save_to_main(cx: &mut TestApp
     h.click(cx, ("database-close-design", key));
     h.click(cx, "save-changes-save");
     h.update(cx, |view, _, _| {
-        assert!(!view.status_error, "{}", view.status);
+        assert!(!view.status.error, "{}", view.status.message);
         let browse = &view.database.connections[0].browse;
         assert_eq!(browse.tables.len(), 1);
         assert!(browse.designs.is_empty() && browse.page == DatabasePage::Objects);
@@ -2740,7 +2777,7 @@ fn sqlite_table_menus_share_design_and_save_field_changes_atomically(cx: &mut Te
     });
     h.click(cx, ("database-structure-part", 1usize));
     h.update(cx, |view, _, cx| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert_eq!(
             table.grid.read(cx).delegate().data.rows[0][0].text(),
             "items_label"
@@ -2764,14 +2801,19 @@ fn sqlite_table_menus_share_design_and_save_field_changes_atomically(cx: &mut Te
     assert_eq!(h.confirmation(cx).unwrap().1, "是否保存对表的更改？");
     h.click(cx, "save-changes-cancel");
     h.update(cx, |view, _, _| {
-        assert!(view.active_database_table_mut().unwrap().design_dirty());
+        assert!(
+            view.database
+                .active_database_table_mut()
+                .unwrap()
+                .design_dirty()
+        );
     });
     h.click(cx, close);
     h.click(cx, "save-changes-save");
     h.answer_confirmation(cx, "保存并删除字段");
     h.settle(cx);
     h.update(cx, |view, _, _| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert!(table.design_dirty());
         assert!(table.error.as_ref().unwrap().contains("items_label"));
     });
@@ -2805,7 +2847,7 @@ fn sqlite_table_menus_share_design_and_save_field_changes_atomically(cx: &mut Te
     h.answer_confirmation(cx, "保存并删除字段");
     h.settle(cx);
     h.update(cx, |view, _, _| {
-        assert!(!view.status_error, "{}", view.status);
+        assert!(!view.status.error, "{}", view.status.message);
         assert!(view.database.connections[0].browse.tables.is_empty());
     });
     assert_eq!(field_names(), ["id", "display_name", "new_field"]);
@@ -2827,7 +2869,7 @@ fn sqlite_table_menus_share_design_and_save_field_changes_atomically(cx: &mut Te
     h.click(cx, "database-objects-page");
     choose_tree_menu(&h, cx, row, "设计表");
     h.update(cx, |view, window, _| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert!(table.error.is_none(), "{:?}", table.error);
         assert!(window.find("new-table-add-column").visible());
         let columns = &table.structure.as_ref().unwrap().0;
@@ -2860,8 +2902,14 @@ fn sqlite_table_menus_share_design_and_save_field_changes_atomically(cx: &mut Te
     h.click(cx, save);
     h.settle(cx);
     h.update(cx, |view, _, _| {
-        assert!(!view.status_error, "{}", view.status);
-        assert!(!view.active_database_table_mut().unwrap().design_dirty());
+        assert!(!view.status.error, "{}", view.status.message);
+        assert!(
+            !view
+                .database
+                .active_database_table_mut()
+                .unwrap()
+                .design_dirty()
+        );
     });
     assert_eq!(layout(), ("BLOB".into(), 1, 1));
     assert_eq!(
@@ -2911,8 +2959,14 @@ fn sqlite_table_menus_share_design_and_save_field_changes_atomically(cx: &mut Te
     );
     h.click(cx, save);
     h.update(cx, |view, _, _| {
-        assert!(!view.status_error, "{}", view.status);
-        assert!(!view.active_database_table_mut().unwrap().design_dirty());
+        assert!(!view.status.error, "{}", view.status.message);
+        assert!(
+            !view
+                .database
+                .active_database_table_mut()
+                .unwrap()
+                .design_dirty()
+        );
     });
     assert_eq!(indexes(), ["by_id", "by_label", "sqlite_autoindex_items_1"]);
     assert!(
@@ -2986,7 +3040,7 @@ fn sqlite_catalog_opens_index_design_and_stages_a_trigger_on_its_table(cx: &mut 
     let index = object_list_row(&h, cx, "by_name");
     choose_tree_menu(&h, cx, index, "设计索引");
     h.update(cx, |view, _, _| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert_eq!(page.object.name, "items");
         assert_eq!(page.structure_index, 1);
         assert!(!page.design_dirty());
@@ -3016,7 +3070,7 @@ fn sqlite_catalog_opens_index_design_and_stages_a_trigger_on_its_table(cx: &mut 
     h.click(cx, "sqlite-design-table-confirm");
     h.settle(cx);
     h.update(cx, |view, window, _| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert_eq!(page.object.name, "items");
         assert_eq!(page.structure_index, 4);
         assert!(page.design_dirty());
@@ -3137,7 +3191,7 @@ fn sqlite_constraint_trigger_and_option_pages_share_the_design_draft(cx: &mut Te
     );
     h.click(cx, "new-table-save");
     h.update(cx, |view, _, _| {
-        assert!(!view.status_error, "{}", view.status)
+        assert!(!view.status.error, "{}", view.status.message)
     });
     assert!(ddl().contains("uq_label") && ddl().contains("ck_label"));
     assert!(ddl().contains("WITHOUT ROWID, STRICT"));
@@ -3169,7 +3223,7 @@ fn sqlite_constraint_trigger_and_option_pages_share_the_design_draft(cx: &mut Te
     assert!(ddl().contains("DEFAULT ('valid')"));
     h.click(cx, "new-table-save");
     h.update(cx, |view, _, _| {
-        assert!(!view.status_error, "{}", view.status)
+        assert!(!view.status.error, "{}", view.status.message)
     });
     assert!(!ddl().contains("DEFAULT"));
     assert_eq!(label(), "valid");
@@ -3220,7 +3274,9 @@ fn sqlite_copy_submenu_preserves_generated_columns_and_partial_indexes(cx: &mut 
         .unwrap();
         h.settle(cx);
         h.click(cx, "ok");
-        h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
+        h.update(cx, |v, _, _| {
+            assert!(!v.status.error, "{}", v.status.message)
+        });
         let count = db
             .query_row("SELECT count(*) FROM items_copy", [], |r| {
                 r.get::<_, i64>(0)
@@ -3251,7 +3307,7 @@ fn sqlite_copy_submenu_preserves_generated_columns_and_partial_indexes(cx: &mut 
                 .unwrap();
             h.settle(cx);
             h.click(cx, "ok");
-            h.update(cx, |v, _, _| assert!(v.status_error));
+            h.update(cx, |v, _, _| assert!(v.status.error));
             assert_eq!(
                 db.query_row("SELECT count(*) FROM items_copy", [], |r| r
                     .get::<_, i64>(0))

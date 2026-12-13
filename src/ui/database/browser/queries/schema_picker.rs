@@ -35,7 +35,7 @@ impl QuerySchemaPicker {
             let Some(pane) = c.query_tabs.get_mut(&query) else {
                 return;
             };
-            let draft = c.drafts.get_mut(&query).unwrap();
+            let draft = c.queries.current.get_mut(&query).unwrap();
             if draft.schema.as_deref() == Some(schema.as_str()) {
                 return;
             }
@@ -83,7 +83,8 @@ impl QuerySchemaPicker {
                         pane.busy = false;
                         match result {
                             Ok(r) if r.error.is_none() && !r.disconnected => {
-                                c.drafts.get_mut(&query).unwrap().schema = Some(schema.clone());
+                                c.queries.current.get_mut(&query).unwrap().schema =
+                                    Some(schema.clone());
                                 select.update(cx, |s, cx| {
                                     s.set_selected_value(&schema.into(), w, cx)
                                 });
@@ -244,7 +245,7 @@ impl DatabaseConnection {
         let show_system = self.shows_system_objects();
         if let Some(items) = self.cached_query_schemas(database) {
             for (query, pane) in &mut self.query_tabs {
-                let draft = &self.drafts[query];
+                let draft = &self.queries.current[query];
                 if draft.database == database
                     && let Some(picker) = &mut pane.schema_picker
                 {
@@ -262,7 +263,12 @@ impl DatabaseConnection {
         let show_system = self.shows_system_objects();
         for (query, pane) in &self.query_tabs {
             if let Some(picker) = &pane.schema_picker {
-                picker.apply_visibility(show_system, self.drafts[query].schema.as_deref(), w, cx);
+                picker.apply_visibility(
+                    show_system,
+                    self.queries.current[query].schema.as_deref(),
+                    w,
+                    cx,
+                );
             }
             pane.editor
                 .update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
@@ -275,7 +281,7 @@ impl DatabaseConnection {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        let draft = &self.drafts[&query];
+        let draft = &self.queries.current[&query];
         let cached = self.cached_query_schemas(&draft.database);
         let show_system = self.shows_system_objects();
         let Some(picker) = self
@@ -322,7 +328,12 @@ impl DatabaseConnection {
                 if c.generation != generation {
                     return;
                 }
-                let Some(draft) = c.drafts.get(&query).filter(|d| d.database == database) else {
+                let Some(draft) = c
+                    .queries
+                    .current
+                    .get(&query)
+                    .filter(|d| d.database == database)
+                else {
                     return;
                 };
                 let Some(picker) = c

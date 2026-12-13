@@ -1,11 +1,11 @@
 use super::*;
 
-impl Workbench {
-    pub(super) fn api_resource_form(
+impl ApiActions<'_> {
+    pub(super) fn resource_form(
         &mut self,
         operation: ResourceOperation,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         if self.request_saving(cx) {
             return;
@@ -76,7 +76,7 @@ impl Workbench {
                 }
             }
             if parents.is_empty() {
-                self.api_resource_form(
+                self.resource_form(
                     ResourceOperation::Create(ContainerKind::Project),
                     window,
                     cx,
@@ -126,6 +126,9 @@ impl Workbench {
         self.api.error = false;
         cx.notify();
     }
+}
+
+impl Workbench {
     pub(super) fn api_save_resource(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.api.resource else {
             return;
@@ -173,7 +176,7 @@ impl Workbench {
                             this.api.result(Err(error));
                             return;
                         }
-                        this.api_close_overlay();
+                        this.api_actions().close_overlay();
                         this.api.message = tr("已另存到请求库").into();
                         this.api.focus(window, cx);
                     });
@@ -236,7 +239,8 @@ impl Workbench {
                         this.api.result(Err(error));
                         return;
                     }
-                    this.api_resource_saved(id, moving, renaming, window, cx);
+                    this.api_actions()
+                        .resource_saved(id, moving, renaming, window, cx);
                 })
             }
             Err(error) => {
@@ -245,13 +249,16 @@ impl Workbench {
             }
         }
     }
-    fn api_resource_saved(
+}
+
+impl ApiActions<'_> {
+    fn resource_saved(
         &mut self,
         resource_id: String,
         moving: bool,
         renaming: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let updated = self.api.saved.requests.iter().find(|r| r.id == resource_id);
         if let Some(updated) = updated
@@ -269,7 +276,7 @@ impl Workbench {
                 });
             }
         }
-        self.api.selected_container = if moving {
+        self.api.browser.selected_container = if moving {
             updated.and_then(|r| r.parent.clone())
         } else {
             self.api
@@ -285,14 +292,18 @@ impl Workbench {
                 .saved
                 .containers
                 .iter()
-                .find(|c| Some(&c.id) == self.api.selected_container.as_ref())
+                .find(|c| Some(&c.id) == self.api.browser.selected_container.as_ref())
                 .and_then(|c| c.parent.as_ref())
         } else {
             None
         };
-        for collapsed in [&mut self.api.collapsed, &mut self.api.search_collapsed] {
+        for collapsed in [
+            &mut self.api.browser.collapsed,
+            &mut self.api.browser.search_collapsed,
+        ] {
             collapsed.retain(|id| {
-                Some(id) != self.api.selected_container.as_ref() && Some(id) != destination_project
+                Some(id) != self.api.browser.selected_container.as_ref()
+                    && Some(id) != destination_project
             });
         }
         self.api.resource = None;
@@ -302,17 +313,18 @@ impl Workbench {
         self.api.focus(window, cx);
         cx.notify();
     }
-    pub(super) fn api_resource_action(
+
+    pub(super) fn resource_action(
         &mut self,
         action: ResourceAction,
         id: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         if self.request_saving(cx) {
             return;
         }
-        self.api_open_page(Page::Requests, window, cx);
+        self.open_page(Page::Requests, window, cx);
         self.api.action = Some((action, id.clone()));
         if matches!(action, ResourceAction::Run) {
             self.api.error = false;
@@ -330,7 +342,7 @@ impl Workbench {
             }
         }
         if matches!(action, ResourceAction::Curl) {
-            let result = self.api_sync_request(false, window, cx).and_then(|()| {
+            let result = self.sync_request(false, window, cx).and_then(|()| {
                 let request = self.api.request_by_id(&id).context("请求不存在")?;
                 api::transport::curl(request, self.api.saved.environment_variables())
             });
@@ -347,6 +359,9 @@ impl Workbench {
         }
         cx.notify();
     }
+}
+
+impl Workbench {
     pub(super) fn api_confirm_resource_action(
         &mut self,
         window: &mut Window,
@@ -361,20 +376,21 @@ impl Workbench {
                 let tabs = self.api.saved.open_tabs.clone();
                 let mut saved = self.api.snapshot();
                 if let Err(error) = saved.remove_resource(&id) {
-                    self.api_close_overlay();
+                    self.api_actions().close_overlay();
                     self.api.result(Err(error));
                     cx.notify();
                     return;
                 }
                 self.api_write_requests(saved, window, cx, move |this, result, window, cx| {
-                    this.api_close_overlay();
+                    this.api_actions().close_overlay();
                     if let Err(error) = result {
                         this.api.result(Err(error));
                         return;
                     }
                     this.api.execution.cancel();
-                    this.api.selected_container = None;
-                    this.api_reconcile_requests(active, tabs, window, cx);
+                    this.api.browser.selected_container = None;
+                    this.api_actions()
+                        .reconcile_requests(active, tabs, window, cx);
                     this.api.focus(window, cx);
                 });
             }
@@ -382,14 +398,15 @@ impl Workbench {
                 let Some(plan) = self.api.batch_plan.take() else {
                     return;
                 };
-                self.api_close_overlay();
+                self.api_actions().close_overlay();
                 self.api.focus(window, cx);
                 let requests = plan
                     .requests
                     .into_iter()
                     .filter_map(|(request, enabled)| enabled.then_some(request))
                     .collect();
-                self.api_run(requests, true, plan.stop_on_failure, window, cx);
+                self.api_actions()
+                    .run(requests, true, plan.stop_on_failure, window, cx);
             }
             ResourceAction::Curl => {
                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -406,14 +423,14 @@ impl Workbench {
                     HistoryMutation::Delete(id)
                 };
                 self.api_write_history(change, window, cx);
-                self.api_close_overlay();
+                self.api_actions().close_overlay();
                 self.api.focus(window, cx);
             }
             ResourceAction::ClearHistoryRange => {
-                if let Some(range) = self.api.history_list.range.clone() {
+                if let Some(range) = self.api.history.list.range.clone() {
                     self.api_write_history(HistoryMutation::ClearRange(range), window, cx);
                 }
-                self.api_close_overlay();
+                self.api_actions().close_overlay();
                 self.api.focus(window, cx);
             }
             ResourceAction::DownloadResponse { history } => {
@@ -423,14 +440,15 @@ impl Workbench {
                         .filter(|entry| entry.id == id)
                         .and_then(|entry| entry.output.response.as_ref())
                 } else {
-                    self.api.responses.get(&id)
+                    self.api.outputs.responses.get(&id)
                 };
                 if let Some(response) = response {
                     let pretty = if history {
                         self.api
-                            .history_detail
+                            .history
+                            .detail
                             .as_ref()
-                            .filter(|_| self.api.selected_history.as_deref() == Some(&id))
+                            .filter(|_| self.api.history.selected.as_deref() == Some(&id))
                             .and_then(|detail| detail.response.pretty_text(response, false, cx))
                     } else {
                         self.api.pretty_response_text(&id, response, cx)
@@ -440,7 +458,7 @@ impl Workbench {
                         Some(text) => (Arc::from(text.into_bytes()), "response.txt"),
                         None => (response.body.clone(), "response.bin"),
                     };
-                    self.api_save_bytes(bytes, filename, window, cx);
+                    self.api_actions().save_bytes(bytes, filename, window, cx);
                 }
             }
             ResourceAction::ResponseToBody => {

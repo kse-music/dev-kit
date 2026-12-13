@@ -80,16 +80,16 @@ fn json_example(p: Palette, accent: Hsla, cx: &App) -> impl IntoElement {
         )
 }
 
-impl Workbench {
-    pub(super) fn tool_start(&self, cx: &mut Context<Self>) -> AnyElement {
-        container_query(
-            cx.processor(|this, area: Size<Pixels>, _, cx| this.start_content(area.width, cx)),
-        )
+impl ToolView<'_> {
+    pub(super) fn tool_start(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        container_query(cx.processor(|this, area: Size<Pixels>, _, cx| {
+            this.tool_view().start_content(area.width, cx)
+        }))
         .into_any_element()
     }
 
-    fn start_content(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let dark = self.workspace.dark;
+    fn start_content(&self, width: Pixels, cx: &Context<Workbench>) -> impl IntoElement + use<> {
+        let dark = self.dark;
         let p = Palette::new(dark);
         let columns = if width < ui_px(560.) {
             1

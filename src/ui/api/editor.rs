@@ -227,12 +227,12 @@ impl RequestEditor {
         Ok(())
     }
 }
-impl Workbench {
-    pub(super) fn api_sync_request(
+impl ApiActions<'_> {
+    pub(super) fn sync_request(
         &mut self,
         url_changed: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Result<()> {
         let Some(e) = &mut self.api.editor else {
             return Ok(());
@@ -244,11 +244,11 @@ impl Workbench {
         };
         e.update_request(r, url_changed, window, cx)
     }
-    pub(super) fn api_changed(
+    pub(super) fn changed(
         &mut self,
         change: Change,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         match change {
             Change::Request(id, url_changed) => {
@@ -256,14 +256,14 @@ impl Workbench {
                     return;
                 }
                 let previous = self.api.request().map(|r| r.assertions.clone());
-                let result = self.api_sync_request(url_changed, window, cx);
+                let result = self.sync_request(url_changed, window, cx);
                 self.api.result(result);
                 if self.api.execution.busy {
                     self.api.message = "编辑已取消正在执行的请求，结果不会覆盖当前内容".into();
                 }
                 self.api.execution.cancel();
                 if previous.as_ref() != self.api.request().map(|r| &r.assertions) {
-                    self.api_revalidate(cx);
+                    self.revalidate(cx);
                 }
             }
             Change::Environment => {
@@ -281,26 +281,22 @@ impl Workbench {
                 }
             }
             Change::ImportUrl => self.api.transfer_error = None,
-            Change::Search => {
-                self.api.search_collapsed.clear();
-                if self.api.history_open {
-                    self.api_search_history(window, cx);
-                }
-            }
             Change::General => (),
         }
         cx.notify();
     }
-    pub(super) fn api_revalidate(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn revalidate(&mut self, cx: &mut Context<Workbench>) {
         let Some(request) = self.api.request() else {
             return;
         };
         let id = request.id.clone();
         let assertions = request.assertions.clone();
-        self.api.assertion_checks.remove(&id);
-        let Some(response) = self.api.responses.get(&id).cloned() else {
-            if self.api.needs_saved_output(&id) || self.api.batch_responses.contains_key(&id) {
-                self.api.deferred_assertions.insert(id);
+        self.api.outputs.assertion_checks.remove(&id);
+        let Some(response) = self.api.outputs.responses.get(&id).cloned() else {
+            if self.api.needs_saved_output(&id)
+                || self.api.outputs.batch_responses.contains_key(&id)
+            {
+                self.api.outputs.deferred_assertions.insert(id);
             }
             return;
         };
@@ -320,14 +316,14 @@ impl Workbench {
             if let Some(verdicts) = verdicts {
                 let _ = view.update(cx, |this, cx| {
                     if current.load(Ordering::Relaxed) {
-                        this.api.assertion_checks.remove(&target);
-                        this.api.verdicts.insert(target, verdicts);
+                        this.api.outputs.assertion_checks.remove(&target);
+                        this.api.outputs.verdicts.insert(target, verdicts);
                         cx.notify();
                     }
                 });
             }
         });
-        self.api.assertion_checks.insert(
+        self.api.outputs.assertion_checks.insert(
             id,
             AssertionCheck {
                 active,
@@ -335,10 +331,10 @@ impl Workbench {
             },
         );
     }
-    pub(super) fn api_assertion_environment_changed(
+    pub(super) fn assertion_environment_changed(
         &mut self,
         previous: &[ApiField],
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let variables = self.api.saved.environment_variables();
         if previous != variables
@@ -355,10 +351,10 @@ impl Workbench {
                     })
             })
         {
-            self.api_revalidate(cx);
+            self.revalidate(cx);
         }
     }
-    pub(super) fn api_add_row(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_row(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Workbench>) {
         if kind == "environment" {
             if let Some(e) = &mut self.api.environment {
                 e.rows.push(row(
@@ -370,7 +366,7 @@ impl Workbench {
                     cx,
                 ));
             }
-            self.api_changed(Change::Environment, window, cx);
+            self.changed(Change::Environment, window, cx);
             return;
         }
         if let Some(e) = &mut self.api.editor {
@@ -398,16 +394,16 @@ impl Workbench {
                     _ => e.form.push(r),
                 }
             }
-            self.api_changed(change, window, cx);
+            self.changed(change, window, cx);
         }
     }
-    pub(super) fn api_edit_row(
+    pub(super) fn edit_row(
         &mut self,
         kind: &str,
         index: usize,
         action: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let e = self.api.editor.as_mut();
         let rows = if kind == "environment" {
@@ -453,6 +449,6 @@ impl Workbench {
                 false,
             )
         };
-        self.api_changed(change, window, cx);
+        self.changed(change, window, cx);
     }
 }

@@ -120,7 +120,9 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
         h.settle(cx);
     };
     import(cx, &exported);
-    h.update(cx, |view, _, _| assert_eq!(view.status, "已导入 3 行"));
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.status.message, "已导入 3 行")
+    });
     let count = sql(r#"SELECT
         (SELECT count(*) FROM "Excel 验收".destination),
         (SELECT count(*) FROM ((SELECT * FROM "Excel 验收".source)
@@ -184,9 +186,9 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
     import(cx, &invalid);
     h.update(cx, |view, _, _| {
         assert!(
-            view.status_error && view.status.contains("23505"),
+            view.status.error && view.status.message.contains("23505"),
             "{}",
-            view.status
+            view.status.message
         )
     });
     assert_eq!(
@@ -201,9 +203,9 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
     save_transfer_export(&h, cx, &exported);
     h.update(cx, |view, _, _| {
         assert!(
-            view.status_error && view.status.contains("长度限制"),
+            view.status.error && view.status.message.contains("长度限制"),
             "{}",
-            view.status
+            view.status.message
         )
     });
     assert_eq!(fs::read(exported).unwrap(), before);
@@ -321,7 +323,9 @@ fn real_postgres_table_files_round_trip_from_object_list(cx: &mut TestAppContext
     import(cx, csv_row, "pg-transfer-csv", &path);
     finish_transfer(&h, cx);
     h.settle(cx);
-    h.update(cx, |view, _, _| assert_eq!(view.status, "已导入 153 行"));
+    h.update(cx, |view, _, _| {
+        assert_eq!(view.status.message, "已导入 153 行")
+    });
 
     let tsv = h.directory.path().join("export.tsv");
     choose_tree_menu(&h, cx, source_row, "导出数据…");
@@ -363,9 +367,9 @@ fn real_postgres_table_files_round_trip_from_object_list(cx: &mut TestAppContext
     h.settle(cx);
     h.update(cx, |view, _, _| {
         assert!(
-            view.status_error && view.status.contains("23505"),
+            view.status.error && view.status.message.contains("23505"),
             "{}",
-            view.status
+            view.status.message
         )
     });
     assert_eq!(

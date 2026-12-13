@@ -46,6 +46,7 @@ fn frame(h: &Harness, cx: &mut TestAppContext) {
 fn search(h: &Harness, cx: &mut TestAppContext, query: &str) {
     h.update(cx, |view, window, cx| {
         view.api
+            .browser
             .search
             .update(cx, |input, cx| input.replace_all(query, window, cx));
     });
@@ -92,7 +93,7 @@ fn batch_plan_preserves_selection_and_order_across_scrolls(cx: &mut TestAppConte
     let h = Harness::with_workspace(cx, fixture(1_000));
     h.click(cx, ("module", Module::Http as usize));
     h.update(cx, |view, window, cx| {
-        view.api_resource_action(
+        view.api_actions().resource_action(
             super::ResourceAction::Run,
             "bench-project".into(),
             window,
@@ -132,7 +133,7 @@ fn api_large_request_tree_reveals_and_updates_an_offscreen_request(cx: &mut Test
     });
     h.click(cx, "api-collapse-all");
     h.update(cx, |view, window, cx| {
-        view.api_reveal_request(id, window, cx)
+        view.api_actions().reveal_request(id, window, cx)
     });
     h.settle(cx);
     assert!(visible(&h, cx, 999));
@@ -183,7 +184,7 @@ fn api_batch_confirmation_latency(cx: &mut TestAppContext) {
         for trial in 0usize..=5 {
             let build = h.update(cx, |view, window, cx| {
                 let started = Instant::now();
-                view.api_resource_action(
+                view.api_actions().resource_action(
                     super::ResourceAction::Run,
                     "bench-project".into(),
                     window,
@@ -207,7 +208,7 @@ fn api_batch_confirmation_latency(cx: &mut TestAppContext) {
             let redraw = started.elapsed();
             h.update(cx, |view, _, cx| {
                 assert!(!view.api.batch_plan.as_ref().unwrap().requests[0].1);
-                view.api_close_overlay();
+                view.api_actions().close_overlay();
                 cx.notify();
             });
             frame(&h, cx);

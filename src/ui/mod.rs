@@ -1,9 +1,6 @@
 use devkit::{
-    catalog::{Field, TOOLS, Tool},
-    documents,
-    engine::{Engine, Output, Request},
     preferences::{ColorPalette, GeneralPreferences, Shortcut, Shortcuts},
-    workspace::{Draft, Module, Recovery, SaveConflict, Store, WindowSize, Workspace},
+    workspace::{Module, Recovery, SaveConflict, Store, WindowSize, Workspace},
 };
 use futures::channel::oneshot;
 use gpui_kit::base::{ElementExt, Placement};
@@ -28,7 +25,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     time::Duration,
 };
@@ -46,9 +42,13 @@ mod settings;
 mod shortcuts;
 mod tab_menu;
 mod tools;
+#[cfg(test)]
+use devkit::{
+    catalog::{TOOLS, Tool},
+    workspace::Draft,
+};
 use display::{bilingual, tr, ui_px};
 use settings::{SettingsCategory, settings_card, settings_card_title, settings_cards};
-use tools::Tab;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -79,50 +79,30 @@ const DATABASE_SIDEBAR_EDGE_INSET: Pixels = px(4.);
 const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1440.), px(940.));
 const MIN_WINDOW_SIZE: Size<Pixels> = size(px(1050.), px(700.));
 
-struct Job {
-    request: Request,
-    cancel: Arc<AtomicBool>,
-    response: oneshot::Sender<anyhow::Result<Output>>,
-}
-struct DocumentJob {
-    job: Job,
-    destination: Option<PathBuf>,
-    directory: PathBuf,
-    dark: bool,
-}
-
 mod workspace;
 use workspace::{WorkspaceSaves, WorkspaceWrite};
+
+struct WorkbenchStatus {
+    message: String,
+    error: bool,
+}
 
 pub struct Workbench {
     workspace: Workspace,
     store: Store,
     initial_window_size: Size<Pixels>,
-    tabs: Vec<Tab>,
-    active_tool_tab: Option<String>,
+    tools: tools::ToolState,
     database: database::DatabaseState,
     api: api::ApiState,
-    settings_category: SettingsCategory,
-    preferences_scroll: ScrollHandle,
-    shortcut_recorder: Option<shortcuts::Recorder>,
-    settings_feedback: Option<(String, bool)>,
-    storage_feedback: Option<(String, bool)>,
+    settings: settings::SettingsState,
+    updates: about::Updates,
     tool_sidebar_layout: Entity<ResizableState>,
-    appearance_controls: settings::AppearanceControls,
-    model_settings: model_settings::ModelSettings,
-    release_check: about::ReleaseCheck,
-    release_install: about::ReleaseInstall,
-    release_settings: about::ReleaseSettings,
-    worker: mpsc::Sender<Job>,
-    document_worker: mpsc::Sender<DocumentJob>,
     focus: FocusHandle,
-    _subscriptions: Vec<Subscription>,
-    status: String,
-    status_error: bool,
+    _appearance_observer: Subscription,
+    status: WorkbenchStatus,
     runtime_status: Entity<runtime_status::RuntimeStatus>,
     saves: WorkspaceSaves,
     preview_directory: tempfile::TempDir,
-    preview_expanded: bool,
 }
 #[derive(Clone, Copy)]
 struct Palette {
@@ -254,82 +234,35 @@ impl Workbench {
         }
         display::activate(appearance);
         apply_theme(workspace.dark, window, cx);
-        let (worker, receiver) = mpsc::channel::<Job>();
-        let (document_worker, document_receiver) = mpsc::channel::<DocumentJob>();
-        std::thread::Builder::new()
-            .name("devkit-documents".into())
-            .spawn(move || {
-                let mut renderer = documents::Renderer::new();
-                loop {
-                    match document_receiver.recv_timeout(Duration::from_secs(30)) {
-                        Ok(task) => {
-                            let result = renderer.render(
-                                &task.job.request,
-                                task.destination.as_deref(),
-                                &task.directory,
-                                task.dark,
-                                task.job.cancel,
-                            );
-                            let _ = task.job.response.send(result);
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => renderer.clear(),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
-                }
-            })?;
-        std::thread::Builder::new()
-            .name("devkit-tools".into())
-            .stack_size(16 * 1024 * 1024)
-            .spawn(move || {
-                let mut engine = Engine::new();
-                while let Ok(job) = receiver.recv() {
-                    let result = engine.execute(&job.request, job.cancel);
-                    let _ = job.response.send(result);
-                }
-            })?;
         let appearance_observer = cx.observe_window_appearance(window, |this, window, cx| {
             this.system_appearance_changed(window.appearance(), window, cx);
         });
         let database =
             database::DatabaseState::new(std::mem::take(&mut workspace.database), window, cx);
         let api = api::ApiState::new(std::mem::take(&mut workspace.api), window, cx);
-        let (appearance_controls, appearance_subscriptions) =
-            settings::AppearanceControls::new(&workspace, window, cx);
-        let model_settings = model_settings::ModelSettings::new(window, cx);
+        let settings = settings::SettingsState::new(&workspace, window, cx);
+        let preview_directory = tempfile::Builder::new()
+            .prefix("devkit-previews-")
+            .tempdir()?;
         let this = Self {
             workspace,
             store,
             initial_window_size: window.window_bounds().get_bounds().size,
-            tabs: vec![],
-            active_tool_tab: None,
+            tools: tools::ToolState::new(preview_directory.path().to_owned())?,
             database,
             api,
-            settings_category: SettingsCategory::Preferences,
-            preferences_scroll: ScrollHandle::new(),
-            shortcut_recorder: None,
-            settings_feedback: None,
-            storage_feedback: None,
+            settings,
+            updates: about::Updates::default(),
             tool_sidebar_layout: cx.new(|_| ResizableState::default()),
-            appearance_controls,
-            model_settings,
-            release_check: about::ReleaseCheck::default(),
-            release_install: about::ReleaseInstall::default(),
-            release_settings: about::ReleaseSettings::default(),
-            worker,
-            document_worker,
             focus: cx.focus_handle(),
-            _subscriptions: appearance_subscriptions
-                .into_iter()
-                .chain([appearance_observer])
-                .collect(),
-            status,
-            status_error,
+            _appearance_observer: appearance_observer,
+            status: WorkbenchStatus {
+                message: status,
+                error: status_error,
+            },
             runtime_status: cx.new(runtime_status::RuntimeStatus::new),
             saves: WorkspaceSaves::default(),
-            preview_directory: tempfile::Builder::new()
-                .prefix("devkit-previews-")
-                .tempdir()?,
-            preview_expanded: false,
+            preview_directory,
         };
         let close_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -343,22 +276,17 @@ impl Workbench {
         Ok(this)
     }
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
-        self.api_close_overlay();
+        self.api_actions().close_overlay();
         if self.database.cancel_group_edit(window, cx) {
             cx.notify();
             return;
         }
-        if self.workspace.module == Module::Database && self.cancel_database_cell(cx) {
+        if self.workspace.module == Module::Database && self.database.cancel_database_cell(cx) {
             self.database.focus(window, cx);
             cx.notify();
             return;
         }
-        if self.preview_expanded {
-            self.preview_expanded = false;
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
-        }
+        self.tools.close_preview(window);
         self.database.close_form();
         self.focus_current(window, cx);
         cx.notify();
@@ -372,14 +300,7 @@ impl Workbench {
             self.database.focus(window, cx);
             return;
         }
-        if self.workspace.module == Module::Tools
-            && let Some(i) = self.index()
-        {
-            self.tabs[i]
-                .input
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
+        if self.workspace.module == Module::Tools && self.tools.focus(window, cx) {
             return;
         }
         self.focus.focus(window, cx);
@@ -389,47 +310,47 @@ impl Workbench {
             return;
         }
         if self.workspace.module == Module::Http && module != Module::Http {
-            self.cancel_api_history_loads();
+            self.api.cancel_history_loads();
         }
         if module != self.workspace.module {
             // Keep workspace shortcuts reachable when the destination has no editor to focus.
             self.focus.focus(window, cx);
         }
-        self.database.sidebar_open = false;
+        self.database.sidebar.open = false;
         self.workspace.module = module;
-        self.shortcut_recorder = None;
+        self.settings.shortcut_recorder = None;
         self.focus_current(window, cx);
         if module == Module::Tools {
             self.restore_output(window, cx);
         } else if module == Module::Http {
-            self.api_refresh_output(window, cx);
-            self.refresh_api_history(window, cx);
+            self.api_actions().refresh_output(window, cx);
+            self.api_actions().refresh_history(window, cx);
         }
         self.persist(cx);
         cx.notify();
     }
     fn hide_temporary_database_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.database.sidebar_open = false;
-        if self.database.sidebar_focus.contains_focused(window, cx) {
+        self.database.sidebar.open = false;
+        if self.database.sidebar.focus.contains_focused(window, cx) {
             window.blur(cx);
             self.focus_current(window, cx);
         }
         cx.notify();
     }
     fn run_current(&mut self, _: &RunTool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.module == Module::Http {
-            self.run_api(window, cx);
-            return;
+        match self.workspace.module {
+            Module::Http => self.run_api(window, cx),
+            Module::Database => self.run_database(window, cx),
+            Module::Tools => self.run_active_tool(window, cx),
+            Module::Settings => (),
         }
-        if self.workspace.module == Module::Database {
-            self.run_database(window, cx);
-            return;
-        }
-        if self.workspace.module != Module::Tools {
-            return;
-        }
-        if let Some(index) = self.index() {
-            self.run_action(self.tabs[index].draft.tool.primary_action(), window, cx)
+    }
+    fn run_api(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.database.form_open()
+            && let Some(request) = self.api_actions().request_to_run(window, cx)
+        {
+            self.api_actions()
+                .run(vec![request], false, false, window, cx);
         }
     }
     fn theme(&mut self, _: &SwitchTheme, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,7 +395,8 @@ impl Workbench {
         } else {
             self.set_dark_theme(mode.is_dark(), window, cx);
         }
-        self.appearance_controls
+        self.settings
+            .appearance
             .sync_theme(&self.workspace, window, cx);
         self.persist(cx);
         cx.notify();
@@ -495,28 +417,10 @@ impl Workbench {
         }
         self.workspace.dark = dark;
         apply_theme(dark, window, cx);
-        for tab in &mut self.tabs {
-            if tab.draft.tool == Tool::Mermaid {
-                tab.preview_ready = false;
-                tab.clear_result(window, cx);
-                tab.cancel.store(true, Ordering::Relaxed);
-                tab.generation += 1;
-                tab.busy = false;
-            }
-        }
-        if self.index().is_some_and(|i| {
-            self.tabs[i].draft.tool == Tool::Mermaid && !self.tabs[i].draft.input.trim().is_empty()
-        }) {
+        if self.tools.invalidate_previews(window, cx) {
             self.run_action("preview", window, cx);
         }
         cx.notify();
-    }
-}
-impl Drop for Workbench {
-    fn drop(&mut self) {
-        for tab in &self.tabs {
-            tab.cancel.store(true, Ordering::Relaxed)
-        }
     }
 }
 
@@ -616,44 +520,22 @@ impl Workbench {
     }
     fn explorer(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.workspace.module == Module::Http {
-            return self.api_explorer(cx);
+            return self.api_view().api_explorer(cx);
         }
         if self.workspace.module == Module::Database {
-            return self.database_explorer(cx);
+            return self.database_view().database_explorer(cx);
         }
-        self.tool_explorer(cx)
+        self.tool_view().tool_explorer(cx)
     }
     fn center(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.workspace.module == Module::Http {
-            return self.api_center(cx);
+            return self.api_view().api_center(cx);
         }
         if self.workspace.module == Module::Database {
-            return self.database_center(cx);
+            return self.database_view().database_center(cx);
         }
-        self.tool_center(cx)
+        self.tool_view().tool_center(cx)
     }
-}
-fn tool_icon_style(tool: Tool) -> (assets::IconName, Hsla) {
-    use assets::IconName;
-
-    let (icon, light, dark) = match tool {
-        Tool::Json => (IconName::Braces, 0x217548, 0x6bd99a),
-        Tool::Jwt => (IconName::KeyRound, 0x945b0a, 0xf2bc63),
-        Tool::Mermaid => (IconName::Workflow, 0xaa3573, 0xf293c4),
-        Tool::Config => (IconName::Repeat, 0x08747a, 0x63d2d5),
-        Tool::Base64 => (IconName::Binary, 0x7146b2, 0xbea3ff),
-        Tool::Diff => (IconName::GitCompare, 0xb04428, 0xff9c81),
-        Tool::Markdown => (IconName::FileText, 0x2868af, 0x8bbfff),
-    };
-    (
-        icon,
-        rgb(if display::is_dark() { dark } else { light }).into(),
-    )
-}
-
-fn tool_icon(tool: Tool) -> Icon {
-    let (icon, color) = tool_icon_style(tool);
-    Icon::new(icon).text_color(color)
 }
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -664,37 +546,44 @@ impl Render for Workbench {
         display::activate(appearance);
         window.set_rem_size(ui_px(16.));
         let p = Palette::new(self.workspace.dark);
-        if self.preview_expanded {
-            if let Some(index) = self.index() {
-                return div()
-                    .id("fullscreen-preview")
-                    .key_context("DevKit")
-                    .track_focus(&self.focus)
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .bg(p.panel)
-                    .text_color(p.text)
-                    .on_action(cx.listener(Self::close_overlay))
-                    .on_action(cx.listener(Self::theme))
-                    .on_action(cx.listener(Self::run_current))
-                    .children(self.toolbar(index, cx))
-                    .child(div().flex_1().min_h_0().child(self.editors(index, cx)))
-                    .into_any_element();
-            }
+        if let Some(index) = self.tools.expanded_index() {
+            return div()
+                .id("fullscreen-preview")
+                .key_context("DevKit")
+                .track_focus(&self.focus)
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(p.panel)
+                .text_color(p.text)
+                .on_action(cx.listener(Self::close_overlay))
+                .on_action(cx.listener(Self::theme))
+                .on_action(cx.listener(Self::run_current))
+                .children(self.tool_view().toolbar(index, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.tool_view().editors(index, cx)),
+                )
+                .into_any_element();
         }
         let sidebar_bounds = (self.workspace.module == Module::Database
-            && self.database.sidebar_auto_hide
-            && self.database.sidebar_open)
+            && self.database.sidebar.auto_hide
+            && self.database.sidebar.open)
             .then(|| Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default())));
         let workspace = if self.workspace.module == Module::Settings {
-            self.settings(cx)
-        } else if self.workspace.module == Module::Database && self.database.sidebar_auto_hide {
-            let open = self.database.sidebar_open;
+            self.render_settings(cx)
+        } else if self.workspace.module == Module::Database && self.database.sidebar.auto_hide {
+            let open = self.database.sidebar.open;
             div()
                 .relative()
                 .size_full()
-                .child(div().size_full().child(self.database_center(cx)))
+                .child(
+                    div()
+                        .size_full()
+                        .child(self.database_view().database_center(cx)),
+                )
                 .when(!open, |area| {
                     area.child(
                         div()
@@ -706,8 +595,8 @@ impl Render for Workbench {
                             .left(-DATABASE_SIDEBAR_EDGE_INSET)
                             .w(DATABASE_SIDEBAR_EDGE_INSET * 2.)
                             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                                if event.pressed_button.is_none() && !this.database.sidebar_open {
-                                    this.database.sidebar_open = true;
+                                if event.pressed_button.is_none() && !this.database.sidebar.open {
+                                    this.database.sidebar.open = true;
                                     cx.notify();
                                 }
                             })),
@@ -725,14 +614,14 @@ impl Render for Workbench {
                             .max_w_full()
                             .occlude()
                             .shadow_md()
-                            .track_focus(&self.database.sidebar_focus)
+                            .track_focus(&self.database.sidebar.focus)
                             .on_prepaint(move |mut bounds, _, _| {
                                 // Keep the rail-side half of the reveal strip inside the hover area.
                                 bounds.origin.x -= DATABASE_SIDEBAR_EDGE_INSET;
                                 bounds.size.width += DATABASE_SIDEBAR_EDGE_INSET;
                                 sidebar_bounds.set(bounds);
                             })
-                            .child(self.database_explorer(cx)),
+                            .child(self.database_view().database_explorer(cx)),
                     )
                 })
                 .into_any_element()
@@ -766,7 +655,10 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::close_overlay))
             .on_action(cx.listener(Self::theme))
             .when(in_database, |body| {
-                body.on_action(cx.listener(Self::refresh_database_list))
+                body.on_action(cx.listener(|this, action, window, cx| {
+                    this.database_actions()
+                        .refresh_database_list(action, window, cx)
+                }))
             })
             .child(self.titlebar(window, cx))
             .child(
@@ -789,16 +681,16 @@ impl Render for Workbench {
                     .border_t_1()
                     .border_color(p.border)
                     .text_size(ui_px(10.))
-                    .text_color(if self.status_error {
+                    .text_color(if self.status.error {
                         rgb(0xe58b98).into()
                     } else {
                         p.muted
                     })
                     .child(if self.saves.busy() {
                         tr("正在保存工作区…").into()
-                    } else if let Some(error) = &self.api.history_writes.error {
+                    } else if let Some(error) = &self.api.history_writes().error {
                         error.clone()
-                    } else if self.status.is_empty() {
+                    } else if self.status.message.is_empty() {
                         match self.workspace.module {
                             Module::Settings => {
                                 format!("● {}", tr(self.workspace.module.name()))
@@ -810,11 +702,11 @@ impl Render for Workbench {
                             .to_owned(),
                         }
                     } else {
-                        self.status.clone()
+                        self.status.message.clone()
                     })
                     .child(div().flex_1())
                     .when(
-                        self.api.history_writes.error.is_some() && self.saves.recovery.is_none(),
+                        self.api.history_writes().error.is_some() && self.saves.recovery.is_none(),
                         |bar| {
                             bar.child(
                                 Button::new("history-retry-write")
@@ -858,9 +750,11 @@ impl Render for Workbench {
                         })),
                 )
             })
-            .when(self.api_modal_open(), |el| el.child(self.api_overlay(cx)))
+            .when(self.api_modal_open(), |el| {
+                el.child(self.api_view().api_overlay(cx))
+            })
             .when(self.database.form_open(), |el| {
-                el.child(self.database_overlay(cx))
+                el.child(self.database_view().database_overlay(cx))
             })
             .when(
                 matches!(self.saves.write, Some(WorkspaceWrite::Modal)),

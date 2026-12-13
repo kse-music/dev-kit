@@ -141,7 +141,7 @@ fn designer_row_menus_target_the_clicked_row_and_stage_definitions(cx: &mut Test
     enter_name(&h, cx, ("new-column-name", 1usize), "second");
     choose_tree_menu(&h, cx, ("new-column-name", 0usize), "复制字段");
     h.update(cx, |wb, _, _| {
-        let s = wb.active_sheet().unwrap();
+        let s = wb.database.active_sheet().unwrap();
         assert_eq!(
             s.draft
                 .fields
@@ -197,7 +197,13 @@ fn designer_row_menus_target_the_clicked_row_and_stage_definitions(cx: &mut Test
             &format!("删除{title}"),
         );
         h.update(cx, |wb, _, _| {
-            let rows = wb.active_sheet().unwrap().draft.objects.items(group);
+            let rows = wb
+                .database
+                .active_sheet()
+                .unwrap()
+                .draft
+                .objects
+                .items(group);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].name, "item_copy");
             assert_eq!(rows[0].original, None);
@@ -550,14 +556,20 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         assert!(ddl.contains(&format!("({remote_key}, {code})")), "{ddl}");
         assert!(query(format!("SELECT * FROM {name}")).error.is_some());
         h.click(cx, "new-table-save");
-        h.update(cx, |v, _, _| assert!(v.status_error, "{}", v.status));
+        h.update(cx, |v, _, _| {
+            assert!(v.status.error, "{}", v.status.message)
+        });
         let remaining = preview(cx);
         if pg {
             assert!(query(format!("SELECT * FROM {name}")).error.is_some());
             assert!(remaining.contains("CREATE TABLE"));
         } else {
             h.update(cx, |v, _, _| {
-                assert!(!remaining.contains("CREATE TABLE"), "{}\n{ddl}", v.status)
+                assert!(
+                    !remaining.contains("CREATE TABLE"),
+                    "{}\n{ddl}",
+                    v.status.message
+                )
             });
             assert_eq!(read().items(ItemGroup::Check).len(), 1);
             assert!(
@@ -574,7 +586,7 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         edit(cx, "design-object-definition", &good);
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
-            assert!(!v.status_error, "{}", v.status);
+            assert!(!v.status.error, "{}", v.status.message);
             assert!(v.database.connections[0].browse.designs.is_empty());
         });
         let stored = read();
@@ -677,9 +689,9 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             assert!(
-                v.status_error && v.status.contains("已更改"),
+                v.status.error && v.status.message.contains("已更改"),
                 "{}",
-                v.status
+                v.status.message
             )
         });
         assert!(read().items(ItemGroup::Index).iter().any(|o| o.name == ix));
@@ -689,12 +701,16 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         tab(cx, 3);
         edit(cx, "design-object-definition", "char_length(code) >= 9");
         h.click(cx, "new-table-save");
-        h.update(cx, |v, _, _| assert!(v.status_error, "{}", v.status));
+        h.update(cx, |v, _, _| {
+            assert!(v.status.error, "{}", v.status.message)
+        });
         assert_eq!(read().items(ItemGroup::ForeignKey).len(), usize::from(pg));
         tab(cx, 3);
         edit(cx, "design-object-definition", "char_length(code) >= 3");
         h.click(cx, "new-table-save");
-        h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
+        h.update(cx, |v, _, _| {
+            assert!(!v.status.error, "{}", v.status.message)
+        });
         let updated = read();
         assert_eq!(
             updated.items(ItemGroup::Trigger)[0].name,
@@ -736,7 +752,9 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         assert!(ddl.contains("DROP TRIGGER") && ddl.contains("DROP CONSTRAINT"));
         assert_eq!(read(), updated);
         h.click(cx, "new-table-save");
-        h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
+        h.update(cx, |v, _, _| {
+            assert!(!v.status.error, "{}", v.status.message)
+        });
         let end = read();
         assert!(ItemGroup::ALL.into_iter().all(|g| end.items(g).is_empty()));
 
@@ -763,7 +781,9 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         assert_eq!(read(), end);
         let save_reopen = |cx: &mut TestAppContext| {
             h.click(cx, "new-table-save");
-            h.update(cx, |v, _, _| assert!(!v.status_error, "{}", v.status));
+            h.update(cx, |v, _, _| {
+                assert!(!v.status.error, "{}", v.status.message)
+            });
             h.click(cx, ("database-close-table", 0usize));
             let target = object_list_row(&h, cx, &table.name);
             choose_tree_menu(&h, cx, target, "设计表");

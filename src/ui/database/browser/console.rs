@@ -38,8 +38,8 @@ impl DatabaseConnection {
             "命令列界面…",
             assets::IconName::FileCode,
             move |wb, _, cx| {
-                if target.connection(wb).is_some() {
-                    wb.open_console(target.clone(), cx);
+                if target.connection(&wb.database).is_some() {
+                    wb.database_actions().open_console(target.clone(), cx);
                 }
             },
         )
@@ -47,9 +47,9 @@ impl DatabaseConnection {
     }
 }
 
-impl Workbench {
-    fn open_console(&mut self, target: TableTarget, cx: &mut Context<Self>) {
-        let Some(c) = target.connection(self) else {
+impl DatabaseActions<'_> {
+    fn open_console(&mut self, target: TableTarget, cx: &mut Context<Workbench>) {
+        let Some(c) = target.connection(self.database) else {
             return;
         };
         let owner = cx.entity().downgrade();
@@ -121,8 +121,8 @@ impl Workbench {
             },
         );
         if let Err(e) = result {
-            self.status_error = true;
-            self.status = format!("无法打开命令列界面：{e:#}");
+            self.status.error = true;
+            self.status.message = format!("无法打开命令列界面：{e:#}");
             cx.notify()
         }
     }
@@ -137,7 +137,7 @@ impl Console {
         if self
             .owner
             .upgrade()
-            .and_then(|v| self.target.connection(v.read(cx)).map(|_| ()))
+            .and_then(|v| self.target.connection(&v.read(cx).database).map(|_| ()))
             .is_none()
         {
             self.output = "目标连接已关闭，请重新打开命令列界面".into();

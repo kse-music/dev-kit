@@ -237,9 +237,11 @@ impl Workbench {
             cx.notify();
         }
     }
+}
 
-    pub(in crate::ui) fn database_objects_center(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+impl DatabaseView<'_> {
+    pub(in crate::ui) fn database_objects_center(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let palette = Palette::new(self.dark);
         let connection = self.database.index().map(|i| &self.database.connections[i]);
         let online = connection.filter(|c| c.main.connected);
         let kind = connection.map(|c| c.profile.config.kind());
@@ -417,12 +419,13 @@ impl Workbench {
                 };
                 let connection = &this.database.connections[index];
                 let nodes = connection.browse.listed_nodes();
-                let palette = Palette::new(this.workspace.dark);
+                let table_view = this.database_view();
+                let palette = Palette::new(table_view.dark);
                 range
                     .filter_map(|i| {
                         let node = nodes.get(matches.as_ref().map_or(i, |rows| rows[i]))?;
                         let object = node.object.clone();
-                        let name_editor = this.table_name_editor(connection, &object, cx);
+                        let name_editor = table_view.table_name_editor(connection, &object, cx);
                         let editing = name_editor.is_some();
                         let schema = matches!(object, Object::Schema { .. });
                         let selected = connection.browse.list_selection.as_ref() == Some(&object);
@@ -498,13 +501,13 @@ impl Workbench {
                                                 browse.rename = None;
                                                 browse.list_selection = Some(object.clone());
                                                 if event.click_count() == 2 {
-                                                    this.open_list_selection(
+                                                    this.database_actions().open_list_selection(
                                                         TableMode::Data,
                                                         window,
                                                         cx,
                                                     );
                                                 } else if let Object::Table(table) = &object {
-                                                    this.select_index_details(
+                                                    this.database_actions().select_index_details(
                                                         index, table, window, cx,
                                                     );
                                                 }
@@ -515,7 +518,7 @@ impl Workbench {
                                 })
                                 .map(|row| match &node.object {
                                     _ if editing => row.into_any_element(),
-                                    Object::Query { .. } => this.query_object_menu(
+                                    Object::Query { .. } => table_view.query_object_menu(
                                         row,
                                         connection,
                                         &node.object,
@@ -529,7 +532,8 @@ impl Workbench {
                                         if connection.profile.config.kind()
                                             == DriverKind::Sqlite =>
                                     {
-                                        this.sqlite_object_menu(row, connection, node, false, cx)
+                                        table_view
+                                            .sqlite_object_menu(row, connection, node, false, cx)
                                     }
                                     Object::CatalogItem {
                                         section: Section::Functions,
@@ -537,20 +541,25 @@ impl Workbench {
                                     } if connection.profile.config.kind()
                                         == DriverKind::Mongodb =>
                                     {
-                                        this.mongo_function_menu(row, connection, &node.object, cx)
+                                        table_view.mongo_function_menu(
+                                            row,
+                                            connection,
+                                            &node.object,
+                                            cx,
+                                        )
                                     }
                                     Object::Folder { .. }
                                         if connection.profile.config.kind()
                                             == DriverKind::Dameng =>
                                     {
-                                        this.pg_object_menu(row, connection, node, false, cx)
+                                        table_view.pg_object_menu(row, connection, node, false, cx)
                                     }
                                     Object::Schema { .. }
                                     | Object::CatalogItem { .. }
                                     | Object::PgFolder { .. }
                                     | Object::PgRelation { .. }
                                     | Object::PgFunction { .. } => {
-                                        this.pg_object_menu(row, connection, node, false, cx)
+                                        table_view.pg_object_menu(row, connection, node, false, cx)
                                     }
                                     _ => row.into_any_element(),
                                 }),
@@ -697,14 +706,15 @@ impl Workbench {
             .track_focus(&self.database.objects_focus)
             .key_context("DatabaseTableBrowser")
             .on_action(cx.listener(|this, _: &RenameDatabaseTable, window, cx| {
-                if !this.query_shortcut(false, window, cx) {
-                    this.rename_selected_table(window, cx);
+                if !this.database_actions().query_shortcut(false, window, cx) {
+                    this.database_actions().rename_selected_table(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &DeleteDatabaseTable, window, cx| {
-                if !this.query_shortcut(true, window, cx) && !this.mysql_delete_shortcut(window, cx)
+                if !this.database_actions().query_shortcut(true, window, cx)
+                    && !this.database_actions().mysql_delete_shortcut(window, cx)
                 {
-                    this.delete_selected_table(window, cx);
+                    this.database_actions().delete_selected_table(window, cx);
                 }
             }))
             .child(self.database_pages(cx))
@@ -736,11 +746,11 @@ impl Workbench {
                             .tooltip(format!(
                                 "{} ({})",
                                 tr("刷新"),
-                                self.shortcut_label(Shortcut::Refresh)
+                                shortcuts::label(self.shortcuts, Shortcut::Refresh)
                             ))
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
-                                    this.refresh_current_catalog(window, cx);
+                                    this.database_actions().refresh_current_catalog(window, cx);
                                 },
                             )),
                         )
@@ -777,7 +787,9 @@ impl Workbench {
                                 .label(tr("重试"))
                                 .small()
                                 .on_click(cx.listener(
-                                    |this, _, window, cx| this.refresh_current_catalog(window, cx),
+                                    |this, _, window, cx| {
+                                        this.database_actions().refresh_current_catalog(window, cx)
+                                    },
                                 )),
                             )
                         }),
@@ -789,7 +801,7 @@ impl Workbench {
                     .min_h_0()
                     .flex()
                     .when(index_details.is_some(), |area| {
-                        area.on_drag_move(cx.listener(Self::resize_index_details))
+                        area.on_drag_move(cx.listener(Workbench::resize_index_details))
                     })
                     .child(
                         div()
@@ -804,7 +816,7 @@ impl Workbench {
                                     .size_full()
                                     .overflow_x_scroll()
                                     .track_scroll(&self.database.objects_scroll)
-                                    .on_drag_move(cx.listener(Self::resize_object_column))
+                                    .on_drag_move(cx.listener(Workbench::resize_object_column))
                                     .child(
                                         div()
                                             .size_full()
@@ -838,11 +850,14 @@ impl Workbench {
             )
             .into_any_element()
     }
+}
+
+impl DatabaseActions<'_> {
     pub(super) fn open_list_selection(
         &mut self,
         mode: TableMode,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.index() else {
             return;

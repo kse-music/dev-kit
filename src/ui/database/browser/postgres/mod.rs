@@ -78,14 +78,14 @@ impl DatabaseConnection {
     }
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn pg_object_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,
         connection: &DatabaseConnection,
         node: &Node,
         tree: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
         let id = connection.profile.id.clone();
@@ -100,7 +100,7 @@ impl Workbench {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if tree {
-                    this.select_database_object(
+                    this.database_actions().select_database_object(
                         selection_id.clone(),
                         selection.clone(),
                         false,
@@ -151,9 +151,9 @@ impl Workbench {
                         "打开视图",
                         assets::IconName::FolderOpen,
                         move |this, window, cx| {
-                            if open_target.connection(this).is_some() {
+                            if open_target.connection(&this.database).is_some() {
                                 this.database.select_connection(&open_target.connection);
-                                this.open_database_table(
+                                this.database_actions().open_database_table(
                                     open_target.connection.clone(),
                                     open_target.table.clone(),
                                     window,
@@ -171,7 +171,7 @@ impl Workbench {
                     ] {
                         let (id, item) = (id.clone(), object.clone());
                         menu = menu.item(tree_menu_item(&view, label, icon, move |wb, w, cx| {
-                            wb.catalog_definition(&id, item.clone(), design, w, cx)
+                            wb.database_actions().catalog_definition(&id, item.clone(), design, w, cx)
                         }));
                     }
                     let (id, item) = (id.clone(), object.clone());
@@ -179,7 +179,7 @@ impl Workbench {
                         &view,
                         "删除视图",
                         assets::IconName::Trash,
-                        move |wb, w, cx| wb.confirm_drop_catalog_object(&id, item.clone(), w, cx),
+                        move |wb, w, cx| wb.database_actions().confirm_drop_catalog_object(&id, item.clone(), w, cx),
                     ));
                     return target.sql_view_export_item(&view, menu, connection);
                 }
@@ -190,7 +190,7 @@ impl Workbench {
                         "查看函数定义",
                         assets::IconName::FileCode,
                         move |this, window, cx| {
-                            this.catalog_definition(&inspect, item.clone(), false, window, cx);
+                            this.database_actions().catalog_definition(&inspect, item.clone(), false, window, cx);
                         },
                     ));
                     if connection.profile.config.kind() == DriverKind::SqlServer {
@@ -201,14 +201,14 @@ impl Workbench {
                         &view,
                         "设计函数",
                         assets::IconName::SquarePen,
-                        move |wb, w, cx| wb.catalog_definition(&edit, item.clone(), true, w, cx),
+                        move |wb, w, cx| wb.database_actions().catalog_definition(&edit, item.clone(), true, w, cx),
                     ));
                     let (run, item) = (id.clone(), object.clone());
                     menu = menu.item(tree_menu_item(
                         &view,
                         "运行函数",
                         assets::IconName::Play,
-                        move |wb, w, cx| wb.run_pg_routine(&run, item.clone(), w, cx),
+                        move |wb, w, cx| wb.database_actions().run_pg_routine(&run, item.clone(), w, cx),
                     ));
                     let (remove, item) = (id.clone(), object.clone());
                     return menu.item(tree_menu_item(
@@ -216,7 +216,7 @@ impl Workbench {
                         "删除函数",
                         assets::IconName::Trash,
                         move |wb, w, cx| {
-                            wb.confirm_drop_catalog_object(&remove, item.clone(), w, cx)
+                            wb.database_actions().confirm_drop_catalog_object(&remove, item.clone(), w, cx)
                         },
                     ));
                 }
@@ -232,7 +232,7 @@ impl Workbench {
                             },
                             assets::IconName::FolderOpen,
                             move |this, window, cx| {
-                                this.set_database_open(&open_id, node_id, !loaded, window, cx)
+                                this.database_actions().set_database_open(&open_id, node_id, !loaded, window, cx)
                             },
                         )
                         .disabled(loading),
@@ -301,14 +301,16 @@ impl Workbench {
         })
         .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn show_object_definition(
         &mut self,
         id: &str,
         title: &str,
         request: BrowseRequest,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let title = title.to_owned();
         self.load_object_sql(id, request, window, cx, move |_, sql, window, cx| {
@@ -342,8 +344,8 @@ impl Workbench {
         id: &str,
         request: BrowseRequest,
         window: &mut Window,
-        cx: &mut Context<Self>,
-        complete: impl FnOnce(&mut Workbench, String, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Workbench>,
+        complete: impl FnOnce(&mut Workbench, String, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
         self.load_catalog_definition(
             id,
@@ -363,9 +365,9 @@ impl Workbench {
         id: &str,
         request: BrowseRequest,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
         decode: impl FnOnce(BrowseReply) -> anyhow::Result<T> + 'static,
-        complete: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Self>) + 'static,
+        complete: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -381,8 +383,8 @@ impl Workbench {
         let response = match response {
             Ok(response) => response,
             Err(error) => {
-                self.status = format!("{error:#}");
-                self.status_error = true;
+                self.status.message = format!("{error:#}");
+                self.status.error = true;
                 cx.notify();
                 return;
             }
@@ -412,8 +414,8 @@ impl Workbench {
                 let definition = match result {
                     Ok(definition) => definition,
                     Err(error) => {
-                        this.status = format!("{error:#}");
-                        this.status_error = true;
+                        this.status.message = format!("{error:#}");
+                        this.status.error = true;
                         cx.notify();
                         return;
                     }
@@ -467,7 +469,13 @@ impl DatabaseConnection {
                 create,
                 assets::IconName::FilePlus,
                 move |this, window, cx| {
-                    this.pg_catalog_name(create_target.clone(), None, create, window, cx);
+                    this.database_actions().pg_catalog_name(
+                        create_target.clone(),
+                        None,
+                        create,
+                        window,
+                        cx,
+                    );
                 },
             )
             .disabled(
@@ -488,7 +496,7 @@ impl DatabaseConnection {
                         rename,
                         assets::IconName::SquarePen,
                         move |this, window, cx| {
-                            this.pg_catalog_name(
+                            this.database_actions().pg_catalog_name(
                                 rename_target.clone(),
                                 Some(old.clone()),
                                 rename,
@@ -506,7 +514,13 @@ impl DatabaseConnection {
                     drop,
                     assets::IconName::Trash,
                     move |this, window, cx| {
-                        this.confirm_pg_drop(target.clone(), name.clone(), drop, window, cx);
+                        this.database_actions().confirm_pg_drop(
+                            target.clone(),
+                            name.clone(),
+                            drop,
+                            window,
+                            cx,
+                        );
                     },
                 )
                 .disabled(disabled),
@@ -531,7 +545,13 @@ impl DatabaseConnection {
             "新建查询",
             assets::IconName::FilePlus,
             move |this, window, cx| {
-                this.new_database_query(&id, &database, Some(&schema), window, cx);
+                this.database_actions().new_database_query(
+                    &id,
+                    &database,
+                    Some(&schema),
+                    window,
+                    cx,
+                );
             },
         )
     }
@@ -568,21 +588,21 @@ impl PgCatalogTarget {
                         matches(&editor.table.database, editor.table.schema.as_deref())
                     })
                     && !connection.query_tabs.keys().any(|index| {
-                        let draft = &connection.drafts[index];
+                        let draft = &connection.queries.current[index];
                         matches(&draft.database, draft.schema.as_deref())
                     })
             })
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     fn pg_catalog_name(
         &mut self,
         target: PgCatalogTarget,
         old: Option<String>,
         label: &'static str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let max_bytes = if self
             .database
@@ -648,7 +668,13 @@ impl Workbench {
                         None => PgCatalogChange::Create { name },
                     };
                     let _ = view.update(cx, |this, cx| {
-                        this.run_pg_change(target.clone(), change, title, window, cx)
+                        this.database_actions().run_pg_change(
+                            target.clone(),
+                            change,
+                            title,
+                            window,
+                            cx,
+                        )
                     });
                     true
                 })
@@ -661,7 +687,7 @@ impl Workbench {
         name: String,
         label: &'static str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(&target.connection) else {
             return;
@@ -681,7 +707,13 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             if answer.await.unwrap_or(false) {
                 let _ = view.update_in(cx, |this, window, cx| {
-                    this.run_pg_change(target, PgCatalogChange::Drop { name }, label, window, cx);
+                    this.database_actions().run_pg_change(
+                        target,
+                        PgCatalogChange::Drop { name },
+                        label,
+                        window,
+                        cx,
+                    );
                 });
             }
         })
@@ -694,7 +726,7 @@ impl Workbench {
         change: PgCatalogChange,
         label: &'static str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(&target.connection) else {
             return;
@@ -707,8 +739,8 @@ impl Workbench {
             }
         };
         if !target.can_change(connection, existing, cx) {
-            self.status = "请等待当前操作结束，或关闭目标的表、设计和查询页签后重试".into();
-            self.status_error = true;
+            self.status.message = "请等待当前操作结束，或关闭目标的表、设计和查询页签后重试".into();
+            self.status.error = true;
             cx.notify();
             return;
         }
@@ -721,8 +753,8 @@ impl Workbench {
         }) {
             Ok(response) => response,
             Err(error) => {
-                self.status = format!("{error:#}");
-                self.status_error = true;
+                self.status.message = format!("{error:#}");
+                self.status.error = true;
                 cx.notify();
                 return;
             }
@@ -753,14 +785,15 @@ impl Workbench {
                 connection.browse.changing_table = None;
                 match result {
                     Ok(BrowseReply::TableChanged) => {
-                        this.status = format!("{label}成功");
-                        this.status_error = false;
+                        this.status.message = format!("{label}成功");
+                        this.status.error = false;
                         if let PgCatalogChange::Rename { name, new_name } = &change {
                             let mut changed_queries = BTreeSet::new();
                             for draft in connection
-                                .drafts
+                                .queries
+                                .current
                                 .values_mut()
-                                .chain(connection.saved_queries.values_mut())
+                                .chain(connection.queries.saved.values_mut())
                             {
                                 match &target.database {
                                     Some(database)
@@ -797,7 +830,7 @@ impl Workbench {
                             }
                             this.persist(cx);
                         }
-                        this.load_database_catalog(
+                        this.database_actions().load_database_catalog(
                             target.connection,
                             target.database.map(Object::Database),
                             window,
@@ -808,8 +841,8 @@ impl Workbench {
                         let error = result
                             .err()
                             .map_or_else(|| "返回结果不匹配".into(), |error| format!("{error:#}"));
-                        this.status = format!("{label}失败：{error}");
-                        this.status_error = true;
+                        this.status.message = format!("{label}失败：{error}");
+                        this.status.error = true;
                     }
                 }
                 cx.notify();

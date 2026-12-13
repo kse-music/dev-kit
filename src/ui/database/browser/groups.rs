@@ -24,11 +24,14 @@ impl Workbench {
             cx.notify();
         }
     }
+}
+
+impl DatabaseActions<'_> {
     pub(super) fn open_database_group(
         &mut self,
         id: Option<String>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let name = id
             .as_ref()
@@ -64,7 +67,8 @@ impl Workbench {
         });
         if id.is_none() {
             self.database
-                .tree_scroll
+                .sidebar
+                .scroll
                 .scroll_to_item(self.database.groups.len());
         }
         self.database.group_editor = Some(GroupEditor {
@@ -76,6 +80,9 @@ impl Workbench {
         });
         cx.notify();
     }
+}
+
+impl Workbench {
     fn save_database_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.database.group_editor else {
             return;
@@ -124,11 +131,19 @@ impl Workbench {
             self.database.selected_group = Some(id);
         }
         self.database.group_editor = None;
-        self.database.group_focus.focus(window, cx);
+        self.database.sidebar.group_focus.focus(window, cx);
         self.persist(cx);
         cx.notify();
     }
-    fn remove_database_group(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+}
+
+impl DatabaseActions<'_> {
+    fn remove_database_group(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         if self.database.group_delete_prompt {
             return;
         }
@@ -188,7 +203,8 @@ impl Workbench {
                 if members.clone().any(DatabaseConnection::working)
                     || members.map(|c| &c.profile.id).ne(&member_ids)
                 {
-                    this.remove_database_group(&id, window, cx);
+                    this.database_actions()
+                        .remove_database_group(&id, window, cx);
                     return;
                 }
                 this.save_database_removal(member_ids.into_iter().collect(), Some(id), window, cx);
@@ -196,13 +212,16 @@ impl Workbench {
         })
         .detach();
     }
+}
+
+impl DatabaseView<'_> {
     pub(super) fn database_group_row(
         &self,
         index: usize,
         query: &str,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         let group = &self.database.groups[index];
         let group_matches = query.is_empty() || group.name.to_lowercase().contains(query);
         let mut members = self
@@ -221,7 +240,10 @@ impl Workbench {
         let collapsed = if query.is_empty() {
             group.collapsed
         } else {
-            self.database.search_collapsed_groups.contains(&group.id)
+            self.database
+                .sidebar
+                .search_collapsed_groups
+                .contains(&group.id)
         };
         let destination = group.id.clone();
         let header = if let Some(editor) = self
@@ -258,6 +280,9 @@ impl Workbench {
         }
         Some(body.into_any_element())
     }
+}
+
+impl Workbench {
     fn select_database_group(
         &mut self,
         id: &str,
@@ -266,10 +291,18 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.database.selected_group = Some(id.to_owned());
-        self.database.group_focus.focus(window, cx);
+        self.database.sidebar.group_focus.focus(window, cx);
         if toggle {
-            if !self.database.search.read(cx).value().trim().is_empty() {
-                let collapsed = &mut self.database.search_collapsed_groups;
+            if !self
+                .database
+                .sidebar
+                .search
+                .read(cx)
+                .value()
+                .trim()
+                .is_empty()
+            {
+                let collapsed = &mut self.database.sidebar.search_collapsed_groups;
                 if !collapsed.remove(id) {
                     collapsed.insert(id.to_owned());
                 }
@@ -281,13 +314,16 @@ impl Workbench {
         }
         cx.notify();
     }
+}
+
+impl DatabaseView<'_> {
     fn database_group_header(
         &self,
         index: usize,
         collapsed: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         let group = &self.database.groups[index];
         let click_id = group.id.clone();
         let toggle_id = group.id.clone();
@@ -296,7 +332,7 @@ impl Workbench {
         let rename = group.id.clone();
         let refresh = group.id.clone();
         let delete = group.id.clone();
-        let focus = self.database.group_focus.clone();
+        let focus = self.database.sidebar.group_focus.clone();
         let selected = self.database.selected_group.as_ref() == Some(&group.id);
         let view = cx.entity().downgrade();
         div()
@@ -306,15 +342,18 @@ impl Workbench {
             .when(selected, |el| el.track_focus(&focus))
             .on_action(
                 cx.listener(move |this, _: &RenameDatabaseGroup, window, cx| {
-                    this.open_database_group(Some(rename.clone()), window, cx)
+                    this.database_actions()
+                        .open_database_group(Some(rename.clone()), window, cx)
                 }),
             )
             .on_action(cx.listener(move |this, _: &RefreshDatabase, window, cx| {
-                this.refresh_database_tree(Some(&refresh), window, cx)
+                this.database_actions()
+                    .refresh_database_tree(Some(&refresh), window, cx)
             }))
             .on_action(
                 cx.listener(move |this, _: &DeleteDatabaseGroup, window, cx| {
-                    this.remove_database_group(&delete, window, cx)
+                    this.database_actions()
+                        .remove_database_group(&delete, window, cx)
                 }),
             )
             .flex()

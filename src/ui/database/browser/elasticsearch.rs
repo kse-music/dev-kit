@@ -160,13 +160,15 @@ impl Workbench {
             cx.notify();
         }
     }
+}
 
+impl DatabaseActions<'_> {
     pub(super) fn select_index_details(
         &mut self,
         index: usize,
         table: &TableRef,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let connection = &self.database.connections[index];
         if connection.profile.config.kind() != DriverKind::Elasticsearch
@@ -183,7 +185,7 @@ impl Workbench {
         target: TableTarget,
         tab: DetailTab,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(&target.connection) else {
             return;
@@ -244,12 +246,14 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn index_details_panel(
         &self,
         connection: &DatabaseConnection,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
         let (panel, row) = connection.browse.selected_index_panel()?;
         let target = TableTarget::new(connection, &panel.table);
@@ -261,7 +265,7 @@ impl Workbench {
                 .id("es-index-details")
                 .test_support()
                 .relative()
-                .w(px(f32::from(self.workspace.es_index_details_width)))
+                .w(px(f32::from(self.es_index_details_width)))
                 .max_w(relative(ES_INDEX_DETAILS_MAX_SHARE))
                 .flex_none()
                 .min_w_0()
@@ -303,7 +307,12 @@ impl Workbench {
                             )
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.load_index_panel(refresh.clone(), tab, window, cx);
+                                    this.database_actions().load_index_panel(
+                                        refresh.clone(),
+                                        tab,
+                                        window,
+                                        cx,
+                                    );
                                 },
                             )),
                         )
@@ -346,7 +355,12 @@ impl Workbench {
                                     .disabled(connection.browse.index_alias_write)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if item != tab {
-                                            this.load_index_panel(target.clone(), item, window, cx);
+                                            this.database_actions().load_index_panel(
+                                                target.clone(),
+                                                item,
+                                                window,
+                                                cx,
+                                            );
                                         }
                                     }))
                             },
@@ -393,7 +407,7 @@ impl Workbench {
         row: &Node,
         overview: &ElasticsearchIndexOverview,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let health = overview.health.as_ref().ok();
         let shards = health.and_then(|health| health["indices"].get(&target.table.name));
@@ -500,7 +514,11 @@ impl Workbench {
                                     .label(tr("新增别名"))
                                     .disabled(!aliases_allowed)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.prompt_index_alias(target.clone(), window, cx);
+                                        this.database_actions().prompt_index_alias(
+                                            target.clone(),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             ),
                     )
@@ -525,12 +543,14 @@ impl Workbench {
             )
             .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     fn prompt_index_alias(
         &mut self,
         target: TableTarget,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let input = cx.new(|cx| InputState::new(window, cx));
         let view = cx.entity().downgrade();
@@ -575,7 +595,12 @@ impl Workbench {
                                         if !alias.is_empty() {
                                             w.close_dialog(cx);
                                             let _ = view.update(cx, |this, cx| {
-                                                this.add_index_alias(target.clone(), alias, w, cx)
+                                                this.database_actions().add_index_alias(
+                                                    target.clone(),
+                                                    alias,
+                                                    w,
+                                                    cx,
+                                                )
                                             });
                                         }
                                     }),
@@ -590,10 +615,10 @@ impl Workbench {
         target: TableTarget,
         alias: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(connection) = target
-            .connection(self)
+            .connection(self.database)
             .filter(|c| c.can_manage(cx) && target.can_change(c))
         else {
             return;
@@ -641,11 +666,16 @@ impl Workbench {
                     );
                     Ok(())
                 });
-                this.status_error = status.is_err();
-                this.status = match status {
+                this.status.error = status.is_err();
+                this.status.message = match status {
                     Ok(()) => {
                         if refresh {
-                            this.load_index_panel(target, DetailTab::Overview, window, cx);
+                            this.database_actions().load_index_panel(
+                                target,
+                                DetailTab::Overview,
+                                window,
+                                cx,
+                            );
                         }
                         tr("已新增别名").into()
                     }

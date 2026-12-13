@@ -276,13 +276,13 @@ impl TableDesigner {
     }
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn table_options_editor(
         &self,
         s: &TableDesigner,
         kind: DriverKind,
         busy: bool,
-        cx: &Context<Self>,
+        cx: &Context<Workbench>,
     ) -> AnyElement {
         use OptionCell::*;
         if kind == DriverKind::Sqlite {
@@ -293,7 +293,7 @@ impl Workbench {
                     .checked(checked)
                     .disabled(busy)
                     .on_click(cx.listener(move |this, value, _, cx| {
-                        if let Some(s) = this.active_sheet() {
+                        if let Some(s) = this.database.active_sheet() {
                             *option(&mut s.draft.objects.options) = *value;
                             cx.notify();
                         }
@@ -343,7 +343,7 @@ impl Workbench {
                 ),
             ]
         };
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         div()
             .id("design-metadata")
             .test_support()
@@ -387,10 +387,10 @@ impl Workbench {
         g: ItemGroup,
         driver: DriverKind,
         busy: bool,
-        cx: &Context<Self>,
+        cx: &Context<Workbench>,
     ) -> AnyElement {
         use ItemCell::*;
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let part = s.part;
         let cols: Vec<_> = columns(g, driver)
             .iter()
@@ -454,7 +454,7 @@ impl Workbench {
                         .border_color(p.border)
                         .when(selected == i, |d| d.bg(p.tint))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = this.active_sheet() {
+                            if let Some(s) = this.database.active_sheet() {
                                 s.item_selection[g as usize] = Some(i);
                                 s.cell = None;
                                 cx.notify();
@@ -484,7 +484,7 @@ impl Workbench {
                                     .checked(checked)
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |this, value, _, cx| {
-                                        if let Some(s) = this.active_sheet() {
+                                        if let Some(s) = this.database.active_sheet() {
                                             s.item_selection[g as usize] = Some(i);
                                             s.cell = None;
                                             let rows = s.draft.objects.items_mut(g);
@@ -555,7 +555,8 @@ impl Workbench {
                     .flex_1()
                     .min_h_0()
                     .on_drag_move(cx.listener(move |this, event, _, cx| {
-                        this.resize_design_column(part, event, cx)
+                        this.database_actions()
+                            .resize_design_column(part, event, cx)
                     }))
                     .child(
                         self.design_row_menu(

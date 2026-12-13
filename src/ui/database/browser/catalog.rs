@@ -1,11 +1,11 @@
 use super::*;
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui::database) fn start_database_browser(
         &mut self,
         id: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(connection) = self
             .database
@@ -45,7 +45,7 @@ impl Workbench {
         id: String,
         object: Option<Object>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(connection) = self
             .database
@@ -311,7 +311,7 @@ impl DatabaseConnection {
         request: &BrowseRequest,
         reply: anyhow::Result<BrowseReply>,
         window: &mut Window,
-        cx: &mut Context<Workbench>,
+        cx: &mut App,
     ) {
         if let Some(object) = object
             && Node::find(&self.browse.nodes, object).map(|node| node.id) != node_id

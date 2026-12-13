@@ -1,12 +1,12 @@
 use super::*;
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn open_database_table(
         &mut self,
         id: String,
         object: TableRef,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.open_database_table_mode(id, object, TableMode::Data, window, cx);
     }
@@ -16,7 +16,7 @@ impl Workbench {
         object: TableRef,
         mode: TableMode,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.open_database_table_at(id, object, mode, None, window, cx);
     }
@@ -27,7 +27,7 @@ impl Workbench {
         mode: TableMode,
         tab_order: Option<u64>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(connection) = self
             .database
@@ -53,7 +53,8 @@ impl Workbench {
             connection.browse.page = DatabasePage::Table(index);
             if tab_order.is_none() {
                 self.database
-                    .tab_to_reveal
+                    .tabs
+                    .reveal
                     .set(Some(connection.browse.tables[index].tab_order));
             }
             if connection.browse.tables[index].switch_mode(mode, cx) {
@@ -109,28 +110,41 @@ impl Workbench {
                 match event {
                     TableEvent::SelectCell(row, column) => {
                         let cell = (*row, grid.read(cx).delegate().source_column(*column));
-                        this.finish_inline_cell_on_selection(token, Some(cell), window, cx);
+                        this.database_actions().finish_inline_cell_on_selection(
+                            token,
+                            Some(cell),
+                            window,
+                            cx,
+                        );
                     }
                     TableEvent::SelectRow(_)
                     | TableEvent::SelectColumn(_)
                     | TableEvent::ClearSelection => {
-                        this.finish_inline_cell_on_selection(token, None, window, cx);
+                        this.database_actions()
+                            .finish_inline_cell_on_selection(token, None, window, cx);
                     }
                     _ => {}
                 }
                 if let TableEvent::DoubleClickedCell(row, column) = event {
                     let column = grid.read(cx).delegate().source_column(*column);
                     if kind.language() == "sql" {
-                        this.open_inline_database_cell(token, *row, column, window, cx);
+                        this.database_actions()
+                            .open_inline_database_cell(token, *row, column, window, cx);
                     } else {
-                        this.open_database_record(token, Some(*row), Some(column), window, cx);
+                        this.database_actions().open_database_record(
+                            token,
+                            Some(*row),
+                            Some(column),
+                            window,
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
             },
         );
         connection.browse.tables.push(TablePage {
-            tab_order: tab_order.unwrap_or_else(|| self.database.tab_orders.allocate()),
+            tab_order: tab_order.unwrap_or_else(|| self.database.tabs.allocate()),
             object: object.clone(),
             mysql_find: MysqlFind::default(),
             sql_find_panel: Default::default(),
@@ -172,6 +186,7 @@ impl Workbench {
         connection.browse.page = DatabasePage::Table(connection.browse.tables.len() - 1);
         self.load_database_table(id, object, mode, 0, window, cx);
     }
+
     pub(super) fn load_database_table(
         &mut self,
         id: String,
@@ -179,7 +194,7 @@ impl Workbench {
         mode: TableMode,
         page: u64,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.load_database_table_with_find(id, object, mode, page, TableLoad::Current, window, cx);
     }
@@ -192,7 +207,7 @@ impl Workbench {
         page: u64,
         load: TableLoad,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let preserve_pending = matches!(load, TableLoad::AfterRecordWrite);
         let applied = if let TableLoad::Filter(find) = load {
@@ -518,7 +533,7 @@ impl Workbench {
         &mut self,
         delta: i64,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.browse_database_table_page(Some(delta), window, cx);
     }
@@ -527,7 +542,7 @@ impl Workbench {
         &mut self,
         offset: Option<i64>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.index() else {
             return;
@@ -556,7 +571,7 @@ impl Workbench {
         id: &str,
         page: DatabasePage,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(owner) = self.database.connection_index(id) else {
             return;
@@ -658,13 +673,16 @@ impl Workbench {
                     cx.notify();
                     return;
                 }
-                this.activate_database_page(&id, page, window, cx);
+                this.database_actions()
+                    .activate_database_page(&id, page, window, cx);
                 let connection = &this.database.connections[owner];
                 match page {
                     DatabasePage::Table(index) if collection => {
                         let table = &connection.browse.tables[index];
                         let target = TableTarget::new(connection, &table.object);
-                        this.save_collection_design(target, table.token, true, window, cx);
+                        let token = table.token;
+                        this.database_actions()
+                            .save_collection_design(target, token, true, window, cx);
                     }
                     DatabasePage::NewCollection(key) => {
                         let draft = &connection.browse.new_collections[&key];
@@ -672,10 +690,11 @@ impl Workbench {
                             connection,
                             &mongodb::mongo_target(&draft.database, ""),
                         );
-                        this.prompt_new_collection_name(&target, key, true, window, cx);
+                        this.database_actions()
+                            .prompt_new_collection_name(&target, key, true, window, cx);
                     }
                     DatabasePage::Table(_) | DatabasePage::NewTable(_) => {
-                        this.save_design_page(true, window, cx);
+                        this.database_actions().save_design_page(true, window, cx);
                     }
                     _ => unreachable!(),
                 }

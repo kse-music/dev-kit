@@ -68,14 +68,21 @@ impl DatabaseConnection {
             class.create_label(),
             assets::IconName::CirclePlus,
             move |wb, w, cx| {
-                wb.open_catalog_create(&id, &db, schema.as_deref(), class, w, cx);
+                wb.database_actions().open_catalog_create(
+                    &id,
+                    &db,
+                    schema.as_deref(),
+                    class,
+                    w,
+                    cx,
+                );
             },
         )
         .disabled(!self.can_create_catalog_object())
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn open_catalog_draft(
         &mut self,
         id: &str,
@@ -84,7 +91,7 @@ impl Workbench {
         class: CatalogClass,
         sql: String,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(query) = self.open_query_text(id, db, schema, sql, w, cx) else {
             return;
@@ -120,7 +127,7 @@ impl Workbench {
         id: &str,
         object: Object,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Object::PgFunction {
             database,
@@ -141,7 +148,14 @@ impl Workbench {
             w,
             cx,
             move |wb, sql, w, cx| {
-                wb.new_database_query_with_text(&target, &database, Some(&schema), sql, w, cx)
+                wb.database_actions().new_database_query_with_text(
+                    &target,
+                    &database,
+                    Some(&schema),
+                    sql,
+                    w,
+                    cx,
+                )
             },
         );
     }
@@ -151,7 +165,7 @@ impl Workbench {
         id: &str,
         object: Object,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -278,7 +292,7 @@ impl Workbench {
                     return Ok(None);
                 }
                 let c = target
-                    .connection(wb)
+                    .connection(&wb.database)
                     .filter(|c| {
                         target.can_change(c)
                             && Node::find(&c.browse.nodes, &object).is_some()
@@ -312,7 +326,7 @@ impl Workbench {
             }
             .await;
             let _ = view.update_in(cx, |wb, w, cx| {
-                if target.connection(wb).is_none() {
+                if target.connection(&wb.database).is_none() {
                     return;
                 }
                 let index = wb.database.connection_index(&target.connection).unwrap();
@@ -336,13 +350,18 @@ impl Workbench {
                         if browse.list_selection.as_ref() == Some(&object) {
                             browse.list_selection = None;
                         }
-                        wb.status = format!("{label}成功");
-                        wb.status_error = false;
-                        wb.load_database_catalog(target.connection, Some(folder), w, cx);
+                        wb.status.message = format!("{label}成功");
+                        wb.status.error = false;
+                        wb.database_actions().load_database_catalog(
+                            target.connection,
+                            Some(folder),
+                            w,
+                            cx,
+                        );
                     }
                     Err(error) => {
-                        wb.status = format!("{label}失败 · {error:#}");
-                        wb.status_error = true;
+                        wb.status.message = format!("{label}失败 · {error:#}");
+                        wb.status.error = true;
                     }
                     Ok(false) => {}
                 }
@@ -359,7 +378,7 @@ impl Workbench {
         schema: Option<&str>,
         class: CatalogClass,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -473,7 +492,15 @@ impl Workbench {
                         values[1].trim()
                     ),
                 };
-                wb.open_catalog_draft(&id, &db, schema.as_deref(), class, sql, w, cx);
+                wb.database_actions().open_catalog_draft(
+                    &id,
+                    &db,
+                    schema.as_deref(),
+                    class,
+                    sql,
+                    w,
+                    cx,
+                );
                 Ok(())
             },
             w,
@@ -487,7 +514,7 @@ impl Workbench {
         object: Object,
         design: bool,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let title = object.name().to_owned();
         let class = match &object {
@@ -568,7 +595,7 @@ impl Workbench {
         if design {
             let connection = id.to_owned();
             self.load_object_sql(id, request, w, cx, move |wb, sql, w, cx| {
-                wb.open_catalog_draft(
+                wb.database_actions().open_catalog_draft(
                     &connection,
                     &db,
                     schema.as_deref(),
@@ -582,12 +609,14 @@ impl Workbench {
             self.show_object_definition(id, &title, request, w, cx);
         }
     }
+}
 
+impl DatabaseView<'_> {
     pub(in crate::ui::database::browser) fn catalog_list_toolbar(
         &self,
         connection: &DatabaseConnection,
         selected: &Object,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
         let (db, schema, section) = match selected {
             Object::Folder { database, section }
@@ -626,7 +655,8 @@ impl Workbench {
                     selected.is_some(),
                 )
                 .on_click(cx.listener(move |wb, _, w, cx| {
-                    wb.open_catalog_selection(&id, TableMode::Data, w, cx);
+                    wb.database_actions()
+                        .open_catalog_selection(&id, TableMode::Data, w, cx);
                 })),
             );
         }
@@ -641,7 +671,8 @@ impl Workbench {
                         enabled,
                     )
                     .on_click(cx.listener(move |wb, _, w, cx| {
-                        wb.open_catalog_selection(&id, TableMode::Data, w, cx)
+                        wb.database_actions()
+                            .open_catalog_selection(&id, TableMode::Data, w, cx)
                     })),
                 )
                 .into_any_element(),
@@ -664,11 +695,14 @@ impl Workbench {
                 .on_click(cx.listener(move |wb, _, w, cx| {
                     let Some(object) = item.clone() else { return };
                     if kind == DriverKind::Mysql {
-                        wb.mysql_catalog_item_action(&id, object, "design", w, cx);
+                        wb.database_actions()
+                            .mysql_catalog_item_action(&id, object, "design", w, cx);
                     } else if kind == DriverKind::Mongodb {
-                        wb.design_mongo_catalog(&id, object, w, cx);
+                        wb.database_actions()
+                            .design_mongo_catalog(&id, object, w, cx);
                     } else {
-                        wb.catalog_definition(&id, object, true, w, cx);
+                        wb.database_actions()
+                            .catalog_definition(&id, object, true, w, cx);
                     }
                 })),
             );
@@ -682,7 +716,14 @@ impl Workbench {
                 writable,
             )
             .on_click(cx.listener(move |wb, _, w, cx| {
-                wb.open_catalog_create(&create_id, &db, schema.as_deref(), class, w, cx);
+                wb.database_actions().open_catalog_create(
+                    &create_id,
+                    &db,
+                    schema.as_deref(),
+                    class,
+                    w,
+                    cx,
+                );
             })),
         );
         if kind == DriverKind::Mysql {
@@ -714,7 +755,13 @@ impl Workbench {
                     object_button(id_suffix, icon, &label, item.is_some()).on_click(cx.listener(
                         move |wb, _, w, cx| {
                             if let Some(object) = item.clone() {
-                                wb.mysql_catalog_item_action(&connection_id, object, action, w, cx);
+                                wb.database_actions().mysql_catalog_item_action(
+                                    &connection_id,
+                                    object,
+                                    action,
+                                    w,
+                                    cx,
+                                );
                             }
                         },
                     )),
@@ -738,7 +785,8 @@ impl Workbench {
                 )
                 .on_click(cx.listener(move |wb, _, w, cx| {
                     if let Some(object) = item.clone() {
-                        wb.confirm_drop_catalog_object(&drop_id, object, w, cx);
+                        wb.database_actions()
+                            .confirm_drop_catalog_object(&drop_id, object, w, cx);
                     }
                 })),
             );
@@ -757,7 +805,7 @@ impl Workbench {
                     )
                     .on_click(cx.listener(move |wb, _, w, cx| {
                         if let Some(object) = selected.clone() {
-                            wb.run_pg_routine(&id, object, w, cx);
+                            wb.database_actions().run_pg_routine(&id, object, w, cx);
                         }
                     })),
                 );
@@ -765,14 +813,16 @@ impl Workbench {
         }
         Some(row.into_any_element())
     }
+}
 
+impl DatabaseActions<'_> {
     fn mysql_catalog_item_action(
         &mut self,
         id: &str,
         object: Object,
         action: &str,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -814,7 +864,7 @@ impl Workbench {
         id: &str,
         mode: TableMode,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         if self.database.active.as_deref() == Some(id) {
             self.open_list_selection(mode, w, cx);

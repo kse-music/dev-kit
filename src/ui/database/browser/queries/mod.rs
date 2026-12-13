@@ -14,11 +14,7 @@ use super::*;
 use gpui_kit::component::WindowExt;
 
 impl DatabaseConnection {
-    pub(super) fn refresh_database_pickers(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Workbench>,
-    ) {
+    pub(super) fn refresh_database_pickers(&self, window: &mut Window, cx: &mut App) {
         let names: Vec<SharedString> = self
             .browse
             .nodes
@@ -31,7 +27,7 @@ impl DatabaseConnection {
             .collect();
         for (index, pane) in &self.query_tabs {
             if let Some(picker) = &pane.database_picker {
-                let active: SharedString = self.drafts[index].database.clone().into();
+                let active: SharedString = self.queries.current[index].database.clone().into();
                 let mut items = names.clone();
                 if self.profile.config.system_objects_visibility().is_none()
                     && !active.is_empty()
@@ -48,13 +44,13 @@ impl DatabaseConnection {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui::database) fn new_sql_query(
         &mut self,
         id: &str,
         database: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.new_database_query(id, database, None, window, cx);
     }
@@ -65,7 +61,7 @@ impl Workbench {
         database: &str,
         schema: Option<&str>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.new_database_query_with_text(id, database, schema, String::new(), window, cx);
     }
@@ -77,7 +73,7 @@ impl Workbench {
         schema: Option<&str>,
         command: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.open_query_text(id, database, schema, command, window, cx);
     }
@@ -89,14 +85,14 @@ impl Workbench {
         schema: Option<&str>,
         command: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<usize> {
         let index = self.database.connection_index(id)?;
         let connection = &mut self.database.connections[index];
         if !connection.main.connected || connection.browse.changing_database(database) {
             return None;
         }
-        let query = connection.insert_query(SqlDraft {
+        let query = connection.queries.insert(SqlDraft {
             database: database.into(),
             schema: schema
                 .filter(|_| connection.profile.config.kind() != DriverKind::Dameng)
@@ -112,10 +108,10 @@ impl Workbench {
         index: usize,
         query: usize,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let connection = &mut self.database.connections[index];
-        let Some(draft) = connection.drafts.get(&query) else {
+        let Some(draft) = connection.queries.current.get(&query) else {
             return;
         };
         if !connection.main.connected || connection.browse.changing_database(&draft.database) {
@@ -124,7 +120,7 @@ impl Workbench {
         let new_tab = !connection.query_tabs.contains_key(&query);
         let kind = connection.profile.config.kind();
         let workbench = cx.entity().downgrade();
-        let tab_orders = &mut self.database.tab_orders;
+        let tab_orders = &mut self.database.tabs;
         let pane = connection.query_tabs.entry(query).or_insert_with(|| {
             let pane = CommandPane::new(
                 connection.profile.id.clone(),
@@ -184,12 +180,12 @@ impl Workbench {
                         let Some(index) = this.database.connection_index(&id) else {
                             return;
                         };
-                        let old = this.database.connections[index].drafts[&query]
+                        let old = this.database.connections[index].queries.current[&query]
                             .database
                             .clone()
                             .into();
                         picker.update(cx, |state, cx| state.set_selected_value(&old, window, cx));
-                        this.switch_query_database(
+                        this.database_actions().switch_query_database(
                             index,
                             query,
                             target.to_string(),
@@ -229,10 +225,10 @@ impl Workbench {
         target: String,
         confirmed: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let c = &mut self.database.connections[index];
-        let current = &c.drafts[&query].database;
+        let current = &c.queries.current[&query].database;
         if c.browse.changing_database(current)
             || c.browse.changing_database(&target)
             || Node::find(&c.browse.nodes, &Object::Database(target.clone()))
@@ -278,7 +274,8 @@ impl Workbench {
                                 .get(&query)
                                 .is_some_and(|p| p.editor.entity_id() == editor)
                         {
-                            this.switch_query_database(index, query, target, true, window, cx);
+                            this.database_actions()
+                                .switch_query_database(index, query, target, true, window, cx);
                         }
                     });
                 }
@@ -335,7 +332,7 @@ impl Workbench {
                             grid.delegate_mut().data = ResultSet::default();
                             grid.refresh(cx);
                         });
-                        let draft = c.drafts.get_mut(&query).unwrap();
+                        let draft = c.queries.current.get_mut(&query).unwrap();
                         draft.database = target;
                         draft.schema = (kind == DriverKind::SqlServer).then(|| "dbo".into());
                         if let Some(chat) = &mut pane.chat2db {
@@ -366,12 +363,12 @@ impl Workbench {
         index: usize,
         query: usize,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let connection = &mut self.database.connections[index];
         if connection
             .browse
-            .changing_database(&connection.drafts[&query].database)
+            .changing_database(&connection.queries.current[&query].database)
         {
             return;
         }
@@ -381,7 +378,7 @@ impl Workbench {
         if !connection.main.connected || pane.working() || pane.connected {
             return;
         }
-        let database = &connection.drafts[&query].database;
+        let database = &connection.queries.current[&query].database;
         if connection
             .profile
             .config
@@ -396,7 +393,7 @@ impl Workbench {
             connection.profile.config.kind(),
             DriverKind::Postgres | DriverKind::Oracle
         ) {
-            connection.drafts[&query].schema.clone()
+            connection.queries.current[&query].schema.clone()
         } else {
             None
         };
@@ -457,7 +454,7 @@ impl Workbench {
         id: &str,
         query: usize,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -477,7 +474,8 @@ impl Workbench {
         let id = id.to_owned();
         let view = cx.entity().downgrade();
         let name = connection
-            .saved_queries
+            .queries
+            .saved
             .get(&query)
             .map_or_else(|| "无标题查询".into(), SqlDraft::display_name);
         dialogs::open(
@@ -513,7 +511,11 @@ impl Workbench {
                                     .on_click(move |_, w, cx| {
                                         w.close_dialog(cx);
                                         let _ = discard.update(cx, |wb, cx| {
-                                            wb.finish_close_query(&discard_id, query, cx)
+                                            wb.database_actions().finish_close_query(
+                                                &discard_id,
+                                                query,
+                                                cx,
+                                            )
                                         });
                                     }),
                             )
@@ -533,7 +535,12 @@ impl Workbench {
         );
     }
 
-    pub(super) fn finish_close_query(&mut self, id: &str, query: usize, cx: &mut Context<Self>) {
+    pub(super) fn finish_close_query(
+        &mut self,
+        id: &str,
+        query: usize,
+        cx: &mut Context<Workbench>,
+    ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
@@ -546,28 +553,26 @@ impl Workbench {
             return;
         }
         connection.query_tabs.remove(&query);
-        if let Some(saved) = connection.saved_queries.get(&query) {
-            connection.drafts.insert(query, saved.clone());
-        } else {
-            connection.drafts.remove(&query);
-        }
+        connection.queries.discard(query);
         if connection.browse.page == DatabasePage::Query(Some(query)) {
             connection.browse.page = DatabasePage::Objects;
         }
         cx.notify();
     }
+}
 
+impl DatabaseView<'_> {
     pub(super) fn sql_query_tab(
         &self,
         connection: &DatabaseConnection,
         query: usize,
         pane: &CommandPane,
         active_connection: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
-        let draft = &connection.drafts[&query];
-        let name = if connection.saved_queries.contains_key(&query) {
+        let palette = Palette::new(self.dark);
+        let draft = &connection.queries.current[&query];
+        let name = if connection.queries.saved.contains_key(&query) {
             draft.display_name()
         } else {
             "无标题查询".to_owned()
@@ -614,17 +619,20 @@ impl Workbench {
                     .disabled(pane.working())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
-                        this.close_database_page(&close, tab, w, cx);
+                        this.database_actions()
+                            .close_database_page(&close, tab, w, cx);
                     })),
             )
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if event.is_middle_click() {
                     cx.stop_propagation();
-                    this.close_database_page(&middle_close, tab, w, cx);
+                    this.database_actions()
+                        .close_database_page(&middle_close, tab, w, cx);
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.activate_database_page(&select, tab, window, cx);
+                this.database_actions()
+                    .activate_database_page(&select, tab, window, cx);
             }))
             .into_any_element()
     }

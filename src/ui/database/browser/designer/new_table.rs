@@ -92,19 +92,20 @@ impl DatabaseConnection {
             "新建表",
             assets::IconName::FilePlus,
             move |this, window, cx| {
-                this.open_new_table(&id, generation, &folder, window, cx);
+                this.database_actions()
+                    .open_new_table(&id, generation, &folder, window, cx);
             },
         )
     }
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(in crate::ui::database::browser) fn new_table_menu(
         &self,
         row: impl ContextMenuExt + IntoElement + 'static,
         connection: &DatabaseConnection,
         folder: Object,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
         let id = connection.profile.id.clone();
@@ -129,14 +130,16 @@ impl Workbench {
         })
         .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn open_new_table(
         &mut self,
         id: &str,
         generation: u64,
         folder: &Object,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -188,7 +191,7 @@ impl Workbench {
         connection.browse.designs.insert(
             key,
             NewTableDesign {
-                tab_order: self.database.tab_orders.allocate(),
+                tab_order: self.database.tabs.allocate(),
                 database: database.clone(),
                 initial_schema: schema
                     .as_ref()
@@ -207,8 +210,14 @@ impl Workbench {
         self.database.focus(window, cx);
         cx.notify();
     }
+}
 
-    pub(in crate::ui) fn new_table_center(&self, key: usize, cx: &mut Context<Self>) -> AnyElement {
+impl DatabaseView<'_> {
+    pub(in crate::ui) fn new_table_center(
+        &self,
+        key: usize,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
         self.table_designer_center(DatabasePage::NewTable(key), cx)
     }
 }

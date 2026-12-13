@@ -158,7 +158,7 @@ struct DesignPicker {
     validation: Option<String>,
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn open_design_picker(
         &mut self,
         index: usize,
@@ -166,7 +166,7 @@ impl Workbench {
         cell: CellKind,
         pick: PickKind,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let c = &self.database.connections[index];
         let (table, sheet) = match c.browse.page {
@@ -301,7 +301,9 @@ impl Workbench {
             }
             picker
         });
-        let Some(s) = self.active_sheet() else { return };
+        let Some(s) = self.database.active_sheet() else {
+            return;
+        };
         s.cell = None;
         s.picker_id = Some(picker.entity_id());
         if let CellKind::Object(group, _) = cell {
@@ -431,7 +433,11 @@ impl DesignPicker {
     fn apply_value(&self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let id = cx.entity_id();
         let _ = self.workbench.update(cx, |view, cx| {
-            let Some(s) = view.active_sheet().filter(|s| s.picker_id == Some(id)) else {
+            let Some(s) = view
+                .database
+                .active_sheet()
+                .filter(|s| s.picker_id == Some(id))
+            else {
                 return;
             };
             s.picker_id = None;

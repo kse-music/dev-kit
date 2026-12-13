@@ -3,12 +3,12 @@ use super::actions::object_button;
 use assets::IconName as I;
 use devkit::database::catalog::TableChange;
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(super) fn table_list_toolbar(
         &self,
         connection: &DatabaseConnection,
         scope: Option<&Object>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
         let kind = connection.profile.config.kind();
         let mongo = kind == DriverKind::Mongodb;
@@ -34,7 +34,8 @@ impl Workbench {
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(target) = &target {
-                        this.open_new_collection_design(target, window, cx);
+                        this.database_actions()
+                            .open_new_collection_design(target, window, cx);
                     }
                 }))
             }
@@ -70,7 +71,8 @@ impl Workbench {
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(folder) = &folder {
-                        this.open_new_table(&id, generation, folder, window, cx);
+                        this.database_actions()
+                            .open_new_table(&id, generation, folder, window, cx);
                     }
                 }))
             }
@@ -119,9 +121,11 @@ impl Workbench {
                         open.is_some(),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(target) = open.as_ref().filter(|t| t.connection(this).is_some())
+                        if let Some(target) = open
+                            .as_ref()
+                            .filter(|t| t.connection(&this.database).is_some())
                         {
-                            this.open_database_table(
+                            this.database_actions().open_database_table(
                                 target.connection.clone(),
                                 target.table.clone(),
                                 window,
@@ -138,13 +142,14 @@ impl Workbench {
                         can_design,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(target) =
-                            design.as_ref().filter(|t| t.connection(this).is_some())
+                        if let Some(target) = design
+                            .as_ref()
+                            .filter(|t| t.connection(&this.database).is_some())
                         {
                             if mongo {
                                 target.open_mongo_structure(this, 0, window, cx);
                             } else {
-                                this.open_database_table_mode(
+                                this.database_actions().open_database_table_mode(
                                     target.connection.clone(),
                                     target.table.clone(),
                                     TableMode::Structure,
@@ -160,7 +165,12 @@ impl Workbench {
                     object_button("object-drop-table", I::CircleMinus, drop_label, can_change)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(target) = drop.clone() {
-                                this.prompt_table_change(target, TableChange::Drop, window, cx);
+                                this.database_actions().prompt_table_change(
+                                    target,
+                                    TableChange::Drop,
+                                    window,
+                                    cx,
+                                );
                             }
                         })),
                 )
@@ -188,14 +198,15 @@ impl Workbench {
                             move |this, _, window, cx| {
                                 if let Some(target) = target.clone() {
                                     if mongo {
-                                        this.choose_mongo_format(
+                                        this.database_actions().choose_mongo_format(
                                             target,
                                             direction == Direction::Import,
                                             window,
                                             cx,
                                         );
                                     } else {
-                                        this.choose_transfer_format(target, direction, window, cx);
+                                        this.database_actions()
+                                            .choose_transfer_format(target, direction, window, cx);
                                     }
                                 }
                             },

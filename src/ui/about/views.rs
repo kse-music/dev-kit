@@ -28,7 +28,36 @@ fn beijing_time(time: chrono::DateTime<chrono::Utc>) -> String {
 }
 
 impl Workbench {
-    pub(in crate::ui) fn about_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn open_update_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        dialogs::open(
+            window,
+            cx,
+            560.,
+            tr("发现新版本"),
+            move |dialog, _, cx| {
+                let Ok((content, footer)) = view.update(cx, |this, cx| {
+                    this.updates
+                        .update_notice(Palette::new(this.workspace.dark), cx)
+                }) else {
+                    return dialog;
+                };
+                dialog
+                    .overlay_closable(false)
+                    .on_ok(|_, _, _| false)
+                    .child(content)
+                    .footer(footer)
+            },
+        );
+    }
+}
+
+impl Updates {
+    pub(in crate::ui) fn about_settings(
+        &self,
+        p: Palette,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
         let build_time = env!("DEVKIT_BUILD_TIMESTAMP")
             .parse()
             .ok()
@@ -55,13 +84,13 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn release_settings_card(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let installed = self.release_settings.executable.is_some();
-        let preferences = &self.release_settings.preferences;
-        let checking = matches!(self.release_check, ReleaseCheck::Checking { .. });
-        let downloading = matches!(self.release_install, ReleaseInstall::Downloading { .. });
-        let ready = matches!(self.release_install, ReleaseInstall::Ready { .. });
-        let candidate = match &self.release_check {
+    fn release_settings_card(&self, p: Palette, cx: &mut Context<Workbench>) -> Div {
+        let installed = self.executable.is_some();
+        let preferences = &self.preferences;
+        let checking = matches!(self.check, ReleaseCheck::Checking { .. });
+        let downloading = matches!(self.install, ReleaseInstall::Downloading { .. });
+        let ready = matches!(self.install, ReleaseInstall::Ready { .. });
+        let candidate = match &self.check {
             ReleaseCheck::Finished(ReleaseStatus::Available {
                 tag,
                 version,
@@ -71,7 +100,7 @@ impl Workbench {
             _ => None,
         };
         let can_install = candidate.is_some_and(|(_, _, _, available)| available);
-        let feedback = match &self.release_check {
+        let feedback = match &self.check {
             ReleaseCheck::Finished(ReleaseStatus::Unpublished) => {
                 Some((tr("尚无公开的正式版本。").into(), false))
             }
@@ -100,7 +129,7 @@ impl Workbench {
                         .checked(preferences.auto_check)
                         .disabled(checking || downloading)
                         .on_change(cx.listener(|this, enabled, _, cx| {
-                            let mut preferences = this.release_settings.preferences.clone();
+                            let mut preferences = this.updates.preferences.clone();
                             preferences.auto_check = *enabled;
                             this.save_update_preferences(preferences);
                             cx.notify();
@@ -114,7 +143,7 @@ impl Workbench {
                         .child(tr("应用内安装更新仅支持 Windows x64 安装版。")),
                 )
             })
-            .when_some(self.release_settings.error, |card, error| {
+            .when_some(self.error, |card, error| {
                 card.child(div().text_color(Theme::global(cx).danger).child(tr(error)))
             })
             .when_some(candidate, |card, (_, version, notes, _)| {
@@ -165,7 +194,7 @@ impl Workbench {
                             }))
                             .disabled(checking || downloading || ready)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.check_for_release(false, window, cx)
+                                this.updates.check_for_release(false, window, cx)
                             })),
                     )
                     .when(can_install && !downloading, |row| {
@@ -180,9 +209,9 @@ impl Workbench {
                             })
                             .small()
                             .label(tr("取消"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.cancel_release(window, cx)),
-                            ),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.updates.cancel_release(window, cx),
+                            )),
                         )
                     })
                     .child(release_link(
@@ -207,7 +236,7 @@ impl Workbench {
             "settings-about-install-status"
         };
         let accent = p.accent;
-        Some(match &self.release_install {
+        Some(match &self.install {
             ReleaseInstall::Idle => return None,
             ReleaseInstall::Downloading { percent, .. } => {
                 let label = format!("{} {percent}%", tr("已下载"));
@@ -264,9 +293,9 @@ impl Workbench {
         })
     }
 
-    fn update_action(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
-        let ready = matches!(self.release_install, ReleaseInstall::Ready { .. });
-        let downloading = matches!(self.release_install, ReleaseInstall::Downloading { .. });
+    fn update_action(&self, id: &'static str, cx: &mut Context<Workbench>) -> Button {
+        let ready = matches!(self.install, ReleaseInstall::Ready { .. });
+        let downloading = matches!(self.install, ReleaseInstall::Downloading { .. });
         let (label, icon) = if ready {
             ("安装并重启", assets::IconName::RotateCw)
         } else if downloading {
@@ -284,34 +313,12 @@ impl Workbench {
                 if ready {
                     this.confirm_release_install(window, cx);
                 } else {
-                    this.download_release(window, cx);
+                    this.updates.download_release(window, cx);
                 }
             }))
     }
 
-    pub(super) fn open_update_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.entity().downgrade();
-        dialogs::open(
-            window,
-            cx,
-            560.,
-            tr("发现新版本"),
-            move |dialog, _, cx| {
-                let Ok((content, footer)) = view.update(cx, |this, cx| this.update_notice(cx))
-                else {
-                    return dialog;
-                };
-                dialog
-                    .overlay_closable(false)
-                    .on_ok(|_, _, _| false)
-                    .child(content)
-                    .footer(footer)
-            },
-        );
-    }
-
-    fn update_notice(&self, cx: &mut Context<Self>) -> (Div, Div) {
-        let p = Palette::new(self.workspace.dark);
+    fn update_notice(&self, p: Palette, cx: &mut Context<Workbench>) -> (Div, Div) {
         let mut content = dialogs::body();
         let mut footer = dialogs::footer(cx);
         if let ReleaseCheck::Finished(ReleaseStatus::Available {
@@ -319,7 +326,7 @@ impl Workbench {
             version,
             notes,
             ..
-        }) = &self.release_check
+        }) = &self.check
         {
             let versions = format!(
                 "{} v{APP_VERSION} → {} v{version}",
@@ -342,22 +349,19 @@ impl Workbench {
                 .children(self.install_feedback(true, p, cx));
             footer = footer
                 .when(
-                    matches!(self.release_install, ReleaseInstall::Downloading { .. }),
+                    matches!(self.install, ReleaseInstall::Downloading { .. }),
                     |row| {
                         row.child(
                             dialogs::button("update-notice-cancel")
                                 .label(tr("取消"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.cancel_release(window, cx)
+                                    this.updates.cancel_release(window, cx)
                                 })),
                         )
                     },
                 )
                 .when(
-                    matches!(
-                        self.release_install,
-                        ReleaseInstall::Idle | ReleaseInstall::Failed
-                    ),
+                    matches!(self.install, ReleaseInstall::Idle | ReleaseInstall::Failed),
                     |row| {
                         let tag = tag.clone();
                         row.child(
@@ -365,7 +369,7 @@ impl Workbench {
                                 .ghost()
                                 .label(tr("忽略此版本"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let mut preferences = this.release_settings.preferences.clone();
+                                    let mut preferences = this.updates.preferences.clone();
                                     preferences.ignored_version = Some(tag.clone());
                                     if this.save_update_preferences(preferences) {
                                         window.close_dialog(cx);
@@ -378,7 +382,7 @@ impl Workbench {
                     },
                 );
         }
-        content = content.when_some(self.release_settings.error, |body, error| {
+        content = content.when_some(self.error, |body, error| {
             body.child(div().text_color(Theme::global(cx).danger).child(tr(error)))
         });
         footer = footer

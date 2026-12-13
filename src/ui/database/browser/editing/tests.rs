@@ -72,11 +72,16 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
                     (0..16).map(|db| db.to_string()).collect::<Vec<_>>()
                 );
             }
-            view.open_database_table("nosql-crud".into(), object.clone(), window, cx)
+            view.database_actions().open_database_table(
+                "nosql-crud".into(),
+                object.clone(),
+                window,
+                cx,
+            )
         });
         h.settle(cx);
         let replacement = h.update(cx, |view, _, cx| {
-            let page = view.active_database_table_mut().unwrap();
+            let page = view.database.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{}: {:?}", kind.name(), page.error);
             let data = &page.grid.read(cx).delegate().data;
             if kind == DriverKind::Mongodb {
@@ -122,7 +127,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
                         .unwrap()
                         .contains("JSON 对象")
                 );
-                assert!(!view.active_database_table_mut().unwrap().pending());
+                assert!(!view.database.active_database_table_mut().unwrap().pending());
             });
             h.click(cx, "database-document-source");
         }
@@ -143,7 +148,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             _ => assert_eq!(es.documents.lock().unwrap()["1"].0["name"], "GUI暂存"),
         }
         h.update(cx, |view, window, cx| {
-            let page = view.active_database_table_mut().unwrap();
+            let page = view.database.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
             assert!(!page.pending());
             assert!(window.try_find(save).is_none());
@@ -158,7 +163,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
         h.click(cx, "database-row-add");
         h.click(cx, cancel);
         h.update(cx, |view, _, _| {
-            assert!(!view.active_database_table_mut().unwrap().pending())
+            assert!(!view.database.active_database_table_mut().unwrap().pending())
         });
         h.click(cx, "database-row-add");
         h.update(cx, |_, window, _| {
@@ -197,7 +202,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             ),
         }
         h.update(cx, |view, _, cx| {
-            let page = view.active_database_table_mut().unwrap();
+            let page = view.database.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
             let rows = &page.grid.read(cx).delegate().data.rows;
             assert_eq!(rows.len(), 2);
@@ -212,7 +217,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
         h.click(cx, "database-row-delete");
         assert_eq!(h.confirmation(cx).unwrap().0, "确认删除");
         h.update(cx, |view, _, _| {
-            assert!(!view.active_database_table_mut().unwrap().pending())
+            assert!(!view.database.active_database_table_mut().unwrap().pending())
         });
         h.answer_confirmation(cx, "删除");
         h.settle(cx);
@@ -228,7 +233,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             _ => assert!(!es.documents.lock().unwrap().contains_key("gui-added")),
         }
         h.update(cx, |view, _, cx| {
-            let page = view.active_database_table_mut().unwrap();
+            let page = view.database.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
             assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 1);
         });
@@ -242,7 +247,8 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             );
         });
         h.update(cx, |view, _, cx| {
-            view.active_database_table_mut()
+            view.database
+                .active_database_table_mut()
                 .unwrap()
                 .grid
                 .update(cx, |grid, cx| grid.set_selected_cell(0, 0, cx));
@@ -252,7 +258,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
         h.answer_confirmation(cx, "删除");
         h.settle(cx);
         h.update(cx, |view, _, cx| {
-            let page = view.active_database_table_mut().unwrap();
+            let page = view.database.active_database_table_mut().unwrap();
             assert!(page.grid.read(cx).delegate().data.rows.is_empty());
         });
         h.click(cx, "database-row-add");
@@ -261,7 +267,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
         }
         h.click(cx, save);
         h.update(cx, |view, _, cx| {
-            let page = view.active_database_table_mut().unwrap();
+            let page = view.database.active_database_table_mut().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
             assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 1);
         });
@@ -280,7 +286,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
                         .unwrap()
                         .contains("不能为空")
                 );
-                assert!(!view.active_database_table_mut().unwrap().pending());
+                assert!(!view.database.active_database_table_mut().unwrap().pending());
             });
             h.click(cx, cancel);
 
@@ -301,24 +307,24 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             type_inline(&h, cx, r#"{"name":"concurrent"}"#, None);
             h.click(cx, save);
             h.update(cx, |view, _, cx| {
-                view.stage_database_row_delete(0, cx);
-                view.stage_database_row_delete(1, cx);
+                view.database_actions().stage_database_row_delete(0, cx);
+                view.database_actions().stage_database_row_delete(1, cx);
             });
             mongo.documents.lock().unwrap()[1].insert("name", "external change");
             h.click(cx, "database-table-submit");
             let before = mongo.server.trace.lock().unwrap().len();
             h.update(cx, |view, window, cx| {
-                let page = view.active_database_table_mut().unwrap();
+                let page = view.database.active_database_table_mut().unwrap();
                 assert!(page.uncertain);
                 assert!(page.error.as_ref().unwrap().contains("已有 1 项"));
-                view.submit_database_rows(window, cx);
+                view.database_actions().submit_database_rows(window, cx);
             });
             h.settle(cx);
             assert_eq!(mongo.server.trace.lock().unwrap().len(), before);
             h.click(cx, "database-table-revert");
             h.click(cx, "database-table-refresh");
             h.update(cx, |view, _, cx| {
-                let page = view.active_database_table_mut().unwrap();
+                let page = view.database.active_database_table_mut().unwrap();
                 assert!(!page.uncertain);
                 assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 1);
             });
@@ -438,7 +444,7 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     h.update(cx, |view, window, cx| {
-        view.open_database_table(
+        view.database_actions().open_database_table(
             "record-form".into(),
             TableRef {
                 database: "main".into(),
@@ -451,7 +457,7 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     });
     h.settle(cx);
     h.update(cx, |view, _, cx| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         table.hidden_columns.insert("payload".into());
         table.refresh_grid(cx);
     });
@@ -503,7 +509,8 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
                 .contains("只读")
         );
         assert_eq!(
-            view.active_database_table_mut()
+            view.database
+                .active_database_table_mut()
                 .unwrap()
                 .draft
                 .as_ref()
@@ -548,7 +555,7 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     h.click(cx, save);
     assert_eq!(read_row(), (String::new(), vec![0, 255], None));
     h.update(cx, |view, _, cx| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
         let grid = page.grid.read(cx);
         assert_eq!(
@@ -571,7 +578,7 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     assert_eq!(read_other(), "external change");
     h.click(cx, "database-table-submit");
     h.update(cx, |view, _, _| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert!(page.data_pending());
         assert!(
             page.error
@@ -630,7 +637,7 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     assert_eq!(inserted, ("db default".into(), vec![0], String::new()));
     assert_eq!(read_other(), "external change");
     h.update(cx, |view, window, cx| {
-        let page = view.active_database_table_mut().unwrap();
+        let page = view.database.active_database_table_mut().unwrap();
         assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
         assert_eq!(
             page.grid.read(cx).delegate().data.rows[1][1].text(),
@@ -646,7 +653,13 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     type_inline(&h, cx, "", None);
     h.click(cx, save);
     h.update(cx, |view, _, _| {
-        assert!(!view.active_database_table_mut().unwrap().data_pending())
+        assert!(
+            !view
+                .database
+                .active_database_table_mut()
+                .unwrap()
+                .data_pending()
+        )
     });
 
     h.click(cx, "database-table-transaction-start");
@@ -704,7 +717,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     h.update(cx, |view, window, cx| {
-        view.open_database_table(
+        view.database_actions().open_database_table(
             "append-row".into(),
             TableRef {
                 database: "main".into(),
@@ -719,7 +732,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     double_click_grid_cell(&h, cx, 0, 1);
     type_inline(&h, cx, "bad hex", Some("tab"));
     h.update(cx, |view, window, _| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert!(table.error.as_deref().unwrap().contains("十六进制"));
         assert!(window.find("database-inline-cell").visible());
     });
@@ -729,7 +742,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
             window.find(("database-table-page", 0usize)).label(),
             Some("sample @main (新增数据验收) - 表 *")
         );
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert!(table.error.is_none());
         assert!(window.try_find("database-inline-cell").is_none());
         assert_eq!(
@@ -741,7 +754,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     h.click(cx, "database-table-revert");
     h.click(cx, "database-table-transaction-start");
     h.update(cx, |view, _, cx| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         table.hidden_columns.insert("extra".into());
         table.refresh_grid(cx);
     });
@@ -775,7 +788,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     h.click(cx, ("mysql-grid-cell", 0usize));
     h.update(cx, |view, window, cx| {
         assert!(window.try_find("database-inline-cell").is_none());
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert_eq!(
             table.grid.read(cx).delegate().data.rows[0][2].text(),
             "第一行\n第二行"
@@ -791,7 +804,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
 
     let assert_editing = |cx: &mut TestAppContext, row, visible, source| {
         h.update(cx, |view, window, cx| {
-            let table = view.active_database_table_mut().unwrap();
+            let table = view.database.active_database_table_mut().unwrap();
             let editor = table.editor.as_ref().expect("导航后应继续原位编辑");
             let (editing_row, editing_column, _) = editor.inline_input();
             assert_eq!((editing_row, editing_column), (row, source));
@@ -807,7 +820,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     type_inline(&h, cx, "这次取消", Some("escape"));
     h.update(cx, |view, window, cx| {
         assert!(window.try_find("database-inline-cell").is_none());
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         let grid = table.grid.read(cx);
         assert_eq!(grid.selected_cell(), Some((0, 1)));
         assert_eq!(grid.delegate().data.rows[0][2].text(), "已暂存的旧记录");
@@ -821,7 +834,12 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     assert_editing(cx, 0, 3, 4);
     type_inline(&h, cx, "取消跨行后的输入", Some("escape"));
     h.update(cx, |view, _, cx| {
-        let grid = view.active_database_table_mut().unwrap().grid.read(cx);
+        let grid = view
+            .database
+            .active_database_table_mut()
+            .unwrap()
+            .grid
+            .read(cx);
         assert_eq!(grid.delegate().data.rows[0][4].text(), "旧记录行尾");
         assert_eq!(grid.delegate().data.rows[1][0].text(), "102");
     });
@@ -837,7 +855,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     h.click(cx, "database-row-add");
     h.click(cx, "database-record-stage");
     h.update(cx, |view, window, cx| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert!(table.editor.is_none() && table.data_pending());
         assert!(window.try_find("database-record-editor").is_none());
         let grid = table.grid.read(cx);
@@ -862,6 +880,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     double_click_grid_cell(&h, cx, 100, 1);
     h.update(cx, |view, window, _| {
         let editor = view
+            .database
             .active_database_table_mut()
             .unwrap()
             .editor
@@ -890,7 +909,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     type_inline(&h, cx, "行末暂存", Some("tab"));
     h.update(cx, |view, window, cx| {
         assert!(window.try_find("database-inline-cell").is_none());
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         let grid = table.grid.read(cx);
         assert_eq!(grid.selected_cell(), Some((100, 3)));
         assert_eq!(grid.delegate().data.rows[100][4].text(), "行末暂存");
@@ -905,7 +924,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     h.click(cx, "database-record-cancel");
     h.click(cx, "database-table-revert");
     h.update(cx, |view, _, cx| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert!(!table.data_pending());
         assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 100);
         table.grid.update(cx, |grid, cx| grid.clear_selection(cx));
@@ -915,7 +934,7 @@ fn sqlite_table_edits_new_and_existing_cells_in_place(cx: &mut TestAppContext) {
     h.click(cx, "database-row-add");
     h.click(cx, "database-record-stage");
     h.update(cx, |view, _, cx| {
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         assert_eq!(table.grid.read(cx).selected_cell(), Some((100, 0)));
     });
     double_click_grid_cell(&h, cx, 100, 1);
@@ -987,7 +1006,7 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
             .push(DatabaseConnection::new(profile, window, cx));
         view.database.active = Some("close-regression".into());
         // This disconnected connection only constructs the table UI; it never opens a socket.
-        view.open_database_table(
+        view.database_actions().open_database_table(
             "close-regression".into(),
             TableRef {
                 database: "synthetic".into(),
@@ -1007,15 +1026,18 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
             EditMetadata::default(),
         );
         draft.rows[0].values[0] = EditValue::Value(Cell::Text("after".into()));
-        let table = view.active_database_table_mut().unwrap();
+        let table = view.database.active_database_table_mut().unwrap();
         table.draft = Some(draft);
         table.submitting = true;
         view.request_close(window, cx);
-        assert!(view.status.contains("正在提交"));
+        assert!(view.status.message.contains("正在提交"));
     });
     assert!(!h.confirmation(cx).is_some());
     h.update(cx, |view, window, cx| {
-        view.active_database_table_mut().unwrap().submitting = false;
+        view.database
+            .active_database_table_mut()
+            .unwrap()
+            .submitting = false;
         view.request_close(window, cx);
     });
     assert!(h.confirmation(cx).is_some());
@@ -1023,7 +1045,7 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
     h.settle(cx);
     assert!(store.load().unwrap().window_size.is_none());
     h.update(cx, |view, window, cx| {
-        assert!(view.active_database_table_mut().unwrap().pending());
+        assert!(view.database.active_database_table_mut().unwrap().pending());
         view.request_close(window, cx);
     });
     assert!(h.confirmation(cx).is_some());
@@ -1089,7 +1111,8 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         h.click(cx, ("module", 1usize));
         choose_connection_menu(&h, cx, 0, "打开连接");
         h.update(cx, |view, window, cx| {
-            view.open_database_table("editing".into(), table.clone(), window, cx)
+            view.database_actions()
+                .open_database_table("editing".into(), table.clone(), window, cx)
         });
         h.settle(cx);
         let stage_default_row = |cx: &mut TestAppContext| {
@@ -1113,12 +1136,15 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
             assert_eq!(view.database.connections[0].browse.tables.len(), 1)
         });
         h.update(cx, |view, _, cx| {
-            view.active_database_table_mut()
+            view.database
+                .active_database_table_mut()
                 .unwrap()
                 .grid
                 .update(cx, |grid, cx| grid.set_selected_cell(1, 0, cx))
         });
-        h.update(cx, |view, _, cx| view.stage_database_row_delete(1, cx));
+        h.update(cx, |view, _, cx| {
+            view.database_actions().stage_database_row_delete(1, cx)
+        });
         h.settle(cx);
         stage_default_row(cx);
         double_click_grid_cell(&h, cx, 2, 0);
@@ -1132,12 +1158,14 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         h.click(cx, ("module", 0usize));
         h.click(cx, ("module", 1usize));
         h.update(cx, |view, window, cx| {
-            assert!(view.active_database_table_mut().unwrap().pending());
-            view.disconnect_database("editing", cx);
+            assert!(view.database.active_database_table_mut().unwrap().pending());
+            view.database_actions().disconnect_database("editing", cx);
             assert!(view.database.connections[0].main.connected);
-            view.refresh_database_table(1, window, cx);
+            view.database_actions()
+                .refresh_database_table(1, window, cx);
             assert_eq!(
-                view.active_database_table_mut()
+                view.database
+                    .active_database_table_mut()
                     .unwrap()
                     .data
                     .as_ref()
@@ -1159,11 +1187,11 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         h.answer_confirmation(cx, "继续编辑");
         h.settle(cx);
         h.update(cx, |view, _, _| {
-            assert!(view.active_database_table_mut().unwrap().pending())
+            assert!(view.database.active_database_table_mut().unwrap().pending())
         });
         h.click(cx, "database-table-submit");
         h.update(cx, |view, _, cx| {
-            let table = view.active_database_table_mut().unwrap();
+            let table = view.database.active_database_table_mut().unwrap();
             assert!(table.error.is_none(), "{:?}", table.error);
             assert!(!table.pending());
             assert_eq!(
@@ -1184,7 +1212,7 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         // Submit also stages unfinished cell input before sending the batch.
         h.click(cx, "database-table-submit");
         h.update(cx, |view, _, _| {
-            let table = view.active_database_table_mut().unwrap();
+            let table = view.database.active_database_table_mut().unwrap();
             assert!(table.pending());
             assert!(table.error.as_ref().unwrap().contains("回滚"));
             assert!(!table.uncertain);
@@ -1195,20 +1223,21 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         );
         h.click(cx, "database-table-revert");
         h.update(cx, |view, _, cx| {
-            assert!(!view.active_database_table_mut().unwrap().pending());
-            assert_eq!(view.tabs[0].input.read(cx).value(), "工具草稿保留");
+            assert!(!view.database.active_database_table_mut().unwrap().pending());
+            assert_eq!(view.tools.tabs[0].input.read(cx).value(), "工具草稿保留");
         });
         h.update(cx, |view, window, cx| {
-            let table = view.active_database_table_mut().unwrap();
+            let table = view.database.active_database_table_mut().unwrap();
             table.draft.as_mut().unwrap().rows[0].values[1] =
                 EditValue::Value(Cell::Text("结果未知时不得重放".into()));
             table.uncertain = true;
-            view.submit_database_rows(window, cx);
-            let token = view.active_database_table_mut().unwrap().token;
-            view.open_database_record(token, Some(0), Some(1), window, cx);
+            view.database_actions().submit_database_rows(window, cx);
+            let token = view.database.active_database_table_mut().unwrap().token;
+            view.database_actions()
+                .open_database_record(token, Some(0), Some(1), window, cx);
             window.render_frame(cx);
             assert!(window.try_find("database-record-editor").is_none());
-            assert!(!view.active_database_table_mut().unwrap().busy);
+            assert!(!view.database.active_database_table_mut().unwrap().busy);
         });
         assert_eq!(
             query(&format!("SELECT note FROM {qualified} WHERE id=1")).results[0].rows[0][0].text(),

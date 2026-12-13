@@ -102,7 +102,7 @@ impl CatalogEditor {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn open_catalog_editor(
         &mut self,
         id: &str,
@@ -111,7 +111,7 @@ impl Workbench {
         text: Option<String>,
         source: Option<String>,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -220,7 +220,7 @@ impl Workbench {
             c.browse.catalog_editors.insert(
                 key,
                 CatalogEditor {
-                    tab_order: self.database.tab_orders.allocate(),
+                    tab_order: self.database.tabs.allocate(),
                     table,
                     class,
                     driver,
@@ -246,7 +246,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn request_catalog_save(&mut self, key: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn request_catalog_save(&mut self, key: usize, w: &mut Window, cx: &mut Context<Workbench>) {
         let Some(index) = self.database.index() else {
             return;
         };
@@ -282,7 +282,7 @@ impl Workbench {
             )],
             false,
             move |wb, values, _, w, cx| {
-                wb.submit_catalog_editor(
+                wb.database_actions().submit_catalog_editor(
                     &id,
                     generation,
                     key,
@@ -303,7 +303,7 @@ impl Workbench {
         name: Option<String>,
         explain: bool,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.index() else {
             return;
@@ -330,7 +330,7 @@ impl Workbench {
         name: Option<String>,
         explain: bool,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> anyhow::Result<()> {
         let index = self.database.connection_index(id).context("连接已移除")?;
         let c = &mut self.database.connections[index];
@@ -459,7 +459,8 @@ impl Workbench {
                                 section: editor.class.section(),
                             },
                         };
-                        wb.load_database_catalog(id, Some(object), w, cx);
+                        wb.database_actions()
+                            .load_database_catalog(id, Some(object), w, cx);
                     }
                     Ok(BrowseReply::ViewPreview(data)) if !saving => {
                         editor.message = format!(
@@ -498,7 +499,7 @@ impl Workbench {
         id: &str,
         key: usize,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(i) = self.database.connection_index(id) else {
             return;
@@ -527,7 +528,8 @@ impl Workbench {
         cx.spawn_in(w, async move |view, cx| {
             if answer.await == Ok(true) {
                 let _ = view.update(cx, |wb, cx| {
-                    wb.remove_catalog_editor(&id, generation, key, cx)
+                    wb.database_actions()
+                        .remove_catalog_editor(&id, generation, key, cx)
                 });
             }
         })
@@ -539,7 +541,7 @@ impl Workbench {
         id: &str,
         generation: u64,
         key: usize,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(i) = self.database.connection_index(id) else {
             return;
@@ -554,15 +556,17 @@ impl Workbench {
         }
         cx.notify();
     }
+}
 
+impl DatabaseView<'_> {
     pub(in crate::ui::database) fn catalog_editor_center(
         &self,
         key: usize,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let c = &self.database.connections[self.database.index().unwrap()];
         let editor = &c.browse.catalog_editors[&key];
-        let p = Palette::new(self.workspace.dark);
+        let p = Palette::new(self.dark);
         let function = editor.class == CatalogClass::Function;
         let mongo = editor.driver == DriverKind::Mongodb;
         let advanced = editor.class == CatalogClass::View
@@ -586,7 +590,7 @@ impl Workbench {
             .bg(p.panel)
             .key_context("DatabaseQuery")
             .on_action(cx.listener(move |wb, _: &SaveDatabaseQuery, w, cx| {
-                wb.request_catalog_save(key, w, cx)
+                wb.database_actions().request_catalog_save(key, w, cx)
             }))
             .child(self.database_pages(cx))
             .child(
@@ -600,25 +604,24 @@ impl Workbench {
                     .child(
                         bar("catalog-editor-save", assets::IconName::Save, "保存")
                             .disabled(editor.busy)
-                            .on_click(
-                                cx.listener(move |wb, _, w, cx| {
-                                    wb.request_catalog_save(key, w, cx)
-                                }),
-                            ),
+                            .on_click(cx.listener(move |wb, _, w, cx| {
+                                wb.database_actions().request_catalog_save(key, w, cx)
+                            })),
                     )
                     .when(!function, |row| {
                         row.child(
                             bar("catalog-editor-preview", assets::IconName::Eye, "预览")
                                 .disabled(editor.busy)
                                 .on_click(cx.listener(move |wb, _, w, cx| {
-                                    wb.catalog_action(key, None, false, w, cx)
+                                    wb.database_actions()
+                                        .catalog_action(key, None, false, w, cx)
                                 })),
                         )
                         .child(
                             bar("catalog-editor-explain", assets::IconName::List, "解释")
                                 .disabled(editor.busy)
                                 .on_click(cx.listener(move |wb, _, w, cx| {
-                                    wb.catalog_action(key, None, true, w, cx)
+                                    wb.database_actions().catalog_action(key, None, true, w, cx)
                                 })),
                         )
                     })
@@ -651,7 +654,8 @@ impl Workbench {
                             })
                             .selected(editor.panel == Panel::Definition)
                             .on_click(cx.listener(move |wb, _, w, cx| {
-                                wb.catalog_panel(key, Panel::Definition, w, cx)
+                                wb.database_actions()
+                                    .catalog_panel(key, Panel::Definition, w, cx)
                             })),
                     )
                     .when(advanced, |row| {
@@ -662,7 +666,8 @@ impl Workbench {
                                 .label(tr("高级"))
                                 .selected(editor.panel == Panel::Advanced)
                                 .on_click(cx.listener(move |wb, _, w, cx| {
-                                    wb.catalog_panel(key, Panel::Advanced, w, cx)
+                                    wb.database_actions()
+                                        .catalog_panel(key, Panel::Advanced, w, cx)
                                 })),
                         )
                     })
@@ -673,7 +678,8 @@ impl Workbench {
                             .label(if mongo { "脚本预览" } else { "SQL 预览" })
                             .selected(editor.panel == Panel::Script)
                             .on_click(cx.listener(move |wb, _, w, cx| {
-                                wb.catalog_panel(key, Panel::Script, w, cx)
+                                wb.database_actions()
+                                    .catalog_panel(key, Panel::Script, w, cx)
                             })),
                     ),
             )
@@ -758,7 +764,7 @@ impl Workbench {
         &self,
         key: usize,
         editor: &CatalogEditor,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
         let mut options = div().flex_1().flex().flex_col().gap_3().p_3();
         let row = |label: &'static str| {
@@ -792,7 +798,11 @@ impl Workbench {
         for &(id, label, value) in choices {
             check = check.child(button(id, label, editor.options.check == value).on_click(
                 cx.listener(move |wb, _, _, cx| {
-                    wb.change_view_options(key, |options| options.check = value, cx);
+                    wb.database_actions().change_view_options(
+                        key,
+                        |options| options.check = value,
+                        cx,
+                    );
                 }),
             ));
         }
@@ -811,7 +821,11 @@ impl Workbench {
                 algorithms = algorithms.child(
                     button(id, label, editor.options.algorithm == value).on_click(cx.listener(
                         move |wb, _, _, cx| {
-                            wb.change_view_options(key, |options| options.algorithm = value, cx);
+                            wb.database_actions().change_view_options(
+                                key,
+                                |options| options.algorithm = value,
+                                cx,
+                            );
                         },
                     )),
                 );
@@ -826,7 +840,7 @@ impl Workbench {
                     };
                     button(id, label, editor.options.security_invoker == invoker).on_click(
                         cx.listener(move |wb, _, _, cx| {
-                            wb.change_view_options(
+                            wb.database_actions().change_view_options(
                                 key,
                                 |options| options.security_invoker = invoker,
                                 cx,
@@ -845,7 +859,7 @@ impl Workbench {
                 };
                 button(id, label, editor.options.security_barrier == barrier).on_click(cx.listener(
                     move |wb, _, _, cx| {
-                        wb.change_view_options(
+                        wb.database_actions().change_view_options(
                             key,
                             |options| options.security_barrier = barrier,
                             cx,
@@ -855,12 +869,14 @@ impl Workbench {
             })))
         }
     }
+}
 
+impl DatabaseActions<'_> {
     fn change_view_options(
         &mut self,
         key: usize,
         update: impl FnOnce(&mut ViewOptions),
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         if let Some(index) = self.database.index()
             && let Some(editor) = self.database.connections[index]
@@ -874,7 +890,13 @@ impl Workbench {
         }
     }
 
-    fn catalog_panel(&mut self, key: usize, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+    fn catalog_panel(
+        &mut self,
+        key: usize,
+        panel: Panel,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         let Some(index) = self.database.index() else {
             return;
         };

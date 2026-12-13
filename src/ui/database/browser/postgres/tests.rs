@@ -45,8 +45,8 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
             ..database_query.clone()
         };
         for query in [database_query, schema_query] {
-            connection.drafts.insert(query.id, query.clone());
-            connection.saved_queries.insert(query.id, query);
+            connection.queries.current.insert(query.id, query.clone());
+            connection.queries.saved.insert(query.id, query);
         }
 
         let mut schemas = super::schema_nodes("fixture", vec!["public".into()]);
@@ -159,7 +159,7 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
         assert!(window.find(renamed).visible());
         let connection = &view.database.connections[0];
         assert_eq!(connection.browse.listed_nodes().len(), 1);
-        let saved = &connection.saved_queries[&0];
+        let saved = &connection.queries.saved[&0];
         assert_eq!(saved.database, "fixture");
         assert!(saved.schema.is_none());
         assert_eq!(saved.command, "SELECT 1");
@@ -308,7 +308,10 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
     choose_tree_menu(&h, cx, schema_id, "新建查询");
     h.update(cx, |view, window, cx| {
         let connection = &view.database.connections[0];
-        assert_eq!(connection.drafts[&0].schema.as_deref(), Some("menu test"));
+        assert_eq!(
+            connection.queries.current[&0].schema.as_deref(),
+            Some("menu test")
+        );
         let pane = &connection.query_tabs[&0];
         assert!(pane.connected, "{}", pane.message);
         pane.editor.update(cx, |editor, cx| {
@@ -390,7 +393,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
         .unwrap();
         h.settle(cx);
         h.update(cx, |view, _, _| {
-            assert!(!view.status_error, "{}", view.status)
+            assert!(!view.status.error, "{}", view.status.message)
         });
     };
     choose_tree_menu(&h, cx, db_id, "新建模式…");

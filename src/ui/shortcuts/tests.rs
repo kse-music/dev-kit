@@ -107,17 +107,19 @@ fn shortcut_recorder_rejects_conflicts_and_replaces_live_and_saved_keys(cx: &mut
         });
     }
     h.click(cx, theme);
-    h.update(cx, |view, _, _| assert!(view.shortcut_recorder.is_none()));
+    h.update(cx, |view, _, _| {
+        assert!(view.settings.shortcut_recorder.is_none())
+    });
     h.click(cx, theme);
     press(&h, cx, "ctrl-shift-j");
     h.update(cx, |view, window, _| {
-        assert!(view.shortcut_recorder.is_none());
+        assert!(view.settings.shortcut_recorder.is_none());
         assert!(
             window
                 .find(theme)
                 .label()
                 .unwrap()
-                .contains(&view.shortcut_label(Shortcut::Theme))
+                .contains(&super::label(&view.workspace.shortcuts, Shortcut::Theme))
         );
         assert_eq!(
             view.store.load().unwrap().shortcuts.key(Shortcut::Theme),
@@ -219,7 +221,7 @@ fn shortcut_recording_can_be_left_by_keyboard_and_consumes_held_keys(cx: &mut Te
         h.click(cx, theme);
         press(&h, cx, cancel);
         h.update(cx, |view, _, _| {
-            assert!(view.shortcut_recorder.is_none(), "{cancel}");
+            assert!(view.settings.shortcut_recorder.is_none(), "{cancel}");
             assert_eq!(view.workspace.shortcuts, Shortcuts::default());
         });
     }

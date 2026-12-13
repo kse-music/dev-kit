@@ -46,7 +46,7 @@ mod tests {
         h.select(cx, "settings-language", 1);
         h.click(cx, ("settings-font-preset", 4usize));
         let width_slider = h.update(cx, |view, _, _| {
-            ("slider", view.appearance_controls.width.entity_id())
+            ("slider", view.settings.appearance.width.entity_id())
         });
         cx.update_window(h.window.into(), |_, window, cx| {
             let width = window.find(width_slider).bounds().size.width;
@@ -129,8 +129,8 @@ mod tests {
                 tools_width
             );
             (
-                ("slider", view.appearance_controls.width.entity_id()),
-                ("slider", view.appearance_controls.scale.entity_id()),
+                ("slider", view.settings.appearance.width.entity_id()),
+                ("slider", view.settings.appearance.scale.entity_id()),
             )
         });
         for target in [360., 224.] {
@@ -257,8 +257,108 @@ fn font_percent(position: f32) -> u16 {
     .round() as u16
 }
 
-impl AppearanceControls {
+pub(super) struct SettingsState {
+    pub(super) category: SettingsCategory,
+    pub(super) preferences_scroll: ScrollHandle,
+    pub(super) shortcut_recorder: Option<shortcuts::Recorder>,
+    pub(super) shortcut_error: Option<String>,
+    pub(super) api_feedback: Option<(String, bool)>,
+    pub(super) storage_feedback: Option<(String, bool)>,
+    pub(super) appearance: AppearanceControls,
+    pub(super) models: model_settings::ModelSettings,
+    _subscriptions: [Subscription; 4],
+}
+
+impl SettingsState {
     pub(super) fn new(
+        workspace: &Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Self {
+        let (appearance, subscriptions) = AppearanceControls::new(workspace, window, cx);
+        Self {
+            category: SettingsCategory::Preferences,
+            preferences_scroll: ScrollHandle::new(),
+            shortcut_recorder: None,
+            shortcut_error: None,
+            api_feedback: None,
+            storage_feedback: None,
+            appearance,
+            models: model_settings::ModelSettings::new(window, cx),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn navigation(&self, p: Palette, cx: &mut Context<Workbench>) -> AnyElement {
+        div()
+            .id("settings-navigation")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .border_r_1()
+            .border_color(p.border)
+            .bg(p.background)
+            .child(
+                div()
+                    .px_2()
+                    .pb_2()
+                    .text_size(ui_px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("设置")),
+            )
+            .children(
+                SettingsCategory::ENTRIES
+                    .into_iter()
+                    .map(|(category, icon)| {
+                        Button::new(("settings-category", category as usize))
+                            .ghost()
+                            .h(px(34.))
+                            .w_full()
+                            .px_2()
+                            .accessibility_label(category.label())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_start()
+                                    .gap_2()
+                                    .child(Icon::new(icon).size(px(16.)).flex_none())
+                                    .child(
+                                        div()
+                                            .id("settings-category-label")
+                                            .test_support()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .child(category.label()),
+                                    ),
+                            )
+                            .selected(self.category == category)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.settings.category = category;
+                                if category == SettingsCategory::Preferences {
+                                    this.settings
+                                        .preferences_scroll
+                                        .set_offset(Default::default());
+                                }
+                                if this.settings.shortcut_recorder.take().is_some() {
+                                    this.focus.focus(window, cx);
+                                }
+                                this.settings.shortcut_error = None;
+                                this.settings.api_feedback = None;
+                                cx.notify();
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+impl AppearanceControls {
+    fn new(
         workspace: &Workspace,
         window: &mut Window,
         cx: &mut Context<Workbench>,
@@ -505,7 +605,7 @@ impl Workbench {
                     }
                     *saved_width = width;
                     if tool_sidebar {
-                        this.appearance_controls.width.update(cx, |slider, cx| {
+                        this.settings.appearance.width.update(cx, |slider, cx| {
                             slider.set_value(f32::from(width), window, cx);
                         });
                     }
@@ -523,10 +623,10 @@ impl Workbench {
             .into_any_element()
     }
 
-    pub(super) fn settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.workspace.dark);
         let page = self.settings_page(p, cx);
-        let navigation = self.settings_navigation(p, cx);
+        let navigation = self.settings.navigation(p, cx);
         div()
             .id("settings-workspace")
             .test_support()
@@ -535,72 +635,8 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn settings_navigation(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("settings-navigation")
-            .test_support()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_3()
-            .border_r_1()
-            .border_color(p.border)
-            .bg(p.background)
-            .child(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .text_size(ui_px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("设置")),
-            )
-            .children(
-                SettingsCategory::ENTRIES
-                    .into_iter()
-                    .map(|(category, icon)| {
-                        Button::new(("settings-category", category as usize))
-                            .ghost()
-                            .h(px(34.))
-                            .w_full()
-                            .px_2()
-                            .accessibility_label(category.label())
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_start()
-                                    .gap_2()
-                                    .child(Icon::new(icon).size(px(16.)).flex_none())
-                                    .child(
-                                        div()
-                                            .id("settings-category-label")
-                                            .test_support()
-                                            .min_w_0()
-                                            .text_ellipsis()
-                                            .child(category.label()),
-                                    ),
-                            )
-                            .selected(self.settings_category == category)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.settings_category = category;
-                                if category == SettingsCategory::Preferences {
-                                    this.preferences_scroll.set_offset(Default::default());
-                                }
-                                if this.shortcut_recorder.take().is_some() {
-                                    this.focus.focus(window, cx);
-                                }
-                                this.settings_feedback = None;
-                                cx.notify();
-                            }))
-                    }),
-            )
-            .into_any_element()
-    }
-
     fn settings_page(&mut self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let category = self.settings_category;
+        let category = self.settings.category;
         let header = div()
             .id("settings-page-header")
             .test_support()
@@ -648,20 +684,32 @@ impl Workbench {
             .child(column_item(header.into_any_element()));
         match category {
             SettingsCategory::Preferences => pane
-                .track_scroll(&self.preferences_scroll)
+                .track_scroll(&self.settings.preferences_scroll)
                 .child(column_item(self.general_settings(p, cx)))
-                .child(column_item(self.api_settings_view(p, cx)))
+                .child(column_item(self.api_view().api_settings_view(
+                    self.settings.api_feedback.as_ref(),
+                    p,
+                    cx,
+                )))
                 .child(column_item(self.storage_settings(p, cx))),
-            SettingsCategory::Models => pane.child(column_item(self.models_settings(p, cx))),
-            SettingsCategory::Shortcuts => pane.child(column_item(self.shortcut_settings(p, cx))),
-            SettingsCategory::About => pane.child(column_item(self.about_settings(p, cx))),
+            SettingsCategory::Models => pane.child(column_item(self.settings.models.render(
+                &self.workspace.models,
+                self.saves.busy() || self.saves.draft.is_some(),
+                p,
+                cx,
+            ))),
+            SettingsCategory::Shortcuts => pane.child(column_item(
+                self.settings
+                    .shortcut_settings(&self.workspace.shortcuts, p, cx),
+            )),
+            SettingsCategory::About => pane.child(column_item(self.updates.about_settings(p, cx))),
         }
         .into_any_element()
     }
 
     fn general_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let preferences = self.workspace.general;
-        let controls = &self.appearance_controls;
+        let controls = &self.settings.appearance;
         let theme = tr("外观主题");
         let language = tr("界面语言");
         let width = tr("工具与设置侧栏宽度");
@@ -795,17 +843,20 @@ impl Workbench {
                             }),
                     ),
             )
-            .when_some(self.storage_feedback.as_ref(), |page, (message, error)| {
-                page.child(
-                    div()
-                        .text_color(if *error {
-                            rgb(0xe36b6b).into()
-                        } else {
-                            p.muted
-                        })
-                        .child(message.clone()),
-                )
-            })
+            .when_some(
+                self.settings.storage_feedback.as_ref(),
+                |page, (message, error)| {
+                    page.child(
+                        div()
+                            .text_color(if *error {
+                                rgb(0xe36b6b).into()
+                            } else {
+                                p.muted
+                            })
+                            .child(message.clone()),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -822,7 +873,7 @@ impl Workbench {
                 Ok(None) => return,
                 Err(error) => {
                     let _ = view.update_in(cx, |this, _, cx| {
-                        this.storage_feedback =
+                        this.settings.storage_feedback =
                             Some((format!("{}：{error:#}", tr("无法选择数据目录")), true));
                         cx.notify();
                     });
@@ -863,19 +914,19 @@ impl Workbench {
         if self.saves.moving() {
             return;
         }
-        if self.api.history_writes.pending() {
-            self.storage_feedback =
+        if self.api.history_writes().pending() {
+            self.settings.storage_feedback =
                 Some((tr("请先完成执行历史保存，再更改数据目录。").into(), true));
             cx.notify();
             return;
         }
         if self.saves.busy() {
-            self.storage_feedback = Some((tr("工作区正在保存，请稍后再试").into(), true));
+            self.settings.storage_feedback = Some((tr("工作区正在保存，请稍后再试").into(), true));
             cx.notify();
             return;
         }
-        let snapshot = self.workspace_snapshot(self.api.snapshot());
-        self.storage_feedback = None;
+        let snapshot = self.workspace_snapshot();
+        self.settings.storage_feedback = None;
         self.submit_workspace(
             snapshot,
             WorkspaceWrite::Move,
@@ -886,7 +937,7 @@ impl Workbench {
                 store.prepare_move(directory)?()
             },
             |this, result, window, cx| {
-                this.storage_feedback = Some(match result {
+                this.settings.storage_feedback = Some(match result {
                     Ok((_, Some(store))) => {
                         this.store = store;
                         (tr("已切换数据目录，原目录的数据已保留。").into(), false)
@@ -921,7 +972,7 @@ impl Workbench {
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.scale_interface(percent, window, cx);
-                            this.appearance_controls.scale.update(cx, |slider, cx| {
+                            this.settings.appearance.scale.update(cx, |slider, cx| {
                                 slider.set_value(font_position(percent), window, cx);
                             });
                             this.persist(cx);
@@ -985,7 +1036,7 @@ impl Workbench {
             preferences.palette = None;
         }
         display::activate(preferences);
-        self.appearance_controls.theme.update(cx, |state, cx| {
+        self.settings.appearance.theme.update(cx, |state, cx| {
             state.set_items(AppearanceControls::theme_labels(), window, cx);
             state.set_selected_index(
                 Some(AppearanceControls::theme_index(&self.workspace)),
@@ -993,15 +1044,15 @@ impl Workbench {
                 cx,
             );
         });
-        self.appearance_controls.language.update(cx, |state, cx| {
+        self.settings.appearance.language.update(cx, |state, cx| {
             state.set_selected_index(
                 Some(AppearanceControls::language_index(preferences.language)),
                 window,
                 cx,
             );
         });
-        self.refresh_model_localization(window, cx);
-        self.refresh_api_localization(window, cx);
+        self.settings.models.refresh_localization(window, cx);
+        self.api_actions().refresh_localization(window, cx);
     }
 
     fn reset_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1011,10 +1062,10 @@ impl Workbench {
         self.workspace.general.language = defaults.language;
         self.refresh_translated_inputs(window, cx);
         self.set_theme_preference(None, window, cx);
-        self.appearance_controls.width.update(cx, |slider, cx| {
+        self.settings.appearance.width.update(cx, |slider, cx| {
             slider.set_value(f32::from(defaults.sidebar_width), window, cx)
         });
-        self.appearance_controls.scale.update(cx, |slider, cx| {
+        self.settings.appearance.scale.update(cx, |slider, cx| {
             slider.set_value(font_position(defaults.font_scale), window, cx)
         });
         self.persist(cx);

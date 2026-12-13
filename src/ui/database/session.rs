@@ -1,7 +1,115 @@
 use super::*;
 
+struct PreparedQuery {
+    command: String,
+    editor_command: Option<String>,
+    explain: bool,
+}
+
+impl QueryAction {
+    fn prepare(
+        self,
+        kind: DriverKind,
+        full: impl FnOnce() -> String,
+        selected: impl FnOnce() -> String,
+    ) -> PreparedQuery {
+        if let Self::RunGenerated(command) = self {
+            return PreparedQuery {
+                command,
+                editor_command: None,
+                explain: false,
+            };
+        }
+        let explain = matches!(self, Self::Explain);
+        let run_selection = matches!(
+            kind,
+            DriverKind::Mysql
+                | DriverKind::Sqlite
+                | DriverKind::Dameng
+                | DriverKind::Oracle
+                | DriverKind::SqlServer
+        ) || (explain && kind == DriverKind::Postgres);
+        let full = full();
+        let command = run_selection
+            .then(selected)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| full.clone());
+        PreparedQuery {
+            command,
+            editor_command: Some(full),
+            explain,
+        }
+    }
+}
+
+struct SubmittedQuery {
+    preview: Option<oneshot::Receiver<ResultSet>>,
+    response: oneshot::Receiver<Execution>,
+    editor_command: Option<String>,
+}
+
 impl CommandPane {
-    fn show_preview(&mut self, data: ResultSet, cx: &mut Context<Workbench>) {
+    fn submit(
+        &mut self,
+        prepared: PreparedQuery,
+        kind: DriverKind,
+        profile: String,
+        database: String,
+    ) -> Option<SubmittedQuery> {
+        let session = self.session.as_ref()?;
+        let PreparedQuery {
+            command,
+            editor_command,
+            explain,
+        } = prepared;
+        let mut report = QueryReport::new(explain, profile, database, command.clone());
+        self.show_output = true;
+        let response = if explain {
+            session.explain(command).map(|response| (None, response))
+        } else if matches!(
+            kind,
+            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
+        ) {
+            session
+                .execute_with_preview(command)
+                .map(|(preview, response)| (Some(preview), response))
+        } else {
+            session.execute(command).map(|response| (None, response))
+        };
+        let (preview, response) = match response {
+            Ok(response) => response,
+            Err(error) => {
+                self.message = format!("{error:#}");
+                self.error = true;
+                report.finished = Some(chrono::Local::now());
+                self.selected_result = None;
+                self.execution = Execution {
+                    error: Some(self.message.clone()),
+                    ..Default::default()
+                };
+                self.query_report = Some(report);
+                return None;
+            }
+        };
+        self.busy = true;
+        self.message = if explain {
+            tr("正在生成执行计划…")
+        } else {
+            "正在执行…"
+        }
+        .into();
+        self.error = false;
+        self.execution = Execution::default();
+        self.query_report = Some(report);
+        self.selected_result = None;
+        Some(SubmittedQuery {
+            preview,
+            response,
+            editor_command,
+        })
+    }
+
+    fn show_preview(&mut self, data: ResultSet, cx: &mut App) {
         if !self.session.as_ref().is_some_and(Session::can_show_preview) {
             return;
         }
@@ -26,7 +134,7 @@ impl CommandPane {
         kind: DriverKind,
         explain: bool,
         window: &mut Window,
-        cx: &mut Context<Workbench>,
+        cx: &mut App,
     ) {
         self.busy = false;
         let cancellation_error = self.error.then(|| self.message.clone());
@@ -112,12 +220,12 @@ impl CommandPane {
     }
 }
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn connect_database(
         &mut self,
         id: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -177,7 +285,8 @@ impl Workbench {
                     }
                 }
                 if connection.main.connected {
-                    this.start_database_browser(&id, window, cx);
+                    this.database_actions()
+                        .start_database_browser(&id, window, cx);
                 }
                 cx.notify();
             });
@@ -185,6 +294,9 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+}
+
+impl Workbench {
     pub(in crate::ui) fn run_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_database_command(QueryAction::Run, window, cx);
     }
@@ -195,113 +307,83 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let profile_changed = self.database_actions().start_command(action, window, cx);
+        if profile_changed {
+            self.persist(cx);
+        }
+    }
+}
+
+impl DatabaseActions<'_> {
+    /// Only the main session writes its command directly to the connection profile.
+    fn start_command(
+        &mut self,
+        action: QueryAction,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> bool {
         if self.database.form_open() || self.database.group_editor.is_some() {
-            return;
+            return false;
         }
         let Some(index) = self.database.index() else {
-            return;
+            return false;
         };
         let connection = &mut self.database.connections[index];
         let browser::DatabasePage::Query(query) = connection.browse.page else {
-            return;
+            return false;
         };
         let kind = connection.profile.config.kind();
         let explain = matches!(action, QueryAction::Explain);
         if explain && !kind.supports_explain() {
-            return;
+            return false;
         }
         if kind == DriverKind::Mongodb {
             let database = query
-                .map(|i| connection.drafts[&i].database.clone())
+                .map(|i| connection.queries.current[&i].database.clone())
                 .unwrap_or_else(|| connection.profile.config.database());
             if connection.browse.changing_database(&database) {
-                return;
+                return false;
             }
         }
         let id = connection.profile.id.clone();
         let generation = connection.generation;
-        let database = query.map(|query| &connection.drafts[&query]).map_or_else(
-            || connection.profile.config.database(),
-            |draft| {
-                draft.schema.as_ref().map_or_else(
-                    || draft.database.clone(),
-                    |schema| format!("{}.{schema}", draft.database),
-                )
-            },
-        );
+        let database = query
+            .map(|query| &connection.queries.current[&query])
+            .map_or_else(
+                || connection.profile.config.database(),
+                |draft| {
+                    draft.schema.as_ref().map_or_else(
+                        || draft.database.clone(),
+                        |schema| format!("{}.{schema}", draft.database),
+                    )
+                },
+            );
         let profile = connection.profile.name.clone();
-        let run_selection = matches!(
-            kind,
-            DriverKind::Mysql
-                | DriverKind::Sqlite
-                | DriverKind::Dameng
-                | DriverKind::Oracle
-                | DriverKind::SqlServer
-        ) || (explain && kind == DriverKind::Postgres);
         let Some(pane) = connection.pane_mut(query) else {
-            return;
+            return false;
         };
         if pane.working() || !pane.connected {
-            return;
+            return false;
         }
-        let Some(session) = &pane.session else { return };
-        let (command, editor_command) = match action {
-            QueryAction::RunGenerated(sql) => (sql, None),
-            QueryAction::Run | QueryAction::Explain => {
-                let editor = pane.editor.read(cx);
-                let full = editor.value().to_string();
-                let selection = run_selection.then(|| editor.selected_text().to_string());
-                let command = selection
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| full.clone());
-                (command, Some(full))
-            }
-        };
-        let mut report = QueryReport::new(explain, profile, database, command.clone());
-        pane.show_output = true;
-        let response = if explain {
-            session.explain(command).map(|response| (None, response))
-        } else if matches!(
+        let editor = pane.editor.read(cx);
+        let command = action.prepare(
             kind,
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
-        ) {
-            session
-                .execute_with_preview(command)
-                .map(|(preview, response)| (Some(preview), response))
-        } else {
-            session.execute(command).map(|response| (None, response))
+            || editor.value().to_string(),
+            || editor.selected_text().to_string(),
+        );
+        let Some(SubmittedQuery {
+            preview,
+            response,
+            editor_command,
+        }) = pane.submit(command, kind, profile, database)
+        else {
+            cx.notify();
+            return false;
         };
-        let (preview, response) = match response {
-            Ok(response) => response,
-            Err(error) => {
-                pane.message = format!("{error:#}");
-                pane.error = true;
-                report.finished = Some(chrono::Local::now());
-                pane.selected_result = None;
-                pane.execution = Execution {
-                    error: Some(pane.message.clone()),
-                    ..Default::default()
-                };
-                pane.query_report = Some(report);
-                cx.notify();
-                return;
-            }
-        };
-        pane.busy = true;
-        pane.message = if explain {
-            tr("正在生成执行计划…")
-        } else {
-            "正在执行…"
-        }
-        .into();
-        pane.error = false;
-        pane.execution = Execution::default();
-        pane.query_report = Some(report);
-        pane.selected_result = None;
         let refresh_after_run = editor_command.is_some() && !explain;
         if let Some(command) = editor_command {
             match query {
-                Some(i) => connection.drafts.get_mut(&i).unwrap().command = command,
+                Some(i) => connection.queries.current.get_mut(&i).unwrap().command = command,
                 None => connection.profile.command = command,
             }
         }
@@ -347,18 +429,22 @@ impl Workbench {
                     connection.browse.page = browser::DatabasePage::Objects;
                 }
                 if let Some(folder) = refresh {
-                    this.load_database_catalog(id.clone(), Some(folder), window, cx);
+                    this.database_actions().load_database_catalog(
+                        id.clone(),
+                        Some(folder),
+                        window,
+                        cx,
+                    );
                 }
                 cx.notify();
             });
         })
         .detach();
-        if query.is_none() {
-            self.persist(cx);
-        }
         cx.notify();
+        query.is_none()
     }
-    pub(super) fn cancel_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+
+    pub(super) fn cancel_database(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
         let Some(index) = self.database.index() else {
             return;
         };
@@ -420,7 +506,7 @@ impl Workbench {
         &mut self,
         id: &str,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -441,12 +527,14 @@ impl Workbench {
         let id = id.to_owned();
         cx.spawn_in(w, async move |view, cx| {
             if answer.await == Ok(true) {
-                let _ = view.update(cx, |this, cx| this.disconnect_database(&id, cx));
+                let _ = view.update(cx, |this, cx| {
+                    this.database_actions().disconnect_database(&id, cx)
+                });
             }
         })
         .detach();
     }
-    pub(super) fn disconnect_database(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn disconnect_database(&mut self, id: &str, cx: &mut Context<Workbench>) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
@@ -462,7 +550,7 @@ impl Workbench {
         connection.main.message = "已断开连接".into();
         connection.main.error = false;
         connection.query_tabs.clear();
-        connection.drafts = connection.saved_queries.clone();
+        connection.queries.discard_all();
         connection.browse = browser::ConnectionBrowser::default();
         cx.notify();
     }
@@ -470,7 +558,7 @@ impl Workbench {
         &mut self,
         id: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         use gpui_kit::component::WindowExt;
 
@@ -500,6 +588,9 @@ impl Workbench {
         })
         .detach();
     }
+}
+
+impl Workbench {
     fn remove_database(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -517,7 +608,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        let mut snapshot = self.workspace_snapshot();
         snapshot.database.remove_connections(&ids);
         if let Some(group) = &group {
             snapshot.database.groups.retain(|g| &g.id != group);
@@ -531,8 +622,8 @@ impl Workbench {
                 let saved = match result {
                     Ok(saved) => saved.database,
                     Err(error) => {
-                        this.status_error = true;
-                        this.status = format!("{}：{error:#}", tr("删除失败"));
+                        this.status.error = true;
+                        this.status.message = format!("{}：{error:#}", tr("删除失败"));
                         return;
                     }
                 };
@@ -541,15 +632,59 @@ impl Workbench {
                 db.active = saved.active_connection;
                 if let Some(group) = group {
                     db.groups = saved.groups;
-                    db.search_collapsed_groups.remove(&group);
+                    db.sidebar.search_collapsed_groups.remove(&group);
                     if db.selected_group.as_ref() == Some(&group) {
                         db.selected_group = None;
                     }
                 }
                 db.focus(window, cx);
-                this.status_error = false;
-                this.status.clear();
+                this.status.error = false;
+                this.status.message.clear();
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{DriverKind, QueryAction};
+
+    #[test]
+    fn execution_uses_the_selection_but_preserves_the_full_editor() {
+        let prepared = QueryAction::Run.prepare(
+            DriverKind::Sqlite,
+            || "SELECT 1; SELECT 2".into(),
+            || "SELECT 2".into(),
+        );
+        assert_eq!(prepared.command, "SELECT 2");
+        assert_eq!(
+            prepared.editor_command.as_deref(),
+            Some("SELECT 1; SELECT 2")
+        );
+        let explain = QueryAction::Explain.prepare(
+            DriverKind::Postgres,
+            || "SELECT 1; SELECT 2".into(),
+            || "SELECT 1".into(),
+        );
+        assert!(explain.explain);
+        assert_eq!(explain.command, "SELECT 1");
+        let whole = QueryAction::Run.prepare(
+            DriverKind::Postgres,
+            || "SELECT 1; SELECT 2".into(),
+            || panic!("unexpected selection"),
+        );
+        assert_eq!(whole.command, "SELECT 1; SELECT 2");
+    }
+
+    #[test]
+    fn generated_commands_do_not_read_or_change_the_editor() {
+        let prepared = QueryAction::RunGenerated("SELECT 3".into()).prepare(
+            DriverKind::Sqlite,
+            || panic!("unexpected editor read"),
+            || panic!("unexpected selection"),
+        );
+        assert_eq!(prepared.command, "SELECT 3");
+        assert!(prepared.editor_command.is_none());
+        assert!(!prepared.explain);
     }
 }

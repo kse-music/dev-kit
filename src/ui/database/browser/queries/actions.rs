@@ -42,30 +42,16 @@ impl DatabaseConnection {
 
     pub(in crate::ui::database::browser) fn saved_query_nodes(&self, parent: &Object) -> Vec<Node> {
         let kind = self.profile.config.kind();
-        self.saved_queries
+        self.queries
+            .saved
             .iter()
             .filter(|(_, draft)| query_list_parent(kind, draft) == *parent)
             .map(|(&index, draft)| Node::query(index, draft))
             .collect()
     }
 
-    pub(in crate::ui::database::browser) fn insert_query(&mut self, mut draft: SqlDraft) -> usize {
-        draft.id = self.next_query;
-        while draft.name.is_none()
-            && self.drafts.values().any(|other| {
-                other.same_scope(&draft) && other.display_name() == draft.display_name()
-            })
-        {
-            draft.id += 1;
-        }
-        let id = draft.id;
-        self.next_query = id + 1;
-        self.drafts.insert(id, draft);
-        id
-    }
-
     fn query_can_delete(&self, id: usize) -> bool {
-        self.saved_queries.contains_key(&id)
+        self.queries.saved.contains_key(&id)
             && self.query_tabs.get(&id).is_none_or(|tab| !tab.working())
     }
 
@@ -73,20 +59,38 @@ impl DatabaseConnection {
         let Some(pane) = self.query_tabs.get(&query) else {
             return false;
         };
-        let text = pane.editor.read(cx).value();
-        let draft = &self.drafts[&query];
-        self.saved_queries
-            .get(&query)
-            .map_or(!text.is_empty(), |saved| {
-                saved.command != text.as_ref() || !saved.same_scope(draft)
-            })
+        self.queries
+            .is_dirty(query, pane.editor.read(cx).value().as_ref())
+    }
+
+    fn prepare_query_save(
+        &self,
+        query: usize,
+        name: String,
+        mode: QuerySaveMode,
+        cx: &App,
+    ) -> anyhow::Result<QuerySave> {
+        let record = match mode {
+            QuerySaveMode::Rename => self.queries.rename(query, name)?,
+            QuerySaveMode::Save | QuerySaveMode::SaveAndClose => {
+                let pane = self.query_tabs.get(&query).context("查询已关闭")?;
+                anyhow::ensure!(!pane.working(), "请等待查询完成");
+                self.queries
+                    .capture(query, name, pane.editor.read(cx).value().to_string())?
+            }
+        };
+        Ok(QuerySave {
+            connection: self.profile.id.clone(),
+            record,
+            mode,
+        })
     }
 
     fn sync_saved_query_node(&mut self, query: usize, previous: Option<&SqlDraft>) {
         let kind = self.profile.config.kind();
         let old = previous.map(|draft| query_object(query, draft));
         let previous_parent = previous.map(|draft| query_list_parent(kind, draft));
-        let draft = &self.saved_queries[&query];
+        let draft = &self.queries.saved[&query];
         let node = Node::query(query, draft);
         let parent = query_list_parent(kind, draft);
         let object = node.object.clone();
@@ -114,11 +118,11 @@ impl DatabaseConnection {
         mut menu: PopupMenu,
         query: usize,
     ) -> PopupMenu {
-        let Some(draft) = self.drafts.get(&query) else {
+        let Some(draft) = self.queries.current.get(&query) else {
             return menu;
         };
         let connection = self.profile.id.clone();
-        if !self.saved_queries.contains_key(&query) {
+        if !self.queries.saved.contains_key(&query) {
             return menu.item(tree_menu_item(
                 view,
                 "保存查询…",
@@ -136,7 +140,7 @@ impl DatabaseConnection {
                 assets::IconName::SquarePen,
                 move |wb, w, cx| {
                     if let Some(index) = wb.database.connection_index(&open) {
-                        wb.open_sql_query(index, query, w, cx);
+                        wb.database_actions().open_sql_query(index, query, w, cx);
                     }
                 },
             ))
@@ -144,32 +148,33 @@ impl DatabaseConnection {
                 menu.item(self.query_new_item(view, query_parent(draft)))
             })
             .separator();
-        for (label, icon, action) in [
+        let items: [(_, _, QueryAction); 4] = [
             (
                 "复制查询",
                 assets::IconName::Copy,
-                Workbench::copy_query as QueryAction,
+                |db, id, query, window, cx| db.copy_query(id, query, window, cx),
             ),
             (
                 "重命名",
                 assets::IconName::SquarePen,
-                Workbench::rename_query,
+                |db, id, query, window, cx| db.rename_query(id, query, window, cx),
             ),
             (
                 "删除查询",
                 assets::IconName::Trash,
-                Workbench::confirm_delete_query,
+                |db, id, query, window, cx| db.confirm_delete_query(id, query, window, cx),
             ),
             (
                 "导出查询…",
                 assets::IconName::Download,
-                Workbench::export_query,
+                |db, id, query, window, cx| db.export_query(id, query, window, cx),
             ),
-        ] {
+        ];
+        for (label, icon, action) in items {
             let id = connection.clone();
             menu = menu.item(
                 tree_menu_item(view, label, icon, move |wb, w, cx| {
-                    action(wb, &id, query, w, cx)
+                    action(&mut wb.database_actions(), &id, query, w, cx)
                 })
                 .disabled(label == "删除查询" && !self.query_can_delete(query)),
             );
@@ -185,13 +190,14 @@ impl DatabaseConnection {
             assets::IconName::FilePlus,
             move |wb, w, cx| {
                 let (database, schema) = query_scope(&parent);
-                wb.new_database_query(&id, database, schema, w, cx);
+                wb.database_actions()
+                    .new_database_query(&id, database, schema, w, cx);
             },
         )
     }
 }
 
-type QueryAction = fn(&mut Workbench, &str, usize, &mut Window, &mut Context<Workbench>);
+type QueryAction = fn(&mut DatabaseActions<'_>, &str, usize, &mut Window, &mut Context<Workbench>);
 
 fn query_scope(parent: &Object) -> (&str, Option<&str>) {
     match parent {
@@ -203,12 +209,12 @@ fn query_scope(parent: &Object) -> (&str, Option<&str>) {
     }
 }
 
-impl Workbench {
+impl DatabaseView<'_> {
     pub(in crate::ui::database::browser) fn query_list_toolbar(
         &self,
         connection: &DatabaseConnection,
         parent: Object,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let selected = match connection.object_list_selection(cx) {
             Some(Object::Query { index, .. }) => Some(*index),
@@ -237,7 +243,7 @@ impl Workbench {
                         if let (Some(index), Some(query)) =
                             (wb.database.connection_index(&edit), selected)
                         {
-                            wb.open_sql_query(index, query, w, cx);
+                            wb.database_actions().open_sql_query(index, query, w, cx);
                         }
                     })),
             )
@@ -250,7 +256,8 @@ impl Workbench {
                         .ghost()
                         .on_click(cx.listener(move |wb, _, w, cx| {
                             let (database, schema) = query_scope(&parent);
-                            wb.new_database_query(&id, database, schema, w, cx);
+                            wb.database_actions()
+                                .new_database_query(&id, database, schema, w, cx);
                         })),
                 )
             })
@@ -263,7 +270,8 @@ impl Workbench {
                     .disabled(!can_delete)
                     .on_click(cx.listener(move |wb, _, w, cx| {
                         if let Some(query) = selected {
-                            wb.confirm_delete_query(&delete, query, w, cx);
+                            wb.database_actions()
+                                .confirm_delete_query(&delete, query, w, cx);
                         }
                     })),
             )
@@ -276,7 +284,7 @@ impl Workbench {
         connection: &DatabaseConnection,
         object: &Object,
         tree: bool,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
         let id = connection.profile.id.clone();
@@ -287,8 +295,8 @@ impl Workbench {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if tree {
-                    this.database.tree_focus.focus(window, cx);
-                    this.select_database_object(
+                    this.database.sidebar.tree_focus.focus(window, cx);
+                    this.database_actions().select_database_object(
                         selection_id.clone(),
                         selected.clone(),
                         false,
@@ -330,18 +338,23 @@ impl Workbench {
                 &view,
                 "打开外部查询…",
                 assets::IconName::FolderOpen,
-                move |wb, w, cx| wb.import_query(&id, parent.clone(), w, cx),
+                move |wb, w, cx| {
+                    wb.database_actions()
+                        .import_query(&id, parent.clone(), w, cx)
+                },
             ))
             .item(refresh)
         })
         .into_any_element()
     }
+}
 
+impl DatabaseActions<'_> {
     pub(in crate::ui::database::browser) fn query_shortcut(
         &mut self,
         delete: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> bool {
         if !self.database.objects_focus.is_focused(window) {
             return false;
@@ -367,7 +380,7 @@ impl Workbench {
         id: &str,
         query: usize,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -376,7 +389,7 @@ impl Workbench {
         if !connection.query_can_delete(query) {
             return;
         }
-        let name = connection.saved_queries[&query].display_name();
+        let name = connection.queries.saved[&query].display_name();
         let answer = dialogs::confirm(
             "删除查询",
             format!("确定要删除本地查询「{name}」吗？"),
@@ -393,7 +406,9 @@ impl Workbench {
         })
         .detach();
     }
+}
 
+impl Workbench {
     fn delete_query(&mut self, id: &str, query: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.database.connection_index(id) else {
             return;
@@ -401,7 +416,7 @@ impl Workbench {
         if !self.database.connections[index].query_can_delete(query) {
             return;
         }
-        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
+        let mut snapshot = self.workspace_snapshot();
         if let Err(error) = snapshot.database.remove_query(id, query) {
             self.query_error("删除查询失败", error, cx);
             return;
@@ -427,8 +442,8 @@ impl Workbench {
             return;
         };
         let c = &mut self.database.connections[index];
-        c.drafts.remove(&query);
-        let draft = c.saved_queries.remove(&query).unwrap();
+        c.queries.current.remove(&query);
+        let draft = c.queries.saved.remove(&query).unwrap();
         let object = query_object(query, &draft);
         let parent = query_list_parent(c.profile.config.kind(), &draft);
         if let Some(folder) = Node::find_mut(&mut c.browse.nodes, &parent) {
@@ -441,15 +456,25 @@ impl Workbench {
         if c.browse.page == DatabasePage::Query(Some(query)) {
             c.browse.page = DatabasePage::Objects;
         }
-        self.status = format!("已删除查询「{}」", object.name());
-        self.status_error = false;
+        self.status.message = format!("已删除查询「{}」", object.name());
+        self.status.error = false;
         cx.notify();
     }
+}
 
-    fn rename_query(&mut self, id: &str, query: usize, w: &mut Window, cx: &mut Context<Self>) {
-        self.query_name_dialog(id, query, true, false, w, cx);
+impl DatabaseActions<'_> {
+    fn rename_query(
+        &mut self,
+        id: &str,
+        query: usize,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        self.query_name_dialog(id, query, QuerySaveMode::Rename, w, cx);
     }
+}
 
+impl Workbench {
     pub(in crate::ui::database) fn save_active_query(
         &mut self,
         w: &mut Window,
@@ -484,33 +509,44 @@ impl Workbench {
         if pane.working() {
             return;
         }
-        let Some(saved) = c.saved_queries.get(&query) else {
-            self.query_name_dialog(id, query, false, close, w, cx);
+        let mode = if close {
+            QuerySaveMode::SaveAndClose
+        } else {
+            QuerySaveMode::Save
+        };
+        let Some(saved) = c.queries.saved.get(&query) else {
+            self.database_actions()
+                .query_name_dialog(id, query, mode, w, cx);
             return;
         };
         let name = saved.display_name();
-        if let Err(e) = self.write_query(id, query, name, false, close, None, w, cx) {
+        let result = c
+            .prepare_query_save(query, name, mode, cx)
+            .and_then(|save| self.write_query(save, None, w, cx));
+        if let Err(e) = result {
             self.query_error("保存查询失败", e, cx);
         }
     }
+}
 
+impl DatabaseActions<'_> {
     fn query_name_dialog(
         &mut self,
         id: &str,
         query: usize,
-        rename: bool,
-        close: bool,
+        mode: QuerySaveMode,
         w: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
         let c = &self.database.connections[index];
+        let rename = mode == QuerySaveMode::Rename;
         let Some(draft) = (if rename {
-            c.saved_queries.get(&query)
+            c.queries.saved.get(&query)
         } else {
-            c.drafts.get(&query)
+            c.queries.current.get(&query)
         }) else {
             return;
         };
@@ -565,7 +601,7 @@ impl Workbench {
                 })
                 .on_cancel(move |_, _, _| !saving)
                 .on_close(move |_, w, cx| {
-                    if rename || close {
+                    if mode != QuerySaveMode::Save {
                         return;
                     }
                     let view = return_focus.clone();
@@ -589,7 +625,10 @@ impl Workbench {
                     }
                     let name = input.read(cx).value().trim().to_owned();
                     let result = view.update(cx, |wb, cx| {
-                        wb.write_query(&id, query, name, rename, close, Some(error.clone()), w, cx)
+                        let index = wb.database.connection_index(&id).context("连接已移除")?;
+                        let save = wb.database.connections[index]
+                            .prepare_query_save(query, name, mode, cx)?;
+                        wb.write_query(save, Some(error.clone()), w, cx)
                     });
                     match result {
                         Err(_) => true,
@@ -606,34 +645,20 @@ impl Workbench {
                 })
         });
     }
+}
 
+impl Workbench {
     fn write_query(
         &mut self,
-        id: &str,
-        query: usize,
-        name: String,
-        rename: bool,
-        close: bool,
+        save: QuerySave,
         dialog: Option<Rc<std::cell::RefCell<String>>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let index = self.database.connection_index(id).context("连接已移除")?;
-        let c = &self.database.connections[index];
-        let mut record = if rename {
-            c.saved_queries.get(&query).context("查询已删除")?.clone()
-        } else {
-            let mut draft = c.drafts.get(&query).context("查询已关闭")?.clone();
-            let pane = c.query_tabs.get(&query).context("查询已关闭")?;
-            anyhow::ensure!(!pane.working(), "请等待查询完成");
-            draft.command = pane.editor.read(cx).value().to_string();
-            draft.modified_at = Some(chrono::Utc::now());
-            draft
-        };
-        record.name = Some(name.clone());
-        let mut snapshot = self.workspace_snapshot(self.api.snapshot());
-        snapshot.database.save_query(id, record.clone())?;
-        let id = id.to_owned();
+        let mut snapshot = self.workspace_snapshot();
+        snapshot
+            .database
+            .save_query(&save.connection, save.record.clone())?;
         self.save_workspace(
             snapshot,
             WorkspaceWrite::Query,
@@ -652,42 +677,58 @@ impl Workbench {
                 if dialog.is_some() {
                     w.close_dialog(cx);
                 }
-                let Some(index) = this.database.connection_index(&id) else {
-                    return;
-                };
-                let c = &mut this.database.connections[index];
-                if let Some(draft) = c.drafts.get_mut(&query) {
-                    draft.name = Some(name);
-                    draft.modified_at = record.modified_at;
-                } else {
-                    c.drafts.insert(query, record.clone());
-                }
-                let previous = c.saved_queries.insert(query, record);
-                c.sync_saved_query_node(query, previous.as_ref());
-                let dirty = c.query_is_dirty(query, cx);
-                this.status = if rename {
-                    "已重命名查询"
-                } else if dirty {
-                    tr("查询已保存，仍有新的未保存修改")
-                } else {
-                    "已保存查询"
-                }
-                .into();
-                this.status_error = false;
-                if close && !dirty {
-                    this.finish_close_query(&id, query, cx);
+                if let Some(status) = this.database_actions().query_saved(save, cx) {
+                    this.status.message = status.into();
+                    this.status.error = false;
                 }
             },
         );
         Ok(())
     }
+}
 
-    fn copy_query(&mut self, id: &str, query: usize, w: &mut Window, cx: &mut Context<Self>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuerySaveMode {
+    Save,
+    SaveAndClose,
+    Rename,
+}
+
+struct QuerySave {
+    connection: String,
+    record: SqlDraft,
+    mode: QuerySaveMode,
+}
+
+impl DatabaseActions<'_> {
+    fn query_saved(
+        &mut self,
+        save: QuerySave,
+        cx: &mut Context<Workbench>,
+    ) -> Option<&'static str> {
+        let index = self.database.connection_index(&save.connection)?;
+        let connection = &mut self.database.connections[index];
+        let query = save.record.id;
+        let previous = connection.queries.apply(save.record);
+        connection.sync_saved_query_node(query, previous.as_ref());
+        if save.mode == QuerySaveMode::Rename {
+            return Some("已重命名查询");
+        }
+        if connection.query_is_dirty(query, cx) {
+            return Some(tr("查询已保存，仍有新的未保存修改"));
+        }
+        if save.mode == QuerySaveMode::SaveAndClose {
+            self.finish_close_query(&save.connection, query, cx);
+        }
+        Some("已保存查询")
+    }
+
+    fn copy_query(&mut self, id: &str, query: usize, w: &mut Window, cx: &mut Context<Workbench>) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
         let c = &self.database.connections[index];
-        let Some(draft) = c.drafts.get(&query) else {
+        let Some(draft) = c.queries.current.get(&query) else {
             return;
         };
         let (database, schema) = (draft.database.clone(), draft.schema.clone());
@@ -698,7 +739,13 @@ impl Workbench {
         self.new_database_query_with_text(id, &database, schema.as_deref(), command, w, cx);
     }
 
-    fn import_query(&mut self, id: &str, parent: Object, w: &mut Window, cx: &mut Context<Self>) {
+    fn import_query(
+        &mut self,
+        id: &str,
+        parent: Object,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         let prompt = dialogs::open_file("打开外部查询", cx);
         let id = id.to_owned();
         cx.spawn_in(w, async move |view, cx| {
@@ -716,7 +763,14 @@ impl Workbench {
                 Ok(Some(text)) => {
                     let (database, schema) = query_scope(&parent);
                     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-                    wb.new_database_query_with_text(&id, database, schema, text.to_owned(), w, cx);
+                    wb.database_actions().new_database_query_with_text(
+                        &id,
+                        database,
+                        schema,
+                        text.to_owned(),
+                        w,
+                        cx,
+                    );
                 }
                 Err(error) => wb.query_error("打开查询文件失败", error, cx),
                 Ok(None) => {}
@@ -725,12 +779,18 @@ impl Workbench {
         .detach();
     }
 
-    fn export_query(&mut self, id: &str, query: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn export_query(
+        &mut self,
+        id: &str,
+        query: usize,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
         let Some(index) = self.database.connection_index(id) else {
             return;
         };
         let c = &self.database.connections[index];
-        let Some(draft) = c.drafts.get(&query) else {
+        let Some(draft) = c.queries.current.get(&query) else {
             return;
         };
         let text = c.query_tabs.get(&query).map_or_else(
@@ -764,8 +824,8 @@ impl Workbench {
             .await;
             let _ = view.update_in(cx, |wb, _, cx| match result {
                 Ok(true) => {
-                    wb.status = "已导出查询".into();
-                    wb.status_error = false;
+                    wb.status.message = "已导出查询".into();
+                    wb.status.error = false;
                     cx.notify();
                 }
                 Err(error) => wb.query_error("导出查询失败", error, cx),
@@ -774,15 +834,17 @@ impl Workbench {
         })
         .detach();
     }
+}
 
+impl Workbench {
     pub(super) fn query_error(
         &mut self,
         label: &str,
         error: anyhow::Error,
         cx: &mut Context<Self>,
     ) {
-        self.status = format!("{label} · {error:#}");
-        self.status_error = true;
+        self.status.message = format!("{label} · {error:#}");
+        self.status.error = true;
         cx.notify();
     }
 }

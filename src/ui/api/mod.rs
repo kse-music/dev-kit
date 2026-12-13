@@ -30,7 +30,7 @@ mod saved_output;
 mod tree;
 use batch::{BatchBody, BatchBodyBuffer, BatchResponse};
 use execution::Execution;
-use history::{HistoryDetail, HistoryList, HistoryMutation, HistoryWrites};
+use history::{HistoryDetail, HistoryMutation, HistoryState, HistoryWrites};
 use tree::RequestTree;
 #[cfg(test)]
 mod tests;
@@ -118,7 +118,6 @@ enum Change {
     Request(String, bool),
     Environment,
     General,
-    Search,
     ImportUrl,
 }
 enum AfterRequestSave {
@@ -243,7 +242,7 @@ struct ResponseDisplay {
 const RESPONSE_PREVIEW_BYTES: usize = 256 * 1024;
 const HEX_PREVIEW_BYTES: usize = RESPONSE_PREVIEW_BYTES / 8;
 impl ResponseDisplay {
-    fn new(view: &str, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+    fn new(view: &str, window: &mut Window, cx: &mut App) -> Self {
         Self {
             view: view.into(),
             show_sent_headers: false,
@@ -277,7 +276,7 @@ impl ResponseDisplay {
         batch: bool,
         preview_directory: &std::path::Path,
         window: &mut Window,
-        cx: &mut Context<Workbench>,
+        cx: &mut App,
     ) -> Result<()> {
         let view = self.visible_view(response, batch);
         let preview = response.and_then(PreviewKind::detect);
@@ -443,42 +442,45 @@ impl SelectItem for ResponseViewOption {
     }
 }
 
-pub(super) struct ApiState {
-    pub(super) saved: SavedApi,
-    edited: Option<api::Request>,
-    destination: Option<RequestDestination>,
-    editor: Option<RequestEditor>,
-    header_suggestions: Option<HeaderSuggestions>,
-    environment: Option<EnvironmentEditor>,
-    resource: Option<ResourceEditor>,
-    page: Page,
-    history_open: bool,
-    pub(super) history_writes: HistoryWrites,
-    file_saves: usize,
-    history_list: HistoryList,
-    history_load: Option<Task<()>>,
-    selected_history: Option<String>,
-    history_detail: Option<HistoryDetail>,
-    action: Option<(ResourceAction, String)>,
-    action_output: Entity<EditorState>,
-    dialog_focus: FocusHandle,
-    section: &'static str,
-    response_display: ResponseDisplay,
-    selected_container: Option<String>,
-    collapsed: Vec<String>,
-    search_collapsed: Vec<String>,
-    request_tree: RefCell<Option<RequestTree>>,
-    tree_scroll: UniformListScrollHandle,
-    reveal_request: Cell<bool>,
-    search: Entity<InputState>,
-    import_url: Entity<InputState>,
-    import: Option<ImportForm>,
-    export: Option<ExportForm>,
-    transfer_error: Option<String>,
-    setting_methods: Entity<InputState>,
-    setting_timeout: Entity<InputState>,
-    setting_response_view: Entity<SelectState<Vec<ResponseViewOption>>>,
-    pub(super) responses: BTreeMap<String, api::Response>,
+pub(super) struct ApiView<'a> {
+    api: &'a ApiState,
+    dark: bool,
+    shortcuts: &'a Shortcuts,
+    saving_request: bool,
+}
+
+pub(super) struct ApiActions<'a> {
+    api: &'a mut ApiState,
+    store: &'a Store,
+    preview_directory: &'a std::path::Path,
+    active: bool,
+    saving_request: bool,
+}
+
+impl Workbench {
+    pub(super) fn api_actions(&mut self) -> ApiActions<'_> {
+        ApiActions {
+            api: &mut self.api,
+            store: &self.store,
+            preview_directory: self.preview_directory.path(),
+            active: self.workspace.module == Module::Http,
+            saving_request: self.saves.saving_request(),
+        }
+    }
+
+    pub(super) fn api_view(&self) -> ApiView<'_> {
+        ApiView {
+            api: &self.api,
+            dark: self.workspace.dark,
+            shortcuts: &self.workspace.shortcuts,
+            saving_request: self.saves.saving_request(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RequestOutputs {
+    responses: BTreeMap<String, api::Response>,
     batch_responses: BTreeMap<String, BatchResponse>,
     batch_body_buffer: BatchBodyBuffer,
     loaded_batch_response: Option<String>,
@@ -489,6 +491,92 @@ pub(super) struct ApiState {
     handled_saved_outputs: std::collections::BTreeSet<String>,
     deferred_assertions: std::collections::BTreeSet<String>,
     request_errors: BTreeMap<String, String>,
+}
+
+struct RequestBrowser {
+    selected_container: Option<String>,
+    collapsed: Vec<String>,
+    search_collapsed: Vec<String>,
+    request_tree: RefCell<Option<RequestTree>>,
+    tree_scroll: UniformListScrollHandle,
+    reveal_request: Cell<bool>,
+    search: Entity<InputState>,
+}
+
+impl RequestBrowser {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+        subscriptions: &mut Vec<Subscription>,
+    ) -> Self {
+        Self {
+            selected_container: None,
+            collapsed: vec![],
+            search_collapsed: vec![],
+            request_tree: RefCell::default(),
+            tree_scroll: UniformListScrollHandle::new(),
+            reveal_request: Cell::new(false),
+            search: {
+                let search =
+                    cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索请求名称或 URL")));
+                subscriptions.push(cx.subscribe_in(
+                    &search,
+                    window,
+                    |this, _, event, window, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.api.browser.search_collapsed.clear();
+                            if this.api.history.open {
+                                this.api_actions().search_history(window, cx);
+                            }
+                            cx.notify();
+                        }
+                    },
+                ));
+                search
+            },
+        }
+    }
+
+    fn toggle_container(&mut self, id: &str, searching: bool) {
+        self.selected_container = Some(id.to_owned());
+        let collapsed = if searching {
+            &mut self.search_collapsed
+        } else {
+            &mut self.collapsed
+        };
+        if collapsed.iter().any(|item| item == id) {
+            collapsed.retain(|item| item != id);
+        } else {
+            collapsed.push(id.to_owned());
+        }
+    }
+}
+
+pub(super) struct ApiState {
+    saved: SavedApi,
+    edited: Option<api::Request>,
+    destination: Option<RequestDestination>,
+    editor: Option<RequestEditor>,
+    header_suggestions: Option<HeaderSuggestions>,
+    environment: Option<EnvironmentEditor>,
+    resource: Option<ResourceEditor>,
+    page: Page,
+    history: HistoryState,
+    file_saves: usize,
+    action: Option<(ResourceAction, String)>,
+    action_output: Entity<EditorState>,
+    dialog_focus: FocusHandle,
+    section: &'static str,
+    response_display: ResponseDisplay,
+    browser: RequestBrowser,
+    import_url: Entity<InputState>,
+    import: Option<ImportForm>,
+    export: Option<ExportForm>,
+    transfer_error: Option<String>,
+    setting_methods: Entity<InputState>,
+    setting_timeout: Entity<InputState>,
+    setting_response_view: Entity<SelectState<Vec<ResponseViewOption>>>,
+    outputs: RequestOutputs,
     execution: Execution,
     batch_plan: Option<BatchPlan>,
     message: String,
@@ -519,7 +607,7 @@ fn input(
         window,
         move |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
-                this.api_changed(change.clone(), window, cx);
+                this.api_actions().changed(change.clone(), window, cx);
             }
         },
     ));
@@ -544,7 +632,7 @@ fn editor(
         window,
         move |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
-                this.api_changed(change.clone(), window, cx);
+                this.api_actions().changed(change.clone(), window, cx);
             }
         },
     ));
@@ -563,7 +651,7 @@ fn choice(
         &state,
         window,
         move |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-            this.api_changed(change.clone(), window, cx)
+            this.api_actions().changed(change.clone(), window, cx)
         },
     ));
     state
@@ -602,7 +690,7 @@ fn row(
                         InputEvent::Focus | InputEvent::Change
                             if input.read(cx).focus_handle(cx).is_focused(window) =>
                         {
-                            this.api_show_header_suggestions(id);
+                            this.api.show_header_suggestions(id);
                         }
                         InputEvent::Blur
                             if this
@@ -720,34 +808,7 @@ impl ApiState {
             },
         ));
         Self {
-            responses: saved
-                .request_outputs
-                .iter()
-                .filter_map(|(id, output)| {
-                    output
-                        .response
-                        .clone()
-                        .map(|response| (id.clone(), response))
-                })
-                .collect(),
-            verdicts: saved
-                .request_outputs
-                .iter()
-                .map(|(id, output)| (id.clone(), output.verdicts.clone()))
-                .collect(),
-            assertion_checks: BTreeMap::new(),
-            saved_output_load: None,
-            handled_saved_outputs: Default::default(),
-            deferred_assertions: Default::default(),
-            request_errors: saved
-                .request_outputs
-                .iter()
-                .filter_map(|(id, output)| output.error.clone().map(|error| (id.clone(), error)))
-                .collect(),
-            batch_responses: BTreeMap::new(),
-            batch_body_buffer: BatchBodyBuffer::default(),
-            loaded_batch_response: None,
-            batch_response_load: None,
+            outputs: RequestOutputs::new(&saved),
             response_display: ResponseDisplay::new(&saved.settings.response_view, window, cx),
             setting_methods: input(
                 saved.settings.methods.join(", "),
@@ -772,30 +833,13 @@ impl ApiState {
             environment: None,
             resource: None,
             page: Page::Requests,
-            history_open: false,
-            history_writes: HistoryWrites::default(),
+            history: HistoryState::default(),
             file_saves: 0,
-            history_list: HistoryList::default(),
-            history_load: None,
-            selected_history: None,
-            history_detail: None,
             action: None,
             action_output: cx.new(|cx| EditorState::new(window, cx).language("text")),
             dialog_focus: cx.focus_handle(),
             section: "Body",
-            selected_container: None,
-            collapsed: vec![],
-            search_collapsed: vec![],
-            request_tree: RefCell::default(),
-            tree_scroll: UniformListScrollHandle::new(),
-            reveal_request: Cell::new(false),
-            search: {
-                let search = input("", Change::Search, &mut subscriptions, window, cx);
-                search.update(cx, |state, cx| {
-                    state.set_placeholder(tr("搜索请求名称或 URL"), window, cx)
-                });
-                search
-            },
+            browser: RequestBrowser::new(window, cx, &mut subscriptions),
             import_url: {
                 let url = input("", Change::ImportUrl, &mut subscriptions, window, cx);
                 url.update(cx, |input, cx| {
@@ -813,6 +857,22 @@ impl ApiState {
             _subscriptions: subscriptions,
         }
     }
+    fn modal_open(&self) -> bool {
+        self.resource.is_some() || self.action.is_some() || self.page != Page::Requests
+    }
+
+    pub(super) fn cancel_history_loads(&mut self) {
+        self.history.cancel_loads();
+    }
+
+    pub(super) fn history_writes(&self) -> &HistoryWrites {
+        &self.history.writes
+    }
+
+    pub(super) fn take_history_writes_from(&mut self, previous: &mut Self) {
+        self.history.writes = std::mem::take(&mut previous.history.writes);
+    }
+
     pub(super) fn snapshot(&self) -> SavedApi {
         let mut saved = self.saved.clone();
         saved
@@ -829,7 +889,7 @@ impl ApiState {
     }
     fn move_tree_resource(&mut self, id: &str, destination: String) -> Result<()> {
         self.saved.move_resource(id, Some(destination.clone()))?;
-        self.request_tree.get_mut().take();
+        self.browser.request_tree.get_mut().take();
         self.execution.cancel();
         if let Some(edited) = self.edited.as_mut().filter(|request| request.id == id) {
             edited.parent = Some(destination);
@@ -837,7 +897,7 @@ impl ApiState {
         Ok(())
     }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(detail) = &self.history_detail {
+        if let Some(detail) = &self.history.detail {
             detail.address.read(cx).focus_handle(cx).focus(window, cx);
         } else if let Some(e) = &self.editor {
             e.url.read(cx).focus_handle(cx).focus(window, cx);
@@ -872,7 +932,8 @@ impl ApiState {
         edited.changed_from(saved)
     }
     fn request_parent(&self) -> Option<String> {
-        self.selected_container
+        self.browser
+            .selected_container
             .as_ref()
             .filter(|id| self.saved.containers.iter().any(|c| &c.id == *id))
             .cloned()
@@ -912,13 +973,13 @@ impl ApiState {
     }
     pub(super) fn working(&self) -> bool {
         self.execution.busy
-            || !self.assertion_checks.is_empty()
-            || self.saved_output_load.is_some()
-            || self.history_writes.active
+            || !self.outputs.assertion_checks.is_empty()
+            || self.outputs.saved_output_load.is_some()
+            || self.history.writes.active
             || self.file_saves != 0
-            || self.history_list.loading()
-            || self.history_load.is_some()
-            || self.batch_response_load.is_some()
+            || self.history.list.loading()
+            || self.history.detail_load.is_some()
+            || self.outputs.batch_response_load.is_some()
             || self
                 .import
                 .as_ref()
@@ -932,15 +993,17 @@ impl ApiState {
                 .is_some_and(|edited| saved.requests.iter().any(|request| request == edited))
     }
     fn history_entry(&self) -> Option<&api::History> {
-        self.history_detail.as_ref().map(|detail| &detail.entry)
+        self.history.detail.as_ref().map(|detail| &detail.entry)
     }
     fn displayed_response(&self) -> &ResponseDisplay {
-        self.history_detail
+        self.history
+            .detail
             .as_ref()
             .map_or(&self.response_display, |detail| &detail.response)
     }
     fn displayed_response_mut(&mut self) -> &mut ResponseDisplay {
-        self.history_detail
+        self.history
+            .detail
             .as_mut()
             .map_or(&mut self.response_display, |detail| &mut detail.response)
     }
@@ -966,9 +1029,13 @@ fn response_has_binary_body(response: &api::Response) -> bool {
     mime.starts_with("image/") || mime.contains("octet-stream") || mime.contains("pdf")
 }
 
-impl Workbench {
-    pub(super) fn refresh_api_localization(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.api.search.update(cx, |state, cx| {
+impl ApiActions<'_> {
+    pub(super) fn refresh_localization(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        self.api.browser.search.update(cx, |state, cx| {
             state.set_placeholder(tr("搜索请求名称或 URL"), window, cx)
         });
         if let Some(request) = self.api.request().cloned() {
@@ -980,21 +1047,25 @@ impl Workbench {
             ));
         }
     }
+}
 
-    fn api_show_header_suggestions(&mut self, input: EntityId) {
-        self.api.header_suggestions = Some(HeaderSuggestions {
+impl ApiState {
+    fn show_header_suggestions(&mut self, input: EntityId) {
+        self.header_suggestions = Some(HeaderSuggestions {
             input,
             selected: None,
             scroll: ScrollHandle::new(),
         });
     }
+}
 
-    fn api_choose_header_suggestion(
+impl ApiActions<'_> {
+    fn choose_header_suggestion(
         &mut self,
         input: &Entity<InputState>,
         value: &'static str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         input.update(cx, |state, cx| state.replace_all(value, window, cx));
         let input = input.entity_id();
@@ -1011,7 +1082,70 @@ impl Workbench {
             }
         });
     }
+}
 
+impl ApiState {
+    fn apply_settings(
+        &mut self,
+        settings: api::Settings,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let previous = std::mem::replace(&mut self.saved.settings, settings);
+        let settings = &self.saved.settings;
+        if settings.methods != previous.methods
+            && let Some(editor) = &self.editor
+        {
+            let mut methods: Vec<SharedString> =
+                settings.methods.iter().cloned().map(Into::into).collect();
+            if let Some(current) = editor
+                .method
+                .read(cx)
+                .selected_value()
+                .filter(|value| !methods.contains(value))
+            {
+                methods.push(current.clone());
+            }
+            editor
+                .method
+                .update(cx, |state, cx| state.set_items(methods, window, cx));
+        }
+        if settings.response_view != previous.response_view {
+            self.response_display.view = settings.response_view.clone();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn read_settings(&self, cx: &App) -> Result<api::Settings> {
+        let methods: Vec<String> = self
+            .setting_methods
+            .read(cx)
+            .value()
+            .split(',')
+            .map(|m| m.trim().to_uppercase())
+            .filter(|m| !m.is_empty())
+            .collect();
+        ensure!(!methods.is_empty(), "至少保留一个 HTTP 方法");
+        for method in &methods {
+            reqwest::Method::from_bytes(method.as_bytes()).context("HTTP 方法名称无效")?;
+        }
+        let timeout = self
+            .setting_timeout
+            .read(cx)
+            .value()
+            .parse::<u64>()
+            .context("超时应为毫秒数")?;
+        ensure!(timeout > 0, "超时必须大于零");
+        let mut settings = self.saved.settings.clone();
+        settings.methods = methods;
+        settings.timeout_ms = timeout;
+        Ok(settings)
+    }
+}
+
+impl Workbench {
     fn save_api_settings(
         &mut self,
         settings: api::Settings,
@@ -1021,7 +1155,7 @@ impl Workbench {
         let follow_changed = settings.follow_redirects != self.api.saved.settings.follow_redirects;
         let mut saved = self.api.snapshot();
         saved.settings = settings;
-        let snapshot = self.workspace_snapshot(saved);
+        let snapshot = self.workspace_snapshot_with_api(saved);
         self.save_workspace(
             snapshot,
             WorkspaceWrite::Modal,
@@ -1029,7 +1163,9 @@ impl Workbench {
             cx,
             move |this, result, window, cx| {
                 let result = result.context("保存 API 设置失败").map(|saved| {
-                    this.apply_api_settings(saved.api.settings, window, cx);
+                    if this.api.apply_settings(saved.api.settings, window, cx) {
+                        this.api_actions().refresh_output(window, cx);
+                    }
                 });
                 if result.is_err() {
                     let previous =
@@ -1056,39 +1192,8 @@ impl Workbench {
         );
     }
 
-    fn apply_api_settings(
-        &mut self,
-        settings: api::Settings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let previous = std::mem::replace(&mut self.api.saved.settings, settings);
-        let settings = &self.api.saved.settings;
-        if settings.methods != previous.methods
-            && let Some(editor) = &self.api.editor
-        {
-            let mut methods: Vec<SharedString> =
-                settings.methods.iter().cloned().map(Into::into).collect();
-            if let Some(current) = editor
-                .method
-                .read(cx)
-                .selected_value()
-                .filter(|value| !methods.contains(value))
-            {
-                methods.push(current.clone());
-            }
-            editor
-                .method
-                .update(cx, |state, cx| state.set_items(methods, window, cx));
-        }
-        if settings.response_view != previous.response_view {
-            self.api.response_display.view = settings.response_view.clone();
-            self.api_refresh_output(window, cx);
-        }
-    }
-
     fn api_settings_result(&mut self, result: Result<()>, cx: &mut Context<Self>) {
-        self.settings_feedback = Some(match result {
+        self.settings.api_feedback = Some(match result {
             Ok(()) => ("API 设置已保存".into(), false),
             Err(error) => (format!("{error:#}"), true),
         });
@@ -1108,14 +1213,16 @@ impl Workbench {
         settings.follow_redirects = follow;
         self.save_api_settings(settings, window, cx);
     }
+}
 
-    pub(super) fn api_close_overlay(&mut self) {
-        if self.saves.saving_request() {
+impl ApiActions<'_> {
+    pub(super) fn close_overlay(&mut self) {
+        if self.saving_request {
             return;
         }
         self.api.batch_plan = None;
-        if self.workspace.module == Module::Http {
-            if self.api_modal_open() {
+        if self.active {
+            if self.api.modal_open() {
                 self.api.message.clear();
                 self.api.error = false;
             }
@@ -1129,17 +1236,20 @@ impl Workbench {
             self.api.page = Page::Requests;
         }
     }
+}
+
+impl Workbench {
     pub(super) fn api_modal_open(&self) -> bool {
-        self.workspace.module == Module::Http
-            && (self.api.resource.is_some()
-                || self.api.action.is_some()
-                || self.api.page != Page::Requests)
+        self.workspace.module == Module::Http && self.api.modal_open()
     }
-    fn api_open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+}
+
+impl ApiActions<'_> {
+    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Workbench>) {
         if self.request_saving(cx) {
             return;
         }
-        self.api.history_load = None;
+        self.api.history.detail_load = None;
         self.api.page = page;
         self.api.resource = None;
         self.api.action = None;
@@ -1164,32 +1274,33 @@ impl Workbench {
         self.api.dialog_focus.focus(window, cx);
         cx.notify();
     }
-    fn api_select_response_view(
+    fn select_response_view(
         &mut self,
         view: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         self.api.displayed_response_mut().view = view.into();
-        if self.api.history_detail.is_some() {
+        if self.api.history.detail.is_some() {
             let response = self.api.history_entry().map(|entry| entry.output.clone());
             let result = self.api.displayed_response_mut().refresh(
                 response
                     .as_deref()
                     .and_then(|output| output.response.as_ref()),
                 false,
-                self.preview_directory.path(),
+                self.preview_directory,
                 window,
                 cx,
             );
             self.api.result(result);
         } else {
-            self.api_refresh_output(window, cx);
+            self.refresh_output(window, cx);
         }
         cx.notify();
     }
-    fn api_copy_response_body(&mut self, cx: &mut Context<Self>) {
-        let response = if self.api.history_detail.is_some() {
+
+    fn copy_response_body(&mut self, cx: &mut Context<Workbench>) {
+        let response = if self.api.history.detail.is_some() {
             self.api
                 .history_entry()
                 .and_then(|entry| entry.output.response.as_ref())
@@ -1198,7 +1309,7 @@ impl Workbench {
                 .saved
                 .active_request
                 .as_ref()
-                .and_then(|id| self.api.responses.get(id))
+                .and_then(|id| self.api.outputs.responses.get(id))
         };
         if let Some(response) = response {
             let text = self
@@ -1206,7 +1317,7 @@ impl Workbench {
                 .displayed_response()
                 .pretty_text(
                     response,
-                    self.api.history_detail.is_none() && self.api.execution.batch_run,
+                    self.api.history.detail.is_none() && self.api.execution.batch_run,
                     cx,
                 )
                 .unwrap_or_else(|| response.text());
@@ -1216,24 +1327,28 @@ impl Workbench {
             cx.notify();
         }
     }
-    pub(super) fn api_refresh_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.api_load_active_saved_output(window, cx);
-        self.api_load_active_batch_response(window, cx);
+
+    pub(super) fn refresh_output(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
+        self.load_active_saved_output(window, cx);
+        self.load_active_batch_response(window, cx);
         let response = self
             .api
             .saved
             .active_request
             .as_ref()
-            .and_then(|id| self.api.responses.get(id));
+            .and_then(|id| self.api.outputs.responses.get(id));
         let result = self.api.response_display.refresh(
             response,
             self.api.execution.batch_run,
-            self.preview_directory.path(),
+            self.preview_directory,
             window,
             cx,
         );
         self.api.result(result);
     }
+}
+
+impl Workbench {
     fn api_select_environment(&mut self, id: &str, cx: &mut Context<Self>) {
         if self
             .api
@@ -1244,16 +1359,20 @@ impl Workbench {
             let previous = self.api.saved.environment_variables().to_vec();
             self.api.saved.active_environment = Some(id.to_owned());
             self.api.execution.cancel();
-            self.api_assertion_environment_changed(&previous, cx);
+            self.api_actions()
+                .assertion_environment_changed(&previous, cx);
             self.persist(cx);
             cx.notify();
         }
     }
-    fn api_confirm_delete_environment(
+}
+
+impl ApiActions<'_> {
+    fn confirm_delete_environment(
         &mut self,
         id: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let Some(env) = self.api.saved.environments.iter().find(|env| env.id == id) else {
             return;
@@ -1278,7 +1397,9 @@ impl Workbench {
         })
         .detach();
     }
+}
 
+impl Workbench {
     fn api_write_environments(
         &mut self,
         mut saved: SavedApi,
@@ -1287,7 +1408,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         saved.active_environment = saved.current_environment().map(|env| env.id.clone());
-        let snapshot = self.workspace_snapshot(saved);
+        let snapshot = self.workspace_snapshot_with_api(saved);
         self.save_workspace(
             snapshot,
             WorkspaceWrite::Modal,
@@ -1312,7 +1433,8 @@ impl Workbench {
                 this.api.saved.active_environment = saved.active_environment;
                 if !deleting || changed {
                     this.api.execution.cancel();
-                    this.api_assertion_environment_changed(&previous, cx);
+                    this.api_actions()
+                        .assertion_environment_changed(&previous, cx);
                 }
                 this.api.message = tr(if deleting {
                     "环境已删除"
@@ -1324,15 +1446,21 @@ impl Workbench {
             },
         );
     }
-    fn api_new_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+}
+
+impl ApiActions<'_> {
+    fn new_environment(&mut self, window: &mut Window, cx: &mut Context<Workbench>) {
         let env = api::Environment {
             id: api::id(),
             name: tr("新建环境").into(),
             variables: vec![],
         };
         self.api.environment = Some(EnvironmentEditor::new(&env, window, cx));
-        self.api_open_page(Page::Environments, window, cx);
+        self.open_page(Page::Environments, window, cx);
     }
+}
+
+impl Workbench {
     fn api_save_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = (|| -> Result<()> {
             let e = self.api.environment.as_ref().context("没有待保存的环境")?;
@@ -1364,7 +1492,7 @@ impl Workbench {
         request.id = api::id();
         request.parent = self.api.request_parent();
         if request.parent.is_none() {
-            self.api_resource_form(
+            self.api_actions().resource_form(
                 ResourceOperation::Create(ContainerKind::Project),
                 window,
                 cx,

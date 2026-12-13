@@ -1,16 +1,16 @@
 use super::*;
 
-impl Workbench {
+impl ApiView<'_> {
     fn api_page_button(
         &self,
         index: usize,
         history: bool,
         label: &str,
         icon: assets::IconName,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
-        let active = self.api.history_open == history;
+        let p = Palette::new(self.dark);
+        let active = self.api.history.open == history;
         api_button(("api-page", index))
             .label(label.to_string())
             .icon(Icon::new(icon))
@@ -30,11 +30,11 @@ impl Workbench {
             .bg(if active { p.tint } else { p.background })
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.api_set_history_open(history, window, cx);
+                this.api_actions().set_history_open(history, window, cx);
             }))
             .into_any_element()
     }
-    fn api_repository_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn api_repository_menu(&self, cx: &mut Context<Workbench>) -> AnyElement {
         let view = cx.entity().downgrade();
         api_button("api-repository-more")
             .accessibility_label(tr("请求库操作"))
@@ -48,7 +48,7 @@ impl Workbench {
                     "新建项目",
                     assets::IconName::FolderPlus,
                     |this, window, cx| {
-                        this.api_resource_form(
+                        this.api_actions().resource_form(
                             ResourceOperation::Create(ContainerKind::Project),
                             window,
                             cx,
@@ -61,7 +61,7 @@ impl Workbench {
                     "导入集合",
                     assets::IconName::Upload,
                     |this, window, cx| {
-                        this.api_open_page(Page::Import, window, cx);
+                        this.api_actions().open_page(Page::Import, window, cx);
                     },
                 ))
                 .item(icon_menu_item(
@@ -69,13 +69,13 @@ impl Workbench {
                     "导出集合",
                     assets::IconName::Download,
                     |this, window, cx| {
-                        this.api_open_page(Page::Export, window, cx);
+                        this.api_actions().open_page(Page::Export, window, cx);
                     },
                 ))
             })
             .into_any_element()
     }
-    fn api_resource_menu(&self, entry: &TreeEntry, cx: &mut Context<Self>) -> AnyElement {
+    fn api_resource_menu(&self, entry: &TreeEntry, cx: &mut Context<Workbench>) -> AnyElement {
         let name = self
             .api
             .edited
@@ -96,7 +96,7 @@ impl Workbench {
     fn api_resource_popup(
         &self,
         entry: &TreeEntry,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static + use<>
     {
         let view = cx.entity().downgrade();
@@ -110,7 +110,12 @@ impl Workbench {
                 "删除",
                 assets::IconName::Trash,
                 move |this, window, cx| {
-                    this.api_resource_action(ResourceAction::Delete, delete.clone(), window, cx);
+                    this.api_actions().resource_action(
+                        ResourceAction::Delete,
+                        delete.clone(),
+                        window,
+                        cx,
+                    );
                 },
             );
             let copy = id.clone();
@@ -119,7 +124,11 @@ impl Workbench {
                 "复制",
                 assets::IconName::Copy,
                 move |this, window, cx| {
-                    this.api_resource_form(ResourceOperation::Copy(copy.clone()), window, cx);
+                    this.api_actions().resource_form(
+                        ResourceOperation::Copy(copy.clone()),
+                        window,
+                        cx,
+                    );
                 },
             );
             let Some(kind) = kind else {
@@ -132,7 +141,7 @@ impl Workbench {
                         "移动",
                         assets::IconName::Shuffle,
                         move |this, window, cx| {
-                            this.api_resource_form(
+                            this.api_actions().resource_form(
                                 ResourceOperation::Move(source.clone()),
                                 window,
                                 cx,
@@ -144,7 +153,7 @@ impl Workbench {
                         "重命名",
                         assets::IconName::SquarePen,
                         move |this, window, cx| {
-                            this.api_resource_form(
+                            this.api_actions().resource_form(
                                 ResourceOperation::Rename(rename.clone()),
                                 window,
                                 cx,
@@ -169,8 +178,8 @@ impl Workbench {
                     "新建服务",
                     assets::IconName::FolderPlus,
                     move |this, window, cx| {
-                        this.api.selected_container = Some(parent.clone());
-                        this.api_resource_form(
+                        this.api.browser.selected_container = Some(parent.clone());
+                        this.api_actions().resource_form(
                             ResourceOperation::Create(ContainerKind::Service),
                             window,
                             cx,
@@ -192,7 +201,11 @@ impl Workbench {
                     },
                     assets::IconName::SquarePen,
                     move |this, window, cx| {
-                        this.api_resource_form(ResourceOperation::Edit(edit.clone()), window, cx);
+                        this.api_actions().resource_form(
+                            ResourceOperation::Edit(edit.clone()),
+                            window,
+                            cx,
+                        );
                     },
                 ))
                 .item(duplicate);
@@ -202,7 +215,7 @@ impl Workbench {
                     "导出",
                     assets::IconName::Download,
                     move |this, window, cx| {
-                        this.api_open_page(Page::Export, window, cx);
+                        this.api_actions().open_page(Page::Export, window, cx);
                         this.api
                             .export
                             .as_mut()
@@ -214,7 +227,12 @@ impl Workbench {
             }
             menu.item(
                 menu_item(&view, "执行全部请求", move |this, window, cx| {
-                    this.api_resource_action(ResourceAction::Run, run.clone(), window, cx);
+                    this.api_actions().resource_action(
+                        ResourceAction::Run,
+                        run.clone(),
+                        window,
+                        cx,
+                    );
                 })
                 .icon(display::action_icon(assets::IconName::Play, !busy))
                 .disabled(busy),
@@ -223,8 +241,8 @@ impl Workbench {
             .item(remove)
         }
     }
-    pub(crate) fn api_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+    pub(crate) fn api_explorer(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let p = Palette::new(self.dark);
         let mut body = div()
             .id(("module-explorer", Module::Http as usize))
             .test_support()
@@ -259,13 +277,13 @@ impl Workbench {
             )
             .child(
                 div().p_3().child(
-                    api_input(&self.api.search)
+                    api_input(&self.api.browser.search)
                         .small()
                         .prefix(Icon::new(assets::IconName::Search).size(px(13.)))
                         .cleanable(true),
                 ),
             );
-        if self.api.history_open {
+        if self.api.history.open {
             return body.child(self.api_history_view(cx)).into_any_element();
         }
         body = body.child(
@@ -299,7 +317,10 @@ impl Workbench {
                                 .icon(Icon::new(assets::IconName::ChevronsDownUp))
                                 .tooltip(tr("收起全部"))
                                 .accessibility_label(tr("收起全部"))
-                                .on_click(cx.listener(|this, _, _, cx| this.api_collapse_tree(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.api.collapse_tree(cx);
+                                    cx.notify();
+                                })),
                         )
                         .child(self.api_repository_menu(cx)),
                 ),
@@ -327,25 +348,27 @@ impl Workbench {
                 )
                 .into_any_element();
         }
-        let query = self.api.search.read(cx).value().to_lowercase();
+        let query = self.api.browser.search.read(cx).value().to_lowercase();
         let searching = !query.is_empty();
         let collapsed = if searching {
-            &self.api.search_collapsed
+            &self.api.browser.search_collapsed
         } else {
-            &self.api.collapsed
+            &self.api.browser.collapsed
         };
         let rows = self
             .api
+            .browser
             .request_tree
             .borrow_mut()
             .get_or_insert_with(|| RequestTree::new(&self.api.saved))
             .rows(&query, collapsed);
-        if self.api.reveal_request.take()
+        if self.api.browser.reveal_request.take()
             && let Some(index) = rows
                 .iter()
                 .position(|row| Some(&row.entry.id) == self.api.saved.active_request.as_ref())
         {
             self.api
+                .browser
                 .tree_scroll
                 .scroll_to_item(index, ScrollStrategy::Nearest);
         }
@@ -353,40 +376,52 @@ impl Workbench {
             "api-resource-list",
             rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let view = this.api_view();
                 rows[range]
                     .iter()
-                    .map(|row| this.api_tree_row(row, searching, cx))
+                    .map(|row| view.api_tree_row(row, searching, cx))
                     .collect()
             }),
         )
         .w_full()
         .flex_1()
         .min_h_0()
-        .track_scroll(&self.api.tree_scroll);
+        .track_scroll(&self.api.browser.tree_scroll);
         body.child(tree.child(list)).into_any_element()
     }
-    fn api_collapse_tree(&mut self, cx: &mut Context<Self>) {
-        self.api.collapsed = self
-            .api
+}
+
+impl ApiState {
+    fn collapse_tree(&mut self, cx: &App) {
+        self.browser.collapsed = self
             .saved
             .containers
             .iter()
             .map(|container| container.id.clone())
             .collect();
-        if !self.api.search.read(cx).value().is_empty() {
-            self.api.search_collapsed.clone_from(&self.api.collapsed);
+        if !self.browser.search.read(cx).value().is_empty() {
+            self.browser
+                .search_collapsed
+                .clone_from(&self.browser.collapsed);
         }
-        cx.notify();
     }
-    fn api_tree_row(&self, row: &TreeRow, searching: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.workspace.dark);
+}
+
+impl ApiView<'_> {
+    fn api_tree_row(
+        &self,
+        row: &TreeRow,
+        searching: bool,
+        cx: &mut Context<Workbench>,
+    ) -> AnyElement {
+        let p = Palette::new(self.dark);
         let entry = &row.entry;
         let id = &entry.id;
         let name = &entry.name;
         let kind = entry.kind;
         let collapsed = row.collapsed;
         let active = if kind.is_some() {
-            self.api.selected_container.as_ref() == Some(id)
+            self.api.browser.selected_container.as_ref() == Some(id)
         } else {
             self.api.saved.active_request.as_ref() == Some(id) && self.api.resource.is_none()
         };
@@ -402,17 +437,7 @@ impl Workbench {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 if kind.is_some() {
-                    this.api.selected_container = Some(open.clone());
-                    let collapsed = if searching {
-                        &mut this.api.search_collapsed
-                    } else {
-                        &mut this.api.collapsed
-                    };
-                    if collapsed.contains(&open) {
-                        collapsed.retain(|id| id != &open);
-                    } else {
-                        collapsed.push(open.clone());
-                    }
+                    this.api.browser.toggle_container(&open, searching);
                     this.api.resource = None;
                     this.api.page = Page::Requests;
                     cx.notify();
@@ -437,7 +462,7 @@ impl Workbench {
                 )
                 .child(display::action_icon(container_icon, true).size(px(16.)));
         } else if let Some(method) = entry.method.as_deref() {
-            content = content.child(method_badge(method, p, self.workspace.dark));
+            content = content.child(method_badge(method, p, self.dark));
         }
         content = content.child(
             div()

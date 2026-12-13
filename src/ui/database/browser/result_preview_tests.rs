@@ -73,15 +73,16 @@ fn fixture(cx: &mut TestAppContext, backend: &str, command: &str) -> (Harness, u
             "{}",
             view.database.connections[0].main.message
         );
-        view.open_query_text(
-            "result-preview",
-            &database,
-            None,
-            command.into(),
-            window,
-            cx,
-        )
-        .unwrap()
+        view.database_actions()
+            .open_query_text(
+                "result-preview",
+                &database,
+                None,
+                command.into(),
+                window,
+                cx,
+            )
+            .unwrap()
     });
     h.settle(cx);
     (h, query)

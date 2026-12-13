@@ -1,11 +1,11 @@
 use super::*;
 
-impl Workbench {
+impl DatabaseActions<'_> {
     pub(super) fn refresh_database_tree(
         &mut self,
         group: Option<&str>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) {
         let connections: Vec<_> = self
             .database
@@ -22,14 +22,17 @@ impl Workbench {
         }
         cx.notify();
     }
+}
+
+impl DatabaseView<'_> {
     fn database_node(
         &self,
         connection: &DatabaseConnection,
         node: &Node,
         depth: usize,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         let id = connection.profile.id.clone();
         let object = node.object.clone();
         let kind = connection.profile.config.kind();
@@ -124,8 +127,8 @@ impl Workbench {
                                         move |this, event: &ClickEvent, window, cx| {
                                             cx.stop_propagation();
                                             if event.click_count() == 1 {
-                                                this.database.tree_focus.focus(window, cx);
-                                                this.select_database_object(
+                                                this.database.sidebar.tree_focus.focus(window, cx);
+                                                this.database_actions().select_database_object(
                                                     id.clone(),
                                                     object.clone(),
                                                     true,
@@ -173,8 +176,8 @@ impl Workbench {
                     }
                     let row =
                         row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            this.database.tree_focus.focus(window, cx);
-                            this.select_database_object(
+                            this.database.sidebar.tree_focus.focus(window, cx);
+                            this.database_actions().select_database_object(
                                 id.clone(),
                                 object.clone(),
                                 event.click_count() == 2,
@@ -236,7 +239,7 @@ impl Workbench {
                         let row = row.on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, _, window, cx| {
-                                this.select_database_object(
+                                this.database_actions().select_database_object(
                                     id.clone(),
                                     object.clone(),
                                     false,
@@ -255,7 +258,7 @@ impl Workbench {
                         let row = row.on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, _, window, cx| {
-                                this.select_database_object(
+                                this.database_actions().select_database_object(
                                     id.clone(),
                                     selected.clone(),
                                     false,
@@ -281,7 +284,7 @@ impl Workbench {
                     row.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _, window, cx| {
-                            this.select_database_object(
+                            this.database_actions().select_database_object(
                                 select_id.clone(),
                                 object.clone(),
                                 false,
@@ -303,7 +306,13 @@ impl Workbench {
                         let connection_id = connection_id.clone();
                         let menu = menu.item(
                             tree_menu_item(&view, label, icon, move |this, window, cx| {
-                                this.set_database_open(&connection_id, node_id, open, window, cx);
+                                this.database_actions().set_database_open(
+                                    &connection_id,
+                                    node_id,
+                                    open,
+                                    window,
+                                    cx,
+                                );
                             })
                             .disabled(loading),
                         );
@@ -412,7 +421,7 @@ impl Workbench {
                                 .label(tr("重试"))
                                 .small()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.load_database_catalog(
+                                    this.database_actions().load_database_catalog(
                                         id.clone(),
                                         Some(object.clone()),
                                         window,
@@ -428,9 +437,9 @@ impl Workbench {
     pub(super) fn database_connection_row(
         &self,
         index: usize,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workbench>,
     ) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+        let palette = Palette::new(self.dark);
         let connection = &self.database.connections[index];
         let id = connection.profile.id.clone();
         let toggle_id = id.clone();
@@ -450,11 +459,12 @@ impl Workbench {
                 .id(("database-connection", index))
                 .test_support()
                 .when(selected, |row| {
-                    row.track_focus(&self.database.connection_focus)
+                    row.track_focus(&self.database.sidebar.connection_focus)
                         .key_context("DatabaseConnection")
                         .on_action(cx.listener(
                             move |this, _: &DeleteDatabaseConnection, window, cx| {
-                                this.confirm_remove_database(&delete_id, window, cx);
+                                this.database_actions()
+                                    .confirm_remove_database(&delete_id, window, cx);
                             },
                         ))
                 })
@@ -512,7 +522,7 @@ impl Workbench {
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| {
                         this.database.select_connection(&select_id);
-                        this.database.connection_focus.focus(window, cx);
+                        this.database.sidebar.connection_focus.focus(window, cx);
                         this.persist(cx);
                         cx.notify();
                     }),
@@ -522,7 +532,7 @@ impl Workbench {
                         this.toggle_database_connection(id.clone(), window, cx);
                     } else {
                         this.database.select_connection(&id);
-                        this.database.connection_focus.focus(window, cx);
+                        this.database.sidebar.connection_focus.focus(window, cx);
                         this.persist(cx);
                         cx.notify();
                     }
@@ -536,7 +546,7 @@ impl Workbench {
                         return menu;
                     };
                     let c = &db.connections[index];
-                    let menu = menu.action_context(db.connection_focus.clone());
+                    let menu = menu.action_context(db.sidebar.connection_focus.clone());
                     let menu =
                         connection_menu(&view, c, menu, cx).item(c.console_item(&view, None));
                     let group = c.profile.group.clone();
@@ -582,7 +592,7 @@ impl Workbench {
                             "新建组",
                             assets::IconName::FolderPlus,
                             move |wb, w, cx| {
-                                wb.open_database_group(None, w, cx);
+                                wb.database_actions().open_database_group(None, w, cx);
                                 if let Some(editor) = &mut wb.database.group_editor {
                                     editor.member = Some(create.clone())
                                 }
@@ -684,12 +694,23 @@ impl Workbench {
         }
         body.into_any_element()
     }
+}
+
+impl Workbench {
     fn collapse_database_tree(&mut self, cx: &mut Context<Self>) {
-        let searching = !self.database.search.read(cx).value().trim().is_empty();
+        let searching = !self
+            .database
+            .sidebar
+            .search
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
         for group in &mut self.database.groups {
             group.collapsed = true;
             if searching {
                 self.database
+                    .sidebar
                     .search_collapsed_groups
                     .insert(group.id.clone());
             }
@@ -703,11 +724,20 @@ impl Workbench {
         self.persist(cx);
         cx.notify();
     }
+}
 
-    pub(in crate::ui::database) fn database_tree(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = Palette::new(self.workspace.dark);
+impl DatabaseView<'_> {
+    pub(in crate::ui::database) fn database_tree(&self, cx: &mut Context<Workbench>) -> AnyElement {
+        let palette = Palette::new(self.dark);
         let view = cx.entity().downgrade();
-        let query = self.database.search.read(cx).value().trim().to_lowercase();
+        let query = self
+            .database
+            .sidebar
+            .search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         let mut rows: Vec<_> = (0..self.database.groups.len())
             .filter_map(|index| self.database_group_row(index, &query, cx))
             .collect();
@@ -729,7 +759,7 @@ impl Workbench {
                 .map(|(index, _)| self.database_connection_row(index, cx)),
         );
         let no_matches = !query.is_empty() && rows.is_empty();
-        let (pin_icon, pin_label) = if self.database.sidebar_auto_hide {
+        let (pin_icon, pin_label) = if self.database.sidebar.auto_hide {
             (assets::IconName::PinOff, "固定左侧菜单")
         } else {
             (assets::IconName::Pin, "取消固定左侧菜单")
@@ -773,11 +803,10 @@ impl Workbench {
                     )
                     .child(
                         table_icon_button("database-pin-sidebar", pin_icon, pin_label, true)
-                            .selected(!self.database.sidebar_auto_hide)
+                            .selected(!self.database.sidebar.auto_hide)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.database.sidebar_auto_hide = !this.database.sidebar_auto_hide;
-                                this.database.sidebar_open = false;
-                                if this.database.sidebar_auto_hide {
+                                this.database.sidebar.toggle_pin();
+                                if this.database.sidebar.auto_hide {
                                     this.focus_current(window, cx);
                                 }
                                 this.persist(cx);
@@ -787,7 +816,7 @@ impl Workbench {
             )
             .child(
                 div().px_2().py_1().flex_none().child(
-                    Input::new(&self.database.search)
+                    Input::new(&self.database.sidebar.search)
                         .id("database-connection-search")
                         .small()
                         .text_size(ui_px(12.))
@@ -799,13 +828,13 @@ impl Workbench {
                 div()
                     .id("database-connections")
                     .test_support()
-                    .track_focus(&self.database.tree_focus)
+                    .track_focus(&self.database.sidebar.tree_focus)
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
-                    .track_scroll(&self.database.tree_scroll)
+                    .track_scroll(&self.database.sidebar.scroll)
                     .p_1()
                     .on_drop(cx.listener(|this, payload: &ConnectionDrag, _, cx| {
                         this.move_database_connection(&payload.id, None, cx)
