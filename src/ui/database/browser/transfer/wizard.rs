@@ -621,12 +621,13 @@ impl DatabaseActions<'_> {
             .then(|| {
                 connection
                     .browse
+                    .tabs
                     .tables
                     .iter()
                     .find(|table| table.object == target.table)
             })
             .flatten()
-            .and_then(|table| table.draft.as_ref())
+            .and_then(|table| table.edits.draft())
             .map(|draft| {
                 draft
                     .metadata

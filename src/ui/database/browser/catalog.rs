@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl DatabaseActions<'_> {
     pub(in crate::ui::database) fn start_database_browser(
         &mut self,
@@ -16,24 +19,18 @@ impl DatabaseActions<'_> {
             return;
         };
         connection.main.tab_order = None;
-        connection.browse = ConnectionBrowser {
-            expanded: true,
-            nodes: (!matches!(
-                connection.profile.config.kind(),
-                DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Oracle
-            ))
-            .then(|| connection.connection_queries())
-            .into_iter()
-            .collect(),
-            ..Default::default()
-        };
+        connection.browse = ConnectionBrowser::default();
+        connection.browse.catalog.expanded = true;
+        if let Some(queries) = connection.take_connection_query_folder() {
+            connection.browse.catalog.nodes.push(queries);
+        }
         match Browser::new(
             connection.profile.config.clone(),
             connection.password.clone(),
         ) {
             Ok(session) => connection.browse.session = Some(session),
             Err(error) => {
-                connection.browse.error = Some(format!("{error:#}"));
+                connection.browse.catalog.error = Some(format!("{error:#}"));
                 cx.notify();
                 return;
             }
@@ -61,37 +58,12 @@ impl DatabaseActions<'_> {
         let Some(session) = &connection.browse.session else {
             return;
         };
-        let (request, node_id) = match &object {
-            None => {
-                if connection.browse.loading {
-                    return;
-                }
-                connection.browse.loading = true;
-                connection.browse.error = None;
-                let request = match connection.profile.config.kind() {
-                    DriverKind::Redis => BrowseRequest::RedisDatabases { only: None },
-                    DriverKind::Mysql
-                    | DriverKind::Postgres
-                    | DriverKind::SqlServer
-                    | DriverKind::Oracle => BrowseRequest::Namespaces { database: None },
-                    _ => BrowseRequest::Databases,
-                };
-                (request, None)
-            }
-            Some(object) => {
-                let Some(request) = object.request(connection.profile.config.kind()) else {
-                    return;
-                };
-                let Some(node) = Node::find_mut(&mut connection.browse.nodes, object) else {
-                    return;
-                };
-                if node.loading || !node.can_open {
-                    return;
-                }
-                node.loading = true;
-                node.error = None;
-                (request, Some(node.id))
-            }
+        let Some((request, node_id)) = connection
+            .browse
+            .catalog
+            .begin_load(connection.profile.config.kind(), object.as_ref())
+        else {
+            return;
         };
         let response = match session.load(request.clone()) {
             Ok(response) => response,
@@ -129,7 +101,7 @@ impl DatabaseActions<'_> {
 
 impl DatabaseConnection {
     fn catalog_nodes(
-        &mut self,
+        &self,
         object: Option<&Object>,
         request: &BrowseRequest,
         reply: anyhow::Result<BrowseReply>,
@@ -314,86 +286,52 @@ impl DatabaseConnection {
         cx: &mut App,
     ) {
         if let Some(object) = object
-            && Node::find(&self.browse.nodes, object).map(|node| node.id) != node_id
+            && self.browse.catalog.find(object).map(|node| node.id) != node_id
         {
             return;
         }
-        let nodes = self.catalog_nodes(object, request, reply);
+        let mut nodes = self.catalog_nodes(object, request, reply);
         if let Some(object) = object {
-            if let Some(node) = Node::find_mut(&mut self.browse.nodes, object) {
-                node.loading = false;
-                match nodes {
-                    Ok(mut children) => {
-                        // This reply does not contain the contents of lazily loaded children.
-                        for child in children
-                            .iter_mut()
-                            .filter(|child| !child.loaded && child.object.is_navigation_item())
-                        {
-                            if let Some(previous) = node
-                                .children
-                                .iter_mut()
-                                .find(|old| old.object == child.object)
-                            {
-                                previous.system = child.system;
-                                std::mem::swap(child, previous);
-                            }
-                        }
-                        node.children = children;
-                        node.loaded = true;
-                        node.error = None;
-                        self.browse.retain_catalog_selection();
-                        if let BrowseRequest::Namespaces {
-                            database: Some(database),
-                        } = request
-                        {
-                            self.sync_schema_pickers(database, window, cx);
-                        }
-                    }
-                    Err(error) => node.error = Some(error),
-                }
+            if self.browse.catalog.finish_branch(object, nodes)
+                && let BrowseRequest::Namespaces {
+                    database: Some(database),
+                } = request
+            {
+                self.sync_schema_pickers(database, window, cx);
             }
-        } else {
-            self.browse.loading = false;
-            match nodes {
-                Ok(mut nodes) => {
-                    let mut previous = std::mem::take(&mut self.browse.nodes);
-                    let queries = (!matches!(
-                        self.profile.config.kind(),
-                        DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Oracle
-                    ))
-                    .then(|| {
-                        previous
-                            .iter()
-                            .position(|node| node.object == Object::connection_queries())
-                            .map(|index| previous.remove(index))
-                            .unwrap_or_else(|| self.connection_queries())
-                    });
-                    if self.profile.config.kind() != DriverKind::Elasticsearch {
-                        let mut previous: BTreeMap<_, _> = previous
-                            .into_iter()
-                            .filter(|node| matches!(node.object, Object::Database(_)))
-                            .map(|node| (node.object.name().to_owned(), node))
-                            .collect();
-                        for node in &mut nodes {
-                            if let Some(mut old) = previous.remove(node.object.name())
-                                && node.can_open == old.can_open
-                            {
-                                old.redis_key_count = node.redis_key_count;
-                                old.system = node.system;
-                                *node = old;
-                            }
-                        }
-                    }
-                    if let Some(queries) = queries {
-                        nodes.insert(0, queries);
-                    }
-                    self.browse.nodes = nodes;
-                    self.browse.retain_catalog_selection();
-                    self.refresh_database_pickers(window, cx);
-                    self.browse.error = None;
-                }
-                Err(error) => self.browse.error = Some(error),
-            }
+            return;
         }
+        if let Ok(nodes) = &mut nodes
+            && let Some(queries) = self.take_connection_query_folder()
+        {
+            nodes.insert(0, queries);
+        }
+        if self
+            .browse
+            .catalog
+            .finish_root(self.profile.config.kind(), nodes)
+        {
+            self.refresh_database_pickers(window, cx);
+        }
+    }
+
+    fn take_connection_query_folder(&mut self) -> Option<Node> {
+        if matches!(
+            self.profile.config.kind(),
+            DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Oracle
+        ) {
+            return None;
+        }
+        let nodes = &mut self.browse.catalog.nodes;
+        Some(
+            if let Some(index) = nodes
+                .iter()
+                .position(|node| node.object == Object::connection_queries())
+            {
+                nodes.remove(index)
+            } else {
+                self.connection_queries()
+            },
+        )
     }
 }

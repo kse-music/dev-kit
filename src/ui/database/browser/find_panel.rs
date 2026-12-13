@@ -216,7 +216,7 @@ impl DatabaseActions<'_> {
         if let Some(table) = self
             .database
             .active_database_table_mut()
-            .filter(|table| table.token == token && !table.busy && !table.data_pending())
+            .filter(|table| table.token == token && !table.busy() && !table.data_pending())
         {
             update(&mut table.sql_find_panel, cx);
             cx.notify();
@@ -233,7 +233,8 @@ impl DatabaseActions<'_> {
         let Some((_, table)) = self.database.mysql_active_page(token) else {
             return;
         };
-        if table.busy || table.data_pending() || table.sql_find_panel.editors.is_some() == enabled {
+        if table.busy() || table.data_pending() || table.sql_find_panel.editors.is_some() == enabled
+        {
             return;
         }
         let columns = table.grid.read(cx).delegate().data.columns.clone();
@@ -293,7 +294,7 @@ impl DatabaseView<'_> {
                 .find(|field| !panel.order.iter().any(|(name, _)| name == *field))
                 .cloned()
         };
-        let disabled = table.busy || table.data_pending();
+        let disabled = table.busy() || table.data_pending();
         let add_disabled = disabled || default_field.is_empty();
         let mut add_rule = Some(
             Button::new("mysql-add-filter")

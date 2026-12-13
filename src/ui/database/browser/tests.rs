@@ -137,9 +137,9 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
             let connection = view.database.connections.last().unwrap();
             assert!(connection.main.connected, "{}", connection.main.message);
             assert!(
-                connection.browse.error.is_none(),
+                connection.browse.catalog.error.is_none(),
                 "{:?}",
-                connection.browse.error
+                connection.browse.catalog.error
             );
             let group = expected_group.then(|| view.database.groups[0].id.as_str());
             assert_eq!(connection.profile.group.as_deref(), group);
@@ -164,31 +164,31 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
     let token = h.update(cx, |view, _, cx| {
         view.database_actions().stage_database_row_delete(0, cx);
         for connection in &mut view.database.connections[..2] {
-            connection.browse.nodes.clear();
+            connection.browse.catalog.nodes.clear();
         }
         cx.notify();
-        let table = &view.database.connections[1].browse.tables[0];
+        let table = &view.database.connections[1].browse.tabs.tables[0];
         assert!(table.pending());
         table.token
     });
     choose_tree_menu(&h, cx, "database-group-header-0", "刷新");
     h.update(cx, |view, _, _| {
-        assert_eq!(view.database.connections[0].browse.nodes.len(), 2);
-        assert!(view.database.connections[1].browse.nodes.is_empty());
+        assert_eq!(view.database.connections[0].browse.catalog.nodes.len(), 2);
+        assert!(view.database.connections[1].browse.catalog.nodes.is_empty());
     });
     h.update(cx, |view, _, _| {
-        view.database.connections[0].browse.nodes.clear()
+        view.database.connections[0].browse.catalog.nodes.clear()
     });
     h.click(cx, "database-group-header-0");
     press(&h, cx, "f5");
     h.update(cx, |view, _, _| {
-        assert_eq!(view.database.connections[0].browse.nodes.len(), 2);
-        assert!(view.database.connections[1].browse.nodes.is_empty());
+        assert_eq!(view.database.connections[0].browse.catalog.nodes.len(), 2);
+        assert!(view.database.connections[1].browse.catalog.nodes.is_empty());
     });
     choose_tree_menu(&h, cx, "database-tree-blank", "刷新");
     h.update(cx, |view, _, cx| {
-        assert_eq!(view.database.connections[1].browse.nodes.len(), 2);
-        let table = &view.database.connections[1].browse.tables[0];
+        assert_eq!(view.database.connections[1].browse.catalog.nodes.len(), 2);
+        let table = &view.database.connections[1].browse.tabs.tables[0];
         assert_eq!(table.token, token);
         assert!(table.pending());
         assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 1);
@@ -214,7 +214,7 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
         h.update(cx, |view, _, _| {
             assert!(view.database.form.is_none());
             assert!(view.database.connections[1].main.connected);
-            assert!(view.database.connections[1].browse.tables[0].pending());
+            assert!(view.database.connections[1].browse.tabs.tables[0].pending());
         });
     }
     cx.update_window(h.window.into(), |_, window, cx| {
@@ -240,8 +240,8 @@ fn context_connections_use_the_clicked_folder_and_refresh_preserves_drafts(
             Some(&view.database.groups[1].id)
         );
         assert!(connection.main.connected);
-        assert_eq!(connection.browse.tables[0].token, token);
-        assert!(connection.browse.tables[0].pending());
+        assert_eq!(connection.browse.tabs.tables[0].token, token);
+        assert!(connection.browse.tabs.tables[0].pending());
     });
     choose_tree_menu(&h, cx, "database-group-header-1", "删除组");
     assert!(h.confirmation(cx).unwrap().1.contains("未提交"));
@@ -285,8 +285,8 @@ fn dameng_schema_arrow_only_appears_after_opening(cx: &mut TestAppContext) {
         let row = schema.element_id();
         let arrow = SharedString::from(format!("database-disclosure-{}", schema.id));
         connection.main.connected = true;
-        connection.browse.expanded = true;
-        connection.browse.nodes.push(schema);
+        connection.browse.catalog.expanded = true;
+        connection.browse.catalog.nodes.push(schema);
         view.database.connections.push(connection);
         (row, arrow)
     });
@@ -300,7 +300,7 @@ fn dameng_schema_arrow_only_appears_after_opening(cx: &mut TestAppContext) {
         let connection = &mut view.database.connections[0];
         let children = connection.sql_sections("APP", Vec::new());
         let tables = children[0].element_id();
-        let schema = &mut connection.browse.nodes[0];
+        let schema = &mut connection.browse.catalog.nodes[0];
         assert!(schema.expanded);
         assert!(window.try_find(arrow.clone()).is_none());
         schema.loaded = true;
@@ -361,7 +361,7 @@ fn check_system_objects_toggle(cx: &mut TestAppContext, drivers: [(&str, u16); 2
                 cx,
             );
             c.main.connected = true;
-            c.browse.expanded = true;
+            c.browse.catalog.expanded = true;
             let mut service = Node::new(Object::Database("service".into()));
             service.loaded = true;
             service.expanded = true;
@@ -377,13 +377,13 @@ fn check_system_objects_toggle(cx: &mut TestAppContext, drivers: [(&str, u16); 2
                 n.system = system;
                 rows.push(n.element_id());
                 if flat {
-                    c.browse.nodes.push(n);
+                    c.browse.catalog.nodes.push(n);
                 } else {
                     service.children.push(n);
                 }
             }
             if !flat {
-                c.browse.nodes.push(service);
+                c.browse.catalog.nodes.push(service);
             }
             v.database.connections.push(c);
         }
@@ -446,7 +446,7 @@ fn sql_server_system_objects_toggle_preserves_custom_schemas_and_preference(
                 cx,
             );
             c.main.connected = true;
-            c.browse.expanded = true;
+            c.browse.catalog.expanded = true;
             let mut db = Node::new(Object::Database("master_data".into()));
             db.loaded = true;
             db.expanded = true;
@@ -464,10 +464,10 @@ fn sql_server_system_objects_toggle_preserves_custom_schemas_and_preference(
                 n.system = system;
                 db.children.push(n);
             }
-            c.browse.nodes.push(db);
+            c.browse.catalog.nodes.push(db);
             v.database.connections.push(c);
         }
-        let db = &v.database.connections[0].browse.nodes[0];
+        let db = &v.database.connections[0].browse.catalog.nodes[0];
         (
             db.element_id(),
             db.children.iter().map(Node::element_id).collect::<Vec<_>>(),
@@ -569,7 +569,7 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
     let system_rows = h.update(cx, |v, w, _| {
         let c = &v.database.connections[0];
         ["master", "model", "msdb", "tempdb"].map(|name| {
-            let node = Node::find(&c.browse.nodes, &Object::Database(name.into())).unwrap();
+            let node = Node::find(&c.browse.catalog.nodes, &Object::Database(name.into())).unwrap();
             assert!(node.system, "{name}");
             let row = node.element_id();
             assert!(w.try_find(row.clone()).is_none(), "{name}");
@@ -592,7 +592,8 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
     let database = Object::Database(db.clone());
     select(cx, database.clone());
     h.update(cx, |v, _, _| {
-        let db_node = Node::find(&v.database.connections[0].browse.nodes, &database).unwrap();
+        let db_node =
+            Node::find(&v.database.connections[0].browse.catalog.nodes, &database).unwrap();
         assert!(
             db_node.loaded
                 && db_node
@@ -636,7 +637,7 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
         select(cx, object.clone());
         h.update(cx, |v, _, _| {
             let c = &v.database.connections[0];
-            let node = Node::find(&c.browse.nodes, &object).unwrap();
+            let node = Node::find(&c.browse.catalog.nodes, &object).unwrap();
             assert_eq!(
                 node.children
                     .iter()
@@ -653,13 +654,14 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
         let c = &mut v.database.connections[0];
         let function = c
             .browse
+            .catalog
             .listed_nodes()
             .iter()
             .find(|n| n.object.name() == "fn_varbintohexstr")
             .expect("missing system function")
             .object
             .clone();
-        c.browse.list_selection = Some(function);
+        c.browse.catalog.list_selection = Some(function);
         v.database_actions()
             .open_list_selection(TableMode::Data, w, cx);
     });
@@ -745,7 +747,7 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
                 .any(|q| q.id == 1 && q.schema.as_deref() == Some("guest") && q.command == sql)
         );
         assert!(
-            Node::find(&c.browse.nodes, &folder("sys", Section::Queries))
+            Node::find(&c.browse.catalog.nodes, &folder("sys", Section::Queries))
                 .unwrap()
                 .children
                 .is_empty()
@@ -760,7 +762,8 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
     );
     h.update(cx, |v, _, _| {
         let c = &v.database.connections[0];
-        let folder = Node::find(&c.browse.nodes, &folder("guest", Section::Queries)).unwrap();
+        let folder =
+            Node::find(&c.browse.catalog.nodes, &folder("guest", Section::Queries)).unwrap();
         assert_eq!(folder.children[0].object.name(), "同名查询");
     });
 
@@ -790,7 +793,7 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
             Some("INFORMATION_SCHEMA")
         );
         assert!(
-            !Node::find(&c.browse.nodes, &Object::Database(other.into()))
+            !Node::find(&c.browse.catalog.nodes, &Object::Database(other.into()))
                 .unwrap()
                 .loaded
         );
@@ -799,7 +802,10 @@ fn sql_server_schema_folders_open_functions_and_save_scoped_queries(cx: &mut Tes
     choose_connection_menu(&h, cx, 0, "显示系统对象");
     h.update(cx, |v, w, cx| {
         let c = &v.database.connections[0];
-        assert!(matches!(c.browse.page, super::DatabasePage::Query(Some(1))));
+        assert!(matches!(
+            c.browse.tabs.page,
+            super::DatabasePage::Query(Some(1))
+        ));
         assert_eq!(c.queries.current[&1].database, other);
         assert_eq!(
             c.queries.current[&1].schema.as_deref(),
@@ -878,12 +884,12 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
     let schema = h.update(cx, |wb, _, _| {
         let c = &wb.database.connections[0];
         assert!(
-            c.main.connected && c.browse.error.is_none(),
+            c.main.connected && c.browse.catalog.error.is_none(),
             "{} {:?}",
             c.main.message,
-            c.browse.error
+            c.browse.catalog.error
         );
-        assert_eq!(c.browse.nodes.len(), 1);
+        assert_eq!(c.browse.catalog.nodes.len(), 1);
         c.queries.saved[&4].schema.clone().unwrap()
     });
     select(cx, db.clone());
@@ -898,7 +904,7 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
         section,
     };
     h.update(cx, |wb, _, _| {
-        let nodes = &wb.database.connections[0].browse.nodes;
+        let nodes = &wb.database.connections[0].browse.catalog.nodes;
         assert!(
             Node::find(nodes, &db)
                 .unwrap()
@@ -933,7 +939,7 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
         let f = folder(sec);
         select(cx, f.clone());
         h.update(cx, |wb, _, _| {
-            let n = Node::find(&wb.database.connections[0].browse.nodes, &f).unwrap();
+            let n = Node::find(&wb.database.connections[0].browse.catalog.nodes, &f).unwrap();
             assert!(n.loaded && n.error.is_none(), "{:?}", n.error);
         });
     }
@@ -982,7 +988,7 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
         assert!(wb.database.connections[0].query_tabs[&0].chat2db.is_some())
     });
     let other_name = h.update(cx, |wb, _, _| {
-        let nodes = &wb.database.connections[0].browse.nodes;
+        let nodes = &wb.database.connections[0].browse.catalog.nodes;
         Node::find(nodes, &db)
             .unwrap()
             .children
@@ -1080,13 +1086,18 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
     h.update(cx, |v, w, _| {
         let c = &v.database.connections[0];
         assert!(c.main.connected, "{}", c.main.message);
-        assert!(c.browse.error.is_none(), "{:?}", c.browse.error);
         assert!(
-            Node::find(&c.browse.nodes, &schema).is_some(),
+            c.browse.catalog.error.is_none(),
+            "{:?}",
+            c.browse.catalog.error
+        );
+        assert!(
+            Node::find(&c.browse.catalog.nodes, &schema).is_some(),
             "SYS missing from the catalog"
         );
         for name in ["SYS", "SYSDBA", "SYSSSO", "SYSAUDITOR", "CTISYS"] {
-            if let Some(node) = Node::find(&c.browse.nodes, &Object::Database(name.into())) {
+            if let Some(node) = Node::find(&c.browse.catalog.nodes, &Object::Database(name.into()))
+            {
                 assert!(node.system, "{name}");
                 assert!(w.try_find(node.element_id()).is_none());
             }
@@ -1100,18 +1111,19 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
         assert_eq!(saved.command, "SELECT 1 FROM DUAL");
         assert_eq!(saved, &connection.queries.current[&90]);
         let browse = &view.database.connections[0].browse;
-        assert!(browse.error.is_none(), "{:?}", browse.error);
+        assert!(browse.catalog.error.is_none(), "{:?}", browse.catalog.error);
         if !initial_schema.is_empty() {
-            assert!(Node::find(&browse.nodes, &Object::Database(initial_schema)).is_some());
+            assert!(Node::find(&browse.catalog.nodes, &Object::Database(initial_schema)).is_some());
         }
         let count = browse
+            .catalog
             .nodes
             .iter()
             .filter(|node| matches!(node.object, Object::Database(_)))
             .count();
         assert!(count > 0);
-        assert!(Node::find(&browse.nodes, &Object::connection_queries()).is_none());
-        let row = Node::find(&browse.nodes, &schema)
+        assert!(Node::find(&browse.catalog.nodes, &Object::connection_queries()).is_none());
+        let row = Node::find(&browse.catalog.nodes, &schema)
             .expect("schema missing from connection tree")
             .element_id();
         assert!(window.find(row.clone()).visible());
@@ -1124,7 +1136,7 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
     ] {
         let folder = h.update(cx, |v, _, _| {
             let browse = &v.database.connections[0].browse;
-            let schema = Node::find(&browse.nodes, &schema).unwrap();
+            let schema = Node::find(&browse.catalog.nodes, &schema).unwrap();
             assert!(schema.error.is_none(), "{:?}", schema.error);
             for expected in [
                 Section::Tables,
@@ -1157,10 +1169,15 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
         h.click(cx, folder.clone());
         h.update(cx, |v, window, cx| {
             let c = &v.database.connections[0];
-            let node = Node::find(&c.browse.nodes, c.browse.selected.as_ref().unwrap()).unwrap();
+            let node = Node::find(
+                &c.browse.catalog.nodes,
+                c.browse.catalog.selected.as_ref().unwrap(),
+            )
+            .unwrap();
             assert!(node.error.is_none(), "{:?}", node.error);
             assert!(
                 c.browse
+                    .catalog
                     .listed_nodes()
                     .iter()
                     .any(|n| n.object.name() == object)
@@ -1172,6 +1189,7 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
         let row = h.update(cx, |v, _, _| {
             v.database.connections[0]
                 .browse
+                .catalog
                 .listed_nodes()
                 .iter()
                 .filter(|node| node.object.name().contains(object))
@@ -1180,7 +1198,7 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
         });
         double_click(&h, cx, ("database-object-list-row", row));
         h.update(cx, |v, _, cx| {
-            let table = &v.database.connections[0].browse.tables[index];
+            let table = &v.database.connections[0].browse.tabs.tables[index];
             assert_eq!(table.object.name, object);
             assert_eq!(table.sql_view, index == 1);
             assert!(table.error.is_none(), "{:?}", table.error);
@@ -1188,8 +1206,8 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
             assert!(!data.columns.is_empty() && !data.rows.is_empty());
             assert!(
                 table
-                    .draft
-                    .as_ref()
+                    .edits
+                    .draft()
                     .unwrap()
                     .metadata
                     .read_only_reason
@@ -1199,15 +1217,15 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
         if index == 0 {
             h.click(cx, "database-table-next");
             h.update(cx, |v, _, _| {
-                let table = &v.database.connections[0].browse.tables[0];
-                let (result, page, _) = table.data.as_ref().unwrap();
+                let table = &v.database.connections[0].browse.tabs.tables[0];
+                let (result, page, _) = table.edits.data().unwrap();
                 assert_eq!(*page, 1);
                 assert_eq!(result.rows.len(), TABLE_PAGE_SIZE);
             });
             h.click(cx, folder);
             choose_tree_menu(&h, cx, ("database-object-list-row", row), "查看结构");
             h.update(cx, |v, _, _| {
-                let table = &v.database.connections[0].browse.tables[0];
+                let table = &v.database.connections[0].browse.tabs.tables[0];
                 assert!(table.error.is_none(), "{:?}", table.error);
                 let (columns, _) = table.structure.as_ref().unwrap();
                 assert!(columns.rows.iter().any(|row| row[0].text() == "NAME"));
@@ -1217,8 +1235,8 @@ fn dameng_opens_schemas_and_browses_catalog_rows(cx: &mut TestAppContext) {
     choose_connection_menu(&h, cx, 0, "刷新");
     let schema_row = h.update(cx, |v, _, _| {
         let c = &v.database.connections[0];
-        assert!(c.browse.error.is_none());
-        let node = Node::find(&c.browse.nodes, &schema).unwrap();
+        assert!(c.browse.catalog.error.is_none());
+        let node = Node::find(&c.browse.catalog.nodes, &schema).unwrap();
         assert!(node.expanded && node.loaded);
         node.element_id()
     });
@@ -1326,8 +1344,8 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
                 let connection = &mut v.database.connections[index];
                 connection.main.connected = connected;
                 if connected {
-                    connection.browse.expanded = true;
-                    connection.browse.nodes = vec![connection.connection_queries()];
+                    connection.browse.catalog.expanded = true;
+                    connection.browse.catalog.nodes = vec![connection.connection_queries()];
                 }
                 cx.notify();
             });
@@ -1373,7 +1391,7 @@ fn connection_commands_keep_their_order_online_and_offline(cx: &mut TestAppConte
             h.settle(cx);
             if connected {
                 h.update(cx, |view, window, _| {
-                    let folder = &view.database.connections[index].browse.nodes[0];
+                    let folder = &view.database.connections[index].browse.catalog.nodes[0];
                     assert_eq!(
                         window.try_find(folder.element_id()).is_some(),
                         kind == DriverKind::Elasticsearch,
@@ -1468,7 +1486,7 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
                     vec!["dbo".into(), "guest".into(), "sales".into()],
                 );
                 node.children[1].system = true;
-                connection.browse.nodes.push(node);
+                connection.browse.catalog.nodes.push(node);
             }
             connection.queries.insert(SqlDraft {
                 database: connection.profile.config.database(),
@@ -1995,7 +2013,7 @@ fn elasticsearch_new_query_runs_in_its_own_tab_and_reopens_after_refresh(cx: &mu
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let indices = h.update(cx, |view, window, _| {
-        let nodes = &view.database.connections[0].browse.nodes;
+        let nodes = &view.database.connections[0].browse.catalog.nodes;
         assert_eq!(nodes[1].object.name(), "indices");
         assert!(window.find(nodes[1].element_id()).visible());
         assert!(!nodes[1].expanded);
@@ -2055,7 +2073,7 @@ fn elasticsearch_new_query_runs_in_its_own_tab_and_reopens_after_refresh(cx: &mu
     h.click(cx, ("sql-query-close", 0usize));
     choose_connection_menu(&h, cx, 0, "刷新");
     let queries = h.update(cx, |v, window, _| {
-        let nodes = &v.database.connections[0].browse.nodes;
+        let nodes = &v.database.connections[0].browse.catalog.nodes;
         let indices = window.find(nodes[1].element_id());
         let queries = window.find(nodes[0].element_id());
         assert!(nodes[1].expanded && nodes[1].loaded);
@@ -2159,16 +2177,16 @@ fn middle_click_closes_only_the_target_database_tab(cx: &mut TestAppContext) {
     h.click_with_button(cx, ("database-table-page", 0usize), MouseButton::Middle);
     h.update(cx, |view, _, _| {
         let browse = &view.database.connections[0].browse;
-        assert_eq!(browse.tables.len(), 1);
-        assert_eq!(browse.tables[0].object.database, archive);
-        assert!(browse.page == DatabasePage::Table(0));
+        assert_eq!(browse.tabs.tables.len(), 1);
+        assert_eq!(browse.tabs.tables[0].object.database, archive);
+        assert!(browse.tabs.page == DatabasePage::Table(0));
     });
     h.click(cx, ("sql-query-tab", 0usize));
     h.click_with_button(cx, ("database-close-table", 0usize), MouseButton::Middle);
     h.update(cx, |view, _, cx| {
         let connection = &mut view.database.connections[0];
-        assert!(connection.browse.tables.is_empty());
-        assert!(connection.browse.page == DatabasePage::Query(Some(0)));
+        assert!(connection.browse.tabs.tables.is_empty());
+        assert!(connection.browse.tabs.page == DatabasePage::Query(Some(0)));
         connection.query_tabs.get_mut(&0).unwrap().busy = true;
         cx.notify();
     });
@@ -2246,8 +2264,8 @@ fn opening_existing_table_targets_its_own_connection(cx: &mut TestAppContext) {
             window,
             cx,
         );
-        assert!(view.database.connections[0].browse.tables[0].mode == TableMode::Structure);
-        assert!(view.database.connections[1].browse.tables[0].mode == TableMode::Data);
+        assert!(view.database.connections[0].browse.tabs.tables[0].mode == TableMode::Structure);
+        assert!(view.database.connections[1].browse.tabs.tables[0].mode == TableMode::Data);
     });
 }
 
@@ -2278,7 +2296,7 @@ fn closing_all_tabs_releases_elasticsearch_paging(cx: &mut TestAppContext) {
             window,
             cx,
         );
-        view.database.connections[0].browse.tables[0].tab_order
+        view.database.connections[0].browse.tabs.tables[0].tab_order
     });
     h.settle(cx);
     assert!(
@@ -2292,9 +2310,115 @@ fn closing_all_tabs_releases_elasticsearch_paging(cx: &mut TestAppContext) {
     );
     choose_table_tab_menu(&h, cx, order, 0, "全部关闭");
     h.update(cx, |view, _, _| {
-        assert!(view.database.connections[0].browse.tables.is_empty())
+        assert!(view.database.connections[0].browse.tabs.tables.is_empty())
     });
     server.wait_for(|line| line.starts_with("DELETE /_pit "));
+}
+
+#[gpui_kit::test]
+fn browser_operation_scope_protects_table_opens_and_connection_changes(cx: &mut TestAppContext) {
+    use super::TableRef;
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "scope");
+    h.update(cx, |view, window, cx| {
+        let table = |database: &str, name: &str| TableRef {
+            database: database.into(),
+            schema: None,
+            name: name.into(),
+        };
+        let connection = &mut view.database.connections[0];
+        connection.main.connected = true;
+        connection.browse.operations.changing_table = Some(table("alpha", "users"));
+        assert!(!connection.can_manage(cx));
+        assert!(view.database.submitting());
+        for name in ["users", "orders"] {
+            view.database_actions().open_database_table(
+                "scope".into(),
+                table("alpha", name),
+                window,
+                cx,
+            );
+        }
+        let browse = &mut view.database.connections[0].browse;
+        assert_eq!(browse.tabs.tables.len(), 1);
+        assert_eq!(
+            browse.tabs.active_table().unwrap().object,
+            table("alpha", "orders")
+        );
+
+        browse.operations.changing_table = Some(table("alpha", ""));
+        for database in ["alpha", "beta"] {
+            view.database_actions().open_database_table(
+                "scope".into(),
+                table(database, "logs"),
+                window,
+                cx,
+            );
+        }
+        let connection = &mut view.database.connections[0];
+        assert_eq!(connection.browse.tabs.tables.len(), 2);
+        assert_eq!(
+            connection.browse.tabs.active_table().unwrap().object,
+            table("beta", "logs")
+        );
+        connection.browse.operations.changing_table = None;
+        connection.browse.operations.routine_loading = true;
+        assert!(!connection.can_manage(cx));
+        assert!(!view.database.submitting());
+        view.database.connections[0]
+            .browse
+            .operations
+            .routine_loading = false;
+        assert!(view.database.connections[0].can_manage(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn browser_closing_earlier_tab_preserves_active_table_and_pending_changes(cx: &mut TestAppContext) {
+    use super::{DatabasePage, TableRef};
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    add_connection(&h, cx, "tabs");
+    h.click(cx, ("module", 1usize));
+    h.update(cx, |view, window, cx| {
+        view.database.connections[0].main.connected = true;
+        for name in ["first", "second"] {
+            view.database_actions().open_database_table(
+                "tabs".into(),
+                TableRef {
+                    database: "test-only".into(),
+                    schema: None,
+                    name: name.into(),
+                },
+                window,
+                cx,
+            );
+        }
+        let browse = &mut view.database.connections[0].browse;
+        browse.tabs.tables[1].edits.simulate_unknown_write();
+        assert!(browse.pending(cx));
+        assert!(!browse.submitting());
+    });
+    h.settle(cx);
+    h.click(cx, ("database-close-table", 0usize));
+    h.update(cx, |view, _, cx| {
+        let connection = &view.database.connections[0];
+        assert!(connection.browse.tabs.page == DatabasePage::Table(0));
+        assert_eq!(connection.browse.tabs.tables[0].object.name, "second");
+        assert!(!connection.can_manage(cx));
+    });
+    h.click(cx, ("database-close-table", 0usize));
+    h.update(cx, |view, _, cx| {
+        let browse = &mut view.database.connections[0].browse;
+        assert_eq!(browse.tabs.tables.len(), 1);
+        assert!(browse.pending(cx));
+        browse.tabs.tables[0].edits.revert();
+    });
+    h.click(cx, ("database-close-table", 0usize));
+    h.update(cx, |view, _, cx| {
+        let connection = &view.database.connections[0];
+        assert!(connection.browse.tabs.page == DatabasePage::Objects);
+        assert!(connection.can_manage(cx));
+    });
 }
 
 #[gpui_kit::test]
@@ -2340,6 +2464,7 @@ fn database_tab_menu_closes_targets_in_cross_connection_display_order(cx: &mut T
             );
             view.database.connections[index]
                 .browse
+                .tabs
                 .tables
                 .last()
                 .unwrap()
@@ -2360,28 +2485,30 @@ fn database_tab_menu_closes_targets_in_cross_connection_display_order(cx: &mut T
     choose(cx, orders[0], 0, "关闭");
     h.update(cx, |view, _, _| {
         assert_eq!(view.database.active.as_deref(), Some("b"));
-        assert!(view.database.connections[1].browse.page == DatabasePage::Table(2));
+        assert!(view.database.connections[1].browse.tabs.page == DatabasePage::Table(2));
         assert_eq!(
-            view.database.connections[0].browse.tables[0].object.name,
+            view.database.connections[0].browse.tabs.tables[0]
+                .object
+                .name,
             "a_second"
         );
     });
     choose(cx, orders[2], 0, "关闭右侧");
     h.update(cx, |view, window, _| {
         let connection = &view.database.connections[1];
-        assert_eq!(connection.browse.tables.len(), 1);
-        assert_eq!(connection.browse.tables[0].object.name, "b_first");
-        assert!(connection.browse.page == DatabasePage::Objects);
+        assert_eq!(connection.browse.tabs.tables.len(), 1);
+        assert_eq!(connection.browse.tabs.tables[0].object.name, "b_first");
+        assert!(connection.browse.tabs.page == DatabasePage::Objects);
         assert!(window.find("database-objects-page").visible());
     });
     choose(cx, orders[2], 0, "关闭其它");
     h.update(cx, |view, _, _| {
-        assert!(view.database.connections[1].browse.tables.is_empty());
-        assert_eq!(view.database.connections[0].browse.tables.len(), 1);
+        assert!(view.database.connections[1].browse.tabs.tables.is_empty());
+        assert_eq!(view.database.connections[0].browse.tabs.tables.len(), 1);
     });
     choose(cx, orders[2], 0, "全部关闭");
     h.update(cx, |view, _, _| {
-        assert!(view.database.connections[0].browse.tables.is_empty());
+        assert!(view.database.connections[0].browse.tabs.tables.is_empty());
     });
 }
 
@@ -2414,7 +2541,7 @@ fn query_save_keeps_edits_during_a_locked_write_and_retries_the_click_snapshot(
         );
         let editor = pane.editor.clone();
         connection.query_tabs.insert(query, pane);
-        connection.browse.page = DatabasePage::Query(Some(query));
+        connection.browse.tabs.page = DatabasePage::Query(Some(query));
         view.persist(cx);
         editor
     });
@@ -2495,7 +2622,9 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
                 cx,
             );
         }
-        view.database.connections[0].browse.tables[1].uncertain = true;
+        view.database.connections[0].browse.tabs.tables[1]
+            .edits
+            .simulate_unknown_write();
         cx.notify();
     });
     h.settle(cx);
@@ -2527,7 +2656,7 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
     h.settle(cx);
     h.update(cx, |view, _, cx| {
         let connection = &view.database.connections[0];
-        assert_eq!(connection.browse.tables.len(), 2);
+        assert_eq!(connection.browse.tabs.tables.len(), 2);
         assert!(connection.query_is_dirty(0, cx));
     });
 
@@ -2539,10 +2668,10 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
         assert!(connection.query_tabs.is_empty());
         assert_eq!(connection.queries.current[&0].command, "SELECT 1");
         assert_eq!(connection.queries.saved[&0].command, "SELECT 1");
-        assert_eq!(connection.browse.tables.len(), 1);
-        assert_eq!(connection.browse.tables[0].object.name, "protected");
-        assert!(connection.browse.tables[0].uncertain);
-        assert!(connection.browse.page == DatabasePage::Objects);
+        assert_eq!(connection.browse.tabs.tables.len(), 1);
+        assert_eq!(connection.browse.tabs.tables[0].object.name, "protected");
+        assert!(connection.browse.tabs.tables[0].edits.uncertain());
+        assert!(connection.browse.tabs.page == DatabasePage::Objects);
     });
 
     choose_tree_menu(&h, cx, ("database-table-page", 0usize), "全部关闭");
@@ -2550,7 +2679,7 @@ fn database_tab_menu_preserves_saved_queries_and_protected_table_tabs(cx: &mut T
     h.answer_confirmation(cx, "知道了");
     h.settle(cx);
     h.update(cx, |view, _, _| {
-        assert_eq!(view.database.connections[0].browse.tables.len(), 1);
+        assert_eq!(view.database.connections[0].browse.tabs.tables.len(), 1);
     });
 }
 
@@ -2610,7 +2739,7 @@ fn connection_and_unopened_database_show_the_same_object_preview(cx: &mut TestAp
                 h.click(cx, create);
             }
             h.update(cx, |view, window, _| {
-                assert!(view.database.connections[index].browse.page == DatabasePage::Objects);
+                assert!(view.database.connections[index].browse.tabs.page == DatabasePage::Objects);
                 let painted: Vec<_> = texts(window)
                     .into_iter()
                     .filter(|text| {
@@ -2650,10 +2779,10 @@ fn connection_and_unopened_database_show_the_same_object_preview(cx: &mut TestAp
         let database = h.update(cx, |view, _, cx| {
             let connection = &mut view.database.connections[index];
             connection.main.connected = true;
-            connection.browse.expanded = true;
+            connection.browse.catalog.expanded = true;
             let node = Node::new(Object::Database("catalog_preview".into()));
             let database = node.element_id();
-            connection.browse.nodes = vec![connection.connection_queries(), node];
+            connection.browse.catalog.nodes = vec![connection.connection_queries(), node];
             cx.notify();
             database
         });
@@ -2662,9 +2791,9 @@ fn connection_and_unopened_database_show_the_same_object_preview(cx: &mut TestAp
         h.click(cx, database);
         h.update(cx, |view, _, _| {
             let browse = &view.database.connections[index].browse;
-            let selected = browse.selected.as_ref().expect("selected database");
+            let selected = browse.catalog.selected.as_ref().expect("selected database");
             assert!(matches!(selected, Object::Database(_)));
-            assert!(!Node::find(&browse.nodes, selected).unwrap().loaded);
+            assert!(!Node::find(&browse.catalog.nodes, selected).unwrap().loaded);
         });
         assert_eq!(preview(cx), closed);
         let width = cx
@@ -2778,8 +2907,8 @@ fn object_columns_fit_all_rows_on_double_click_and_restore_per_connection(cx: &m
         folder.children.push(widest);
         let connection = &mut view.database.connections[0];
         connection.main.connected = true;
-        connection.browse.selected = Some(tables);
-        connection.browse.nodes.push(folder);
+        connection.browse.catalog.selected = Some(tables);
+        connection.browse.catalog.nodes.push(folder);
         cx.notify();
     });
     h.settle(cx);
@@ -2862,7 +2991,7 @@ fn database_categories_show_objects_only_in_the_right_list(cx: &mut TestAppConte
     let rows = h.update(cx, |view, _, cx| {
         let connection = &mut view.database.connections[0];
         connection.main.connected = true;
-        connection.browse.expanded = true;
+        connection.browse.catalog.expanded = true;
         let mut database = Node::new(Object::Database("catalog".into()));
         database.loaded = true;
         database.expanded = true;
@@ -2908,7 +3037,7 @@ fn database_categories_show_objects_only_in_the_right_list(cx: &mut TestAppConte
                 ids
             })
             .collect();
-        connection.browse.nodes.push(database);
+        connection.browse.catalog.nodes.push(database);
         cx.notify();
         rows
     });
@@ -2918,7 +3047,7 @@ fn database_categories_show_objects_only_in_the_right_list(cx: &mut TestAppConte
         h.click(cx, category.clone());
         h.update(cx, |view, window, _| {
             let browse = &view.database.connections[0].browse;
-            assert_eq!(browse.listed_nodes()[0].object.name(), name);
+            assert_eq!(browse.catalog.listed_nodes()[0].object.name(), name);
             assert!(window.find(("database-object-list-row", 0usize)).visible());
             assert!(window.try_find(disclosure.clone()).is_none());
         });
@@ -2961,7 +3090,7 @@ fn elasticsearch_filter_and_sort_apply_on_the_server_and_follow_pagination(
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let indices = h.update(cx, |view, _, _| {
-        view.database.connections[0].browse.nodes[1].element_id()
+        view.database.connections[0].browse.catalog.nodes[1].element_id()
     });
     double_click(&h, cx, indices);
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开索引");
@@ -2991,7 +3120,7 @@ fn elasticsearch_filter_and_sort_apply_on_the_server_and_follow_pagination(
     assert_eq!(server.searches.lock().unwrap().len(), count);
     h.update(cx, |view, _, _| {
         assert!(
-            view.database.connections[0].browse.tables[0]
+            view.database.connections[0].browse.tabs.tables[0]
                 .error
                 .as_ref()
                 .unwrap()
@@ -3022,22 +3151,22 @@ fn elasticsearch_filter_and_sort_apply_on_the_server_and_follow_pagination(
     });
     assert_eq!(server.searches.lock().unwrap().last(), Some(&applied));
     h.update(cx, |view, _, _| {
-        let page = &view.database.connections[0].browse.tables[0];
-        assert_eq!(page.data.as_ref().unwrap().1, 0);
+        let page = &view.database.connections[0].browse.tabs.tables[0];
+        assert_eq!(page.edits.data().unwrap().1, 0);
         assert!(page.error.is_none());
     });
 
     fill(cx, 3, "not_sortable asc");
     h.click(cx, "es-find-apply");
     h.update(cx, |view, _, _| {
-        let page = &view.database.connections[0].browse.tables[0];
+        let page = &view.database.connections[0].browse.tabs.tables[0];
         assert!(
             page.error
                 .as_ref()
                 .unwrap()
                 .contains("synthetic unsortable field")
         );
-        assert_eq!(page.data.as_ref().unwrap().0.rows.len(), TABLE_PAGE_SIZE);
+        assert_eq!(page.edits.data().unwrap().0.rows.len(), TABLE_PAGE_SIZE);
     });
     h.click(cx, "database-table-next");
     let mut next = applied;
@@ -3052,8 +3181,8 @@ fn elasticsearch_filter_and_sort_apply_on_the_server_and_follow_pagination(
     });
     assert_eq!(server.searches.lock().unwrap().last(), Some(&cleared));
     h.update(cx, |view, _, _| {
-        let page = &view.database.connections[0].browse.tables[0];
-        assert_eq!(page.data.as_ref().unwrap().1, 0);
+        let page = &view.database.connections[0].browse.tabs.tables[0];
+        assert_eq!(page.edits.data().unwrap().1, 0);
         assert!(page.error.is_none());
     });
 }
@@ -3083,7 +3212,7 @@ fn elasticsearch_index_details_width_tracks_drag_and_restores_after_reopen(
         choose_connection_menu(h, cx, 0, "打开连接");
         let indices = h.update(cx, |view, _, _| {
             Node::find(
-                &view.database.connections[0].browse.nodes,
+                &view.database.connections[0].browse.catalog.nodes,
                 &Object::Database("indices".into()),
             )
             .unwrap()
@@ -3162,7 +3291,7 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
     let (row, arrow) = h.update(cx, |view, window, _| {
         let connection = &view.database.connections[0];
         assert!(connection.main.connected, "{}", connection.main.message);
-        let node = &connection.browse.nodes[1];
+        let node = &connection.browse.catalog.nodes[1];
         assert!(!node.loaded && !node.expanded && node.children.is_empty());
         assert!(window.find("database-objects").visible());
         assert!(window.try_find("database-query-page").is_none());
@@ -3172,12 +3301,12 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
     });
     h.click(cx, row.clone());
     h.update(cx, |view, window, _| {
-        assert!(!view.database.connections[0].browse.nodes[1].loaded);
+        assert!(!view.database.connections[0].browse.catalog.nodes[1].loaded);
         assert!(window.try_find(arrow.clone()).is_none());
     });
     double_click(&h, cx, row);
     h.update(cx, |view, window, _| {
-        let node = &view.database.connections[0].browse.nodes[1];
+        let node = &view.database.connections[0].browse.catalog.nodes[1];
         assert!(node.loaded && node.expanded);
         assert!(window.try_find(arrow).is_none());
         assert_eq!(node.children[0].details, ["green", "1", "2kb", "open"]);
@@ -3192,16 +3321,16 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
     h.update(cx, |view, _, _| {
         let browse = &view.database.connections[0].browse;
         assert_eq!(
-            browse.selected.as_ref(),
+            browse.catalog.selected.as_ref(),
             Some(&Object::Database("indices".into()))
         );
-        assert_eq!(browse.listed_nodes()[0].details[1], "2");
+        assert_eq!(browse.catalog.listed_nodes()[0].details[1], "2");
     });
     server.documents.lock().unwrap().remove("2");
     h.click(cx, ("database-connection", 0usize));
     press(&h, cx, "f5");
     let indices = h.update(cx, |view, _, _| {
-        let node = &view.database.connections[0].browse.nodes[1];
+        let node = &view.database.connections[0].browse.catalog.nodes[1];
         assert!(node.loaded && node.expanded);
         assert_eq!(node.children[0].details[1], "1");
         node.element_id()
@@ -3225,6 +3354,7 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
             if h.update(cx, |view, _, _| {
                 view.database.connections[0]
                     .browse
+                    .catalog
                     .index_panel
                     .as_ref()
                     .is_some_and(|pane| !pane.loading())
@@ -3241,7 +3371,7 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
     h.click(cx, row);
     await_details(cx);
     h.update(cx, |view, window, _| {
-        assert!(view.database.connections[0].browse.tables.is_empty());
+        assert!(view.database.connections[0].browse.tabs.tables.is_empty());
         assert_eq!(window.find("es-index-name").label(), Some("items"));
         assert!(window.find("es-index-overview").visible());
         assert_eq!(
@@ -3334,9 +3464,9 @@ fn elasticsearch_index_details_and_data_open_from_the_object_list(cx: &mut TestA
     };
     assert_tab_alignment(cx);
     h.update(cx, |view, window, cx| {
-        let page = &view.database.connections[0].browse.tables[0];
+        let page = &view.database.connections[0].browse.tabs.tables[0];
         assert_eq!(
-            page.data.as_ref().unwrap().0.columns,
+            page.edits.data().unwrap().0.columns,
             ["_id", "_source", "_seq_no", "_primary_term"]
         );
         let tables = page.grid.read(cx);
@@ -3439,7 +3569,7 @@ fn database_name_menu_closes_only_the_clicked_database(cx: &mut TestAppContext) 
         assert!(window.find("database-objects-page").visible());
         assert!(window.try_find("database-query-page").is_none());
         assert!(connection.query_tabs.is_empty());
-        let nodes = &connection.browse.nodes[1..];
+        let nodes = &connection.browse.catalog.nodes[1..];
         assert_eq!(nodes[0].object.name(), "test");
         assert_eq!(nodes[1].object.name(), "archive");
         (
@@ -3469,7 +3599,10 @@ fn database_name_menu_closes_only_the_clicked_database(cx: &mut TestAppContext) 
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开集合");
     let (table_token, folder_id) = h.update(cx, |view, _, _| {
         let browse = &view.database.connections[0].browse;
-        (browse.tables[0].token, browse.nodes[1].children[0].id)
+        (
+            browse.tabs.tables[0].token,
+            browse.catalog.nodes[1].children[0].id,
+        )
     });
     h.click(cx, arrow.clone());
     double_click(&h, cx, sibling);
@@ -3479,11 +3612,11 @@ fn database_name_menu_closes_only_the_clicked_database(cx: &mut TestAppContext) 
         assert!(connection.main.connected && connection.main.session.is_some());
         assert_eq!(connection.generation, generation);
         let browse = &connection.browse;
-        let closed = &browse.nodes[1];
+        let closed = &browse.catalog.nodes[1];
         assert!(!closed.loaded && !closed.expanded && closed.children.is_empty());
-        assert_eq!(browse.selected.as_ref(), Some(&closed.object));
-        assert!(browse.nodes[2].loaded && browse.nodes[2].expanded);
-        assert_eq!(browse.tables[0].token, table_token);
+        assert_eq!(browse.catalog.selected.as_ref(), Some(&closed.object));
+        assert!(browse.catalog.nodes[2].loaded && browse.catalog.nodes[2].expanded);
+        assert_eq!(browse.tabs.tables[0].token, table_token);
         assert!(window.try_find(arrow.clone()).is_none());
         assert!(
             window
@@ -3519,7 +3652,7 @@ fn database_name_menu_closes_only_the_clicked_database(cx: &mut TestAppContext) 
     });
     choose_action(cx, "打开数据库", "关闭数据库");
     h.update(cx, |view, window, _| {
-        let nodes = &view.database.connections[0].browse.nodes[1..];
+        let nodes = &view.database.connections[0].browse.catalog.nodes[1..];
         assert!(nodes[0].loaded && nodes[0].expanded);
         assert_ne!(nodes[0].children[0].id, folder_id);
         assert!(nodes[1].loaded && nodes[1].expanded);
@@ -3589,7 +3722,7 @@ fn connection_row_menu_manages_the_clicked_profile_and_offline_rows_have_no_arro
     h.update(cx, |view, _, _| {
         let connection = &view.database.connections[0];
         assert!(!connection.main.connected);
-        assert!(connection.main.session.is_none() && connection.browse.nodes.is_empty());
+        assert!(connection.main.session.is_none() && connection.browse.catalog.nodes.is_empty());
         assert_eq!(view.database.connections[1].generation, 0);
     });
     cx.update_window(h.window.into(), |_, window, _| {
@@ -3638,11 +3771,14 @@ fn close_waits_for_alias_writes_and_query_execution(cx: &mut TestAppContext) {
     let h = Harness::new(cx, crate::ui::Tool::Base64, "");
     add_connection(&h, cx, "active");
     h.update(cx, |view, window, cx| {
-        view.database.connections[0].browse.index_alias_write = true;
+        view.database.connections[0]
+            .browse
+            .operations
+            .index_alias_write = true;
         view.request_close(window, cx);
         assert!(!view.saves.busy(), "exit started during alias write");
         let c = &mut view.database.connections[0];
-        c.browse.index_alias_write = false;
+        c.browse.operations.index_alias_write = false;
         let query = c.queries.insert(SqlDraft::default());
         let mut pane = super::CommandPane::new(
             "active".into(),
@@ -3738,11 +3874,11 @@ fn delete_key_removes_only_the_focused_connection_after_confirmation(cx: &mut Te
     let child = h.update(cx, |view, _, cx| {
         let c = &mut view.database.connections[1];
         c.main.connected = true;
-        c.browse.expanded = true;
+        c.browse.catalog.expanded = true;
         let mut node = super::Node::new(super::Object::Database("catalog".into()));
         node.loaded = true;
         let child = node.element_id();
-        c.browse.nodes.push(node);
+        c.browse.catalog.nodes.push(node);
         cx.notify();
         child
     });
@@ -3988,7 +4124,7 @@ fn collapse_all_folds_filtered_groups_and_cached_descendants(cx: &mut TestAppCon
         let c = &mut view.database.connections[0];
         c.profile.group = Some("g".into());
         c.main.connected = true;
-        c.browse.expanded = true;
+        c.browse.catalog.expanded = true;
         let mut root = super::Node::new(super::Object::Database("sample".into()));
         root.expanded = true;
         root.loaded = true;
@@ -3998,9 +4134,9 @@ fn collapse_all_folds_filtered_groups_and_cached_descendants(cx: &mut TestAppCon
         });
         folder.loaded = true;
         let ids = (root.element_id(), folder.element_id());
-        c.browse.selected = Some(folder.object.clone());
+        c.browse.catalog.selected = Some(folder.object.clone());
         root.children.push(folder);
-        c.browse.nodes.push(root);
+        c.browse.catalog.nodes.push(root);
         cx.notify();
         ids
     });
@@ -4016,11 +4152,11 @@ fn collapse_all_folds_filtered_groups_and_cached_descendants(cx: &mut TestAppCon
         let c = &view.database.connections[0];
         assert!(c.main.connected);
         assert_eq!(
-            c.browse.selected.as_ref(),
-            Some(&c.browse.nodes[0].children[0].object)
+            c.browse.catalog.selected.as_ref(),
+            Some(&c.browse.catalog.nodes[0].children[0].object)
         );
-        assert!(c.browse.nodes[0].loaded && c.browse.nodes[0].children[0].loaded);
-        assert!(!c.browse.nodes[0].expanded);
+        assert!(c.browse.catalog.nodes[0].loaded && c.browse.catalog.nodes[0].children[0].loaded);
+        assert!(!c.browse.catalog.nodes[0].expanded);
     });
     h.click(cx, ("database-group-disclosure", 0usize));
     h.update(cx, |_, window, _| {
@@ -4580,19 +4716,20 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
                 if ty == ConnectionType::Kingbase || ty == ConnectionType::Mariadb {
                     assert!(
                         c.browse
+                            .catalog
                             .nodes
                             .iter()
                             .any(|n| n.system && n.object.name().eq_ignore_ascii_case(system_db))
                     );
                     let business = super::Node::find(
-                        &c.browse.nodes,
+                        &c.browse.catalog.nodes,
                         &super::Object::Database(original.clone()),
                     )
                     .unwrap();
                     assert!(!business.system && w.try_find(business.element_id()).is_some());
                 }
                 let picker = c.query_tabs[&0].database_picker.as_ref().unwrap();
-                for node in c.browse.nodes.iter().filter(|n| {
+                for node in c.browse.catalog.nodes.iter().filter(|n| {
                     n.object.name().eq_ignore_ascii_case(system_db)
                         || (postgres && n.object.name() == "template0")
                 }) {
@@ -4617,7 +4754,7 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
                         .chain(user_schema.as_deref().map(|name| (name, true)));
                     for (name, visible) in schemas {
                         let node = super::Node::find(
-                            &c.browse.nodes,
+                            &c.browse.catalog.nodes,
                             &super::Object::Schema {
                                 database: original.clone(),
                                 name: name.into(),
@@ -4691,6 +4828,7 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
             assert!(pane.execution.results.is_empty());
             // Simulate a database removed on the server after its name was listed.
             c.browse
+                .catalog
                 .nodes
                 .push(super::Node::new(super::Object::Database(missing.into())));
             c.refresh_database_pickers(w, cx);
@@ -4749,7 +4887,7 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
             h.click(cx, ("sql-query-close", 1usize));
             choose_connection_menu(&h, cx, 0, "刷新");
             h.update(cx, |v, _, _| {
-                let root = &v.database.connections[0].browse.nodes[0];
+                let root = &v.database.connections[0].browse.catalog.nodes[0];
                 assert_eq!(root.object, super::Object::connection_queries());
                 assert_eq!(root.children[0].object.name(), "未选库查询");
             });
@@ -4763,7 +4901,7 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
             });
             choose_connection_menu(&h, cx, 0, "打开连接");
             let queries = h.update(cx, |v, _, _| {
-                v.database.connections[0].browse.nodes[0].element_id()
+                v.database.connections[0].browse.catalog.nodes[0].element_id()
             });
             h.click(cx, queries);
             choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计查询");
@@ -4771,7 +4909,7 @@ fn check_query_database_pickers(cx: &mut TestAppContext, types: &[ConnectionType
                 let c = &v.database.connections[0];
                 assert!(c.query_tabs[&1].connected);
                 assert_eq!(
-                    c.browse.nodes[0].object,
+                    c.browse.catalog.nodes[0].object,
                     super::Object::connection_queries()
                 );
                 assert_eq!(c.query_tabs[&1].editor.read(cx).value().as_ref(), draft_sql);
@@ -4852,8 +4990,11 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
             h.click(cx, folder);
             h.update(cx, |view, _, _| {
                 let browse = &view.database.connections[0].browse;
-                let node =
-                    super::Node::find(&browse.nodes, browse.selected.as_ref().unwrap()).unwrap();
+                let node = super::Node::find(
+                    &browse.catalog.nodes,
+                    browse.catalog.selected.as_ref().unwrap(),
+                )
+                .unwrap();
                 assert!(node.error.is_none(), "{:?}", node.error);
                 assert!(
                     node.children
@@ -4921,7 +5062,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
         let table_category = if postgres {
             let schema_id = h.update(cx, |view, _, _| {
                 super::Node::find(
-                    &view.database.connections[0].browse.nodes,
+                    &view.database.connections[0].browse.catalog.nodes,
                     &super::Object::Schema {
                         database: other.clone(),
                         name: "业务 \"schema".into(),
@@ -4933,7 +5074,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
             double_click(&h, cx, schema_id);
             h.update(cx, |view, _, _| {
                 super::Node::find(
-                    &view.database.connections[0].browse.nodes,
+                    &view.database.connections[0].browse.catalog.nodes,
                     &super::Object::pg_tables(&other, "业务 \"schema"),
                 )
                 .unwrap()
@@ -4947,7 +5088,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
         double_click(&h, cx, table_row);
         h.update(cx, |view, _, cx| {
             let connection = &view.database.connections[0];
-            let table = &connection.browse.tables[0];
+            let table = &connection.browse.tabs.tables[0];
             assert!(table.error.is_none(), "{:?}", table.error);
             assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 100);
             assert_eq!(table.grid.read(cx).delegate().data.rows[0][0].text(), "1");
@@ -4959,7 +5100,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
         h.click(cx, "database-table-next");
         h.update(cx, |view, _, cx| {
             assert_eq!(
-                view.database.connections[0].browse.tables[0]
+                view.database.connections[0].browse.tabs.tables[0]
                     .grid
                     .read(cx)
                     .delegate()
@@ -4972,7 +5113,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
         h.click(cx, table_category.clone());
         choose_tree_menu(&h, cx, table_row, "设计表");
         h.update(cx, |view, w, _| {
-            let table = &view.database.connections[0].browse.tables[0];
+            let table = &view.database.connections[0].browse.tabs.tables[0];
             assert!(table.error.is_none(), "{:?}", table.error);
             assert!(w.find(("design-field-row", 0usize)).visible());
         });
@@ -4982,7 +5123,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
         choose_tree_menu(&h, cx, table_row, "打开表");
         h.update(cx, |view, _, cx| {
             assert_eq!(
-                view.database.connections[0].browse.tables[0]
+                view.database.connections[0].browse.tabs.tables[0]
                     .grid
                     .read(cx)
                     .delegate()
@@ -4998,7 +5139,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
         // Shared servers may list many databases; expose the drop target first.
         h.click(cx, ("database-expand-connection", 0usize));
         let generation = h.update(cx, |view, _, cx| {
-            assert_eq!(view.database.connections[0].browse.tables.len(), 1);
+            assert_eq!(view.database.connections[0].browse.tabs.tables.len(), 1);
             view.database.groups.push(super::super::ConnectionGroup {
                 id: "live-group".into(),
                 name: "在线连接".into(),
@@ -5014,7 +5155,7 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
             assert_eq!(connection.generation, generation);
             assert_eq!(connection.profile.group.as_deref(), Some("live-group"));
             assert_eq!(
-                connection.browse.tables[0]
+                connection.browse.tabs.tables[0]
                     .grid
                     .read(cx)
                     .delegate()
@@ -5042,11 +5183,11 @@ fn real_catalog_table_structure_paging_and_live_connection_drag(cx: &mut TestApp
             let pane = &connection.query_tabs[&saved_query];
             assert!(!pane.error, "{}", pane.message);
             assert_eq!(pane.execution.results[0].rows[0][0].text(), "37");
-            assert!(connection.browse.tables.is_empty());
+            assert!(connection.browse.tabs.tables.is_empty());
         });
         choose_connection_menu(&h, cx, 0, "关闭连接");
         h.update(cx, |view, _, _| {
-            assert!(view.database.connections[0].browse.nodes.is_empty())
+            assert!(view.database.connections[0].browse.catalog.nodes.is_empty())
         });
     }
 }

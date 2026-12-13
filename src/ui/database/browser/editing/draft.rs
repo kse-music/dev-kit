@@ -59,6 +59,52 @@ impl TableDraft {
                 .collect(),
         }
     }
+    pub(super) fn columns(&self) -> Vec<String> {
+        self.metadata
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect()
+    }
+
+    pub(super) fn stage_sql_cell(&mut self, row: usize, column: usize, value: Cell) -> bool {
+        if !self.kind.is_sql()
+            || !self.editable(row, column)
+            || (self.metadata.columns[column].binary && !matches!(value, Cell::Null))
+        {
+            return false;
+        }
+        self.rows[row].values[column] = EditValue::Value(value);
+        true
+    }
+
+    pub(super) fn stage_record(&mut self, row: Option<usize>, values: Vec<EditValue>) -> usize {
+        if let Some(row) = row {
+            self.rows[row].values = values;
+            row
+        } else {
+            let row = self.rows.len();
+            self.rows.push(DraftRow {
+                original: None,
+                values,
+                deleted: false,
+            });
+            row
+        }
+    }
+
+    pub(super) fn toggle_delete(&mut self, row: usize) -> bool {
+        if !self.can_delete(row) {
+            return false;
+        }
+        if self.rows[row].original.is_none() {
+            self.rows.remove(row);
+        } else {
+            self.rows[row].deleted = !self.rows[row].deleted;
+        }
+        true
+    }
+
     pub fn changes(&self) -> Vec<RowChange> {
         self.rows.iter().filter_map(DraftRow::change).collect()
     }

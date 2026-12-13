@@ -295,8 +295,8 @@ impl DatabaseActions<'_> {
                     .connection(&wb.database)
                     .filter(|c| {
                         target.can_change(c)
-                            && Node::find(&c.browse.nodes, &object).is_some()
-                            && !c.browse.catalog_editors.values().any(|editor| {
+                            && c.browse.catalog.find(&object).is_some()
+                            && !c.browse.tabs.catalog_editors.values().any(|editor| {
                                 editor.table == table && (editor.busy || editor.dirty(cx))
                             })
                     })
@@ -308,7 +308,10 @@ impl DatabaseActions<'_> {
                     .context("浏览会话已关闭")?
                     .load(request)?;
                 let index = wb.database.connection_index(&target.connection).unwrap();
-                wb.database.connections[index].browse.changing_table = Some(table.clone());
+                wb.database.connections[index]
+                    .browse
+                    .operations
+                    .changing_table = Some(table.clone());
                 Ok::<_, anyhow::Error>(Some(response))
             });
             let Ok(started) = started else { return };
@@ -332,23 +335,24 @@ impl DatabaseActions<'_> {
                 let index = wb.database.connection_index(&target.connection).unwrap();
                 let browse = &mut wb.database.connections[index].browse;
                 if acquired {
-                    browse.changing_table = None;
+                    browse.operations.changing_table = None;
                 }
                 match result {
                     Ok(true) => {
-                        if let Some(i) = browse.tables.iter().position(|t| t.object == table) {
-                            browse.remove_table_tab(i);
+                        if let Some(i) = browse.tabs.table_index(&table) {
+                            browse.tabs.remove_table_tab(i);
                         }
                         browse
+                            .tabs
                             .catalog_editors
                             .retain(|_, editor| editor.table != table);
-                        if let DatabasePage::CatalogEditor(key) = browse.page
-                            && !browse.catalog_editors.contains_key(&key)
+                        if let DatabasePage::CatalogEditor(key) = browse.tabs.page
+                            && !browse.tabs.catalog_editors.contains_key(&key)
                         {
-                            browse.page = DatabasePage::Objects;
+                            browse.tabs.page = DatabasePage::Objects;
                         }
-                        if browse.list_selection.as_ref() == Some(&object) {
-                            browse.list_selection = None;
+                        if browse.catalog.list_selection.as_ref() == Some(&object) {
+                            browse.catalog.list_selection = None;
                         }
                         wb.status.message = format!("{label}成功");
                         wb.status.error = false;

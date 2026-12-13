@@ -351,6 +351,7 @@ impl DatabaseView<'_> {
     fn design_column_width(&self, part: usize, column: usize, default: f32) -> f32 {
         let browse = &self.database.connections[self.database.index().unwrap()].browse;
         browse
+            .tabs
             .design_column_widths
             .get(&(part, column))
             .copied()
@@ -379,6 +380,7 @@ impl DatabaseView<'_> {
                             if let Some(index) = this.database.index() {
                                 this.database.connections[index]
                                     .browse
+                                    .tabs
                                     .design_column_resize_origin = Some(event.position.x);
                             }
                         }),
@@ -412,7 +414,7 @@ impl DatabaseActions<'_> {
             return;
         }
         let browse = &mut connection.browse;
-        let Some(origin) = browse.design_column_resize_origin else {
+        let Some(origin) = browse.tabs.design_column_resize_origin else {
             return;
         };
         let width = (drag.width + (event.event.position.x - origin).as_f32())
@@ -420,13 +422,14 @@ impl DatabaseActions<'_> {
             .max(MIN_DESIGN_COLUMN_WIDTH);
         let key = (part, drag.column);
         if browse
+            .tabs
             .design_column_widths
             .get(&key)
             .copied()
             .unwrap_or(drag.width)
             != width
         {
-            browse.design_column_widths.insert(key, width);
+            browse.tabs.design_column_widths.insert(key, width);
             cx.notify();
         }
     }
@@ -436,16 +439,18 @@ impl DatabaseState {
     fn active_sheet(&mut self) -> Option<&mut TableDesigner> {
         let i = self.index()?;
         let b = &mut self.connections[i].browse;
-        match b.page {
+        match b.tabs.page {
             DatabasePage::NewTable(k) => b
+                .tabs
                 .designs
                 .get_mut(&k)
                 .filter(|d| !d.saving)
                 .map(|d| &mut d.sheet),
             DatabasePage::Table(i) => b
+                .tabs
                 .tables
                 .get_mut(i)
-                .filter(|p| !p.busy && p.mode == TableMode::Structure)?
+                .filter(|p| !p.busy() && p.mode == TableMode::Structure)?
                 .designer
                 .as_mut(),
             _ => None,
@@ -624,13 +629,13 @@ impl DatabaseActions<'_> {
             return;
         };
         let c = &self.database.connections[i];
-        let (t, s, design) = match c.browse.page {
+        let (t, s, design) = match c.browse.tabs.page {
             DatabasePage::NewTable(k) => {
-                let d = &c.browse.designs[&k];
+                let d = &c.browse.tabs.designs[&k];
                 (d.table(cx), &d.sheet, Some(k))
             }
             DatabasePage::Table(i) => {
-                let p = &c.browse.tables[i];
+                let p = &c.browse.tabs.tables[i];
                 if c.profile.config.kind() == DriverKind::Sqlite && !p.sqlite_design_writable {
                     return;
                 }
@@ -649,9 +654,9 @@ impl DatabaseActions<'_> {
         if let Err(error) = checked {
             let error = Some(format!("{error:#}"));
             let b = &mut self.database.connections[i].browse;
-            match b.page {
-                DatabasePage::NewTable(k) => b.designs.get_mut(&k).unwrap().error = error,
-                DatabasePage::Table(i) => b.tables[i].error = error,
+            match b.tabs.page {
+                DatabasePage::NewTable(k) => b.tabs.designs.get_mut(&k).unwrap().error = error,
+                DatabasePage::Table(i) => b.tabs.tables[i].error = error,
                 _ => {}
             }
             cx.notify();
@@ -1049,7 +1054,7 @@ impl DatabaseView<'_> {
         let c = &self.database.connections[self.database.index().unwrap()];
         let kind = c.profile.config.kind();
         let sqlite_table = match page {
-            DatabasePage::Table(i) if kind == DriverKind::Sqlite => Some(&c.browse.tables[i]),
+            DatabasePage::Table(i) if kind == DriverKind::Sqlite => Some(&c.browse.tabs.tables[i]),
             _ => None,
         };
         let p = Palette::new(self.dark);
@@ -1063,11 +1068,11 @@ impl DatabaseView<'_> {
             .child(self.database_pages(cx));
         let (s, new, t, busy, error) = match page {
             DatabasePage::NewTable(k) => {
-                let d = &c.browse.designs[&k];
+                let d = &c.browse.tabs.designs[&k];
                 (&d.sheet, Some(d), d.table(cx), d.saving, &d.error)
             }
             DatabasePage::Table(i) => {
-                let tab = &c.browse.tables[i];
+                let tab = &c.browse.tabs.tables[i];
                 let Some(s) = &tab.designer else {
                     return root
                         .child(
@@ -1096,7 +1101,7 @@ impl DatabaseView<'_> {
                     s,
                     None,
                     tab.object.clone(),
-                    tab.busy || tab.data_pending(),
+                    tab.busy() || tab.data_pending(),
                     &tab.error,
                 )
             }
@@ -1105,7 +1110,7 @@ impl DatabaseView<'_> {
         let read_only = sqlite_table.is_some_and(|table| !table.sqlite_design_writable);
         let can_save = !busy
             && !read_only
-            && c.browse.changing_table.is_none()
+            && c.browse.operations.changing_table.is_none()
             && (!s.saved_table() || s.dirty());
         let mut bar = designer_toolbar(p).child(
             Button::new("new-table-save")

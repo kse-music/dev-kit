@@ -1254,6 +1254,91 @@ fn recovery_keeps_an_incompatible_driver_change_and_query_edit_separate() {
 }
 
 #[test]
+fn recovery_separates_new_query_ids_and_keeps_real_conflicts() {
+    use crate::database::{ConnectionConfig, ConnectionProfile, ServerConfig, SqlDraft};
+
+    let query = |id, name: &str, sql: &str| SqlDraft {
+        id,
+        name: Some(name.into()),
+        database: "main".into(),
+        command: sql.into(),
+        ..Default::default()
+    };
+    let mut initial = Workspace::default();
+    initial.database.connections.push(ConnectionProfile {
+        id: "db".into(),
+        name: "example".into(),
+        config: ConnectionConfig::postgres(ServerConfig {
+            host: "localhost".into(),
+            port: 5432,
+            user: "example".into(),
+            database: "main".into(),
+            tls: false,
+        }),
+        group: None,
+        command: String::new(),
+    });
+    initial
+        .database
+        .save_query("db", query(0, "original", "SELECT 0"))
+        .unwrap();
+    for keep_local in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().join("workspace.sqlite3"));
+        store.save(&initial).unwrap();
+        let other = Store::at(store.path().to_owned());
+        let mut disk = other.load().unwrap();
+        let mut local = initial.clone();
+        for (workspace, side, sql) in [
+            (&mut disk, "disk", "SELECT 1"),
+            (&mut local, "local", "SELECT 2"),
+        ] {
+            for draft in [
+                query(0, side, sql),
+                query(1, &format!("{side}-new"), sql),
+                query(2, "shared", sql),
+                SqlDraft {
+                    schema: Some(side.into()),
+                    ..query(3, "scoped", sql)
+                },
+            ] {
+                workspace.database.save_query("db", draft).unwrap();
+            }
+        }
+        other.save(&disk).unwrap();
+        assert!(store.save(&local).unwrap_err().is::<SaveConflict>());
+        let mut retry = local.clone();
+        retry
+            .database
+            .save_query("db", query(1, "renamed", "SELECT 3"))
+            .unwrap();
+        let pending = store.accumulate_recovery(&local, &retry).unwrap();
+        assert_eq!(pending.database, retry.database);
+        let recovery = store.prepare_recovery(pending).unwrap();
+        assert!(recovery.has_conflicts());
+        let (_, merged) = recovery.commit(keep_local, &[]).unwrap();
+        let saved = other.load().unwrap();
+        assert_eq!(saved.database, merged.database);
+        let queries = &saved.database.queries["db"];
+        let preferred = if keep_local { &retry } else { &disk };
+        assert_eq!(queries.len(), 6);
+        for index in [0, 2] {
+            assert!(queries.contains(&preferred.database.queries["db"][index]));
+        }
+        for index in [1, 3] {
+            assert!(queries.contains(&disk.database.queries["db"][index]));
+            let local = &retry.database.queries["db"][index];
+            assert!(queries.iter().any(|q| {
+                q.id != local.id
+                    && q.same_scope(local)
+                    && q.name == local.name
+                    && q.command == local.command
+            }));
+        }
+    }
+}
+
+#[test]
 fn recovery_resolves_colliding_query_names_without_losing_independent_edits() {
     use crate::database::{ConnectionConfig, ConnectionProfile, SqlDraft, SqliteConfig};
     let query = |id, name: &str| SqlDraft {

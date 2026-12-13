@@ -179,7 +179,7 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
     choose_connection_menu(&h, cx, 0, "打开连接");
     let db = h.update(cx, |wb, _, _| {
         Node::find(
-            &wb.database.connections[0].browse.nodes,
+            &wb.database.connections[0].browse.catalog.nodes,
             &Object::Database("test".into()),
         )
         .unwrap()
@@ -234,11 +234,11 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
     h.update(cx, |view, w, _| {
         assert!(w.try_find("mongo-collection-name").is_none());
         let browse = &view.database.connections[0].browse;
-        let DatabasePage::NewCollection(key) = browse.page else {
+        let DatabasePage::NewCollection(key) = browse.tabs.page else {
             panic!("draft expected")
         };
         assert!(
-            browse.new_collections[&key]
+            browse.tabs.new_collections[&key]
                 .error
                 .as_deref()
                 .unwrap()
@@ -341,7 +341,7 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
     enter(&h, cx, ("mongo-index-name", 0usize), "on_close");
     enter(&h, cx, ("mongo-index-keys", 0usize), r#"{"label":1}"#);
     let draft_key = h.update(cx, |wb, _, _| {
-        let DatabasePage::NewCollection(key) = wb.database.connections[0].browse.page else {
+        let DatabasePage::NewCollection(key) = wb.database.connections[0].browse.tabs.page else {
             panic!("draft expected");
         };
         key
@@ -362,7 +362,7 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
             wb.status.message
         );
         assert!(matches!(
-            wb.database.connections[0].browse.page,
+            wb.database.connections[0].browse.tabs.page,
             DatabasePage::NewCollection(_)
         ));
     });
@@ -375,8 +375,10 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
     h.update(cx, |wb, _, _| {
         assert!(!wb.status.error, "{}", wb.status.message);
         let browse = &wb.database.connections[0].browse;
-        assert!(browse.new_collections.is_empty() && browse.page == DatabasePage::Objects);
-        assert_eq!(browse.tables.len(), 1);
+        assert!(
+            browse.tabs.new_collections.is_empty() && browse.tabs.page == DatabasePage::Objects
+        );
+        assert_eq!(browse.tabs.tables.len(), 1);
     });
     assert_eq!(command_count("create"), 2);
     assert_eq!(command_count("createIndexes"), 2);
@@ -395,10 +397,10 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
     h.click(cx, "ok");
     h.update(cx, |wb, window, _| {
         let browse = &wb.database.connections[0].browse;
-        let DatabasePage::NewCollection(key) = browse.page else {
+        let DatabasePage::NewCollection(key) = browse.tabs.page else {
             panic!("draft expected")
         };
-        let draft = &browse.new_collections[&key];
+        let draft = &browse.tabs.new_collections[&key];
         assert!(wb.status.error && !draft.saving);
         let message = draft.error.as_deref().unwrap();
         for text in [
@@ -411,7 +413,7 @@ fn new_collection_designer_names_on_save_and_reloads_collection_options(cx: &mut
         assert!(window.find(("mongo-draft-index", 0usize)).visible());
         assert!(
             Node::find(
-                &browse.nodes,
+                &browse.catalog.nodes,
                 &Object::Table(TableRef {
                     database: "test".into(),
                     schema: None,
@@ -450,7 +452,7 @@ fn connection_queries_use_the_objects_page_and_save_to_the_selected_database(
     h.click(cx, ("module", 1usize));
     choose_connection_menu(&h, cx, 0, "打开连接");
     let database = h.update(cx, |wb, window, _| {
-        let nodes = &wb.database.connections[0].browse.nodes;
+        let nodes = &wb.database.connections[0].browse.catalog.nodes;
         assert_eq!(nodes[0].object, Object::connection_queries());
         assert!(nodes[0].children.is_empty());
         assert!(window.try_find(nodes[0].element_id()).is_none());
@@ -488,7 +490,7 @@ fn connection_queries_use_the_objects_page_and_save_to_the_selected_database(
                 .try_find(("database-object-list-row", 0usize))
                 .is_none()
         );
-        let queries = wb.database.connections[0].browse.nodes[0].element_id();
+        let queries = wb.database.connections[0].browse.catalog.nodes[0].element_id();
         assert!(window.find(queries.clone()).visible());
         queries
     });
@@ -511,7 +513,7 @@ fn connection_queries_use_the_objects_page_and_save_to_the_selected_database(
         );
         assert_eq!(connection.queries.current[&0].database, "test");
         assert!(connection.queries.saved[&0].database.is_empty());
-        assert_eq!(connection.browse.nodes[0].children.len(), 1);
+        assert_eq!(connection.browse.catalog.nodes[0].children.len(), 1);
     });
     h.click(cx, "database-execute");
     h.update(cx, |wb, _, _| {
@@ -525,7 +527,7 @@ fn connection_queries_use_the_objects_page_and_save_to_the_selected_database(
     h.click(cx, "query-save");
     h.update(cx, |wb, window, _| {
         let connection = &wb.database.connections[0];
-        let nodes = &connection.browse.nodes;
+        let nodes = &connection.browse.catalog.nodes;
         assert_eq!(nodes[0].object, Object::connection_queries());
         assert!(nodes[0].children.is_empty());
         let db_queries = Node::find(
@@ -567,7 +569,7 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, object: &Object| {
         h.update(cx, |wb, _, _| {
-            Node::find(&wb.database.connections[0].browse.nodes, object)
+            Node::find(&wb.database.connections[0].browse.catalog.nodes, object)
                 .unwrap()
                 .element_id()
         })
@@ -581,7 +583,7 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
     let views = find(cx, &folder(Section::Views));
     let source = h.update(cx, |wb, _, _| {
         Node::find(
-            &wb.database.connections[0].browse.nodes,
+            &wb.database.connections[0].browse.catalog.nodes,
             &folder(Section::Collections),
         )
         .unwrap()
@@ -593,10 +595,10 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
     choose_tree_menu(&h, cx, views.clone(), "新建视图…");
     h.update(cx, |wb, w, cx| {
         let c = &wb.database.connections[0];
-        let DatabasePage::CatalogEditor(key) = c.browse.page else {
+        let DatabasePage::CatalogEditor(key) = c.browse.tabs.page else {
             panic!("expected view editor")
         };
-        c.browse.catalog_editors[&key]
+        c.browse.tabs.catalog_editors[&key]
             .source
             .as_ref()
             .unwrap()
@@ -621,7 +623,7 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
         name: "fixture_view".into(),
     });
     h.update(cx, |wb, _, cx| {
-        let nodes = &mut wb.database.connections[0].browse.nodes;
+        let nodes = &mut wb.database.connections[0].browse.catalog.nodes;
         Node::find_mut(nodes, &folder(Section::Views))
             .unwrap()
             .children
@@ -631,10 +633,10 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
     h.settle(cx);
     super::super::test_support::press(&h, cx, "f5");
     h.update(cx, |wb, _, _| {
-        let node = Node::find(&wb.database.connections[0].browse.nodes, &view).unwrap();
+        let node = Node::find(&wb.database.connections[0].browse.catalog.nodes, &view).unwrap();
         assert_eq!(node.details, ["view".to_owned(), source.clone()]);
         assert_eq!(
-            wb.database.connections[0].browse.selected.as_ref(),
+            wb.database.connections[0].browse.catalog.selected.as_ref(),
             Some(&folder(Section::Views))
         );
     });
@@ -650,7 +652,7 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
     h.answer_confirmation(cx, "删除视图");
     h.settle(cx);
     h.update(cx, |wb, _, _| {
-        assert!(Node::find(&wb.database.connections[0].browse.nodes, &view).is_none())
+        assert!(Node::find(&wb.database.connections[0].browse.catalog.nodes, &view).is_none())
     });
 
     let functions = find(cx, &folder(Section::Functions));
@@ -665,7 +667,7 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
         name: "fixture_function".into(),
     };
     h.update(cx, |wb, _, cx| {
-        let nodes = &mut wb.database.connections[0].browse.nodes;
+        let nodes = &mut wb.database.connections[0].browse.catalog.nodes;
         Node::find_mut(nodes, &folder(Section::Functions))
             .unwrap()
             .children
@@ -685,7 +687,7 @@ fn mongo_view_and_function_catalog_edit_save_and_delete(cx: &mut TestAppContext)
     h.answer_confirmation(cx, "删除函数");
     h.settle(cx);
     h.update(cx, |wb, _, _| {
-        assert!(Node::find(&wb.database.connections[0].browse.nodes, &function).is_none());
+        assert!(Node::find(&wb.database.connections[0].browse.catalog.nodes, &function).is_none());
         assert!(wb.database.snapshot().queries.is_empty());
     });
 }
@@ -705,7 +707,7 @@ fn protected_mongo_collection_keeps_disabled_actions_in_list(cx: &mut TestAppCon
         };
         let mut c = DatabaseConnection::new(profile, w, cx);
         c.main.connected = true;
-        c.browse.expanded = true;
+        c.browse.catalog.expanded = true;
         let mut root = Node::new(Object::Database("test".into()));
         root.loaded = true;
         root.expanded = true;
@@ -716,8 +718,8 @@ fn protected_mongo_collection_keeps_disabled_actions_in_list(cx: &mut TestAppCon
         }));
         let entry = node.element_id();
         root.children = c.mongo_sections("test", vec![node]);
-        c.browse.selected = Some(root.children[0].object.clone());
-        c.browse.nodes.push(root);
+        c.browse.catalog.selected = Some(root.children[0].object.clone());
+        c.browse.catalog.nodes.push(root);
         v.database.active = Some(c.profile.id.clone());
         v.database.connections.push(c);
         entry
@@ -743,7 +745,7 @@ fn protected_mongo_collection_keeps_disabled_actions_in_list(cx: &mut TestAppCon
     }
     assert!(h.confirmation(cx).is_none());
     h.update(cx, |v, _, _| {
-        assert!(v.database.connections[0].browse.tables.is_empty())
+        assert!(v.database.connections[0].browse.tabs.tables.is_empty())
     });
 }
 
@@ -772,7 +774,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     let system_id = h.update(cx, |view, _, cx| {
         let node = Node::new(Object::Database("admin".into()));
         let id = node.element_id();
-        view.database.connections[0].browse.nodes.push(node);
+        view.database.connections[0].browse.catalog.nodes.push(node);
         cx.notify();
         id
     });
@@ -795,6 +797,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         assert!(!view.status.error, "{}", view.status.message);
         view.database.connections[0]
             .browse
+            .catalog
             .nodes
             .iter()
             .find(|node| node.object.name() == "workbench_menu")
@@ -806,7 +809,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         let connection = &mut view.database.connections[0];
         assert_eq!(connection.queries.current[&0].database, "workbench_menu");
         assert!(matches!(
-            connection.browse.page,
+            connection.browse.tabs.page,
             DatabasePage::Query(Some(0))
         ));
         assert!(connection.query_tabs[&0].connected);
@@ -842,6 +845,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     let folder_id = h.update(cx, |view, _, _| {
         let root = view.database.connections[0]
             .browse
+            .catalog
             .nodes
             .iter()
             .find(|node| node.object.name() == "workbench_menu")
@@ -858,7 +862,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     choose_tree_menu(&h, cx, folder_id, "新建集合");
     h.update(cx, |view, window, _| {
         assert!(matches!(
-            view.database.connections[0].browse.page,
+            view.database.connections[0].browse.tabs.page,
             DatabasePage::NewCollection(_)
         ));
         assert!(window.try_find("mongo-collection-name").is_none());
@@ -891,7 +895,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
             window.find(("database-table-page", 0usize)).label(),
             Some(collection_title.as_str())
         );
-        let table = &view.database.connections[0].browse.tables[0];
+        let table = &view.database.connections[0].browse.tabs.tables[0];
         assert_eq!(table.grid.read(cx).delegate().data.columns, ["_id", "name"]);
         table
             .grid
@@ -911,14 +915,14 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         .unwrap();
     h.settle(cx);
     h.update(cx, |view, _, cx| {
-        let table = &view.database.connections[0].browse.tables[0];
+        let table = &view.database.connections[0].browse.tabs.tables[0];
         let result = &table.grid.read(cx).delegate().data;
         assert_eq!(result.rows.len(), 1);
         assert_eq!(result.rows[0][1].text(), "second");
     });
     h.click(cx, "mongo-json-grid");
     h.update(cx, |view, _, cx| {
-        let table = &view.database.connections[0].browse.tables[0];
+        let table = &view.database.connections[0].browse.tabs.tables[0];
         let result = &table.grid.read(cx).delegate().data;
         assert_eq!(result.columns, ["document"]);
         assert!(result.rows[0][0].text().contains("$numberInt"));
@@ -927,17 +931,17 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     enter(&h, cx, "mongo-find-filter", r#"{"name":"second"}"#);
     h.click(cx, "mongo-find");
     h.update(cx, |view, _, _| {
-        let table = &view.database.connections[0].browse.tables[0];
-        let result = &table.data.as_ref().unwrap().0;
+        let table = &view.database.connections[0].browse.tabs.tables[0];
+        let result = &table.edits.data().unwrap().0;
         assert_eq!(result.rows.len(), 1);
         assert!(result.rows[0][0].text().contains("second"));
     });
     h.click(cx, "mongo-find-reset");
     h.update(cx, |view, _, _| {
         assert_eq!(
-            view.database.connections[0].browse.tables[0]
-                .data
-                .as_ref()
+            view.database.connections[0].browse.tabs.tables[0]
+                .edits
+                .data()
                 .unwrap()
                 .0
                 .rows
@@ -1038,7 +1042,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     h.click(cx, close);
     h.click(cx, "save-changes-discard");
     h.update(cx, |view, _, _| {
-        assert!(view.database.connections[0].browse.tables.is_empty())
+        assert!(view.database.connections[0].browse.tabs.tables.is_empty())
     });
     assert_eq!(command_count("listCollections"), reads);
     choose_tree_menu(&h, cx, row, "设计集合");
@@ -1129,7 +1133,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     assert_eq!(command_count("createIndexes"), index_writes + 1);
     h.click(cx, ("database-structure-part", 0usize));
     let temporary = h.update(cx, |view, _, _| {
-        let table = &view.database.connections[0].browse.tables[0];
+        let table = &view.database.connections[0].browse.tabs.tables[0];
         assert_eq!(table.structure_index, 0);
         assert!(
             table
@@ -1163,7 +1167,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     h.settle(cx);
     assert_eq!(command_count("dropIndexes"), drops + 1);
     h.update(cx, |view, _, _| {
-        assert!(view.database.connections[0].browse.tables.is_empty())
+        assert!(view.database.connections[0].browse.tabs.tables.is_empty())
     });
     choose_tree_menu(&h, cx, row, "设计集合");
     h.update(cx, |view, _, _| {
@@ -1259,7 +1263,7 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
     h.settle(cx);
     assert_eq!(delete_count(), before + 1);
     h.update(cx, |view, _, _| {
-        let table = &view.database.connections[0].browse.tables[0];
+        let table = &view.database.connections[0].browse.tabs.tables[0];
         assert!(
             table
                 .structure
@@ -1282,11 +1286,12 @@ fn mongo_right_click_lifecycle_targets_the_selected_database_and_collection(
         assert!(
             connection
                 .browse
+                .catalog
                 .nodes
                 .iter()
                 .all(|node| node.object.name() != "workbench_menu")
         );
-        assert!(connection.browse.tables.is_empty() && connection.query_tabs.is_empty());
+        assert!(connection.browse.tabs.tables.is_empty() && connection.query_tabs.is_empty());
         assert_eq!(connection.queries.current.len(), 1);
         assert!(!view.status.error, "{}", view.status.message);
     });

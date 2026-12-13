@@ -69,7 +69,7 @@ fn real_postgres_excel_preserves_types_and_rolls_back_import_errors(cx: &mut Tes
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, object: &Object| {
         h.update(cx, |view, _, _| {
-            Node::find(&view.database.connections[0].browse.nodes, object)
+            Node::find(&view.database.connections[0].browse.catalog.nodes, object)
                 .unwrap()
                 .element_id()
         })
@@ -280,7 +280,7 @@ fn real_postgres_table_files_round_trip_from_object_list(cx: &mut TestAppContext
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, object: &Object| {
         h.update(cx, |view, _, _| {
-            Node::find(&view.database.connections[0].browse.nodes, object)
+            Node::find(&view.database.connections[0].browse.catalog.nodes, object)
                 .unwrap()
                 .element_id()
         })

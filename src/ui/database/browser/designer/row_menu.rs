@@ -241,13 +241,13 @@ impl DatabaseView<'_> {
 impl DatabaseState {
     fn design_menu_sheet(&self) -> Option<(u64, &TableDesigner, bool)> {
         let c = &self.connections[self.index()?];
-        match c.browse.page {
+        match c.browse.tabs.page {
             DatabasePage::NewTable(k) => {
-                let d = c.browse.designs.get(&k)?;
+                let d = c.browse.tabs.designs.get(&k)?;
                 Some((d.tab_order, &d.sheet, !d.saving))
             }
             DatabasePage::Table(i) => {
-                let t = c.browse.tables.get(i)?;
+                let t = c.browse.tabs.tables.get(i)?;
                 if t.mode != TableMode::Structure {
                     return None;
                 }
@@ -255,7 +255,7 @@ impl DatabaseState {
                 Some((
                     t.tab_order,
                     sheet,
-                    !t.busy
+                    !t.busy()
                         && !t.data_pending()
                         && (sheet.driver != DriverKind::Sqlite || t.sqlite_design_writable),
                 ))

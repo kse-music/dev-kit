@@ -86,6 +86,7 @@ impl DatabaseView<'_> {
                 };
                 connection
                     .browse
+                    .catalog
                     .listed_nodes()
                     .iter()
                     .any(|node| &node.object == object)

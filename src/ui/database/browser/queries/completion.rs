@@ -177,6 +177,7 @@ impl CompletionProvider for QueryCompletion {
                     let scope = Scope::get(connection, draft);
                     let namespaces = connection
                         .browse
+                        .catalog
                         .nodes
                         .iter()
                         .filter(|node| {

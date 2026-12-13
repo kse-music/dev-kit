@@ -161,7 +161,10 @@ impl Target {
     fn ready(&self, connection: &DatabaseConnection) -> bool {
         (self.kind == DriverKind::Elasticsearch || !self.database.is_empty())
             && connection.main.connected
-            && !connection.browse.changing_database(&self.database)
+            && !connection
+                .browse
+                .operations
+                .changing_database(&self.database)
             && connection
                 .query_tabs
                 .get(&self.query)
@@ -172,7 +175,7 @@ impl Target {
         let index = self.index(state)?;
         (module == Module::Database
             && state.index() == Some(index)
-            && state.connections[index].browse.page == DatabasePage::Query(Some(self.query)))
+            && state.connections[index].browse.tabs.page == DatabasePage::Query(Some(self.query)))
         .then_some(index)
     }
 

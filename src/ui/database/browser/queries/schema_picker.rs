@@ -220,7 +220,10 @@ impl QuerySchemaPicker {
 
 impl DatabaseConnection {
     fn cached_query_schemas(&self, database: &str) -> Option<Vec<CatalogNamespace>> {
-        let node = Node::find(&self.browse.nodes, &Object::Database(database.into()))?;
+        let node = self
+            .browse
+            .catalog
+            .find(&Object::Database(database.into()))?;
         node.loaded.then(|| {
             node.children
                 .iter()

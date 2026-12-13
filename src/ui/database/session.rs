@@ -319,7 +319,7 @@ impl DatabaseActions<'_> {
             return false;
         };
         let connection = &mut self.database.connections[index];
-        let browser::DatabasePage::Query(query) = connection.browse.page else {
+        let browser::DatabasePage::Query(query) = connection.browse.tabs.page else {
             return false;
         };
         let kind = connection.profile.config.kind();
@@ -331,7 +331,7 @@ impl DatabaseActions<'_> {
             let database = query
                 .map(|i| connection.queries.current[&i].database.clone())
                 .unwrap_or_else(|| connection.profile.config.database());
-            if connection.browse.changing_database(&database) {
+            if connection.browse.operations.changing_database(&database) {
                 return false;
             }
         }
@@ -412,11 +412,11 @@ impl DatabaseActions<'_> {
                     && pane.execution.error.is_none())
                 .then(|| pane.refresh_catalog_after_run.clone())
                 .flatten();
-                if query.is_none()
-                    && !pane.connected
-                    && connection.browse.page == browser::DatabasePage::Query(None)
-                {
-                    connection.browse.page = browser::DatabasePage::Objects;
+                if query.is_none() && !pane.connected {
+                    connection
+                        .browse
+                        .tabs
+                        .deactivate(browser::DatabasePage::Query(None));
                 }
                 if let Some(folder) = refresh {
                     this.database_actions().load_database_catalog(
@@ -439,7 +439,7 @@ impl DatabaseActions<'_> {
             return;
         };
         let connection = &mut self.database.connections[index];
-        let browser::DatabasePage::Query(query) = connection.browse.page else {
+        let browser::DatabasePage::Query(query) = connection.browse.tabs.page else {
             return;
         };
         let id = connection.profile.id.clone();
@@ -679,7 +679,7 @@ mod command_tests {
                 schema: Some("READER".into()),
                 ..SqlDraft::default()
             });
-            connection.browse.page = DatabasePage::Query(Some(key));
+            connection.browse.tabs.page = DatabasePage::Query(Some(key));
             let mut pane = CommandPane::new(
                 connection.profile.id.clone(),
                 Some(key),

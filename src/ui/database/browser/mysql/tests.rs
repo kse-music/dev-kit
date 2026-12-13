@@ -62,7 +62,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     choose_connection_menu(&h, cx, 0, "打开连接");
     let locate = |cx: &mut TestAppContext, object: &Object| {
         h.update(cx, |wb, _, _| {
-            Node::find(&wb.database.connections[0].browse.nodes, object)
+            Node::find(&wb.database.connections[0].browse.catalog.nodes, object)
                 .unwrap()
                 .element_id()
         })
@@ -85,7 +85,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.click(cx, node);
     let source = item(Section::Views, "source_view", false);
     h.update(cx, |wb, _, _| {
-        let entry = Node::find(&wb.database.connections[0].browse.nodes, &source).unwrap();
+        let entry = Node::find(&wb.database.connections[0].browse.catalog.nodes, &source).unwrap();
         assert_eq!(entry.details, ["是"]);
     });
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "设计视图");
@@ -123,7 +123,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.answer_confirmation(cx, "删除视图");
     h.settle(cx);
     h.update(cx, |wb, _, _| {
-        assert!(Node::find(&wb.database.connections[0].browse.nodes, &source).is_none());
+        assert!(Node::find(&wb.database.connections[0].browse.catalog.nodes, &source).is_none());
     });
     let node = locate(cx, &views);
     choose_tree_menu(&h, cx, node, "新建视图…");
@@ -152,7 +152,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     let function = item(Section::Functions, "bump", false);
     let procedure = item(Section::Functions, "sample", true);
     h.update(cx, |wb, _, _| {
-        let nodes = &wb.database.connections[0].browse.nodes;
+        let nodes = &wb.database.connections[0].browse.catalog.nodes;
         let function = Node::find(nodes, &function).unwrap();
         assert_eq!(&function.details[1..], ["函数", "是", "fixture"]);
         assert_eq!(
@@ -189,7 +189,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.answer_confirmation(cx, "删除函数");
     h.settle(cx);
     h.update(cx, |wb, _, _| {
-        let nodes = &wb.database.connections[0].browse.nodes;
+        let nodes = &wb.database.connections[0].browse.catalog.nodes;
         assert!(Node::find(nodes, &function).is_none());
         assert!(Node::find(nodes, &procedure).is_some());
     });
@@ -199,9 +199,9 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.click(cx, node.clone());
     h.update(cx, |wb, w, _| {
         let c = &wb.database.connections[0];
-        assert_eq!(c.browse.selected.as_ref(), Some(&queries));
+        assert_eq!(c.browse.catalog.selected.as_ref(), Some(&queries));
         assert_eq!(
-            Node::find(&c.browse.nodes, &queries)
+            Node::find(&c.browse.catalog.nodes, &queries)
                 .unwrap()
                 .children
                 .len(),
@@ -248,7 +248,7 @@ fn mysql_view_routine_and_saved_query_actions(cx: &mut TestAppContext) {
     h.update(cx, |wb, _, _| {
         let c = &wb.database.connections[0];
         assert!(!c.queries.current.contains_key(&0) && !c.query_tabs.contains_key(&0));
-        assert!(Node::find(&c.browse.nodes, &delete).is_none());
+        assert!(Node::find(&c.browse.catalog.nodes, &delete).is_none());
         assert!(c.query_tabs[&1].connected && c.query_tabs[&2].connected);
         assert!(c.queries.current[&1].command.contains("(4)"));
         assert!(c.queries.current[&2].command.contains("CALL"));
@@ -349,7 +349,7 @@ fn mysql_table_files_use_object_list_menus_and_roll_back_errors(cx: &mut TestApp
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, object: &Object| {
         h.update(cx, |view, _, _| {
-            Node::find(&view.database.connections[0].browse.nodes, object)
+            Node::find(&view.database.connections[0].browse.catalog.nodes, object)
                 .unwrap()
                 .element_id()
         })
@@ -488,7 +488,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, object: &Object| {
         h.update(cx, |v, _, _| {
-            Node::find(&v.database.connections[0].browse.nodes, object)
+            Node::find(&v.database.connections[0].browse.catalog.nodes, object)
                 .unwrap()
                 .element_id()
         })
@@ -504,12 +504,12 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开视图");
     h.update(cx, |view, window, cx| {
         let c = &view.database.connections[0];
-        let table = &c.browse.tables[c.browse.active_table().unwrap()];
+        let table = c.browse.tabs.active_table().unwrap();
         assert!(
             table.sql_view
                 && table
-                    .draft
-                    .as_ref()
+                    .edits
+                    .draft()
                     .unwrap()
                     .metadata
                     .read_only_reason
@@ -527,7 +527,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     });
     let list_row = h.update(cx, |v, _, _| {
         let c = &v.database.connections[0];
-        Node::find(&c.browse.nodes, &folder(Section::Tables))
+        Node::find(&c.browse.catalog.nodes, &folder(Section::Tables))
             .unwrap()
             .children
             .iter()
@@ -546,7 +546,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     h.settle(cx);
     h.update(cx, |v, _, cx| {
         let b = &v.database.connections[0].browse;
-        let t = &b.tables[b.active_table().unwrap()];
+        let t = b.tabs.active_table().unwrap();
         assert_eq!(
             t.grid.read(cx).delegate().data.rows,
             [vec![Cell::Text("2".into()), Cell::Text("second".into())]]
@@ -562,7 +562,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     h.settle(cx);
     h.update(cx, |v, _, cx| {
         let b = &v.database.connections[0].browse;
-        let t = &b.tables[b.active_table().unwrap()];
+        let t = b.tabs.active_table().unwrap();
         assert_eq!(t.grid.read(cx).delegate().data.rows[0][0].text(), "2");
     });
     h.click(cx, "mysql-reset-find");
@@ -580,7 +580,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     let count = |cx: &mut TestAppContext| {
         h.update(cx, |v, _, cx| {
             let c = &v.database.connections[0];
-            let page = &c.browse.tables[c.browse.active_table().unwrap()];
+            let page = c.browse.tabs.active_table().unwrap();
             assert!(page.error.is_none(), "{:?}", page.error);
             page.grid.read(cx).delegate().data.rows.clone()
         })
@@ -671,7 +671,7 @@ fn mysql_menus_open_database_objects_filter_cells_and_run_selected_sql(cx: &mut 
     h.update(cx, |view, _, _| {
         assert!(
             Node::find(
-                &view.database.connections[0].browse.nodes,
+                &view.database.connections[0].browse.catalog.nodes,
                 &Object::Database(scratch)
             )
             .is_none()

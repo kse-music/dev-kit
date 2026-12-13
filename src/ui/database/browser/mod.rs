@@ -14,6 +14,7 @@ use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMe
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 mod catalog;
+mod catalog_state;
 mod console;
 mod designer;
 mod editing;
@@ -34,6 +35,7 @@ mod result_preview_tests;
 mod row_clipboard;
 mod script_window;
 mod sqlite;
+mod tab_state;
 mod table_actions;
 mod table_data;
 mod table_transaction;
@@ -46,17 +48,20 @@ mod tests;
 mod transfer;
 mod tree;
 
+use catalog_state::CatalogState;
 use designer::{NewTableDesign, TableDesigner};
 use devkit::database::catalog::mysql_catalog::{
     DefinitionKind, Find as MysqlFind, Request as MysqlRequest,
 };
-use editing::{CellEditor, TableDraft};
+use editing::{CellEditor, TableDraft, TableEdits};
 use elasticsearch::ElasticsearchFindControls;
 use objects::{CatalogClass, CatalogEditor, object_form, object_icon};
 use queries::query_object;
 pub(in crate::ui) use queries::sql_completion_bindings;
 pub(super) use queries::{Chat2dbSidebar, QuerySchemaPicker};
 use redis::{RedisFilter, RedisFilterControls};
+pub(super) use tab_state::DatabasePage;
+use tab_state::{BrowserTabs, CloseState};
 use table_actions::{TableRename, TableTarget};
 
 const TREE_ROW_HEIGHT: Pixels = px(20.);
@@ -675,8 +680,9 @@ impl DatabaseConnection {
 
     fn new_query_item(&self, view: &WeakEntity<Workbench>, database: &str) -> PopupMenuItem {
         let id = self.profile.id.clone();
-        let disabled =
-            !self.main.connected || self.main.working() || self.browse.changing_database(database);
+        let disabled = !self.main.connected
+            || self.main.working()
+            || self.browse.operations.changing_database(database);
         let generation = self.generation;
         let database = database.to_owned();
         tree_menu_item(
@@ -702,7 +708,9 @@ impl DatabaseConnection {
         self.main.connected
             && !self.browse.working()
             && database.is_none_or(|name| {
-                Node::find(&self.browse.nodes, &Object::Database(name.to_owned()))
+                self.browse
+                    .catalog
+                    .find(&Object::Database(name.to_owned()))
                     .is_some_and(|node| node.loaded)
             })
     }
@@ -778,12 +786,16 @@ impl DatabaseConnection {
                 name: schema.clone(),
             };
             return !self.is_pg_relation(table)
-                && !Node::find(&self.browse.nodes, &owner).is_some_and(|node| node.system);
+                && !self
+                    .browse
+                    .catalog
+                    .find(&owner)
+                    .is_some_and(|node| node.system);
         }
         !(kind == DriverKind::Dameng && (table.database == "SYS" || self.is_pg_relation(table)))
     }
 
-    fn sql_sections(&mut self, database: &str, tables: Vec<Node>) -> Vec<Node> {
+    fn sql_sections(&self, database: &str, tables: Vec<Node>) -> Vec<Node> {
         let mut tables = tables;
         let sections: &[Section] = if self.profile.config.kind() == DriverKind::Sqlite {
             &[
@@ -855,11 +867,10 @@ struct TablePage {
     show_find: bool,
     show_columns: bool,
     row_size: ComponentSize,
-    transaction: Option<devkit::database::catalog::transaction::TableTransaction>,
     hidden_columns: std::collections::HashSet<String>,
     token: u64,
     mode: TableMode,
-    data: Option<(ResultSet, u64, bool)>,
+    edits: TableEdits,
     page_cursors: Option<devkit::database::catalog::PageCursors>,
     structure: Option<(ResultSet, ResultSet)>,
     sqlite_design_writable: bool,
@@ -867,12 +878,9 @@ struct TablePage {
     structure_index: usize,
     designer: Option<TableDesigner>,
     grid: Entity<TableState<ResultGrid>>,
-    busy: bool,
+    page_busy: bool,
     error: Option<String>,
-    draft: Option<TableDraft>,
     editor: Option<CellEditor>,
-    submitting: bool,
-    uncertain: bool,
     notice: Option<String>,
     _selection: Subscription,
 }
@@ -933,19 +941,16 @@ impl TablePage {
 
     fn selected_data(&self) -> ResultSet {
         match self.mode {
-            TableMode::Data => self
-                .draft
-                .as_ref()
-                .map_or_else(ResultSet::default, |draft| {
-                    let data = draft.display();
-                    if self.mongo_fields && draft.kind == DriverKind::Mongodb {
-                        mongodb::document_fields(data)
-                    } else if draft.kind == DriverKind::Elasticsearch {
-                        elasticsearch::document_fields(data)
-                    } else {
-                        data
-                    }
-                }),
+            TableMode::Data => self.edits.draft().map_or_else(ResultSet::default, |draft| {
+                let data = draft.display();
+                if self.mongo_fields && draft.kind == DriverKind::Mongodb {
+                    mongodb::document_fields(data)
+                } else if draft.kind == DriverKind::Elasticsearch {
+                    elasticsearch::document_fields(data)
+                } else {
+                    data
+                }
+            }),
             TableMode::Structure => self
                 .structure
                 .as_ref()
@@ -980,19 +985,16 @@ impl TablePage {
             grid.delegate_mut().table_data = self.mode == TableMode::Data;
             grid.delegate_mut().inline_cell = self.editor.as_ref().map(CellEditor::inline_input);
             grid.delegate_mut().default_cells = self
-                .draft
-                .as_ref()
+                .edits
+                .draft()
                 .filter(|draft| self.mode == TableMode::Data && draft.kind.is_sql())
                 .map(TableDraft::default_cells)
                 .unwrap_or_default();
             grid.delegate_mut().compact_json = self.mode == TableMode::Data
-                && self
-                    .draft
-                    .as_ref()
-                    .is_some_and(|draft| !draft.kind.is_sql());
+                && self.edits.draft().is_some_and(|draft| !draft.kind.is_sql());
             grid.delegate_mut().row_marks = if self.mode == TableMode::Data {
-                self.draft
-                    .as_ref()
+                self.edits
+                    .draft()
                     .map(TableDraft::marks)
                     .unwrap_or_default()
             } else {
@@ -1001,8 +1003,16 @@ impl TablePage {
             grid.refresh(cx);
         });
     }
+    fn busy(&self) -> bool {
+        self.page_busy || self.edits.submitting()
+    }
+
+    fn edit_locked(&self) -> bool {
+        self.busy() || self.edits.uncertain()
+    }
+
     fn pending(&self) -> bool {
-        self.data_pending() || self.transaction.is_some() || self.design_dirty()
+        self.data_pending() || self.edits.transaction().is_some() || self.design_dirty()
     }
     fn design_dirty(&self) -> bool {
         self.designer.as_ref().is_some_and(TableDesigner::dirty)
@@ -1012,47 +1022,60 @@ impl TablePage {
                 .is_some_and(mongodb::CollectionDesigner::dirty)
     }
     fn data_pending(&self) -> bool {
-        self.draft.as_ref().is_some_and(TableDraft::pending)
-            || self.editor.is_some()
-            || self.uncertain
+        self.edits.pending() || self.editor.is_some()
     }
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum DatabasePage {
-    #[default]
-    Objects,
-    Query(Option<usize>),
-    Table(usize),
-    NewTable(usize),
-    NewCollection(usize),
-    CatalogEditor(usize),
-}
+
 #[derive(Default)]
 pub(super) struct ConnectionBrowser {
-    mongo_show_system: bool,
-    pg_function_loading: bool,
-    rename: Option<TableRename>,
-    changing_table: Option<TableRef>,
     session: Option<Browser>,
-    expanded: bool,
-    loading: bool,
-    error: Option<String>,
-    nodes: Vec<Node>,
-    selected: Option<Object>,
-    list_selection: Option<Object>,
-    index_panel: Option<elasticsearch::IndexPanel>,
-    index_alias_write: bool,
-    tables: Vec<TablePage>,
-    designs: BTreeMap<usize, NewTableDesign>,
-    design_column_widths: BTreeMap<(usize, usize), f32>,
-    design_column_resize_origin: Option<Pixels>,
-    new_collections: BTreeMap<usize, mongodb::NewCollectionDraft>,
-    next_design: usize,
-    catalog_editors: BTreeMap<usize, CatalogEditor>,
-    next_catalog_editor: usize,
-    pub(super) page: DatabasePage,
+    pub(super) catalog: CatalogState,
+    pub(super) tabs: BrowserTabs,
+    pub(super) operations: BrowserOperations,
 }
+
 impl ConnectionBrowser {
+    fn can_change_table(&self, table: &TableRef, saving_design: bool) -> bool {
+        self.operations.changing_table.is_none()
+            && !self.catalog.is_loading()
+            && !self.tabs.tables.iter().any(|t| {
+                &t.object == table
+                    && (t.busy()
+                        || t.data_pending()
+                        || t.edits.transaction().is_some()
+                        || (!saving_design && t.design_dirty()))
+            })
+    }
+
+    pub(super) fn pending(&self, cx: &App) -> bool {
+        self.tabs.pending(cx)
+    }
+
+    pub(super) fn submitting(&self) -> bool {
+        self.operations.submitting() || self.tabs.submitting()
+    }
+
+    pub(super) fn working(&self) -> bool {
+        self.operations.working() || self.catalog.is_loading() || self.tabs.working()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BrowserOperations {
+    changing_table: Option<TableRef>,
+    index_alias_write: bool,
+    routine_loading: bool,
+}
+
+impl BrowserOperations {
+    fn submitting(&self) -> bool {
+        self.changing_table.is_some() || self.index_alias_write
+    }
+
+    fn working(&self) -> bool {
+        self.submitting() || self.routine_loading
+    }
+
     pub(super) fn changing_database(&self, database: &str) -> bool {
         self.changing_table
             .as_ref()
@@ -1062,88 +1085,8 @@ impl ConnectionBrowser {
     fn changing_object(&self, table: &TableRef) -> bool {
         self.changing_table.as_ref() == Some(table) || self.changing_database(&table.database)
     }
-    pub(super) fn clear_selection(&mut self) {
-        self.selected = None;
-        self.list_selection = None;
-        self.index_panel = None;
-        self.rename = None;
-    }
-    fn retain_catalog_selection(&mut self) {
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|object| Node::find(&self.nodes, object).is_none())
-        {
-            self.clear_selection();
-        } else if self.list_selection.as_ref().is_some_and(|object| {
-            !self
-                .listed_nodes()
-                .iter()
-                .any(|node| &node.object == object)
-        }) {
-            self.list_selection = None;
-            self.index_panel = None;
-            self.rename = None;
-        }
-    }
-    pub(super) fn pending(&self, cx: &App) -> bool {
-        self.tables.iter().any(TablePage::pending)
-            || self.designs.values().any(|d| d.edited(cx))
-            || self.new_collections.values().any(|d| d.edited(cx))
-            || self.catalog_editors.values().any(|editor| editor.dirty(cx))
-    }
-    pub(super) fn submitting(&self) -> bool {
-        self.changing_table.is_some()
-            || self.index_alias_write
-            || self.catalog_editors.values().any(|editor| editor.busy)
-            || self.tables.iter().any(|table| table.submitting)
-    }
-
-    pub(super) fn working(&self) -> bool {
-        self.submitting()
-            || self.pg_function_loading
-            || self.loading
-            || self.nodes.iter().any(Node::loading)
-            || self.tables.iter().any(|table| table.busy)
-    }
-    fn active_table(&self) -> Option<usize> {
-        if let DatabasePage::Table(index) = self.page {
-            Some(index)
-        } else {
-            None
-        }
-    }
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) -> bool {
-        if let DatabasePage::NewCollection(key) = self.page
-            && let Some(draft) = self.new_collections.get(&key)
-        {
-            draft.focus.focus(window, cx);
-            return true;
-        }
-        if let DatabasePage::CatalogEditor(key) = self.page
-            && let Some(draft) = self.catalog_editors.get(&key)
-        {
-            draft.focus(window, cx);
-            return true;
-        }
-        if let DatabasePage::NewTable(key) = self.page
-            && let Some(design) = self.designs.get(&key)
-        {
-            design.name.read(cx).focus_handle(cx).focus(window, cx);
-            return true;
-        }
-        if let Some(table) = self.active_table().and_then(|index| self.tables.get(index)) {
-            if let Some(editor) = &table.editor {
-                editor.focus_handle(cx).focus(window, cx);
-                return true;
-            }
-            table.grid.read(cx).focus_handle(cx).focus(window, cx);
-            true
-        } else {
-            false
-        }
-    }
 }
+
 pub(super) struct GroupEditor {
     member: Option<String>,
     id: Option<String>,
@@ -1184,7 +1127,7 @@ impl Workbench {
         if !connection.main.connected {
             self.database_actions().connect_database(&id, window, cx);
         } else {
-            connection.browse.expanded = !connection.browse.expanded;
+            connection.browse.catalog.expanded = !connection.browse.catalog.expanded;
             self.database.sidebar.connection_focus.focus(window, cx);
         }
         self.persist(cx);
@@ -1205,18 +1148,9 @@ impl DatabaseActions<'_> {
             return;
         };
         let connection = &mut self.database.connections[index];
-        connection.browse.selected = Some(object.clone());
-        connection.browse.list_selection = None;
-        connection.browse.rename = None;
-        connection.browse.page = DatabasePage::Objects;
-        if let Some(node) = Node::find_mut(&mut connection.browse.nodes, &object) {
-            let expandable = object.can_expand_in_tree();
-            if expandable && toggle {
-                node.expanded = !node.loaded || !node.expanded;
-            }
-            if (!expandable || node.expanded) && !node.loaded && !node.loading {
-                self.load_database_catalog(id, Some(object), window, cx);
-            }
+        connection.browse.tabs.page = DatabasePage::Objects;
+        if connection.browse.catalog.select(&object, toggle) {
+            self.load_database_catalog(id, Some(object), window, cx);
         }
         cx.notify();
     }
@@ -1232,7 +1166,7 @@ impl DatabaseActions<'_> {
             return;
         };
         let connection = &mut self.database.connections[index];
-        let Some(node) = Node::find_id_mut(&mut connection.browse.nodes, node_id) else {
+        let Some(node) = Node::find_id_mut(&mut connection.browse.catalog.nodes, node_id) else {
             return;
         };
         if !connection.main.connected || node.loaded == open || node.loading {
@@ -1261,7 +1195,7 @@ impl DatabaseActions<'_> {
         };
         self.database.active = Some(id.to_owned());
         self.database.selected_group = None;
-        self.database.connections[index].browse.page = page;
+        self.database.connections[index].browse.tabs.page = page;
         self.database.focus(window, cx);
         cx.notify();
     }
@@ -1284,15 +1218,14 @@ impl DatabaseActions<'_> {
                     return;
                 };
                 let connection = &mut self.database.connections[index];
-                if connection.main.working() {
+                if connection.tab_close_state(page, cx) == CloseState::Blocked {
                     return;
                 }
                 connection.main.tab_order = None;
-                if connection.browse.page == page {
-                    connection.browse.page = DatabasePage::Objects;
-                    if self.database.active.as_deref() == Some(id) {
-                        self.database.focus(window, cx);
-                    }
+                if connection.browse.tabs.deactivate(page)
+                    && self.database.active.as_deref() == Some(id)
+                {
+                    self.database.focus(window, cx);
                 }
                 cx.notify();
             }
@@ -1307,7 +1240,7 @@ impl DatabaseView<'_> {
             .database
             .index()
             .map_or(DatabasePage::Objects, |index| {
-                self.database.connections[index].browse.page
+                self.database.connections[index].browse.tabs.page
             });
         let mut tabs = Vec::new();
         for connection in &self.database.connections {
@@ -1341,7 +1274,8 @@ impl DatabaseView<'_> {
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(index) = this.database.index() {
-                            this.database.connections[index].browse.page = DatabasePage::Objects;
+                            this.database.connections[index].browse.tabs.page =
+                                DatabasePage::Objects;
                             this.database.focus(window, cx);
                             cx.notify();
                         }
@@ -1392,7 +1326,7 @@ impl DatabaseView<'_> {
                         None,
                     ),
                     DatabasePage::Table(index) => {
-                        let table = &browse.tables[index];
+                        let table = &browse.tabs.tables[index];
                         (
                             ("database-table-page", index).into(),
                             ("database-close-table", index).into(),
@@ -1409,7 +1343,7 @@ impl DatabaseView<'_> {
                         None,
                     ),
                     DatabasePage::NewCollection(key) => {
-                        let draft = &browse.new_collections[&key];
+                        let draft = &browse.tabs.new_collections[&key];
                         (
                             ("database-new-collection-page", key).into(),
                             ("database-close-collection-design", key).into(),
@@ -1421,7 +1355,7 @@ impl DatabaseView<'_> {
                     DatabasePage::CatalogEditor(key) => (
                         ("database-catalog-editor-page", key).into(),
                         ("database-close-catalog-editor", key).into(),
-                        browse.catalog_editors[&key].tab_label(cx),
+                        browse.tabs.catalog_editors[&key].tab_label(cx),
                         false,
                         None,
                     ),
@@ -1442,7 +1376,7 @@ impl DatabaseView<'_> {
                 .border_r_1()
                 .border_color(palette.border)
                 .cursor_pointer()
-                .bg(if active && browse.page == tab {
+                .bg(if active && browse.tabs.page == tab {
                     palette.tint
                 } else {
                     palette.background

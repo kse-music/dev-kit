@@ -560,6 +560,7 @@ impl DatabaseConnection {
                     let query = input.read(cx).value().trim().to_lowercase();
                     this.database.connections[index]
                         .browse
+                        .catalog
                         .filter_list_selection(&query);
                     cx.notify();
                 }
@@ -886,18 +887,18 @@ impl DatabaseState {
         let index = self.connection_index(id)?;
         self.active = Some(id.to_owned());
         self.selected_group = None;
-        self.connections[index].browse.clear_selection();
+        self.connections[index].browse.catalog.clear_selection();
         Some(index)
     }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(form) = &self.form {
             form.name.read(cx).focus_handle(cx).focus(window, cx);
         } else if let Some(index) = self.index() {
-            if self.connections[index].browse.focus(window, cx) {
+            if self.connections[index].browse.tabs.focus(window, cx) {
                 return;
             }
             let connection = &self.connections[index];
-            if let browser::DatabasePage::Query(query) = connection.browse.page
+            if let browser::DatabasePage::Query(query) = connection.browse.tabs.page
                 && let Some(pane) = connection.pane(query)
             {
                 pane.editor.read(cx).focus_handle(cx).focus(window, cx);
@@ -977,7 +978,7 @@ impl DatabaseView<'_> {
         match self
             .database
             .index()
-            .map(|index| self.database.connections[index].browse.page)
+            .map(|index| self.database.connections[index].browse.tabs.page)
         {
             Some(browser::DatabasePage::Query(query)) => self.database_query_center(query, cx),
             Some(browser::DatabasePage::Table(_)) => self.database_table_center(cx),

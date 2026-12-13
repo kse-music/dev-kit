@@ -10,7 +10,7 @@ enum CatalogRefresh {
 impl DatabaseConnection {
     pub(super) fn catalog_refresh_node(&self, scope: Option<&Object>) -> Option<&Node> {
         let kind = self.profile.config.kind();
-        let find = |object| Node::find(&self.browse.nodes, object);
+        let find = |object| self.browse.catalog.find(object);
         match scope {
             None if kind == DriverKind::Elasticsearch => {
                 // Elasticsearch has a single virtual directory for its index list.
@@ -31,7 +31,7 @@ impl DatabaseConnection {
     }
 
     fn catalog_refresh_target(&self, scope: Option<&Object>) -> Option<CatalogRefresh> {
-        if !self.main.connected || self.browse.rename.is_some() {
+        if !self.main.connected || self.browse.catalog.rename.is_some() {
             return None;
         }
         if let Some(
@@ -45,7 +45,7 @@ impl DatabaseConnection {
             }),
         ) = scope
         {
-            Node::find(&self.browse.nodes, folder)?;
+            self.browse.catalog.find(folder)?;
             return Some(CatalogRefresh::SavedQueries(folder.clone()));
         }
         if self.browse.session.is_none() || self.browse.working() {
@@ -119,12 +119,12 @@ impl DatabaseActions<'_> {
         let browse = &self.database.connections[index].browse;
         if self.database.sidebar.tree_focus.is_focused(window)
             || self.database.sidebar.connection_focus.is_focused(window)
-            || browse.page == DatabasePage::Objects
+            || browse.tabs.page == DatabasePage::Objects
         {
             self.refresh_current_catalog(window, cx);
         } else if browse
+            .tabs
             .active_table()
-            .and_then(|i| browse.tables.get(i))
             .is_some_and(|table| table.mode == TableMode::Data)
         {
             self.refresh_database_table(0, window, cx);
@@ -139,7 +139,11 @@ impl DatabaseActions<'_> {
         cx: &mut Context<Workbench>,
     ) {
         if let Some(index) = self.database.index() {
-            let scope = self.database.connections[index].browse.selected.clone();
+            let scope = self.database.connections[index]
+                .browse
+                .catalog
+                .selected
+                .clone();
             self.refresh_catalog(index, scope.as_ref(), window, cx);
         }
     }
@@ -168,9 +172,9 @@ impl DatabaseActions<'_> {
             }
             CatalogRefresh::SavedQueries(folder) => {
                 let children = connection.saved_query_nodes(&folder);
-                if let Some(node) = Node::find_mut(&mut connection.browse.nodes, &folder) {
+                if let Some(node) = connection.browse.catalog.find_mut(&folder) {
                     node.children = children;
-                    connection.browse.retain_catalog_selection();
+                    connection.browse.catalog.retain_catalog_selection();
                     cx.notify();
                 }
             }

@@ -333,10 +333,10 @@ impl DatabaseActions<'_> {
         let Some((_, page)) = self.database.active_data_page(token) else {
             return;
         };
-        let Some(draft) = page.draft.as_ref() else {
+        let Some(draft) = page.edits.draft() else {
             return;
         };
-        if page.busy || page.uncertain || draft.metadata.read_only_reason.is_some() {
+        if page.edit_locked() || draft.metadata.read_only_reason.is_some() {
             return;
         }
         if draft.kind == DriverKind::Mongodb && self.database.mongo_document_draft(token).is_none()
@@ -347,7 +347,7 @@ impl DatabaseActions<'_> {
         if !page.finish_inline_cell(cx) {
             return;
         }
-        let draft = page.draft.as_ref().unwrap();
+        let draft = page.edits.draft().unwrap();
         let baseline = match row {
             Some(row) if row_editable(draft, row) => Some((row, draft.rows[row].clone())),
             Some(_) => return,
@@ -360,7 +360,7 @@ impl DatabaseActions<'_> {
         let values = baseline.as_ref().map(|(_, row)| &row.values);
         let kind = draft.kind;
         let adding = row.is_none();
-        let direct_save = page.transaction.is_none();
+        let direct_save = page.edits.transaction().is_none();
         let columns = draft
             .metadata
             .columns
@@ -513,14 +513,13 @@ impl DatabaseActions<'_> {
             .active_data_page(editor.token)
             .context(tr("数据页已关闭"))?;
         let draft = table
-            .draft
-            .as_ref()
+            .edits
+            .draft()
             .filter(|draft| {
-                !table.busy
-                    && !table.uncertain
+                !table.edit_locked()
                     && table.editor.is_none()
-                    && !connection.browse.changing_object(&table.object)
-                    && (!editor.direct_save || table.transaction.is_none())
+                    && !connection.browse.operations.changing_object(&table.object)
+                    && (!editor.direct_save || table.edits.transaction().is_none())
                     && draft.kind == editor.kind
                     && draft.metadata.columns.len() == values.len()
                     && draft.metadata.read_only_reason.is_none()
@@ -587,19 +586,8 @@ impl DatabaseActions<'_> {
             values = edited.values;
         }
         let table = self.database.active_database_table_mut().unwrap();
-        let draft = table.draft.as_mut().unwrap();
-        let row = if let Some((row, _)) = &editor.row {
-            draft.rows[*row].values = values;
-            *row
-        } else {
-            let row = draft.rows.len();
-            draft.rows.push(DraftRow {
-                original: None,
-                values,
-                deleted: false,
-            });
-            row
-        };
+        let draft = table.edits.draft_mut().unwrap();
+        let row = draft.stage_record(editor.row.as_ref().map(|(row, _)| *row), values);
         table.error = None;
         table.refresh_grid(cx);
         table.grid.update(cx, |grid, cx| {

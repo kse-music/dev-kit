@@ -103,7 +103,7 @@ impl CollectionDesigner {
                     .database
                     .connections
                     .iter_mut()
-                    .flat_map(|c| &mut c.browse.tables)
+                    .flat_map(|c| &mut c.browse.tabs.tables)
                 {
                     if table.token == token
                         && let Some(design) = &mut table.mongo_designer
@@ -239,13 +239,12 @@ impl DatabaseState {
     fn active_collection_design(&mut self, token: u64) -> Option<&mut CollectionDesigner> {
         let i = self.connection_index(self.active.as_deref()?)?;
         let browse = &mut self.connections[i].browse;
-        if let DatabasePage::NewCollection(key) = browse.page {
-            let draft = browse.new_collections.get_mut(&key)?;
+        if let DatabasePage::NewCollection(key) = browse.tabs.page {
+            let draft = browse.tabs.new_collections.get_mut(&key)?;
             return (key as u64 == token && !draft.saving).then_some(&mut draft.design);
         }
-        let index = browse.active_table()?;
-        let table = &mut browse.tables[index];
-        if table.token != token || table.busy || table.mode != TableMode::Structure {
+        let table = browse.tabs.active_table_mut()?;
+        if table.token != token || table.busy() || table.mode != TableMode::Structure {
             return None;
         }
         table.mongo_designer.as_mut()
@@ -301,7 +300,9 @@ impl DatabaseActions<'_> {
                 if close_after_save {
                     let owner = self.database.index().unwrap();
                     let browse = &mut self.database.connections[owner].browse;
-                    browse.remove_table_tab(browse.active_table().unwrap());
+                    browse
+                        .tabs
+                        .remove_table_tab(browse.tabs.active_table_index().unwrap());
                     self.database.focus(window, cx);
                     cx.notify();
                 }
@@ -397,7 +398,7 @@ impl DatabaseView<'_> {
             || table.unwrap().grid.read(cx).focus_handle(cx),
             |(_, d)| d.focus.clone(),
         );
-        let busy = draft.map_or_else(|| table.unwrap().busy, |(_, d)| d.saving);
+        let busy = draft.map_or_else(|| table.unwrap().busy(), |(_, d)| d.saving);
         let editable = !busy
             && target.available(connection, true)
             && (draft.is_some() || connection.mongo_collection_can_change(&target.table))

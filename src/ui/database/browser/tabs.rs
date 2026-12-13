@@ -1,11 +1,37 @@
 use super::*;
 use crate::ui::tab_menu::{TabClose, tab_close_menu};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CloseState {
-    Ready,
-    Unsaved,
-    Blocked,
+impl BrowserTabs {
+    pub(in crate::ui::database) fn focus(&self, window: &mut Window, cx: &mut App) -> bool {
+        if let DatabasePage::NewCollection(key) = self.page
+            && let Some(draft) = self.new_collections.get(&key)
+        {
+            draft.focus.focus(window, cx);
+            return true;
+        }
+        if let DatabasePage::CatalogEditor(key) = self.page
+            && let Some(draft) = self.catalog_editors.get(&key)
+        {
+            draft.focus(window, cx);
+            return true;
+        }
+        if let DatabasePage::NewTable(key) = self.page
+            && let Some(design) = self.designs.get(&key)
+        {
+            design.name.read(cx).focus_handle(cx).focus(window, cx);
+            return true;
+        }
+        if let Some(table) = self.active_table() {
+            if let Some(editor) = &table.editor {
+                editor.focus_handle(cx).focus(window, cx);
+                return true;
+            }
+            table.grid.read(cx).focus_handle(cx).focus(window, cx);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl DatabaseConnection {
@@ -20,65 +46,7 @@ impl DatabaseConnection {
                     Some((pane.tab_order?, DatabasePage::Query(Some(key))))
                 }),
             )
-            .chain(
-                self.browse
-                    .tables
-                    .iter()
-                    .enumerate()
-                    .map(|(index, table)| (table.tab_order, DatabasePage::Table(index))),
-            )
-            .chain(
-                self.browse
-                    .designs
-                    .iter()
-                    .map(|(&key, draft)| (draft.tab_order, DatabasePage::NewTable(key))),
-            )
-            .chain(
-                self.browse
-                    .new_collections
-                    .iter()
-                    .map(|(&key, draft)| (draft.tab_order, DatabasePage::NewCollection(key))),
-            )
-            .chain(
-                self.browse
-                    .catalog_editors
-                    .iter()
-                    .map(|(&key, editor)| (editor.tab_order, DatabasePage::CatalogEditor(key))),
-            )
-    }
-
-    fn tab_close_state(&self, page: DatabasePage, cx: &App) -> CloseState {
-        let (blocked, unsaved) = match page {
-            DatabasePage::Query(None) => (self.main.working(), false),
-            DatabasePage::Query(Some(key)) => (
-                self.query_tabs[&key].working(),
-                self.query_is_dirty(key, cx),
-            ),
-            DatabasePage::Table(index) => {
-                let table = &self.browse.tables[index];
-                (table.close_blocked(), table.design_dirty())
-            }
-            DatabasePage::NewTable(key) => {
-                let draft = &self.browse.designs[&key];
-                (draft.saving, draft.edited(cx))
-            }
-            DatabasePage::NewCollection(key) => {
-                let draft = &self.browse.new_collections[&key];
-                (draft.saving, draft.edited(cx))
-            }
-            DatabasePage::CatalogEditor(key) => {
-                let editor = &self.browse.catalog_editors[&key];
-                (editor.busy, editor.dirty(cx))
-            }
-            DatabasePage::Objects => unreachable!(),
-        };
-        if blocked {
-            CloseState::Blocked
-        } else if unsaved {
-            CloseState::Unsaved
-        } else {
-            CloseState::Ready
-        }
+            .chain(self.browse.tabs.pages())
     }
 }
 
@@ -90,7 +58,7 @@ impl ConnectionBrowser {
     ) {
         match page {
             DatabasePage::Table(index) => {
-                let table = &self.tables[index];
+                let table = &self.tabs.tables[index];
                 if table.es_find.is_some()
                     && let Some(session) = &self.session
                 {
@@ -110,10 +78,10 @@ impl ConnectionBrowser {
                     })
                     .detach();
                 }
-                self.remove_table_tab(index);
+                self.tabs.remove_table_tab(index);
             }
-            DatabasePage::NewTable(key) => self.remove_design(key),
-            DatabasePage::NewCollection(key) => self.remove_new_collection(key),
+            DatabasePage::NewTable(key) => self.tabs.remove_design(key),
+            DatabasePage::NewCollection(key) => self.tabs.remove_new_collection(key),
             _ => unreachable!(),
         }
     }
@@ -258,7 +226,7 @@ impl DatabaseActions<'_> {
             let id = connection.profile.id.clone();
             let generation = connection.generation;
             closed_active |=
-                self.database.active.as_deref() == Some(&id) && connection.browse.page == page;
+                self.database.active.as_deref() == Some(&id) && connection.browse.tabs.page == page;
             match page {
                 DatabasePage::Query(None) => self.close_database_page(&id, page, window, cx),
                 DatabasePage::Query(Some(key)) => self.finish_close_query(&id, key, cx),

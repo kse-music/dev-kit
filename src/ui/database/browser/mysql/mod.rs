@@ -14,10 +14,7 @@ impl DatabaseState {
         token: u64,
     ) -> Option<(&DatabaseConnection, &TablePage)> {
         let connection = self.connections.get(self.index()?)?;
-        let page = connection
-            .browse
-            .tables
-            .get(connection.browse.active_table()?)?;
+        let page = connection.browse.tabs.active_table()?;
         (connection.main.connected
             && connection.profile.config.kind().has_cell_filters()
             && page.token == token
@@ -174,8 +171,9 @@ impl DatabaseView<'_> {
         let Some((connection, page)) = entity.read(cx).database.mysql_active_page(token) else {
             return menu;
         };
-        let disabled =
-            page.busy || page.data_pending() || connection.browse.changing_object(&page.object);
+        let disabled = page.busy()
+            || page.data_pending()
+            || connection.browse.operations.changing_object(&page.object);
         let find = page.mysql_find.clone();
         let has_find = !find.filters.is_empty() || !find.order.is_empty();
         let filter_view = view.clone();
@@ -294,11 +292,13 @@ impl DatabaseConnection {
             && !name.eq_ignore_ascii_case(&self.profile.config.database())
             && !self
                 .browse
+                .tabs
                 .tables
                 .iter()
                 .any(|t| t.object.database.eq_ignore_ascii_case(name))
             && !self
                 .browse
+                .tabs
                 .designs
                 .values()
                 .any(|t| t.database.eq_ignore_ascii_case(name))
@@ -678,7 +678,10 @@ impl DatabaseActions<'_> {
             }
         };
         let index = self.database.connection_index(&target.connection).unwrap();
-        self.database.connections[index].browse.changing_table = Some(TableRef {
+        self.database.connections[index]
+            .browse
+            .operations
+            .changing_table = Some(TableRef {
             database: name.clone(),
             schema: None,
             name: String::new(),
@@ -694,7 +697,10 @@ impl DatabaseActions<'_> {
                     return;
                 }
                 let index = this.database.connection_index(&target.connection).unwrap();
-                this.database.connections[index].browse.changing_table = None;
+                this.database.connections[index]
+                    .browse
+                    .operations
+                    .changing_table = None;
                 match reply {
                     Ok(BrowseReply::Names(v)) if v.len() == 2 => {
                         if this.database.active.as_ref() == Some(&target.connection) {

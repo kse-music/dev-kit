@@ -6,10 +6,10 @@ impl DatabaseView<'_> {
         cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let connection = &self.database.connections[self.database.index().unwrap()];
-        let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
+        let table = connection.browse.tabs.active_table().unwrap();
         if table.mode == TableMode::Structure && connection.table_designer_available(&table.object)
         {
-            return self.table_designer_center(connection.browse.page, cx);
+            return self.table_designer_center(connection.browse.tabs.page, cx);
         }
         if table.mode == TableMode::Structure
             && connection.profile.config.kind() == DriverKind::Mongodb
@@ -120,11 +120,7 @@ impl DatabaseView<'_> {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(index) = this.database.index() {
                                     let connection = &mut this.database.connections[index];
-                                    if let Some(table) = connection
-                                        .browse
-                                        .active_table()
-                                        .and_then(|index| connection.browse.tables.get_mut(index))
-                                    {
+                                    if let Some(table) = connection.browse.tabs.active_table_mut() {
                                         table.structure_index = part;
                                         table.refresh_grid(cx);
                                         cx.notify();
@@ -176,7 +172,7 @@ impl DatabaseView<'_> {
             );
         }
         let has_columns = !table.grid.read(cx).delegate().data.columns.is_empty();
-        let grid_area = if table.busy {
+        let grid_area = if table.busy() {
             div()
                 .flex_1()
                 .flex()
@@ -254,8 +250,8 @@ impl DatabaseView<'_> {
         );
         if table.mode == TableMode::Data {
             let (page, count, more) = table
-                .data
-                .as_ref()
+                .edits
+                .data()
                 .map(|(result, page, more)| (*page, result.rows.len(), *more))
                 .unwrap_or((0, 0, false));
             let range = if count == 0 {
@@ -309,7 +305,7 @@ impl DatabaseView<'_> {
                                     "database-table-first",
                                     assets::IconName::ChevronsLeft,
                                     "首页",
-                                    !table.busy && !table.data_pending() && page != 0,
+                                    !table.busy() && !table.data_pending() && page != 0,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
@@ -323,7 +319,7 @@ impl DatabaseView<'_> {
                                     "database-table-prev",
                                     assets::IconName::ChevronLeft,
                                     "上一页",
-                                    !table.busy && !table.data_pending() && page != 0,
+                                    !table.busy() && !table.data_pending() && page != 0,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
@@ -337,7 +333,7 @@ impl DatabaseView<'_> {
                                     "database-table-next",
                                     assets::IconName::ChevronRight,
                                     "下一页",
-                                    !table.busy && !table.data_pending() && more,
+                                    !table.busy() && !table.data_pending() && more,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
@@ -362,7 +358,7 @@ impl DatabaseView<'_> {
             "database-table-refresh",
             assets::IconName::RefreshCw,
             "刷新",
-            !table.busy
+            !table.busy()
                 && connection.main.connected
                 && !(table.mode == TableMode::Data && table.data_pending()),
         )
@@ -442,6 +438,7 @@ impl Workbench {
         let owner = &mut self.database.connections[index];
         let Some(table) = owner
             .browse
+            .tabs
             .tables
             .iter()
             .find(|table| table.token == token && table.mode == TableMode::Data)
@@ -489,7 +486,7 @@ impl Workbench {
 impl DatabaseView<'_> {
     fn database_column_button(&self, table: &TablePage, cx: &mut Context<Workbench>) -> Button {
         let token = table.token;
-        let enabled = !table.busy && !table.grid.read(cx).delegate().data.columns.is_empty();
+        let enabled = !table.busy() && !table.grid.read(cx).delegate().data.columns.is_empty();
         Button::new("database-table-columns")
             .small()
             .ghost()
@@ -521,7 +518,7 @@ impl DatabaseView<'_> {
         let token = table.token;
         let delegate = table.grid.read(cx).delegate();
         let can_hide = delegate.columns_count(cx) > 1;
-        let can_restore = !table.busy && !table.hidden_columns.is_empty();
+        let can_restore = !table.busy() && !table.hidden_columns.is_empty();
         let rows = delegate
             .data
             .columns
@@ -532,7 +529,7 @@ impl DatabaseView<'_> {
                 let choice = name.clone();
                 let column_name = name.clone();
                 let view = view.clone();
-                let can_locate = checked && !table.busy;
+                let can_locate = checked && !table.busy();
                 div()
                     .id(("database-table-column-row", index))
                     .child(
@@ -548,7 +545,7 @@ impl DatabaseView<'_> {
                             .tooltip(name.clone())
                             .child(div().text_ellipsis().child(name.clone()))
                             .checked(checked)
-                            .disabled(table.busy || (checked && !can_hide))
+                            .disabled(table.busy() || (checked && !can_hide))
                             .on_change(cx.listener(move |this, _, _, cx| {
                                 this.database_actions().toggle_table_column(
                                     token,
@@ -603,7 +600,7 @@ impl DatabaseState {
     fn locate_table_column(&self, token: u64, name: &str, cx: &mut App) {
         let Some((_, table)) = self
             .active_data_page(token)
-            .filter(|(_, table)| !table.busy)
+            .filter(|(_, table)| !table.busy())
         else {
             return;
         };
@@ -627,7 +624,7 @@ impl DatabaseActions<'_> {
         let Some(table) = self
             .database
             .active_database_table_mut()
-            .filter(|table| table.token == token && table.mode == TableMode::Data && !table.busy)
+            .filter(|table| table.token == token && table.mode == TableMode::Data && !table.busy())
         else {
             return;
         };

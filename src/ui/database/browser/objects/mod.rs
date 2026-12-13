@@ -26,59 +26,8 @@ pub(super) fn object_icon(kind: DriverKind) -> assets::IconName {
     }
 }
 
-impl ConnectionBrowser {
-    pub(in crate::ui::database) fn filter_list_selection(&mut self, query: &str) {
-        if self
-            .list_selection
-            .as_ref()
-            .is_some_and(|object| !object.matches_object_search(query))
-        {
-            self.list_selection = None;
-            self.index_panel = None;
-            self.rename = None;
-        }
-    }
-
-    pub(super) fn listed_nodes(&self) -> &[Node] {
-        let Some(node) = self
-            .selected
-            .as_ref()
-            .and_then(|selected| Node::find(&self.nodes, selected))
-        else {
-            return &[];
-        };
-        match node.children.as_slice() {
-            [folder, ..]
-                if matches!(node.object, Object::Schema { .. })
-                    && matches!(
-                        folder.object,
-                        Object::PgFolder {
-                            section: Section::Tables,
-                            ..
-                        }
-                    ) =>
-            {
-                &folder.children
-            }
-            [folder, ..]
-                if matches!(node.object, Object::Database(_))
-                    && matches!(
-                        folder.object,
-                        Object::Folder {
-                            section: Section::Tables | Section::Collections | Section::Keys,
-                            ..
-                        }
-                    ) =>
-            {
-                &folder.children
-            }
-            children => children,
-        }
-    }
-}
-
 impl Object {
-    fn matches_object_search(&self, query: &str) -> bool {
+    pub(super) fn matches_object_search(&self, query: &str) -> bool {
         query.is_empty() || self.name().to_lowercase().contains(query)
     }
 }
@@ -93,6 +42,7 @@ impl DatabaseConnection {
         cx: &App,
     ) -> Option<&Object> {
         self.browse
+            .catalog
             .list_selection
             .as_ref()
             .filter(|object| object.matches_object_search(&self.object_search_text(cx)))
@@ -171,7 +121,7 @@ impl Workbench {
         };
         let connection = &self.database.connections[index];
         let rows = if connection.main.connected {
-            connection.browse.listed_nodes()
+            connection.browse.catalog.listed_nodes()
         } else {
             &[]
         };
@@ -245,9 +195,9 @@ impl DatabaseView<'_> {
         let connection = self.database.index().map(|i| &self.database.connections[i]);
         let online = connection.filter(|c| c.main.connected);
         let kind = connection.map(|c| c.profile.config.kind());
-        let selected = online.and_then(|c| Some((c, c.browse.selected.as_ref()?)));
+        let selected = online.and_then(|c| Some((c, c.browse.catalog.selected.as_ref()?)));
         let selected_node =
-            selected.and_then(|(c, object)| Some((c, Node::find(&c.browse.nodes, object)?)));
+            selected.and_then(|(c, object)| Some((c, c.browse.catalog.find(object)?)));
         let schemas = kind.is_some_and(DriverKind::has_schema_catalog)
             && selected_node
                 .is_some_and(|(_, node)| node.loaded && matches!(node.object, Object::Database(_)));
@@ -267,12 +217,12 @@ impl DatabaseView<'_> {
             )
         );
         let catalog_status = online.and_then(|c| {
-            let scope = c.browse.selected.as_ref();
+            let scope = c.browse.catalog.selected.as_ref();
             let target = c.catalog_refresh_node(scope);
-            let (loading, error) = target
-                .map_or((c.browse.loading, c.browse.error.as_ref()), |node| {
-                    (node.loading, node.error.as_ref())
-                });
+            let (loading, error) = target.map_or(
+                (c.browse.catalog.loading, c.browse.catalog.error.as_ref()),
+                |node| (node.loading, node.error.as_ref()),
+            );
             if loading {
                 Some(("正在加载目录…".to_owned(), palette.muted, None))
             } else {
@@ -392,7 +342,7 @@ impl DatabaseView<'_> {
                             })
                     }),
             );
-        let rows = online.map_or(&[][..], |c| c.browse.listed_nodes());
+        let rows = online.map_or(&[][..], |c| c.browse.catalog.listed_nodes());
         let query = online.map_or_else(String::new, |c| c.object_search_text(cx));
         let hide_system = schemas
             && online.is_some_and(|c| c.profile.config.system_objects_visibility() == Some(false));
@@ -416,7 +366,7 @@ impl DatabaseView<'_> {
                     return Vec::new();
                 };
                 let connection = &this.database.connections[index];
-                let nodes = connection.browse.listed_nodes();
+                let nodes = connection.browse.catalog.listed_nodes();
                 let table_view = this.database_view();
                 let palette = Palette::new(table_view.dark);
                 range
@@ -426,7 +376,8 @@ impl DatabaseView<'_> {
                         let name_editor = table_view.table_name_editor(connection, &object, cx);
                         let editing = name_editor.is_some();
                         let schema = matches!(object, Object::Schema { .. });
-                        let selected = connection.browse.list_selection.as_ref() == Some(&object);
+                        let selected =
+                            connection.browse.catalog.list_selection.as_ref() == Some(&object);
                         let icon = if let Some(section) = section.as_ref().filter(|_| names_only) {
                             section.icon()
                         } else if schema {
@@ -494,10 +445,10 @@ impl DatabaseView<'_> {
                                         move |this, event: &ClickEvent, window, cx| {
                                             if let Some(index) = this.database.index() {
                                                 this.database.objects_focus.focus(window, cx);
-                                                let browse =
-                                                    &mut this.database.connections[index].browse;
-                                                browse.rename = None;
-                                                browse.list_selection = Some(object.clone());
+                                                this.database.connections[index]
+                                                    .browse
+                                                    .catalog
+                                                    .select_list_item(object.clone());
                                                 if event.click_count() == 2 {
                                                     this.database_actions().open_list_selection(
                                                         TableMode::Data,
@@ -739,7 +690,9 @@ impl DatabaseView<'_> {
                                 "database-object-refresh",
                                 assets::IconName::RefreshCw,
                                 "刷新",
-                                connection.can_refresh_catalog(connection.browse.selected.as_ref()),
+                                connection.can_refresh_catalog(
+                                    connection.browse.catalog.selected.as_ref(),
+                                ),
                             )
                             .tooltip(format!(
                                 "{} ({})",

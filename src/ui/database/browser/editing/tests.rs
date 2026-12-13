@@ -62,6 +62,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             if kind == DriverKind::Redis {
                 let names: Vec<_> = connection
                     .browse
+                    .catalog
                     .nodes
                     .iter()
                     .map(|node| node.object.name())
@@ -87,7 +88,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             if kind == DriverKind::Mongodb {
                 assert_eq!(data.columns, ["_id", "name", "counter", "nested"]);
                 assert_eq!(data.rows[0][1].text(), "hello");
-                let original = page.draft.as_ref().unwrap().mongo_document(0).unwrap();
+                let original = page.edits.draft().unwrap().mongo_document(0).unwrap();
                 let mut value: serde_json::Value = serde_json::from_str(original).unwrap();
                 value["name"] = serde_json::json!("GUI暂存");
                 return value.to_string();
@@ -97,7 +98,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
                 "GUI暂存".into()
             } else {
                 assert_eq!(data.columns, ["_id", "name", "counter"]);
-                let original = page.data.as_ref().unwrap().0.rows[0][1].text();
+                let original = page.edits.data().unwrap().0.rows[0][1].text();
                 let mut value: serde_json::Value = serde_json::from_str(&original).unwrap();
                 value["name"] = serde_json::json!("GUI暂存");
                 value.to_string()
@@ -315,7 +316,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             let before = mongo.server.trace.lock().unwrap().len();
             h.update(cx, |view, window, cx| {
                 let page = view.database.active_database_table_mut().unwrap();
-                assert!(page.uncertain);
+                assert!(page.edits.uncertain());
                 assert!(page.error.as_ref().unwrap().contains("已有 1 项"));
                 view.database_actions().submit_database_rows(window, cx);
             });
@@ -325,7 +326,7 @@ fn nosql_record_save_writes_immediately_and_batch_keeps_partial_results(cx: &mut
             h.click(cx, "database-table-refresh");
             h.update(cx, |view, _, cx| {
                 let page = view.database.active_database_table_mut().unwrap();
-                assert!(!page.uncertain);
+                assert!(!page.edits.uncertain());
                 assert_eq!(page.grid.read(cx).delegate().data.rows.len(), 1);
             });
         }
@@ -512,8 +513,8 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
             view.database
                 .active_database_table_mut()
                 .unwrap()
-                .draft
-                .as_ref()
+                .edits
+                .draft()
                 .unwrap()
                 .changes()
                 .len(),
@@ -556,7 +557,7 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     assert_eq!(read_row(), (String::new(), vec![0, 255], None));
     h.update(cx, |view, _, cx| {
         let page = view.database.active_database_table_mut().unwrap();
-        assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
+        assert_eq!(page.edits.draft().unwrap().changes().len(), 1);
         let grid = page.grid.read(cx);
         assert_eq!(
             &grid.delegate().data.rows[0][1..4],
@@ -638,7 +639,7 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     assert_eq!(read_other(), "external change");
     h.update(cx, |view, window, cx| {
         let page = view.database.active_database_table_mut().unwrap();
-        assert_eq!(page.draft.as_ref().unwrap().changes().len(), 1);
+        assert_eq!(page.edits.draft().unwrap().changes().len(), 1);
         assert_eq!(
             page.grid.read(cx).delegate().data.rows[1][1].text(),
             "新增时也要保留的暂存"
@@ -683,6 +684,99 @@ fn sqlite_record_save_preserves_other_drafts_and_rejected_input(cx: &mut TestApp
     h.click(cx, "database-table-transaction-commit");
     assert_eq!(read_row().0, "事务内编辑");
     assert_eq!(record_count(), 4);
+}
+
+#[gpui_kit::test]
+fn sqlite_rejected_transaction_keeps_both_edits_on_the_original_tab(cx: &mut TestAppContext) {
+    use devkit::database::SqliteConfig;
+
+    let h = Harness::new(cx, crate::ui::Tool::Base64, "");
+    let path = h.directory.path().join("transaction-rejection.sqlite");
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, note TEXT CHECK(note <> 'invalid'));
+         INSERT INTO items VALUES (1, 'one'), (2, 'two');
+         CREATE TABLE writes (item_id INTEGER);
+         CREATE TRIGGER track AFTER UPDATE ON items BEGIN INSERT INTO writes VALUES (NEW.id); END;",
+        )
+        .unwrap();
+    let rows = || {
+        fixture.query_row(
+        "SELECT a.note, b.note, (SELECT COUNT(*) FROM writes) FROM items a, items b WHERE a.id=1 AND b.id=2",
+        [],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+    ).unwrap()
+    };
+    h.update(cx, |view, window, cx| {
+        view.database.connections.push(DatabaseConnection::new(
+            ConnectionProfile {
+                id: "tx".into(),
+                name: "tx".into(),
+                config: ConnectionConfig::Sqlite(SqliteConfig { path }),
+                command: String::new(),
+                group: None,
+            },
+            window,
+            cx,
+        ));
+    });
+    h.click(cx, ("module", 1usize));
+    choose_connection_menu(&h, cx, 0, "打开连接");
+    let table = |name: &str| TableRef {
+        database: "main".into(),
+        schema: None,
+        name: name.into(),
+    };
+    h.update(cx, |view, window, cx| {
+        view.database_actions()
+            .open_database_table("tx".into(), table("items"), window, cx);
+    });
+    h.settle(cx);
+    h.click(cx, "database-table-transaction-start");
+    h.update(cx, |view, window, cx| {
+        let page = view.database.active_database_table_mut().unwrap();
+        assert!(page.edits.transaction().is_some() && page.close_blocked());
+        let token = page.token;
+        for (row, value) in ["first", "invalid"].into_iter().enumerate() {
+            view.database_actions()
+                .stage_sql_cell(token, row, 1, Cell::Text(value.into()), cx);
+        }
+        view.database_actions().submit_database_rows(window, cx);
+        assert!(view.database.submitting());
+        view.database_actions()
+            .open_database_table("tx".into(), table("writes"), window, cx);
+    });
+    h.settle(cx);
+    assert_eq!(rows(), ("one".into(), "two".into(), 0));
+    h.update(cx, |view, _, _| {
+        let active = view.database.active_database_table_mut().unwrap();
+        assert_eq!(active.object.name, "writes");
+        assert!(!active.pending() && active.error.is_none());
+    });
+    h.click(cx, ("database-table-page", 0usize));
+    h.update(cx, |view, window, cx| {
+        let page = view.database.active_database_table_mut().unwrap();
+        assert!(page.error.as_deref().unwrap().contains("事务已回滚"));
+        assert!(page.edits.transaction().is_none() && !page.edits.uncertain() && !page.busy());
+        assert!(page.close_blocked());
+        assert_eq!(page.edits.draft().unwrap().changes().len(), 2);
+        let token = page.token;
+        view.database_actions()
+            .stage_sql_cell(token, 1, 1, Cell::Text("second".into()), cx);
+        view.database_actions().submit_database_rows(window, cx);
+        view.database_actions().submit_database_rows(window, cx);
+    });
+    h.settle(cx);
+    assert_eq!(rows(), ("first".into(), "second".into(), 2));
+    h.update(cx, |view, _, _| {
+        let page = view.database.active_database_table_mut().unwrap();
+        assert!(!page.close_blocked() && page.error.is_none());
+        assert_eq!(
+            page.edits.draft().unwrap().display().rows[1][1].text(),
+            "second"
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -1016,28 +1110,37 @@ fn window_close_waits_for_submit_and_respects_the_unsaved_changes_prompt(cx: &mu
             window,
             cx,
         );
-        let mut draft = TableDraft::new(
-            DriverKind::Mysql,
-            &ResultSet {
-                columns: vec!["note".into()],
-                rows: vec![vec![Cell::Text("before".into())]],
-                ..Default::default()
-            },
-            EditMetadata::default(),
-        );
-        draft.rows[0].values[0] = EditValue::Value(Cell::Text("after".into()));
         let table = view.database.active_database_table_mut().unwrap();
-        table.draft = Some(draft);
-        table.submitting = true;
+        table
+            .edits
+            .load_page(
+                DriverKind::Mysql,
+                ResultSet {
+                    columns: vec!["note".into()],
+                    rows: vec![vec![Cell::Text("before".into())]],
+                    ..Default::default()
+                },
+                0,
+                false,
+                EditMetadata::default(),
+                false,
+            )
+            .unwrap();
+        table.edits.draft_mut().unwrap().rows[0].values[0] =
+            EditValue::Value(Cell::Text("after".into()));
+        table
+            .edits
+            .submit(super::WriteTarget::Batch, |_| Ok(()))
+            .unwrap();
         view.request_close(window, cx);
         assert!(view.status.message.contains("正在提交"));
     });
     assert!(!h.confirmation(cx).is_some());
     h.update(cx, |view, window, cx| {
-        view.database
-            .active_database_table_mut()
-            .unwrap()
-            .submitting = false;
+        let table = view.database.active_database_table_mut().unwrap();
+        assert!(table.edits.finish_write(&super::CommitOutcome::Rejected {
+            message: "rejected".into()
+        }));
         view.request_close(window, cx);
     });
     assert!(h.confirmation(cx).is_some());
@@ -1133,7 +1236,7 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         );
         h.click(cx, ("database-close-table", 0usize));
         h.update(cx, |view, _, _| {
-            assert_eq!(view.database.connections[0].browse.tables.len(), 1)
+            assert_eq!(view.database.connections[0].browse.tabs.tables.len(), 1)
         });
         h.update(cx, |view, _, cx| {
             view.database
@@ -1167,8 +1270,8 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
                 view.database
                     .active_database_table_mut()
                     .unwrap()
-                    .data
-                    .as_ref()
+                    .edits
+                    .data()
                     .unwrap()
                     .1,
                 0
@@ -1215,7 +1318,7 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
             let table = view.database.active_database_table_mut().unwrap();
             assert!(table.pending());
             assert!(table.error.as_ref().unwrap().contains("回滚"));
-            assert!(!table.uncertain);
+            assert!(!table.edits.uncertain());
         });
         assert_eq!(
             query(&format!("SELECT COUNT(*) FROM {qualified}")).results[0].rows[0][0].text(),
@@ -1228,16 +1331,16 @@ fn real_grid_stages_inserts_updates_deletes_until_submit_and_preserves_failed_ch
         });
         h.update(cx, |view, window, cx| {
             let table = view.database.active_database_table_mut().unwrap();
-            table.draft.as_mut().unwrap().rows[0].values[1] =
+            table.edits.draft_mut().unwrap().rows[0].values[1] =
                 EditValue::Value(Cell::Text("结果未知时不得重放".into()));
-            table.uncertain = true;
+            table.edits.simulate_unknown_write();
             view.database_actions().submit_database_rows(window, cx);
             let token = view.database.active_database_table_mut().unwrap().token;
             view.database_actions()
                 .open_database_record(token, Some(0), Some(1), window, cx);
             window.render_frame(cx);
             assert!(window.try_find("database-record-editor").is_none());
-            assert!(!view.database.active_database_table_mut().unwrap().busy);
+            assert!(!view.database.active_database_table_mut().unwrap().busy());
         });
         assert_eq!(
             query(&format!("SELECT note FROM {qualified} WHERE id=1")).results[0].rows[0][0].text(),

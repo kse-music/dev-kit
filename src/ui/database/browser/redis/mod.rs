@@ -155,7 +155,7 @@ impl DatabaseActions<'_> {
                 let Some(connection) = this.database.current_connection_mut(&id, generation) else {
                     return;
                 };
-                let Some(node) = Node::find_mut(&mut connection.browse.nodes, &object) else {
+                let Some(node) = connection.browse.catalog.find_mut(&object) else {
                     return;
                 };
                 node.redis_key_count = match count {
@@ -238,7 +238,7 @@ impl DatabaseView<'_> {
         cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let token = table.token;
-        let disabled = table.busy || table.data_pending();
+        let disabled = table.busy() || table.data_pending();
         let palette = Palette::new(self.dark);
         find_panel::find_surface(&palette)
             .child(
@@ -293,16 +293,13 @@ impl DatabaseView<'_> {
 impl DatabaseState {
     fn redis_active_table(&self, token: u64) -> Option<(&DatabaseConnection, &TablePage)> {
         let connection = self.connections.get(self.index()?)?;
-        let table = connection
-            .browse
-            .tables
-            .get(connection.browse.active_table()?)?;
+        let table = connection.browse.tabs.active_table()?;
         (connection.main.connected
             && table.token == token
             && table.mode == TableMode::Data
             && table.redis_filter.is_some()
-            && !table.busy)
-            .then_some((connection, table))
+            && !table.busy())
+        .then_some((connection, table))
     }
 }
 

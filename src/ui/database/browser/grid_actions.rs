@@ -5,10 +5,7 @@ use devkit::database::catalog::quote_identifier;
 impl DatabaseState {
     pub(super) fn active_data_page(&self, token: u64) -> Option<(&DatabaseConnection, &TablePage)> {
         let connection = self.connections.get(self.index()?)?;
-        let page = connection
-            .browse
-            .tables
-            .get(connection.browse.active_table()?)?;
+        let page = connection.browse.tabs.active_table()?;
         (connection.main.connected && page.mode == TableMode::Data && page.token == token)
             .then_some((connection, page))
     }
@@ -34,10 +31,11 @@ impl DatabaseView<'_> {
         let target = TableTarget::new(connection, &page.object);
         let show_find = page.show_find;
         let row_size = page.row_size;
-        let locked = page.busy || page.uncertain || page.editor.is_some();
-        let refresh_locked =
-            page.busy || page.data_pending() || connection.browse.changing_object(&page.object);
-        let draft = page.draft.as_ref();
+        let locked = page.edit_locked() || page.editor.is_some();
+        let refresh_locked = page.busy()
+            || page.data_pending()
+            || connection.browse.operations.changing_object(&page.object);
+        let draft = page.edits.draft();
         let writable = !locked
             && draft.is_some_and(|draft| draft.metadata.read_only_reason.is_none())
             && (kind != DriverKind::Mongodb

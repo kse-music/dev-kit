@@ -238,9 +238,10 @@ impl DatabaseActions<'_> {
         draft.focus.focus(window, cx);
         self.database.active = Some(target.connection.clone());
         self.database.selected_group = None;
-        let browse = &mut self.database.connections[i].browse;
-        browse.new_collections.insert(key, draft);
-        browse.page = DatabasePage::NewCollection(key);
+        self.database.connections[i]
+            .browse
+            .tabs
+            .open_collection(key, draft);
         cx.notify();
     }
 }
@@ -253,7 +254,7 @@ impl DatabaseView<'_> {
     ) -> AnyElement {
         let connection = &self.database.connections
             [self.database.index().expect("active collection connection")];
-        let draft = &connection.browse.new_collections[&key];
+        let draft = &connection.browse.tabs.new_collections[&key];
         let target = TableTarget::new(connection, &mongo_target(&draft.database, ""));
         self.mongo_design_center(target, None, Some((key, draft)), cx)
     }
@@ -266,10 +267,10 @@ impl DatabaseState {
     ) -> Option<&mut NewCollectionDraft> {
         let i = self.connection_index(self.active.as_deref()?)?;
         let browse = &mut self.connections[i].browse;
-        if browse.page != DatabasePage::NewCollection(key) {
+        if browse.tabs.page != DatabasePage::NewCollection(key) {
             return None;
         }
-        browse.new_collections.get_mut(&key)
+        browse.tabs.new_collections.get_mut(&key)
     }
 }
 
@@ -285,12 +286,12 @@ impl DatabaseActions<'_> {
         let Some(connection) = target.connection(self.database) else {
             return;
         };
-        if connection.browse.page != DatabasePage::NewCollection(key)
+        if connection.browse.tabs.page != DatabasePage::NewCollection(key)
             || !connection.catalog_scope_ready(Some(&target.table.database))
         {
             return;
         }
-        let draft = &connection.browse.new_collections[&key];
+        let draft = &connection.browse.tabs.new_collections[&key];
         if draft.saving {
             return;
         }
@@ -317,11 +318,12 @@ impl DatabaseActions<'_> {
                     .connection(&this.database)
                     .context("数据库连接已关闭")?;
                 anyhow::ensure!(
-                    connection.browse.page == DatabasePage::NewCollection(key),
+                    connection.browse.tabs.page == DatabasePage::NewCollection(key),
                     "集合设计页已切换"
                 );
                 let draft = connection
                     .browse
+                    .tabs
                     .new_collections
                     .get(&key)
                     .context("集合设计页已关闭")?;
@@ -606,15 +608,6 @@ impl DatabaseView<'_> {
                 property(label, button, palette)
             }))
             .into_any_element()
-    }
-}
-
-impl ConnectionBrowser {
-    pub(in crate::ui::database::browser) fn remove_new_collection(&mut self, key: usize) {
-        self.new_collections.remove(&key);
-        if self.page == DatabasePage::NewCollection(key) {
-            self.page = DatabasePage::Objects;
-        }
     }
 }
 

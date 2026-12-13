@@ -67,8 +67,8 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
         database.children = schemas;
         let database_id = database.element_id();
         connection.main.connected = true;
-        connection.browse.expanded = true;
-        connection.browse.nodes = vec![connection.connection_queries(), database];
+        connection.browse.catalog.expanded = true;
+        connection.browse.catalog.nodes = vec![connection.connection_queries(), database];
         view.database.connections.push(connection);
         cx.notify();
         (database_id, schema_id, schema_queries)
@@ -118,8 +118,8 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
     });
     h.update(cx, |view, _, cx| {
         let browse = &mut view.database.connections[0].browse;
-        let folder = browse.selected.clone().unwrap();
-        Node::find_mut(&mut browse.nodes, &folder)
+        let folder = browse.catalog.selected.clone().unwrap();
+        Node::find_mut(&mut browse.catalog.nodes, &folder)
             .unwrap()
             .children
             .clear();
@@ -142,7 +142,7 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
                 .try_find(("database-object-list-row", 0usize))
                 .is_none()
         );
-        view.database.connections[0].browse.nodes[0].element_id()
+        view.database.connections[0].browse.catalog.nodes[0].element_id()
     });
     h.click(cx, queries);
     let saved = object_list_row(&h, cx, "Saved query");
@@ -158,7 +158,7 @@ fn postgres_creates_queries_in_schemas_and_lists_saved_connection_queries(cx: &m
     h.update(cx, |view, window, _| {
         assert!(window.find(renamed).visible());
         let connection = &view.database.connections[0];
-        assert_eq!(connection.browse.listed_nodes().len(), 1);
+        assert_eq!(connection.browse.catalog.listed_nodes().len(), 1);
         let saved = &connection.queries.saved[&0];
         assert_eq!(saved.database, "fixture");
         assert!(saved.schema.is_none());
@@ -214,7 +214,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
     choose_connection_menu(&h, cx, 0, "打开连接");
     let find = |cx: &mut TestAppContext, object: &Object| {
         h.update(cx, |view, _, _| {
-            Node::find(&view.database.connections[0].browse.nodes, object)
+            Node::find(&view.database.connections[0].browse.catalog.nodes, object)
                 .unwrap()
                 .element_id()
         })
@@ -238,7 +238,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
     h.update(cx, |view, window, _| {
         let connection = &view.database.connections[0];
         assert_eq!(
-            Node::find(&connection.browse.nodes, &schema)
+            Node::find(&connection.browse.catalog.nodes, &schema)
                 .unwrap()
                 .children
                 .len(),
@@ -252,12 +252,12 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
         choose_tree_menu(&h, cx, ("database-object-list-row", 0usize), "打开视图");
         h.update(cx, |view, window, cx| {
             let connection = &view.database.connections[0];
-            let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
+            let table = connection.browse.tabs.active_table().unwrap();
             assert!(table.sql_view);
             assert!(
                 table
-                    .draft
-                    .as_ref()
+                    .edits
+                    .draft()
                     .unwrap()
                     .metadata
                     .read_only_reason
@@ -288,7 +288,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
     h.click(cx, functions.clone());
     h.update(cx, |wb, _, _| {
         let rows = Node::find(
-            &wb.database.connections[0].browse.nodes,
+            &wb.database.connections[0].browse.catalog.nodes,
             &folder(Section::Functions),
         )
         .unwrap();
@@ -412,7 +412,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
     h.update(cx, |view, _, _| {
         assert!(
             Node::find(
-                &view.database.connections[0].browse.nodes,
+                &view.database.connections[0].browse.catalog.nodes,
                 &scratch_schema("menu_scratch_renamed")
             )
             .is_none()
@@ -431,7 +431,7 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
     h.update(cx, |view, _, _| {
         assert!(
             Node::find(
-                &view.database.connections[0].browse.nodes,
+                &view.database.connections[0].browse.catalog.nodes,
                 &Object::Database("menu_database_renamed".into())
             )
             .is_none()

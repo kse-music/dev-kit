@@ -66,14 +66,13 @@ impl DatabaseConnection {
         ) && [Section::Views, Section::MaterializedViews]
             .into_iter()
             .any(|section| {
-                Node::find(
-                    &self.browse.nodes,
-                    &Object::PgRelation {
+                self.browse
+                    .catalog
+                    .find(&Object::PgRelation {
                         table: table.clone(),
                         section,
-                    },
-                )
-                .is_some()
+                    })
+                    .is_some()
             })
     }
 }
@@ -108,7 +107,7 @@ impl DatabaseView<'_> {
                         cx,
                     );
                 } else if let Some(index) = this.database.connection_index(&selection_id) {
-                    this.database.connections[index].browse.list_selection =
+                    this.database.connections[index].browse.catalog.list_selection =
                         Some(selection.clone());
                     this.database.objects_focus.focus(window, cx);
                     cx.notify();
@@ -373,7 +372,7 @@ impl DatabaseActions<'_> {
             return;
         };
         let connection = &mut self.database.connections[index];
-        if connection.browse.pg_function_loading {
+        if connection.browse.operations.routine_loading {
             return;
         }
         let Some(browser) = connection.browse.session.as_ref() else {
@@ -391,7 +390,7 @@ impl DatabaseActions<'_> {
         };
         let id = id.to_owned();
         let generation = connection.generation;
-        connection.browse.pg_function_loading = true;
+        connection.browse.operations.routine_loading = true;
         cx.spawn_in(window, async move |view, cx| {
             let result = response
                 .await
@@ -406,7 +405,7 @@ impl DatabaseActions<'_> {
                 if connection.generation != generation {
                     return;
                 }
-                connection.browse.pg_function_loading = false;
+                connection.browse.operations.routine_loading = false;
                 if this.database.active.as_ref() != Some(&id) {
                     cx.notify();
                     return;
@@ -576,15 +575,15 @@ impl PgCatalogTarget {
                     None => database == name,
                 };
                 (connection.profile.config.kind()!=DriverKind::Dameng || (name!="SYS" && !matches!(&connection.profile.config, ConnectionConfig::Dameng { server, .. } if name.eq_ignore_ascii_case(&server.user)))) && (self.database.is_some() || connection.profile.config.database() != name)
-                    && !connection.browse.tables.iter().any(|table| {
+                    && !connection.browse.tabs.tables.iter().any(|table| {
                         matches(&table.object.database, table.object.schema.as_deref())
                     })
                     && !connection
                         .browse
-                        .designs
+                        .tabs.designs
                         .values()
                         .any(|design| matches(&design.database, design.schema(cx).as_deref()))
-                    && !connection.browse.catalog_editors.values().any(|editor| {
+                    && !connection.browse.tabs.catalog_editors.values().any(|editor| {
                         matches(&editor.table.database, editor.table.schema.as_deref())
                     })
                     && !connection.query_tabs.keys().any(|index| {
@@ -759,7 +758,7 @@ impl DatabaseActions<'_> {
                 return;
             }
         };
-        connection.browse.changing_table = Some(TableRef {
+        connection.browse.operations.changing_table = Some(TableRef {
             database: target
                 .database
                 .clone()
@@ -782,7 +781,7 @@ impl DatabaseActions<'_> {
                 if connection.generation != target.generation {
                     return;
                 }
-                connection.browse.changing_table = None;
+                connection.browse.operations.changing_table = None;
                 match result {
                     Ok(BrowseReply::TableChanged) => {
                         this.status.message = format!("{label}成功");
@@ -822,9 +821,7 @@ impl DatabaseActions<'_> {
                             if target.database.is_none() {
                                 let queries = Object::connection_queries();
                                 let children = connection.saved_query_nodes(&queries);
-                                if let Some(folder) =
-                                    Node::find_mut(&mut connection.browse.nodes, &queries)
-                                {
+                                if let Some(folder) = connection.browse.catalog.find_mut(&queries) {
                                     folder.children = children;
                                 }
                             }

@@ -32,9 +32,12 @@ fn redis_data_tabs_show_the_database_and_connection_name(cx: &mut TestAppContext
         let database = h.update(cx, |view, _, _| {
             let connection = &view.database.connections[index];
             assert!(connection.main.connected, "{}", connection.main.message);
-            Node::find(&connection.browse.nodes, &Object::Database("1".into()))
-                .expect("Redis fixture database 1")
-                .element_id()
+            Node::find(
+                &connection.browse.catalog.nodes,
+                &Object::Database("1".into()),
+            )
+            .expect("Redis fixture database 1")
+            .element_id()
         });
         choose_tree_menu(&h, cx, database, "打开键列表");
     }
@@ -44,7 +47,7 @@ fn redis_data_tabs_show_the_database_and_connection_name(cx: &mut TestAppContext
             "(所有数据) @1 (cache-a) - 数据",
             "(所有数据) @1 (cache-b) - 数据",
         ]) {
-            let scope = ("database-tab", connection.browse.tables[0].tab_order);
+            let scope = ("database-tab", connection.browse.tabs.tables[0].tab_order);
             let tab = window.within(scope).find(("database-table-page", 0usize));
             assert!(tab.visible());
             assert_eq!(tab.label(), Some(title));
@@ -83,7 +86,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
         assert!(window.find("database-objects-page").visible());
         assert!(window.try_find("database-query-page").is_none());
         assert!(view.database.connections[0].query_tabs.is_empty());
-        let nodes = &view.database.connections[0].browse.nodes;
+        let nodes = &view.database.connections[0].browse.catalog.nodes;
         let locate = |name: &str| {
             super::Node::find(nodes, &super::Object::Database(name.into()))
                 .unwrap()
@@ -140,7 +143,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     let keys = h.update(cx, |view, _, _| {
         use super::{Node, Object, Section};
         Node::find(
-            &view.database.connections[0].browse.nodes,
+            &view.database.connections[0].browse.catalog.nodes,
             &Object::Folder {
                 database: "0".into(),
                 section: Section::Keys,
@@ -173,7 +176,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     let query_folder = h.update(cx, |wb, _, _| {
         use super::{Node, Object, Section};
         Node::find(
-            &wb.database.connections[0].browse.nodes,
+            &wb.database.connections[0].browse.catalog.nodes,
             &Object::Folder {
                 database: "0".into(),
                 section: Section::Queries,
@@ -211,7 +214,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     choose_tree_menu(&h, cx, db0.clone(), "打开键列表");
     let apply = |pattern: &str, cx: &mut TestAppContext| {
         h.update(cx, |view, window, cx| {
-            let table = &view.database.connections[0].browse.tables[0];
+            let table = &view.database.connections[0].browse.tabs.tables[0];
             let controls = table.redis_filter.as_ref().unwrap();
             controls
                 .pattern
@@ -222,7 +225,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     apply("missing:*", cx);
     h.update(cx, |view, _, cx| {
         assert!(
-            view.database.connections[0].browse.tables[0]
+            view.database.connections[0].browse.tabs.tables[0]
                 .grid
                 .read(cx)
                 .delegate()
@@ -234,7 +237,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     apply("greet*", cx);
     let set_type = |cx: &mut TestAppContext, kind: &str| {
         h.update(cx, |view, window, cx| {
-            let controls = view.database.connections[0].browse.tables[0]
+            let controls = view.database.connections[0].browse.tabs.tables[0]
                 .redis_filter
                 .as_ref()
                 .unwrap();
@@ -247,7 +250,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     apply("greet*", cx);
     h.update(cx, |view, _, cx| {
         assert!(
-            view.database.connections[0].browse.tables[0]
+            view.database.connections[0].browse.tabs.tables[0]
                 .grid
                 .read(cx)
                 .delegate()
@@ -260,7 +263,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     apply("greet*", cx);
     h.update(cx, |view, _, cx| {
         assert_eq!(
-            view.database.connections[0].browse.tables[0]
+            view.database.connections[0].browse.tabs.tables[0]
                 .grid
                 .read(cx)
                 .delegate()
@@ -277,8 +280,8 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     h.click(cx, "database-record-cancel");
     choose_tree_menu(&h, cx, ("redis-grid-cell", 0usize), "删除键");
     h.update(cx, |view, window, _| {
-        let table = &view.database.connections[0].browse.tables[0];
-        assert!(table.draft.as_ref().unwrap().changes().is_empty());
+        let table = &view.database.connections[0].browse.tabs.tables[0];
+        assert!(table.edits.draft().unwrap().changes().is_empty());
         assert!(
             fixture
                 .keys
@@ -293,7 +296,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     h.answer_confirmation(cx, "删除");
     h.settle(cx);
     h.update(cx, |view, window, cx| {
-        let table = &view.database.connections[0].browse.tables[0];
+        let table = &view.database.connections[0].browse.tabs.tables[0];
         assert!(table.error.is_none(), "{:?}", table.error);
         assert!(table.grid.read(cx).delegate().data.rows.is_empty());
         assert_eq!(window.find(db0.clone()).label(), Some("0，0 个键"));
@@ -322,7 +325,7 @@ fn redis_menus_filter_keys_confirm_delete_and_open_database_scoped_queries(
     });
     h.click(cx, "database-record-save");
     h.update(cx, |view, window, cx| {
-        let table = &view.database.connections[0].browse.tables[0];
+        let table = &view.database.connections[0].browse.tabs.tables[0];
         assert!(table.error.is_none(), "{:?}", table.error);
         assert_eq!(table.grid.read(cx).delegate().data.rows.len(), 1);
         assert_eq!(window.find(db0.clone()).label(), Some("0，2 个键"));

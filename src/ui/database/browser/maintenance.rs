@@ -254,7 +254,10 @@ impl TableTarget {
             c.catalog_scope_ready((!db.is_empty()).then_some(db.as_str()))
                 && c.can_manage(cx)
                 && (!table
-                    || Node::find(&c.browse.nodes, &Object::Table(self.table.clone())).is_some())
+                    || c.browse
+                        .catalog
+                        .find(&Object::Table(self.table.clone()))
+                        .is_some())
                 && (!changes
                     || (self.can_change(c)
                         && !(c.profile.config.kind() == DriverKind::Dameng && db == "SYS")))
@@ -289,7 +292,8 @@ impl DatabaseActions<'_> {
                 let config = c.profile.config.for_query(&target.table.database)?;
                 let session = Session::connect(config, c.password.clone())?;
                 let i = wb.database.connection_index(&target.connection).unwrap();
-                wb.database.connections[i].browse.changing_table = Some(target.table.clone());
+                wb.database.connections[i].browse.operations.changing_table =
+                    Some(target.table.clone());
                 wb.status.message = format!("正在执行 {label}");
                 wb.status.error = false;
                 cx.notify();
@@ -326,7 +330,7 @@ impl DatabaseActions<'_> {
                     return;
                 }
                 if acquired {
-                    wb.database.connections[i].browse.changing_table = None
+                    wb.database.connections[i].browse.operations.changing_table = None
                 }
                 let (heading, detail) = match result {
                     Ok(data) => (format!("{label} · 执行结果"), data),

@@ -297,7 +297,7 @@ impl DatabaseActions<'_> {
         if let Some(page) = self.database.active_database_table_mut()
             && page.object == table
             && page.mode == TableMode::Structure
-            && (!page.busy || page.designer.is_none())
+            && (!page.busy() || page.designer.is_none())
         {
             page.sqlite_design_object = Some(selection);
             page.apply_sqlite_design_object();
@@ -358,7 +358,8 @@ impl DatabaseView<'_> {
                         cx,
                     );
                 } else if let Some(i) = this.database.connection_index(&id) {
-                    this.database.connections[i].browse.list_selection = Some(selected.clone());
+                    this.database.connections[i].browse.catalog.list_selection =
+                        Some(selected.clone());
                     this.database.objects_focus.focus(window, cx);
                     cx.notify();
                 }

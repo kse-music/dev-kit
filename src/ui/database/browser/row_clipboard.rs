@@ -39,7 +39,7 @@ impl DatabaseActions<'_> {
         let Some((_, table)) = self.database.active_data_page(token) else {
             return;
         };
-        if table.busy || table.uncertain || table.editor.is_some() {
+        if table.edit_locked() || table.editor.is_some() {
             return;
         }
         let Some(clipboard) = cx.read_from_clipboard() else {
@@ -50,7 +50,7 @@ impl DatabaseActions<'_> {
             .map(|i| grid.source_column(i))
             .collect::<Vec<_>>();
         let table = self.database.active_database_table_mut().unwrap();
-        let Some(draft) = &mut table.draft else {
+        let Some(draft) = table.edits.draft_mut() else {
             return;
         };
         let parsed = clipboard_rows(&clipboard, &visible, draft, start.unwrap_or(0));

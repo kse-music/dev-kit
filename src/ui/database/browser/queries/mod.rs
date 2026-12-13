@@ -17,6 +17,7 @@ impl DatabaseConnection {
     pub(super) fn refresh_database_pickers(&self, window: &mut Window, cx: &mut App) {
         let names: Vec<SharedString> = self
             .browse
+            .catalog
             .nodes
             .iter()
             .filter(|node| node.can_open && self.visible_node(node))
@@ -89,7 +90,7 @@ impl DatabaseActions<'_> {
     ) -> Option<usize> {
         let index = self.database.connection_index(id)?;
         let connection = &mut self.database.connections[index];
-        if !connection.main.connected || connection.browse.changing_database(database) {
+        if !connection.main.connected || connection.browse.operations.changing_database(database) {
             return None;
         }
         let query = connection.queries.insert(SqlDraft {
@@ -114,7 +115,12 @@ impl DatabaseActions<'_> {
         let Some(draft) = connection.queries.current.get(&query) else {
             return;
         };
-        if !connection.main.connected || connection.browse.changing_database(&draft.database) {
+        if !connection.main.connected
+            || connection
+                .browse
+                .operations
+                .changing_database(&draft.database)
+        {
             return;
         }
         let new_tab = !connection.query_tabs.contains_key(&query);
@@ -198,7 +204,7 @@ impl DatabaseActions<'_> {
         }
         self.database.active = Some(connection.profile.id.clone());
         self.database.selected_group = None;
-        connection.browse.page = DatabasePage::Query(Some(query));
+        connection.browse.tabs.page = DatabasePage::Query(Some(query));
         self.database.focus(window, cx);
         if new_tab {
             self.connect_sql_query(index, query, window, cx);
@@ -217,9 +223,11 @@ impl DatabaseActions<'_> {
     ) {
         let c = &mut self.database.connections[index];
         let current = &c.queries.current[&query].database;
-        if c.browse.changing_database(current)
-            || c.browse.changing_database(&target)
-            || Node::find(&c.browse.nodes, &Object::Database(target.clone()))
+        if c.browse.operations.changing_database(current)
+            || c.browse.operations.changing_database(&target)
+            || c.browse
+                .catalog
+                .find(&Object::Database(target.clone()))
                 .is_none_or(|n| !n.can_open || !c.visible_node(n))
         {
             return;
@@ -356,6 +364,7 @@ impl DatabaseActions<'_> {
         let connection = &mut self.database.connections[index];
         if connection
             .browse
+            .operations
             .changing_database(&connection.queries.current[&query].database)
         {
             return;
@@ -445,16 +454,13 @@ impl DatabaseActions<'_> {
             return;
         };
         let connection = &self.database.connections[index];
-        if connection
-            .query_tabs
-            .get(&query)
-            .is_none_or(CommandPane::working)
-        {
-            return;
-        }
-        if !connection.query_is_dirty(query, cx) {
-            self.finish_close_query(id, query, cx);
-            return;
+        match connection.tab_close_state(DatabasePage::Query(Some(query)), cx) {
+            CloseState::Blocked => return,
+            CloseState::Ready => {
+                self.finish_close_query(id, query, cx);
+                return;
+            }
+            CloseState::Unsaved => {}
         }
         let id = id.to_owned();
         let view = cx.entity().downgrade();
@@ -539,9 +545,10 @@ impl DatabaseActions<'_> {
         }
         connection.query_tabs.remove(&query);
         connection.queries.discard(query);
-        if connection.browse.page == DatabasePage::Query(Some(query)) {
-            connection.browse.page = DatabasePage::Objects;
-        }
+        connection
+            .browse
+            .tabs
+            .deactivate(DatabasePage::Query(Some(query)));
         cx.notify();
     }
 }
@@ -584,7 +591,7 @@ impl DatabaseView<'_> {
             .gap_1()
             .border_r_1()
             .border_color(palette.border)
-            .bg(if active_connection && connection.browse.page == tab {
+            .bg(if active_connection && connection.browse.tabs.page == tab {
                 palette.tint
             } else {
                 palette.background

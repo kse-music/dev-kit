@@ -23,7 +23,7 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - JWT 草稿与其他工具草稿一样以 JSON 写入 `tool_memory.last_draft`。打开工具后从草稿重新计算解析结果。JWT 草稿、数据库连接密码和模型 API Key 以明文保存在 `workspace.sqlite3` 中。
 - `src/core/workspace/api_requests.rs` 读写 API 请求定义、输出及执行快照的明文 JSON。手动保存捕获当前定义和输出，同一事务只写入发生变化的数据。启动读取定义和输出索引，打开请求时在后台按 ID 读取输出，并核对工作区修订号。导出集合时对请求定义脱敏。
 - `src/core/workspace/store/history.rs` 将 API 执行历史摘要与快照在同一事务中写入。界面的追加和删除进入单一后台队列，不修改工作区修订号。日期筛选按游标分页，并使用 UTC 秒索引定位日期范围。文本搜索合并连续输入，从数据库分批读取摘要，并在进程内缓存已解析的摘要，缓存预算为 16 MiB。打开详情时按历史 ID 读取完整快照。
-- `src/core/workspace/store/recovery.rs` 按对象标识合并保存快照。连续发生冲突时，以已加载版本为基准合并本实例各次待保存的对象。用户发起恢复时，工作台捕获当前快照，将排队中的修改一起交给后台与磁盘最新版本比较。`src/core/workspace/store/recovery/tree.rs` 按资源关系识别删除父级与编辑子项之间的冲突。用户的选择覆盖冲突子树，密码和请求输出跟随所属对象，同一连接下的独立查询按 ID 合并。同目录查询重名时，按用户选择处理涉及的查询。更换驱动与另一实例修改查询发生冲突时，连接配置和查询一起选择。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
+- `src/core/workspace/store/recovery.rs` 按对象标识合并保存快照。连续发生冲突时，以已加载版本为基准合并本实例各次待保存的对象。用户发起恢复时，工作台捕获当前快照，将排队中的修改一起交给后台与磁盘最新版本比较。`src/core/workspace/store/recovery/tree.rs` 按资源关系识别删除父级与编辑子项之间的冲突。用户的选择覆盖冲突子树，密码和请求输出跟随所属对象，同一连接下的已有查询按 ID 合并。准备跨实例恢复时，若两边新增的查询使用了同一编号，且名称或所属目录不同，保留磁盘编号，为本地新增查询分配基准、本地和磁盘均未占用的编号。同一实例连续保存时仍按原编号合并。同目录查询重名时，按用户选择处理涉及的查询。更换驱动与另一实例修改查询发生冲突时，连接配置和查询一起选择。恢复提交仍通过修订号检查，工作区数据目录变更后改为向当前目录提交。
 - `src/core/workspace/store/location.rs` 在系统用户配置目录保存数据目录定位文件。更改目录时持有源库写锁，通过 SQLite Backup API 生成并校验副本，然后原子替换定位文件。其他实例在写入前验证当前目录。DevKit 管理的本地 CLI 安装目录位于系统用户配置目录。
 - `src/core/preferences/mod.rs` 定义通用界面偏好。`src/ui/display.rs` 将语言、主题和字号应用到工作台，`assets/ui-en.tsv` 是界面英文词条表。
 - `src/core/models/mod.rs` 定义远程模型目录、配置校验、连接测试与限时测试凭证。API Key 和模型信息一起原子写入工作空间。更换模型地址时须重新输入或清除已保存的 Key。`src/core/models/local.rs` 管理本地 CLI 授权与状态，Windows 通过 `src/core/models/local/installer.rs` 校验下载。界面位于 `src/ui/model_settings.rs`，模型管理不访问数据库连接或查询数据。
@@ -46,8 +46,12 @@ DevKit 使用 Rust 和 GPUI Kit 构建原生桌面工作台。工具计算、格
 - MySQL / MariaDB、PostgreSQL 和 SQLite 的查询标签在读到 64 行时可以显示一次有大小上限的预览。数据库会话继续消费原命令的结果，操作完成后按原顺序提供各语句的结果和完整行数。
 - `src/core/database/password.rs` 封装内存中的已保存密码，并隐藏其调试输出。密码与连接配置在同一次工作空间保存中原子替换。
 - `src/core/database/catalog.rs` 定义工作台使用的浏览请求、回复、分页和独立浏览会话。各驱动在自己的目录内执行请求。`src/core/database/catalog/transfer.rs` 定义 MySQL、PostgreSQL 和 SQLite 共用的文件格式、传输请求及导出临时文件，`src/core/database/catalog/transfer/xlsx.rs` 负责 Excel 表头和单元格读取。
-- `src/ui/database/browser/mod.rs` 定义浏览器状态、节点和页面。`catalog.rs` 发起目录请求并按连接与节点标识应用结果。`groups.rs` 管理分组，`tree.rs` 渲染对象树并处理拖拽，`table_data.rs` 和 `table_view.rs` 分别负责表数据加载和显示。表页在所属连接内切换数据和结构视图。`tabs.rs` 统一处理单个和批量关闭表页签时的分页资源释放。`src/ui/database/browser/objects/mod.rs` 使用同一份目录数据呈现右侧对象列表，管理对象选择、打开和列宽。MySQL、PostgreSQL、SQLite、MongoDB 和 Redis 的专属菜单与交互测试位于各自的驱动子目录。
-- `src/ui/database/browser/editing/draft.rs` 管理表格暂存、批量粘贴和刷新后的草稿恢复。它不依赖 GPUI。表格编辑、删除、生成 UPDATE 和核心提交校验共用 `src/core/database/catalog/edit.rs` 中的原主键检查。
+- `src/ui/database/browser/mod.rs` 中的 `ConnectionBrowser` 按连接持有浏览会话、目录、页签和操作状态。断开连接时一起重置。`BrowserOperations` 跟踪对象变更、索引别名写入和例程加载。连接分别判断是否有后台任务、正在提交的写入或待处理的修改。
+- `catalog_state.rs` 管理目录加载、分支复用和树与列表的选择。`catalog.rs` 发起请求，核对连接代次和节点标识，应用结果后同步选择器。`groups.rs` 管理分组，`tree.rs` 渲染对象树并处理拖拽，`objects/mod.rs` 使用同一份目录数据呈现右侧列表，处理对象打开和列宽。
+- `tab_state.rs` 管理表页、设计草稿和对象编辑器的打开、移除与当前页定位，并为单个和批量关闭提供统一判断。`tabs.rs` 处理焦点、跨连接页签操作和 Elasticsearch 分页资源释放。`table_data.rs` 和 `table_view.rs` 分别负责表数据加载和显示。表页在所属连接内切换数据和结构视图。MySQL、PostgreSQL、SQLite、MongoDB 和 Redis 的专属菜单与交互测试位于各自的驱动子目录。
+- `src/ui/database/browser/editing/draft.rs` 管理行草稿、删除与恢复、批量粘贴和按原主键恢复暂存。表格编辑、删除、生成 UPDATE 和核心提交校验共用 `src/core/database/catalog/edit.rs` 中的原主键检查。
+- `editing/state.rs` 中的 `TableEdits` 持有每个表页的原始数据、草稿和表事务会话。空闲、启动事务、事务中、正在提交和结果待核对互斥。普通提交和事务结束共用结果处理。单条写入成功只移除对应草稿，刷新时保留其他暂存。明确拒绝时保留草稿，部分成功或结果未知时阻止再次提交，等待用户核对并清除本地暂存。以上状态逻辑不依赖 GPUI。
+- `editing/mod.rs` 和 `table_transaction.rs` 负责控件交互、确认弹窗、异步回调和刷新。写入结果按连接 ID、会话代次和表页标识定位，切换页签不改变结果归属。表格加载与结构操作的忙碌状态独立于写入，关闭窗口时仍能识别正在提交的操作。
 - `src/ui/database/query_drafts.rs` 中的 `QueryDrafts` 分开维护编辑中的查询和已保存版本。保存捕获点击时的文本和查询目标，提交后保留后续编辑。重命名只修改已保存版本的名称。保存并关闭时，若已有新修改，标签保持打开。
 - `src/ui/database/browser/queries/mod.rs` 管理各驱动的查询标签和独立会话。服务端确认选库成功后，先更新编辑中的查询目标。用户手动保存后，稳定编号、目标和 SQL 才进入工作空间及目录。结果和会话保存在内存。`src/ui/database/browser/queries/actions.rs` 处理树、列表和标签共用的查询操作。`src/ui/database/browser/queries/view.rs` 绘制查询页，每个标签独立保存当前显示状态。
 - `src/ui/database/browser/mongodb/mod.rs` 提供 MongoDB 连接、数据库和集合的菜单、索引管理、筛选及文件选择。`src/core/database/mongodb/catalog.rs` 定义浏览请求，由 MongoDB 驱动在独立浏览会话中执行，复制在临时集合中完成后按目标名发布，目标名冲突时保留已有集合。`src/core/database/mongodb/transfer.rs` 负责 JSON 和 CSV 导入导出，CSV 导出以临时 BSON 文件收集完整字段集合并重放同一次游标读取结果。

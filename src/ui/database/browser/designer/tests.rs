@@ -122,8 +122,8 @@ fn open_mysql_design(cx: &mut TestAppContext, profile: &str) -> Harness {
         db.loaded = true;
         db.expanded = true;
         db.children = c.sql_sections("demo", vec![]);
-        c.browse.selected = Some(db.children[0].object.clone());
-        c.browse.nodes.push(db);
+        c.browse.catalog.selected = Some(db.children[0].object.clone());
+        c.browse.catalog.nodes.push(db);
         cx.notify();
     });
     h.settle(cx);
@@ -248,12 +248,12 @@ fn designer_forms_align_headers_and_stage_checkbox_edits(cx: &mut TestAppContext
         };
         resize_column(&h, cx, column, cell, delta);
         h.update(cx, |v, _, cx| {
-            assert!(!v.database.connections[0].browse.designs[&0].edited(cx));
+            assert!(!v.database.connections[0].browse.tabs.designs[&0].edited(cx));
         });
         if part > 0 {
             h.click(cx, ("design-object-name", 0usize));
             h.update(cx, |v, _, cx| {
-                assert!(!v.database.connections[0].browse.designs[&0].edited(cx))
+                assert!(!v.database.connections[0].browse.tabs.designs[&0].edited(cx))
             });
         }
     }
@@ -587,7 +587,7 @@ fn real_editable_design_tabs(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             assert!(!v.status.error, "{}", v.status.message);
-            assert!(v.database.connections[0].browse.designs.is_empty());
+            assert!(v.database.connections[0].browse.tabs.designs.is_empty());
         });
         let stored = read();
         let index = &stored.items(ItemGroup::Index)[0];

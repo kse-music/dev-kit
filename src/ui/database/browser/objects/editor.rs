@@ -117,12 +117,13 @@ impl DatabaseActions<'_> {
             return;
         };
         let c = &mut self.database.connections[index];
-        if !c.main.connected || c.browse.changing_database(&table.database) {
+        if !c.main.connected || c.browse.operations.changing_database(&table.database) {
             return;
         }
         let keep = (!table.name.is_empty())
             .then(|| {
                 c.browse
+                    .tabs
                     .catalog_editors
                     .iter()
                     .find(|(_, e)| e.table == table && e.class == class)
@@ -130,7 +131,7 @@ impl DatabaseActions<'_> {
             })
             .flatten();
         let key = if let Some(key) = keep {
-            c.browse.catalog_editors.get_mut(&key).unwrap().panel = Panel::Definition;
+            c.browse.tabs.catalog_editors.get_mut(&key).unwrap().panel = Panel::Definition;
             key
         } else {
             let driver = c.profile.config.kind();
@@ -153,26 +154,28 @@ impl DatabaseActions<'_> {
             });
             let source =
                 (driver == DriverKind::Mongodb && class == CatalogClass::View).then(|| {
-                    let mut names: Vec<SharedString> =
-                        Node::find(&c.browse.nodes, &Object::Database(table.database.clone()))
-                            .into_iter()
-                            .flat_map(|db| &db.children)
-                            .filter(|folder| {
-                                matches!(
-                                    folder.object,
-                                    Object::Folder {
-                                        section: Section::Collections | Section::Views,
-                                        ..
-                                    }
-                                )
-                            })
-                            .flat_map(|folder| &folder.children)
-                            .filter(|node| {
-                                node.object.name() != table.name
-                                    && !node.object.name().starts_with("system.")
-                            })
-                            .map(|node| node.object.name().to_owned().into())
-                            .collect();
+                    let mut names: Vec<SharedString> = c
+                        .browse
+                        .catalog
+                        .find(&Object::Database(table.database.clone()))
+                        .into_iter()
+                        .flat_map(|db| &db.children)
+                        .filter(|folder| {
+                            matches!(
+                                folder.object,
+                                Object::Folder {
+                                    section: Section::Collections | Section::Views,
+                                    ..
+                                }
+                            )
+                        })
+                        .flat_map(|folder| &folder.children)
+                        .filter(|node| {
+                            node.object.name() != table.name
+                                && !node.object.name().starts_with("system.")
+                        })
+                        .map(|node| node.object.name().to_owned().into())
+                        .collect();
                     if !source_name.is_empty()
                         && !names.iter().any(|name| name.as_ref() == source_name)
                     {
@@ -215,31 +218,25 @@ impl DatabaseActions<'_> {
             });
             let grid =
                 cx.new(|cx| TableState::new(ResultGrid::default(), w, cx).cell_selectable(true));
-            let key = c.browse.next_catalog_editor;
-            c.browse.next_catalog_editor += 1;
-            c.browse.catalog_editors.insert(
-                key,
-                CatalogEditor {
-                    tab_order: self.database.tabs.allocate(),
-                    table,
-                    class,
-                    driver,
-                    definition,
-                    source,
-                    script,
-                    grid,
-                    options: ViewOptions::default(),
-                    saved_value: (text, source_name, ViewOptions::default()),
-                    panel: Panel::Definition,
-                    busy: false,
-                    message: String::new(),
-                    error: false,
-                    _subscriptions: subscriptions,
-                },
-            );
-            key
+            c.browse.tabs.insert_editor(CatalogEditor {
+                tab_order: self.database.tabs.allocate(),
+                table,
+                class,
+                driver,
+                definition,
+                source,
+                script,
+                grid,
+                options: ViewOptions::default(),
+                saved_value: (text, source_name, ViewOptions::default()),
+                panel: Panel::Definition,
+                busy: false,
+                message: String::new(),
+                error: false,
+                _subscriptions: subscriptions,
+            })
         };
-        c.browse.page = DatabasePage::CatalogEditor(key);
+        c.browse.tabs.page = DatabasePage::CatalogEditor(key);
         self.database.active = Some(id.into());
         self.database.selected_group = None;
         self.database.focus(w, cx);
@@ -251,7 +248,7 @@ impl DatabaseActions<'_> {
             return;
         };
         let c = &self.database.connections[index];
-        let Some(editor) = c.browse.catalog_editors.get(&key) else {
+        let Some(editor) = c.browse.tabs.catalog_editors.get(&key) else {
             return;
         };
         if editor.busy {
@@ -313,6 +310,7 @@ impl DatabaseActions<'_> {
         if let Err(error) = self.submit_catalog_editor(&id, c.generation, key, name, explain, w, cx)
             && let Some(editor) = self.database.connections[index]
                 .browse
+                .tabs
                 .catalog_editors
                 .get_mut(&key)
         {
@@ -334,12 +332,17 @@ impl DatabaseActions<'_> {
     ) -> anyhow::Result<()> {
         let index = self.database.connection_index(id).context("连接已移除")?;
         let c = &mut self.database.connections[index];
-        let editor = c.browse.catalog_editors.get(&key).context("编辑器已关闭")?;
+        let editor = c
+            .browse
+            .tabs
+            .catalog_editors
+            .get(&key)
+            .context("编辑器已关闭")?;
         anyhow::ensure!(
             c.generation == generation
                 && c.main.connected
                 && !editor.busy
-                && !c.browse.changing_object(&editor.table),
+                && !c.browse.operations.changing_object(&editor.table),
             "请等待当前操作或重新打开编辑器"
         );
         let mut table = editor.table.clone();
@@ -409,7 +412,7 @@ impl DatabaseActions<'_> {
             .as_ref()
             .context("浏览会话已关闭")?
             .load(request)?;
-        let editor = c.browse.catalog_editors.get_mut(&key).unwrap();
+        let editor = c.browse.tabs.catalog_editors.get_mut(&key).unwrap();
         editor.busy = true;
         editor.error = false;
         editor.message = if saving {
@@ -436,7 +439,7 @@ impl DatabaseActions<'_> {
                 if c.generation != generation {
                     return;
                 }
-                let Some(editor) = c.browse.catalog_editors.get_mut(&key) else {
+                let Some(editor) = c.browse.tabs.catalog_editors.get_mut(&key) else {
                     return;
                 };
                 editor.busy = false;
@@ -505,18 +508,16 @@ impl DatabaseActions<'_> {
             return;
         };
         let c = &self.database.connections[i];
-        let Some(editor) = c.browse.catalog_editors.get(&key) else {
-            return;
-        };
-        if editor.busy {
-            return;
-        }
-        let id = c.profile.id.clone();
         let generation = c.generation;
-        if !editor.dirty(cx) {
-            self.remove_catalog_editor(&id, generation, key, cx);
-            return;
+        match c.tab_close_state(DatabasePage::CatalogEditor(key), cx) {
+            CloseState::Blocked => return,
+            CloseState::Ready => {
+                self.remove_catalog_editor(id, generation, key, cx);
+                return;
+            }
+            CloseState::Unsaved => {}
         }
+        let id = id.to_owned();
         let answer = dialogs::confirm(
             "关闭对象编辑器",
             "此定义有未保存的修改。",
@@ -543,18 +544,11 @@ impl DatabaseActions<'_> {
         key: usize,
         cx: &mut Context<Workbench>,
     ) {
-        let Some(i) = self.database.connection_index(id) else {
-            return;
-        };
-        let c = &mut self.database.connections[i];
-        if c.generation != generation || c.browse.catalog_editors.get(&key).is_none_or(|e| e.busy) {
-            return;
+        if let Some(connection) = self.database.current_connection_mut(id, generation)
+            && connection.browse.tabs.remove_editor(key)
+        {
+            cx.notify();
         }
-        c.browse.catalog_editors.remove(&key);
-        if c.browse.page == DatabasePage::CatalogEditor(key) {
-            c.browse.page = DatabasePage::Objects;
-        }
-        cx.notify();
     }
 }
 
@@ -565,7 +559,7 @@ impl DatabaseView<'_> {
         cx: &mut Context<Workbench>,
     ) -> AnyElement {
         let c = &self.database.connections[self.database.index().unwrap()];
-        let editor = &c.browse.catalog_editors[&key];
+        let editor = &c.browse.tabs.catalog_editors[&key];
         let p = Palette::new(self.dark);
         let function = editor.class == CatalogClass::Function;
         let mongo = editor.driver == DriverKind::Mongodb;
@@ -881,6 +875,7 @@ impl DatabaseActions<'_> {
         if let Some(index) = self.database.index()
             && let Some(editor) = self.database.connections[index]
                 .browse
+                .tabs
                 .catalog_editors
                 .get_mut(&key)
             && !editor.busy
@@ -902,6 +897,7 @@ impl DatabaseActions<'_> {
         };
         let Some(editor) = self.database.connections[index]
             .browse
+            .tabs
             .catalog_editors
             .get_mut(&key)
         else {

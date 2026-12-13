@@ -38,16 +38,9 @@ impl TableTarget {
         self.available(connection, false)
     }
     pub(super) fn available(&self, connection: &DatabaseConnection, saving_design: bool) -> bool {
-        connection.browse.changing_table.is_none()
-            && !connection.browse.loading
-            && !connection.browse.nodes.iter().any(Node::loading)
-            && !connection.browse.tables.iter().any(|t| {
-                t.object == self.table
-                    && (t.busy
-                        || t.data_pending()
-                        || t.transaction.is_some()
-                        || (!saving_design && t.design_dirty()))
-            })
+        connection
+            .browse
+            .can_change_table(&self.table, saving_design)
     }
     pub(super) fn with_menu(
         self,
@@ -65,9 +58,10 @@ impl TableTarget {
                 let object = Object::Table(target.table.clone());
                 this.database.objects_focus.focus(window, cx);
                 if let Some(index) = this.database.connection_index(&target.connection) {
-                    let browse = &mut this.database.connections[index].browse;
-                    browse.rename = None;
-                    browse.list_selection = Some(object);
+                    this.database.connections[index]
+                        .browse
+                        .catalog
+                        .select_list_item(object);
                     cx.notify();
                 }
             }),
@@ -303,17 +297,6 @@ fn action_label(kind: DriverKind, change: &TableChange) -> &'static str {
     }
 }
 
-impl ConnectionBrowser {
-    pub(super) fn remove_table_tab(&mut self, index: usize) {
-        self.tables.remove(index);
-        self.page = match self.page {
-            DatabasePage::Table(active) if active == index => DatabasePage::Objects,
-            DatabasePage::Table(active) if active > index => DatabasePage::Table(active - 1),
-            other => other,
-        };
-    }
-}
-
 impl DatabaseState {
     fn focused_changeable_table(&self, window: &Window, cx: &App) -> Option<TableTarget> {
         if !self.objects_focus.is_focused(window) {
@@ -324,7 +307,7 @@ impl DatabaseState {
             return None;
         }
         let selected = connection.object_list_selection(cx)?;
-        let Object::Table(table) = &Node::find(&connection.browse.nodes, selected)?.object else {
+        let Object::Table(table) = &connection.browse.catalog.find(selected)?.object else {
             return None;
         };
         if !connection.profile.config.kind().has_table_designer()
@@ -370,13 +353,16 @@ impl DatabaseActions<'_> {
         if (!connection.profile.config.kind().has_table_designer()
             && !connection.mongo_collection_can_change(&target.table))
             || !target.can_change(connection)
-            || Node::find(&connection.browse.nodes, &object).is_none()
+            || connection.browse.catalog.find(&object).is_none()
         {
             return;
         }
         let index = self.database.connection_index(&target.connection).unwrap();
         self.database.selected_group = None;
-        self.database.connections[index].browse.list_selection = Some(object);
+        self.database.connections[index]
+            .browse
+            .catalog
+            .list_selection = Some(object);
         let name =
             cx.new(|cx| InputState::new(window, cx).default_value(target.table.name.clone()));
         let table = target.table.clone();
@@ -388,6 +374,7 @@ impl DatabaseActions<'_> {
             if connection.generation != target.generation
                 || !connection
                     .browse
+                    .catalog
                     .rename
                     .as_ref()
                     .is_some_and(|r| &r.name == input)
@@ -396,12 +383,12 @@ impl DatabaseActions<'_> {
             }
             match event {
                 InputEvent::PressEnter { .. } => {
-                    if connection.browse.changing_table.is_some() {
+                    if connection.browse.operations.changing_table.is_some() {
                         return;
                     }
                     let new_name = input.read(cx).value().to_string();
                     if new_name == target.table.name {
-                        this.database.connections[index].browse.rename = None;
+                        this.database.connections[index].browse.catalog.rename = None;
                         this.database.objects_focus.focus(window, cx);
                         cx.notify();
                         return;
@@ -425,7 +412,7 @@ impl DatabaseActions<'_> {
                     );
                 }
                 InputEvent::Blur => {
-                    this.database.connections[index].browse.rename = None;
+                    this.database.connections[index].browse.catalog.rename = None;
                     cx.notify();
                 }
                 _ => {}
@@ -435,7 +422,7 @@ impl DatabaseActions<'_> {
             state.focus(window, cx);
             state.select_all(window, cx);
         });
-        self.database.connections[index].browse.rename = Some(TableRename {
+        self.database.connections[index].browse.catalog.rename = Some(TableRename {
             table,
             name,
             _subscription: subscription,
@@ -451,7 +438,7 @@ impl DatabaseView<'_> {
         object: &Object,
         cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
-        let edit = connection.browse.rename.as_ref()?;
+        let edit = connection.browse.catalog.rename.as_ref()?;
         if !matches!(object, Object::Table(table) if table == &edit.table) {
             return None;
         }
@@ -464,7 +451,7 @@ impl DatabaseView<'_> {
                 .min_w_0()
                 .on_action(cx.listener(move |this, _: &CloseOverlay, window, cx| {
                     if let Some(index) = this.database.connection_index(&id) {
-                        this.database.connections[index].browse.rename = None;
+                        this.database.connections[index].browse.catalog.rename = None;
                         this.database.objects_focus.focus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
@@ -474,7 +461,10 @@ impl DatabaseView<'_> {
                     Input::new(&edit.name)
                         .small()
                         .focus_bordered(false)
-                        .disabled(connection.browse.changing_table.as_ref() == Some(&edit.table)),
+                        .disabled(
+                            connection.browse.operations.changing_table.as_ref()
+                                == Some(&edit.table),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -654,6 +644,7 @@ impl DatabaseActions<'_> {
                         .and_then(|i| {
                             self.database.connections[i]
                                 .browse
+                                .tabs
                                 .designs
                                 .get_mut(&design?)
                         })
@@ -669,12 +660,17 @@ impl DatabaseActions<'_> {
         let kind = self.database.connections[index].profile.config.kind();
         let label = action_label(kind, &change);
         let browse = &mut self.database.connections[index].browse;
-        browse.changing_table = Some(target.table.clone());
-        if let Some(draft) = design.and_then(|id| browse.designs.get_mut(&id)) {
+        browse.operations.changing_table = Some(target.table.clone());
+        if let Some(draft) = design.and_then(|id| browse.tabs.designs.get_mut(&id)) {
             draft.saving = true;
             draft.error = None;
-        } else if let Some(tab) = browse.tables.iter_mut().find(|t| t.object == target.table) {
-            tab.busy = true;
+        } else if let Some(tab) = browse
+            .tabs
+            .tables
+            .iter_mut()
+            .find(|t| t.object == target.table)
+        {
+            tab.page_busy = true;
         }
         self.status.message = format!("正在{label} · {}", target.table.label());
         self.status.error = false;
@@ -699,16 +695,15 @@ impl DatabaseActions<'_> {
                     return;
                 };
                 let browse = &mut this.database.connections[index].browse;
-                browse.changing_table = None;
+                browse.operations.changing_table = None;
                 let active_connection =
                     this.database.active.as_deref() == Some(target.connection.as_str());
                 let tab = browse
-                    .tables
-                    .iter()
-                    .position(|t| t.object == target.table)
+                    .tabs
+                    .table_index(&target.table)
                     .filter(|_| design.is_none());
                 if let Some(i) = tab {
-                    browse.tables[i].busy = false;
+                    browse.tabs.tables[i].page_busy = false;
                 }
                 if let Err(error) = result {
                     this.status.message =
@@ -716,7 +711,7 @@ impl DatabaseActions<'_> {
                     this.status.error = true;
                     let partial =
                         error.downcast_ref::<devkit::database::catalog::design::PartialDesign>();
-                    if let Some(draft) = design.and_then(|id| browse.designs.get_mut(&id)) {
+                    if let Some(draft) = design.and_then(|id| browse.tabs.designs.get_mut(&id)) {
                         if let Some(partial) = partial {
                             draft.sheet.recover(partial);
                         }
@@ -725,15 +720,14 @@ impl DatabaseActions<'_> {
                     }
                     if let Some(i) = tab {
                         if let Some(partial) = partial {
-                            let tab = &mut browse.tables[i];
+                            let tab = &mut browse.tabs.tables[i];
                             if let Some(sheet) = &mut tab.designer {
                                 sheet.recover(partial);
                             }
-                            tab.data = None;
+                            tab.edits.clear_page();
                             tab.structure = None;
-                            tab.draft = None;
                         }
-                        browse.tables[i].error = Some(this.status.message.clone());
+                        browse.tabs.tables[i].error = Some(this.status.message.clone());
                     }
                     if partial.is_some() {
                         let folder = match &target.table.schema {
@@ -770,11 +764,11 @@ impl DatabaseActions<'_> {
                     },
                 };
                 if let Some(key) = design {
-                    let tab_order = browse.designs.get(&key).map(|draft| draft.tab_order);
-                    let previous = browse.page;
-                    browse.remove_design(key);
+                    let tab_order = browse.tabs.designs.get(&key).map(|draft| draft.tab_order);
+                    let previous = browse.tabs.page;
+                    browse.tabs.remove_design(key);
                     if !close_after_save && previous == DatabasePage::NewTable(key) {
-                        browse.selected = Some(match &target.table.schema {
+                        browse.catalog.selected = Some(match &target.table.schema {
                             Some(schema) => Object::pg_tables(&target.table.database, schema),
                             None => Object::Folder {
                                 database: target.table.database.clone(),
@@ -785,9 +779,9 @@ impl DatabaseActions<'_> {
                                 },
                             },
                         });
-                        browse.list_selection = Some(Object::Table(target.table.clone()));
+                        browse.catalog.list_selection = Some(Object::Table(target.table.clone()));
                         if parent.can_expand_in_tree()
-                            && let Some(node) = Node::find_mut(&mut browse.nodes, &parent)
+                            && let Some(node) = browse.catalog.find_mut(&parent)
                         {
                             node.expanded = true;
                         }
@@ -808,7 +802,7 @@ impl DatabaseActions<'_> {
                             cx,
                         );
                         if previous != DatabasePage::NewTable(key) {
-                            this.database.connections[index].browse.page = previous;
+                            this.database.connections[index].browse.tabs.page = previous;
                         }
                     } else if active_connection && previous == DatabasePage::NewTable(key) {
                         this.database.focus(window, cx);
@@ -820,18 +814,18 @@ impl DatabaseActions<'_> {
                 }
                 let closed_active_tab = close_after_save
                     && active_connection
-                    && tab.is_some_and(|i| browse.page == DatabasePage::Table(i));
+                    && tab.is_some_and(|i| browse.tabs.page == DatabasePage::Table(i));
                 let mut reload = None;
                 if let Some(i) = tab {
                     if change == TableChange::Drop || close_after_save {
-                        browse.remove_table_tab(i);
+                        browse.tabs.remove_table_tab(i);
                     } else if !matches!(
                         change,
                         TableChange::Copy(_)
                             | TableChange::CopyStructure(_)
                             | TableChange::CopyCollectionStructure(_)
                     ) {
-                        let tab = &mut browse.tables[i];
+                        let tab = &mut browse.tabs.tables[i];
                         if let TableChange::Rename(name) = &change {
                             tab.object.name = name.clone();
                         }
@@ -840,8 +834,7 @@ impl DatabaseActions<'_> {
                             tab.structure_index = sheet.part;
                         }
                         tab.designer = None;
-                        tab.data = None;
-                        tab.draft = None;
+                        tab.edits.clear_page();
                         tab.error = None;
                         tab.notice = None;
                         tab.refresh_grid(cx);
@@ -850,14 +843,14 @@ impl DatabaseActions<'_> {
                 }
                 let old = Object::Table(target.table.clone());
                 let restore_list_focus = matches!(change, TableChange::Rename(_))
-                    && browse.rename.take().is_some_and(|editor| {
+                    && browse.catalog.rename.take().is_some_and(|editor| {
                         editor.name.read(cx).focus_handle(cx).is_focused(window)
                     });
-                if browse.list_selection.as_ref() == Some(&old) {
+                if browse.catalog.list_selection.as_ref() == Some(&old) {
                     match &change {
-                        TableChange::Drop => browse.list_selection = None,
+                        TableChange::Drop => browse.catalog.list_selection = None,
                         TableChange::Rename(name) => {
-                            browse.list_selection = Some(Object::Table(TableRef {
+                            browse.catalog.list_selection = Some(Object::Table(TableRef {
                                 name: name.clone(),
                                 ..target.table.clone()
                             }));
@@ -866,10 +859,10 @@ impl DatabaseActions<'_> {
                     }
                 }
                 if change == TableChange::Drop
-                    && browse.selected.is_none()
-                    && Node::find(&browse.nodes, &parent).is_some()
+                    && browse.catalog.selected.is_none()
+                    && browse.catalog.find(&parent).is_some()
                 {
-                    browse.selected = Some(parent.clone());
+                    browse.catalog.selected = Some(parent.clone());
                 }
                 this.status.message = format!("{label}完成 · {}", target.table.label());
                 if restore_list_focus {

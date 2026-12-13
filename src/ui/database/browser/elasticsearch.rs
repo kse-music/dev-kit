@@ -123,7 +123,7 @@ impl IndexPanel {
     }
 }
 
-impl ConnectionBrowser {
+impl CatalogState {
     fn selected_index_panel(&self) -> Option<(&IndexPanel, &Node)> {
         let panel = self.index_panel.as_ref()?;
         let selected = self.list_selection.as_ref()?;
@@ -172,7 +172,7 @@ impl DatabaseActions<'_> {
     ) {
         let connection = &self.database.connections[index];
         if connection.profile.config.kind() != DriverKind::Elasticsearch
-            || connection.browse.selected_index_panel().is_some()
+            || connection.browse.catalog.selected_index_panel().is_some()
         {
             return;
         }
@@ -202,7 +202,7 @@ impl DatabaseActions<'_> {
             table: target.table.clone(),
             request: tab.request(),
         });
-        connection.browse.index_panel = Some(IndexPanel {
+        connection.browse.catalog.index_panel = Some(IndexPanel {
             table: target.table.clone(),
             tab,
             token,
@@ -216,7 +216,7 @@ impl DatabaseActions<'_> {
                     .connection_index(&target.connection)
                     .map(|i| &mut this.database.connections[i])
                     .filter(|c| c.generation == target.generation)
-                    .and_then(|c| c.browse.index_panel.as_mut())
+                    .and_then(|c| c.browse.catalog.index_panel.as_mut())
                     .filter(|panel| panel.token == token)
                 else {
                     return;
@@ -255,7 +255,7 @@ impl DatabaseView<'_> {
         palette: Palette,
         cx: &mut Context<Workbench>,
     ) -> Option<AnyElement> {
-        let (panel, row) = connection.browse.selected_index_panel()?;
+        let (panel, row) = connection.browse.catalog.selected_index_panel()?;
         let target = TableTarget::new(connection, &panel.table);
         let refresh = target.clone();
         let close = target.clone();
@@ -303,7 +303,7 @@ impl DatabaseView<'_> {
                                 "es-index-refresh",
                                 assets::IconName::RefreshCw,
                                 "刷新",
-                                !panel.loading() && !connection.browse.index_alias_write,
+                                !panel.loading() && !connection.browse.operations.index_alias_write,
                             )
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -328,7 +328,10 @@ impl DatabaseView<'_> {
                                     if let Some(index) =
                                         this.database.connection_index(&close.connection)
                                     {
-                                        this.database.connections[index].browse.index_panel = None;
+                                        this.database.connections[index]
+                                            .browse
+                                            .catalog
+                                            .index_panel = None;
                                         cx.notify();
                                     }
                                 },
@@ -352,7 +355,7 @@ impl DatabaseView<'_> {
                                     .ghost()
                                     .label(tr(label))
                                     .selected(item == tab)
-                                    .disabled(connection.browse.index_alias_write)
+                                    .disabled(connection.browse.operations.index_alias_write)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if item != tab {
                                             this.database_actions().load_index_panel(
@@ -625,6 +628,7 @@ impl DatabaseActions<'_> {
         };
         let Some((panel, _)) = connection
             .browse
+            .catalog
             .selected_index_panel()
             .filter(|(panel, _)| panel.table == target.table)
         else {
@@ -639,7 +643,10 @@ impl DatabaseActions<'_> {
             request: ElasticsearchIndexRequest::AddAlias(alias),
         });
         let index = self.database.connection_index(&target.connection).unwrap();
-        self.database.connections[index].browse.index_alias_write = true;
+        self.database.connections[index]
+            .browse
+            .operations
+            .index_alias_write = true;
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
                 response?
@@ -654,9 +661,10 @@ impl DatabaseActions<'_> {
                 else {
                     return;
                 };
-                connection.browse.index_alias_write = false;
+                connection.browse.operations.index_alias_write = false;
                 let refresh = connection
                     .browse
+                    .catalog
                     .selected_index_panel()
                     .is_some_and(|(panel, _)| panel.token == token);
                 let status = result.and_then(|reply| {

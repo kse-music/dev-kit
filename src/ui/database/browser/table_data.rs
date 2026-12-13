@@ -3,16 +3,16 @@ use super::*;
 impl DatabaseConnection {
     pub(super) fn is_sql_view(&self, table: &TableRef) -> bool {
         match self.profile.config.kind() {
-            DriverKind::Mysql | DriverKind::Sqlite => Node::find(
-                &self.browse.nodes,
-                &Object::CatalogItem {
+            DriverKind::Mysql | DriverKind::Sqlite => self
+                .browse
+                .catalog
+                .find(&Object::CatalogItem {
                     database: table.database.clone(),
                     name: table.name.clone(),
                     section: Section::Views,
                     procedure: false,
-                },
-            )
-            .is_some(),
+                })
+                .is_some(),
             _ => self.is_pg_relation(table),
         }
     }
@@ -55,27 +55,22 @@ impl DatabaseActions<'_> {
         else {
             return;
         };
-        if connection.browse.changing_object(&object) {
+        if connection.browse.operations.changing_object(&object) {
             return;
         }
         if mode == TableMode::Data && self.database.active.as_deref() == Some(id.as_str()) {
             // Opening data can replace the focused object list before the grid is ready.
             self.focus.focus(window, cx);
         }
-        if let Some(index) = connection
-            .browse
-            .tables
-            .iter()
-            .position(|table| table.object == object)
-        {
-            connection.browse.page = DatabasePage::Table(index);
+        if let Some(index) = connection.browse.tabs.table_index(&object) {
+            connection.browse.tabs.page = DatabasePage::Table(index);
             if tab_order.is_none() {
                 self.database
                     .tabs
                     .reveal
-                    .set(Some(connection.browse.tables[index].tab_order));
+                    .set(Some(connection.browse.tabs.tables[index].tab_order));
             }
-            if connection.browse.tables[index].switch_mode(mode, cx) {
+            if connection.browse.tabs.tables[index].switch_mode(mode, cx) {
                 self.load_database_table(id, object, mode, 0, window, cx);
             }
             cx.notify();
@@ -145,7 +140,7 @@ impl DatabaseActions<'_> {
                 cx.notify();
             },
         );
-        connection.browse.tables.push(TablePage {
+        connection.browse.tabs.open_table(TablePage {
             tab_order: tab_order.unwrap_or_else(|| self.database.tabs.allocate()),
             object: object.clone(),
             mysql_find: MysqlFind::default(),
@@ -164,11 +159,10 @@ impl DatabaseActions<'_> {
             show_find: redis,
             show_columns: false,
             row_size: ComponentSize::Small,
-            transaction: None,
             hidden_columns: Default::default(),
             token,
             mode,
-            data: None,
+            edits: TableEdits::default(),
             page_cursors: None,
             structure: None,
             sqlite_design_writable: false,
@@ -176,16 +170,12 @@ impl DatabaseActions<'_> {
             structure_index: 0,
             designer: None,
             grid,
-            busy: false,
+            page_busy: false,
             error: None,
-            draft: None,
             editor: None,
-            submitting: false,
-            uncertain: false,
             notice: None,
             _selection: selection,
         });
-        connection.browse.page = DatabasePage::Table(connection.browse.tables.len() - 1);
         self.load_database_table(id, object, mode, 0, window, cx);
     }
 
@@ -225,19 +215,20 @@ impl DatabaseActions<'_> {
         else {
             return;
         };
-        if !connection.main.connected || connection.browse.changing_object(&object) {
+        if !connection.main.connected || connection.browse.operations.changing_object(&object) {
             return;
         }
         let designer_available = connection.table_designer_available(&object);
         let Some(table) = connection
             .browse
+            .tabs
             .tables
             .iter_mut()
             .find(|table| table.object == object)
         else {
             return;
         };
-        if table.busy
+        if table.busy()
             || table.design_dirty()
             || (mode == TableMode::Data && table.data_pending() && !preserve_pending)
         {
@@ -268,8 +259,8 @@ impl DatabaseActions<'_> {
         };
         let restart = applied.is_some()
             || table
-                .data
-                .as_ref()
+                .edits
+                .data()
                 .is_none_or(|(_, current, _)| *current == page);
         let es_request = |find: &ElasticsearchFind| BrowseRequest::ElasticsearchIndex {
             table: object.clone(),
@@ -287,7 +278,7 @@ impl DatabaseActions<'_> {
             && !table.sql_view
             && !table.mongo_view
             && page > 0
-            && let Some((_, current, _)) = &table.data
+            && let Some((_, current, _)) = table.edits.data()
             && let Some(cursors) = &table.page_cursors
         {
             if current.checked_add(1) == Some(page) {
@@ -377,7 +368,7 @@ impl DatabaseActions<'_> {
                 },
             }
         };
-        let response = match (&table.transaction, mode) {
+        let response = match (table.edits.transaction(), mode) {
             (Some(transaction), TableMode::Data) => transaction.load(request),
             _ => session.load(request),
         };
@@ -389,7 +380,7 @@ impl DatabaseActions<'_> {
                 return;
             }
         };
-        table.busy = true;
+        table.page_busy = true;
         table.error = None;
         let token = table.token;
         let mongo_view = table.mongo_view;
@@ -405,13 +396,14 @@ impl DatabaseActions<'_> {
                 };
                 let Some(table) = connection
                     .browse
+                    .tabs
                     .tables
                     .iter_mut()
                     .find(|table| table.object == object && table.token == token)
                 else {
                     return;
                 };
-                table.busy = false;
+                table.page_busy = false;
                 match reply {
                     Ok(BrowseReply::Data {
                         result,
@@ -421,8 +413,8 @@ impl DatabaseActions<'_> {
                         page_cursors,
                     }) => {
                         if table
-                            .data
-                            .as_ref()
+                            .edits
+                            .data()
                             .is_some_and(|(_, previous, _)| *previous != page)
                         {
                             table.grid.update(cx, |grid, cx| grid.scroll_to_row(0, cx));
@@ -456,18 +448,18 @@ impl DatabaseActions<'_> {
                             }
                             None => {}
                         }
-                        let mut draft =
-                            TableDraft::new(connection.profile.config.kind(), &result, editing);
-                        if preserve_pending
-                            && let Some(previous) = &table.draft
-                            && let Err(error) = draft.restore_pending(previous)
-                        {
+                        if let Err(error) = table.edits.load_page(
+                            connection.profile.config.kind(),
+                            result,
+                            page,
+                            has_more,
+                            editing,
+                            preserve_pending,
+                        ) {
                             table.error = Some(error.to_string());
                             cx.notify();
                             return;
                         }
-                        table.draft = Some(draft);
-                        table.data = Some((result, page, has_more));
                         table.page_cursors = page_cursors;
                     }
                     Ok(BrowseReply::Design(catalog)) => {
@@ -550,14 +542,10 @@ impl DatabaseActions<'_> {
             return;
         };
         let connection = &self.database.connections[index];
-        let Some(table) = connection
-            .browse
-            .active_table()
-            .and_then(|index| connection.browse.tables.get(index))
-        else {
+        let Some(table) = connection.browse.tabs.active_table() else {
             return;
         };
-        let current = table.data.as_ref().map(|(_, page, _)| *page).unwrap_or(0);
+        let current = table.edits.data().map(|(_, page, _)| *page).unwrap_or(0);
         let page = offset.map_or(0, |offset| current.saturating_add_signed(offset));
         self.load_database_table(
             connection.profile.id.clone(),
@@ -579,46 +567,32 @@ impl DatabaseActions<'_> {
             return;
         };
         let connection = &mut self.database.connections[owner];
-        let browse = &mut connection.browse;
-        let (dirty, collection, token) = match page {
-            DatabasePage::Table(index) => {
-                let Some(table) = browse.tables.get_mut(index) else {
-                    return;
-                };
-                if table.close_blocked() {
+        match connection.tab_close_state(page, cx) {
+            CloseState::Blocked => {
+                if let DatabasePage::Table(index) = page
+                    && let Some(table) = connection.browse.tabs.tables.get_mut(index)
+                {
                     table.error = Some("请先提交或撤销暂存改动，再关闭表标签".into());
                     cx.notify();
-                    return;
                 }
-                (
-                    table.design_dirty(),
-                    table.mongo_designer.is_some(),
-                    Some(table.token),
-                )
+                return;
             }
-            DatabasePage::NewTable(key) => {
-                let Some(draft) = browse.designs.get(&key).filter(|draft| !draft.saving) else {
-                    return;
-                };
-                (draft.edited(cx), false, None)
+            CloseState::Ready => {
+                connection.browse.remove_table_or_design_tab(page, cx);
+                cx.notify();
+                return;
             }
-            DatabasePage::NewCollection(key) => {
-                let Some(draft) = browse
-                    .new_collections
-                    .get(&key)
-                    .filter(|draft| !draft.saving)
-                else {
-                    return;
-                };
-                (draft.edited(cx), true, None)
+            CloseState::Unsaved => {}
+        }
+        let (collection, token) = match page {
+            DatabasePage::Table(index) => {
+                let table = &connection.browse.tabs.tables[index];
+                (table.mongo_designer.is_some(), Some(table.token))
             }
+            DatabasePage::NewTable(_) => (false, None),
+            DatabasePage::NewCollection(_) => (true, None),
             _ => unreachable!(),
         };
-        if !dirty {
-            browse.remove_table_or_design_tab(page, cx);
-            cx.notify();
-            return;
-        }
         let id = id.to_owned();
         let generation = connection.generation;
         let message = if collection {
@@ -643,29 +617,23 @@ impl DatabaseActions<'_> {
                 let browse = &connection.browse;
                 let page = if let Some(token) = token {
                     let Some(index) = browse
+                        .tabs
                         .tables
                         .iter()
-                        .position(|table| table.token == token && !table.close_blocked())
+                        .position(|table| table.token == token)
                     else {
                         return;
                     };
                     DatabasePage::Table(index)
                 } else {
-                    match page {
-                        DatabasePage::NewTable(key)
-                            if browse.designs.get(&key).is_some_and(|draft| !draft.saving) => {}
-                        DatabasePage::NewCollection(key)
-                            if browse
-                                .new_collections
-                                .get(&key)
-                                .is_some_and(|draft| !draft.saving) => {}
-                        _ => return,
-                    }
                     page
                 };
+                if connection.tab_close_state(page, cx) == CloseState::Blocked {
+                    return;
+                }
                 if matches!(choice, dialogs::SaveChanges::Discard) {
                     let active =
-                        this.database.active.as_deref() == Some(&id) && browse.page == page;
+                        this.database.active.as_deref() == Some(&id) && browse.tabs.page == page;
                     this.database.connections[owner]
                         .browse
                         .remove_table_or_design_tab(page, cx);
@@ -680,14 +648,14 @@ impl DatabaseActions<'_> {
                 let connection = &this.database.connections[owner];
                 match page {
                     DatabasePage::Table(index) if collection => {
-                        let table = &connection.browse.tables[index];
+                        let table = &connection.browse.tabs.tables[index];
                         let target = TableTarget::new(connection, &table.object);
                         let token = table.token;
                         this.database_actions()
                             .save_collection_design(target, token, true, window, cx);
                     }
                     DatabasePage::NewCollection(key) => {
-                        let draft = &connection.browse.new_collections[&key];
+                        let draft = &connection.browse.tabs.new_collections[&key];
                         let target = TableTarget::new(
                             connection,
                             &mongodb::mongo_target(&draft.database, ""),
@@ -709,10 +677,10 @@ impl DatabaseActions<'_> {
 impl TablePage {
     /// Returns true when the selected view needs to be loaded.
     fn switch_mode(&mut self, mode: TableMode, cx: &mut Context<Workbench>) -> bool {
-        if self.busy {
+        if self.busy() {
             return false;
         }
-        if mode == TableMode::Structure && self.transaction.is_some() {
+        if mode == TableMode::Structure && self.edits.transaction().is_some() {
             self.error = Some("请先提交或回滚表事务，再打开表结构".into());
             return false;
         }
@@ -728,12 +696,12 @@ impl TablePage {
         self.error = None;
         self.refresh_grid(cx);
         match mode {
-            TableMode::Data => self.data.is_none(),
+            TableMode::Data => self.edits.data().is_none(),
             TableMode::Structure => self.structure.is_none() && self.designer.is_none(),
         }
     }
 
     pub(super) fn close_blocked(&self) -> bool {
-        self.busy || self.data_pending() || self.transaction.is_some()
+        self.busy() || self.data_pending() || self.edits.transaction().is_some()
     }
 }

@@ -53,6 +53,7 @@ pub(super) fn object_list_row(
         let connection = &view.database.connections[view.database.index().unwrap()];
         let row = connection
             .browse
+            .catalog
             .listed_nodes()
             .iter()
             .position(|node| node.object.name() == name)
@@ -68,9 +69,12 @@ pub(in crate::ui::database) fn open_sql_folders(
 ) -> [SharedString; 4] {
     let (id, expanded) = h.update(cx, |view, _, _| {
         let browse = &view.database.connections[0].browse;
-        assert!(browse.error.is_none(), "{:?}", browse.error);
-        let node =
-            super::Node::find(&browse.nodes, &super::Object::Database(database.into())).unwrap();
+        assert!(browse.catalog.error.is_none(), "{:?}", browse.catalog.error);
+        let node = super::Node::find(
+            &browse.catalog.nodes,
+            &super::Object::Database(database.into()),
+        )
+        .unwrap();
         (node.element_id(), node.expanded)
     });
     if !expanded {
@@ -82,7 +86,7 @@ pub(in crate::ui::database) fn open_sql_folders(
             return None;
         }
         let node = super::Node::find(
-            &connection.browse.nodes,
+            &connection.browse.catalog.nodes,
             &super::Object::Schema {
                 database: database.into(),
                 name: "public".into(),
@@ -104,7 +108,8 @@ pub(in crate::ui::database) fn open_sql_folders(
         } else {
             super::Object::Database(database.into())
         };
-        let node = super::Node::find(&view.database.connections[0].browse.nodes, &object).unwrap();
+        let node =
+            super::Node::find(&view.database.connections[0].browse.catalog.nodes, &object).unwrap();
         assert!(node.error.is_none(), "{:?}", node.error);
         let names: Vec<_> = node.children.iter().map(|n| n.object.name()).collect();
         let expected = ["表", "视图", "函数", "查询"];

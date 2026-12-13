@@ -113,7 +113,7 @@ impl DatabaseConnection {
         if self.profile.config.kind() != DriverKind::Mongodb {
             return None;
         }
-        let node = Node::find(&self.browse.nodes, &Object::Table(table.clone()))?;
+        let node = self.browse.catalog.find(&Object::Table(table.clone()))?;
         Some(node.details.first().map_or("", String::as_str))
     }
 
@@ -173,7 +173,7 @@ impl DatabaseConnection {
         menu: PopupMenu,
     ) -> PopupMenu {
         let target = TableTarget::new(self, &mongo_target("", ""));
-        let show_system = !self.browse.mongo_show_system;
+        let show_system = !self.browse.catalog.mongo_show_system;
         self.mongo_create_database_item(view, menu.separator())
             .item(
                 tree_menu_item(
@@ -192,7 +192,10 @@ impl DatabaseConnection {
                         if target.connection(&this.database).is_some()
                             && let Some(index) = this.database.connection_index(&target.connection)
                         {
-                            this.database.connections[index].browse.mongo_show_system = show_system;
+                            this.database.connections[index]
+                                .browse
+                                .catalog
+                                .mongo_show_system = show_system;
                             cx.notify();
                         }
                     },
@@ -233,11 +236,13 @@ impl DatabaseConnection {
                         || self.working()
                         || self
                             .browse
+                            .tabs
                             .tables
                             .iter()
                             .any(|table| table.object.database == database && table.pending())
                         || self
                             .browse
+                            .tabs
                             .new_collections
                             .values()
                             .any(|draft| draft.database == database),
@@ -281,7 +286,7 @@ impl DatabaseConnection {
             move |this, window, cx| {
                 if target
                     .connection(&this.database)
-                    .is_some_and(|c| !c.browse.changing_object(&target.table))
+                    .is_some_and(|c| !c.browse.operations.changing_object(&target.table))
                 {
                     this.database_actions().new_sql_query(
                         &target.connection,
@@ -515,7 +520,8 @@ impl DatabaseView<'_> {
             cx.listener(move |wb, _, w, cx| {
                 wb.database.objects_focus.focus(w, cx);
                 if let Some(index) = wb.database.connection_index(&selection_id) {
-                    wb.database.connections[index].browse.list_selection = Some(selection.clone());
+                    wb.database.connections[index].browse.catalog.list_selection =
+                        Some(selection.clone());
                     cx.notify();
                 }
             }),
@@ -701,8 +707,10 @@ impl DatabaseActions<'_> {
     ) {
         let object = Object::Database(database.into());
         if let Some(index) = self.database.connection_index(id)
-            && let Some(node) =
-                Node::find_mut(&mut self.database.connections[index].browse.nodes, &object)
+            && let Some(node) = self.database.connections[index]
+                .browse
+                .catalog
+                .find_mut(&object)
         {
             node.expanded = true;
             self.load_database_catalog(id.into(), Some(object), window, cx);
@@ -851,12 +859,13 @@ impl DatabaseActions<'_> {
             "请等待操作完成，并先提交或撤销暂存改动"
         );
         let creation_key = if let Operation::CreateCollectionDesign { table, .. } = &operation {
-            let DatabasePage::NewCollection(key) = connection.browse.page else {
+            let DatabasePage::NewCollection(key) = connection.browse.tabs.page else {
                 anyhow::bail!("请重新打开集合设计页");
             };
             anyhow::ensure!(
                 connection
                     .browse
+                    .tabs
                     .new_collections
                     .get(&key)
                     .is_some_and(|draft| !draft.saving && draft.database == table.database)
@@ -872,16 +881,19 @@ impl DatabaseActions<'_> {
                 !connection.working()
                     && !connection
                         .browse
+                        .tabs
                         .tables
                         .iter()
                         .any(|table| table.object.database == *database && table.pending())
                     && !connection
                         .browse
+                        .tabs
                         .catalog_editors
                         .values()
                         .any(|editor| editor.table.database == *database)
                     && !connection
                         .browse
+                        .tabs
                         .new_collections
                         .values()
                         .any(|draft| draft.database == *database),
@@ -908,17 +920,17 @@ impl DatabaseActions<'_> {
             .load(BrowseRequest::Mongo(operation.clone()))?;
         let index = self.database.connection_index(&target.connection).unwrap();
         let browse = &mut self.database.connections[index].browse;
-        browse.changing_table = Some(target.table.clone());
+        browse.operations.changing_table = Some(target.table.clone());
         if let Some(key) = creation_key {
-            let draft = browse.new_collections.get_mut(&key).unwrap();
+            let draft = browse.tabs.new_collections.get_mut(&key).unwrap();
             draft.saving = true;
             draft.error = None;
         }
-        for table in &mut browse.tables {
+        for table in &mut browse.tabs.tables {
             if table.object == target.table
                 || matches!(&operation, Operation::DropDatabase(database) if *database == table.object.database)
             {
-                table.busy = true;
+                table.page_busy = true;
             }
         }
         self.status.message = format!("正在{label}…");
@@ -934,17 +946,17 @@ impl DatabaseActions<'_> {
                 let Some(index) = this.database.connection_index(&target.connection).filter(|&i| this.database.connections[i].generation == target.generation) else { return; };
                 let connection = &mut this.database.connections[index];
                 let browse = &mut connection.browse;
-                browse.changing_table = None;
-                for table in &mut browse.tables {
+                browse.operations.changing_table = None;
+                for table in &mut browse.tabs.tables {
                     if table.object == target.table || matches!(&operation, Operation::DropDatabase(database) if *database == table.object.database) {
-                        table.busy = false;
+                        table.page_busy = false;
                     }
                 }
                 match reply {
                     Ok(BrowseReply::TableChanged) => this.status.message = format!("{label}完成"),
                     Ok(BrowseReply::MongoTransferred(count)) if matches!(&operation, Operation::Import { .. } | Operation::Export { .. }) => this.status.message = format!("{label}完成 · {count} 个文档"),
                     Ok(BrowseReply::MongoCollectionIndexFailed(message)) if creation_key.is_some() => {
-                        let draft = browse.new_collections.get_mut(&creation_key.unwrap()).unwrap();
+                        let draft = browse.tabs.new_collections.get_mut(&creation_key.unwrap()).unwrap();
                         draft.saving = false;
                         draft.error = Some(message.clone());
                         this.status.message = message;
@@ -961,11 +973,11 @@ impl DatabaseActions<'_> {
                             format!("{label} · {error:#}")
                         };
                         this.status.error = true;
-                        if let Some(draft) = creation_key.and_then(|key| browse.new_collections.get_mut(&key)) {
+                        if let Some(draft) = creation_key.and_then(|key| browse.tabs.new_collections.get_mut(&key)) {
                             draft.saving = false;
                             draft.error = Some(this.status.message.clone());
                         }
-                        if let Some(table) = browse.tables.iter_mut().find(|table| table.object == target.table) {
+                        if let Some(table) = browse.tabs.tables.iter_mut().find(|table| table.object == target.table) {
                             table.error = Some(this.status.message.clone());
                             if matches!(&operation, Operation::SaveCollectionDesign { .. })
                                 && let Some(designer) = &mut table.mongo_designer {
@@ -982,11 +994,7 @@ impl DatabaseActions<'_> {
                 transfer::wizard_finished(wizard.as_ref(), false, &this.status.message, cx);
                 match operation {
                     Operation::DropDatabase(database) => {
-                        for i in (0..browse.tables.len()).rev() {
-                            if browse.tables[i].object.database == database {
-                                browse.remove_table_tab(i);
-                            }
-                        }
+                        browse.tabs.remove_database_tables(&database);
                         connection.query_tabs.retain(|query, _| connection.queries.current[query].database != database);
                         connection.queries.current.retain(|query, draft| {
                             if draft.database != database { return true; }
@@ -997,10 +1005,10 @@ impl DatabaseActions<'_> {
                                 false
                             }
                         });
-                        if let DatabasePage::Query(Some(query)) = browse.page
+                        if let DatabasePage::Query(Some(query)) = browse.tabs.page
                             && !connection.query_tabs.contains_key(&query)
                         {
-                            browse.page = DatabasePage::Objects;
+                            browse.tabs.page = DatabasePage::Objects;
                         }
                         this.database_actions().load_database_catalog(target.connection, None, window, cx);
                     }
@@ -1008,10 +1016,10 @@ impl DatabaseActions<'_> {
                     Operation::Create(table) => this.database_actions().refresh_mongo_database(&target.connection, &table.database, window, cx),
                     Operation::CreateCollectionDesign { table, .. } => {
                         let key = creation_key.unwrap();
-                        let active = browse.page == DatabasePage::NewCollection(key)
+                        let active = browse.tabs.page == DatabasePage::NewCollection(key)
                             && this.database.active.as_deref() == Some(target.connection.as_str());
-                        let tab_order = browse.new_collections.get(&key).map(|draft| draft.tab_order);
-                        browse.remove_new_collection(key);
+                        let tab_order = browse.tabs.new_collections.get(&key).map(|draft| draft.tab_order);
+                        browse.tabs.remove_new_collection(key);
                         if active {
                             if close_after_save {
                                 this.database.focus(window, cx);
@@ -1022,17 +1030,17 @@ impl DatabaseActions<'_> {
                         this.database_actions().refresh_mongo_database(&target.connection, &table.database, window, cx);
                     }
                     Operation::SaveCollectionDesign { table, .. } => {
-                        if let Some(i) = browse.tables.iter().position(|page| page.object == table) {
+                        if let Some(i) = browse.tabs.table_index(&table) {
                             if close_after_save {
-                                let active = browse.page == DatabasePage::Table(i)
+                                let active = browse.tabs.page == DatabasePage::Table(i)
                                     && this.database.active.as_deref() == Some(target.connection.as_str());
-                                browse.remove_table_tab(i);
+                                browse.tabs.remove_table_tab(i);
                                 if active {
                                     this.database.focus(window, cx);
                                 }
                             } else {
-                                browse.tables[i].mongo_designer = None;
-                                browse.tables[i].mongo_options = None;
+                                browse.tabs.tables[i].mongo_designer = None;
+                                browse.tabs.tables[i].mongo_options = None;
                             }
                         }
                         if !close_after_save {
@@ -1074,7 +1082,7 @@ impl DatabaseView<'_> {
             .grid
             .read(cx)
             .selected_cell()
-            .and_then(|(row, _)| table.draft.as_ref()?.mongo_document(row))
+            .and_then(|(row, _)| table.edits.draft()?.mongo_document(row))
             .map(str::to_owned);
         div()
             .flex()
@@ -1099,10 +1107,7 @@ impl DatabaseView<'_> {
                                 return;
                             };
                             let browse = &mut this.database.connections[index].browse;
-                            let Some(table) = browse
-                                .active_table()
-                                .and_then(|index| browse.tables.get_mut(index))
-                            else {
+                            let Some(table) = browse.tabs.active_table_mut() else {
                                 return;
                             };
                             if table.mongo_fields != fields {
@@ -1123,7 +1128,7 @@ impl DatabaseView<'_> {
                 Button::new("mongo-view-document")
                     .label(tr("查看文档…"))
                     .small()
-                    .disabled(document.is_none() || table.busy)
+                    .disabled(document.is_none() || table.busy())
                     .on_click(cx.listener(move |_, _, window, cx| {
                         let Some(document) = &document else {
                             return;
@@ -1251,18 +1256,14 @@ impl DatabaseView<'_> {
         let Some(connection) = target.connection(&this.database) else {
             return menu;
         };
-        let Some(table) = connection
-            .browse
-            .active_table()
-            .and_then(|index| connection.browse.tables.get(index))
-        else {
+        let Some(table) = connection.browse.tabs.active_table() else {
             return menu;
         };
         let find = table.mongo_find.clone().unwrap_or_default();
         let disabled = !target.can_change(connection);
         let modified = !find.filter.trim().is_empty() || !find.sort.trim().is_empty();
         let field_value = (table.mongo_fields && !field.starts_with('$') && !field.contains('.'))
-            .then(|| table.draft.as_ref()?.mongo_document(row))
+            .then(|| table.edits.draft()?.mongo_document(row))
             .flatten()
             .and_then(|document| serde_json::from_str::<Map<String, Value>>(document).ok())
             .map(|document| field_filter(&field, document.get(&field)));

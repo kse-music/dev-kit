@@ -123,11 +123,11 @@ impl TableTarget {
             .connection(database)
             .context("连接已关闭或重新打开，请重新选择表")?;
         let table = Object::Table(self.table.clone());
-        let nodes = &connection.browse.nodes;
         let kind = connection.profile.config.kind();
         let export_view = direction == Direction::Export && connection.is_sql_view(&self.table);
         anyhow::ensure!(
-            kind.sql_transfer().is_some() && (Node::find(nodes, &table).is_some() || export_view),
+            kind.sql_transfer().is_some()
+                && (connection.browse.catalog.find(&table).is_some() || export_view),
             "请刷新并重新选择目标对象"
         );
         anyhow::ensure!(
@@ -151,9 +151,9 @@ impl DatabaseView<'_> {
         let full_transfer = kind.supports_full_transfer();
         let mongo = kind == DriverKind::Mongodb;
         let busy = !connection.main.connected
-            || table.busy
+            || table.busy()
             || table.data_pending()
-            || connection.browse.changing_object(&table.object);
+            || connection.browse.operations.changing_object(&table.object);
         let import_enabled = !busy
             && target.can_change(connection)
             && ((sql_transfer
@@ -161,8 +161,8 @@ impl DatabaseView<'_> {
                 && !(kind == DriverKind::Dameng && table.object.database == "SYS")
                 && (kind != DriverKind::Sqlite
                     || table
-                        .draft
-                        .as_ref()
+                        .edits
+                        .draft()
                         .is_some_and(|draft| draft.metadata.read_only_reason.is_none())))
                 || (mongo && connection.mongo_collection_can_change(&table.object)));
         let export_enabled = !busy
@@ -426,7 +426,9 @@ impl DatabaseActions<'_> {
                 .filter(|c| {
                     c.catalog_scope_ready(Some(&target.table.database))
                         && (target.table.name.is_empty()
-                            || Node::find(&c.browse.nodes, &Object::Table(target.table.clone()))
+                            || c.browse
+                                .catalog
+                                .find(&Object::Table(target.table.clone()))
                                 .is_some())
                 })
                 .context("请重新打开目标库后再转储")?
@@ -441,13 +443,14 @@ impl DatabaseActions<'_> {
             .load(request)?;
         let index = self.database.connection_index(&target.connection).unwrap();
         let browse = &mut self.database.connections[index].browse;
-        browse.changing_table = Some(target.table.clone());
+        browse.operations.changing_table = Some(target.table.clone());
         if let Some(table) = browse
+            .tabs
             .tables
             .iter_mut()
             .find(|table| table.object == target.table)
         {
-            table.busy = true;
+            table.page_busy = true;
         }
         self.status.message = format!("正在{}…", direction.title());
         self.status.error = false;
@@ -468,13 +471,14 @@ impl DatabaseActions<'_> {
                     return;
                 };
                 let browse = &mut this.database.connections[index].browse;
-                browse.changing_table = None;
+                browse.operations.changing_table = None;
                 if let Some(table) = browse
+                    .tabs
                     .tables
                     .iter_mut()
                     .find(|table| table.object == target.table)
                 {
-                    table.busy = false;
+                    table.page_busy = false;
                 }
                 match reply {
                     Ok(

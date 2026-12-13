@@ -61,7 +61,7 @@ impl TableTarget {
         !system_database(&self.table.database)
             && self.can_change(c)
             && c.catalog_scope_ready(Some(&self.table.database))
-            && Node::find(&c.browse.nodes, &self.mysql_object(kind).1).is_some()
+            && c.browse.catalog.find(&self.mysql_object(kind).1).is_some()
     }
 
     pub(in crate::ui::database::browser) fn mysql_object_actions(
@@ -172,7 +172,7 @@ impl DatabaseActions<'_> {
             return;
         };
         let object = target.mysql_object(kind).1;
-        if c.browse.pg_function_loading || Node::find(&c.browse.nodes, &object).is_none() {
+        if c.browse.operations.routine_loading || c.browse.catalog.find(&object).is_none() {
             return;
         }
         let request = if run {
@@ -191,7 +191,10 @@ impl DatabaseActions<'_> {
         };
         let definition = browser.load(BrowseRequest::Mysql(request));
         let index = self.database.connection_index(&target.connection).unwrap();
-        self.database.connections[index].browse.pg_function_loading = true;
+        self.database.connections[index]
+            .browse
+            .operations
+            .routine_loading = true;
         cx.spawn_in(w, async move |view, cx| {
             let result = async {
                 let reply = definition?.await.context("读取对象定义时浏览会话退出")??;
@@ -211,8 +214,8 @@ impl DatabaseActions<'_> {
                 if target.connection(&wb.database).is_none() { return; }
                 let index = wb.database.connection_index(&target.connection).unwrap();
                 let browse = &mut wb.database.connections[index].browse;
-                browse.pg_function_loading = false;
-                if Node::find(&browse.nodes, &object).is_none() || wb.database.index() != Some(index) {
+                browse.operations.routine_loading = false;
+                if browse.catalog.find(&object).is_none() || wb.database.index() != Some(index) {
                     cx.notify();
                     return;
                 }
@@ -296,7 +299,10 @@ impl DatabaseActions<'_> {
             }
         };
         let index = self.database.connection_index(&target.connection).unwrap();
-        self.database.connections[index].browse.changing_table = Some(target.table.clone());
+        self.database.connections[index]
+            .browse
+            .operations
+            .changing_table = Some(target.table.clone());
         cx.spawn_in(w, async move |view, cx| {
             let result = response
                 .await
@@ -308,18 +314,17 @@ impl DatabaseActions<'_> {
                 }
                 let index = wb.database.connection_index(&target.connection).unwrap();
                 let browse = &mut wb.database.connections[index].browse;
-                browse.changing_table = None;
+                browse.operations.changing_table = None;
                 match result {
                     Ok(BrowseReply::TableChanged) => {
                         let (folder, object) = target.mysql_object(kind);
-                        if browse.list_selection.as_ref() == Some(&object) {
-                            browse.list_selection = None;
+                        if browse.catalog.list_selection.as_ref() == Some(&object) {
+                            browse.catalog.list_selection = None;
                         }
                         if kind == DefinitionKind::View
-                            && let Some(tab) =
-                                browse.tables.iter().position(|t| t.object == target.table)
+                            && let Some(tab) = browse.tabs.table_index(&target.table)
                         {
-                            browse.remove_table_tab(tab);
+                            browse.tabs.remove_table_tab(tab);
                         }
                         wb.status.message = format!("{label}成功");
                         wb.status.error = false;

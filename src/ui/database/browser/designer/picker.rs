@@ -169,13 +169,13 @@ impl DatabaseActions<'_> {
         cx: &mut Context<Workbench>,
     ) {
         let c = &self.database.connections[index];
-        let (table, sheet) = match c.browse.page {
+        let (table, sheet) = match c.browse.tabs.page {
             DatabasePage::NewTable(k) => {
-                let d = &c.browse.designs[&k];
+                let d = &c.browse.tabs.designs[&k];
                 (d.table(cx), &d.sheet)
             }
             DatabasePage::Table(i) => {
-                let p = &c.browse.tables[i];
+                let p = &c.browse.tabs.tables[i];
                 let Some(sheet) = &p.designer else { return };
                 (p.object.clone(), sheet)
             }

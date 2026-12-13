@@ -1,7 +1,10 @@
 use super::{HistoryChange, State, Store};
-use crate::workspace::Workspace;
+use crate::{database::SavedDatabase, workspace::Workspace};
 use anyhow::{Result, bail};
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 mod tree;
 
@@ -69,6 +72,7 @@ impl Store {
             ..Store::at(path)
         };
         let disk = store.load()?;
+        separate_new_queries(&base.database, &mut local.database, &disk.database);
         // Unopened responses follow disk. A response opened in this instance
         // provides a real baseline for detecting subsequent concurrent edits.
         for id in std::mem::take(&mut local.api.deferred_outputs) {
@@ -87,6 +91,36 @@ impl Store {
             local,
             disk,
         })
+    }
+}
+
+// Only independent instances can allocate the same ID to different new queries.
+// Repeated saves in this instance must still merge by ID, even after a rename.
+fn separate_new_queries(base: &SavedDatabase, local: &mut SavedDatabase, disk: &SavedDatabase) {
+    for (connection, queries) in &mut local.queries {
+        let Some(remote) = disk.queries.get(connection) else {
+            continue;
+        };
+        let mut added: BTreeMap<_, _> = remote.iter().map(|q| (q.id, q)).collect();
+        let mut used: BTreeSet<_> = queries.iter().chain(remote).map(|q| q.id).collect();
+        for original in base.queries.get(connection).into_iter().flatten() {
+            added.remove(&original.id);
+            used.insert(original.id);
+        }
+        let mut next = 0;
+        for query in queries {
+            let Some(other) = added.get(&query.id) else {
+                continue;
+            };
+            if query.same_scope(other) && query.name == other.name {
+                continue;
+            }
+            while used.contains(&next) {
+                next += 1;
+            }
+            query.id = next;
+            next += 1;
+        }
     }
 }
 

@@ -73,7 +73,7 @@ impl DatabaseView<'_> {
                 .any(|child| child.object.is_navigation_item() && connection.visible_node(child));
         let selected = self.database.selected_group.is_none()
             && self.database.active.as_ref() == Some(&id)
-            && connection.browse.selected.as_ref() == Some(&object);
+            && connection.browse.catalog.selected.as_ref() == Some(&object);
         let mut body = div().flex().flex_col().child(
             div()
                 .id(node.element_id())
@@ -448,7 +448,7 @@ impl DatabaseView<'_> {
         let delete_id = id.clone();
         let selected = self.database.selected_group.is_none()
             && self.database.active.as_ref() == Some(&id)
-            && connection.browse.selected.is_none();
+            && connection.browse.catalog.selected.is_none();
         let view = cx.entity().downgrade();
         let payload = ConnectionDrag {
             id: id.clone(),
@@ -487,7 +487,7 @@ impl DatabaseView<'_> {
                             .with_size(TREE_ROW_HEIGHT)
                             .icon(
                                 action_icon(
-                                    if connection.browse.expanded {
+                                    if connection.browse.catalog.expanded {
                                         assets::IconName::ChevronDown
                                     } else {
                                         assets::IconName::ChevronRight
@@ -636,8 +636,8 @@ impl DatabaseView<'_> {
                     })
                 }),
         );
-        if connection.browse.expanded && connection.main.connected {
-            if connection.browse.loading {
+        if connection.browse.catalog.expanded && connection.main.connected {
+            if connection.browse.catalog.loading {
                 body = body.child(
                     div()
                         .pl_5()
@@ -646,7 +646,7 @@ impl DatabaseView<'_> {
                         .child(tr("正在加载数据库…")),
                 );
             }
-            if let Some(error) = &connection.browse.error {
+            if let Some(error) = &connection.browse.catalog.error {
                 body = body.child(
                     div()
                         .pl_4()
@@ -656,20 +656,20 @@ impl DatabaseView<'_> {
                 );
             }
             let kind = connection.profile.config.kind();
-            let nodes = &connection.browse.nodes;
+            let catalog = &connection.browse.catalog;
             let connection_queries = Object::connection_queries();
-            let queries = Node::find(nodes, &connection_queries).filter(|node| {
+            let queries = catalog.find(&connection_queries).filter(|node| {
                 kind != DriverKind::Dameng
                     && (kind == DriverKind::Elasticsearch
                         || !node.children.is_empty()
-                        || connection.browse.selected.as_ref() == Some(&connection_queries))
+                        || catalog.selected.as_ref() == Some(&connection_queries))
             });
-            let catalogs = nodes.iter().rev().filter(|node| {
+            let catalogs = catalog.nodes.iter().rev().filter(|node| {
                 node.object.is_navigation_item()
                     && connection.visible_node(node)
                     && node.object != connection_queries
                     && (kind != DriverKind::Mongodb
-                        || connection.browse.mongo_show_system
+                        || catalog.mongo_show_system
                         || !mongodb::system_database(node.object.name()))
             });
             let mut visible: Vec<_> = queries
@@ -716,8 +716,8 @@ impl Workbench {
             }
         }
         for connection in &mut self.database.connections {
-            connection.browse.expanded = false;
-            for node in &mut connection.browse.nodes {
+            connection.browse.catalog.expanded = false;
+            for node in &mut connection.browse.catalog.nodes {
                 node.collapse();
             }
         }

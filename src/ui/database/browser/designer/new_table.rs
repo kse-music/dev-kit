@@ -44,7 +44,7 @@ impl DatabaseConnection {
         if kind.has_schema_catalog()
             && let Object::Database(_) = object
         {
-            let node = Node::find(&self.browse.nodes, object)?;
+            let node = self.browse.catalog.find(object)?;
             return node
                 .children
                 .iter()
@@ -76,7 +76,9 @@ impl DatabaseConnection {
                 section: Section::Tables,
             },
         };
-        Node::find(&self.browse.nodes, &folder)
+        self.browse
+            .catalog
+            .find(&folder)
             .filter(|n| kind != DriverKind::Oracle || !n.system)
             .map(|_| folder)
     }
@@ -164,19 +166,19 @@ impl DatabaseActions<'_> {
         };
         let kind = connection.profile.config.kind();
         let schema = kind.has_schema_catalog().then(|| {
-            let schemas: Vec<SharedString> = Node::find(
-                &connection.browse.nodes,
-                &Object::Database(database.clone()),
-            )
-            .into_iter()
-            .flat_map(|n| &n.children)
-            .filter(|n| connection.visible_node(n))
-            .filter(|n| kind != DriverKind::Oracle || !n.system)
-            .filter_map(|n| match &n.object {
-                Object::Schema { name, .. } => Some(name.clone().into()),
-                _ => None,
-            })
-            .collect();
+            let schemas: Vec<SharedString> = connection
+                .browse
+                .catalog
+                .find(&Object::Database(database.clone()))
+                .into_iter()
+                .flat_map(|n| &n.children)
+                .filter(|n| connection.visible_node(n))
+                .filter(|n| kind != DriverKind::Oracle || !n.system)
+                .filter_map(|n| match &n.object {
+                    Object::Schema { name, .. } => Some(name.clone().into()),
+                    _ => None,
+                })
+                .collect();
             let preferred = selected.map_or("public", String::as_str);
             let chosen = schemas
                 .iter()
@@ -186,25 +188,19 @@ impl DatabaseActions<'_> {
             cx.new(|cx| SelectState::new(schemas, chosen, window, cx))
         });
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("表名")));
-        let key = connection.browse.next_design;
-        connection.browse.next_design += 1;
-        connection.browse.designs.insert(
-            key,
-            NewTableDesign {
-                tab_order: self.database.tabs.allocate(),
-                database: database.clone(),
-                initial_schema: schema
-                    .as_ref()
-                    .and_then(|s| s.read(cx).selected_value())
-                    .map(ToString::to_string),
-                schema,
-                name,
-                sheet: TableDesigner::new(None, kind),
-                saving: false,
-                error: None,
-            },
-        );
-        connection.browse.page = DatabasePage::NewTable(key);
+        connection.browse.tabs.open_design(NewTableDesign {
+            tab_order: self.database.tabs.allocate(),
+            database: database.clone(),
+            initial_schema: schema
+                .as_ref()
+                .and_then(|s| s.read(cx).selected_value())
+                .map(ToString::to_string),
+            schema,
+            name,
+            sheet: TableDesigner::new(None, kind),
+            saving: false,
+            error: None,
+        });
         self.database.active = Some(connection.profile.id.clone());
         self.database.selected_group = None;
         self.database.focus(window, cx);
@@ -219,14 +215,5 @@ impl DatabaseView<'_> {
         cx: &mut Context<Workbench>,
     ) -> AnyElement {
         self.table_designer_center(DatabasePage::NewTable(key), cx)
-    }
-}
-
-impl ConnectionBrowser {
-    pub(in crate::ui::database::browser) fn remove_design(&mut self, key: usize) {
-        self.designs.remove(&key);
-        if self.page == DatabasePage::NewTable(key) {
-            self.page = DatabasePage::Objects;
-        }
     }
 }

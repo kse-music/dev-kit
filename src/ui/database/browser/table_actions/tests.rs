@@ -22,7 +22,7 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     let folder_id = h.update(cx, |v, _, cx| {
         let connection = &mut v.database.connections[0];
         connection.main.connected = true;
-        connection.browse.expanded = true;
+        connection.browse.catalog.expanded = true;
         let mut db = Node::new(Object::Database("demo".into()));
         db.loaded = true;
         db.expanded = true;
@@ -39,8 +39,8 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
         db.children = connection.sql_sections("demo", tables);
         let folder = &db.children[0];
         let id = folder.element_id();
-        connection.browse.selected = Some(folder.object.clone());
-        connection.browse.nodes.push(db);
+        connection.browse.catalog.selected = Some(folder.object.clone());
+        connection.browse.catalog.nodes.push(db);
         cx.notify();
         id
     });
@@ -84,13 +84,16 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     press(&h, cx, "escape");
     h.update(cx, |v, _, _| {
         let browse = &v.database.connections[0].browse;
-        assert!(browse.rename.is_none());
-        assert_eq!(browse.list_selection.as_ref().unwrap().name(), "second");
+        assert!(browse.catalog.rename.is_none());
+        assert_eq!(
+            browse.catalog.list_selection.as_ref().unwrap().name(),
+            "second"
+        );
     });
     press(&h, cx, "f2");
     press(&h, cx, "enter");
     h.update(cx, |v, _, _| {
-        assert!(v.database.connections[0].browse.rename.is_none());
+        assert!(v.database.connections[0].browse.catalog.rename.is_none());
         assert!(!v.status.error);
     });
     choose_tree_menu(&h, cx, first, "重命名表");
@@ -99,7 +102,7 @@ fn table_shortcuts_use_the_focused_row_and_respect_inline_editing(cx: &mut TestA
     });
     h.click(cx, second);
     h.update(cx, |v, _, _| {
-        assert!(v.database.connections[0].browse.rename.is_none())
+        assert!(v.database.connections[0].browse.catalog.rename.is_none())
     });
     press(&h, cx, "f2");
     h.update(cx, |_, w, _| {
@@ -137,8 +140,8 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
         db.expanded = true;
         db.children =
             super::super::postgres::schema_nodes("demo", vec!["inventory".into(), "public".into()]);
-        c.browse.selected = Some(db.object.clone());
-        c.browse.nodes.push(db);
+        c.browse.catalog.selected = Some(db.object.clone());
+        c.browse.catalog.nodes.push(db);
         cx.notify();
     });
     h.settle(cx);
@@ -153,11 +156,12 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
         choose_tree_menu(&h, cx, trigger, "新建表");
         h.update(cx, |v, window, cx| {
             assert!(
-                v.database.connections[0].browse.page == super::super::DatabasePage::NewTable(key)
+                v.database.connections[0].browse.tabs.page
+                    == super::super::DatabasePage::NewTable(key)
             );
             assert!(window.find("new-table-schema").visible());
             assert_eq!(
-                v.database.connections[0].browse.designs[&key]
+                v.database.connections[0].browse.tabs.designs[&key]
                     .schema(cx)
                     .as_deref(),
                 Some(expected)
@@ -173,10 +177,10 @@ fn new_table_design_targets_clicked_schema_or_default_from_blank_space(cx: &mut 
     h.click(cx, "object-new-table");
     h.update(cx, |v, _, cx| {
         let browse = &v.database.connections[0].browse;
-        let super::super::DatabasePage::NewTable(key) = browse.page else {
+        let super::super::DatabasePage::NewTable(key) = browse.tabs.page else {
             panic!("expected new table designer");
         };
-        let design = &browse.designs[&key];
+        let design = &browse.tabs.designs[&key];
         assert_eq!(design.database, "demo");
         assert_eq!(design.schema(cx).as_deref(), Some("public"));
     });
@@ -284,15 +288,25 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             let b = &v.database.connections[0].browse;
-            assert!(b.page == super::super::DatabasePage::NewTable(0));
-            assert!(b.designs[&0].error.as_deref().unwrap().contains("表名"));
-            assert!(b.tables.is_empty());
+            assert!(b.tabs.page == super::super::DatabasePage::NewTable(0));
+            assert!(
+                b.tabs.designs[&0]
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("表名")
+            );
+            assert!(b.tabs.tables.is_empty());
         });
         enter_name(&h, cx, "new-table-name", &name);
         enter_name(&h, cx, ("new-column-name", 0usize), "sample");
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
-            assert!(v.database.connections[0].browse.designs[&0].error.is_some())
+            assert!(
+                v.database.connections[0].browse.tabs.designs[&0]
+                    .error
+                    .is_some()
+            )
         });
         assert_eq!(
             sql(format!("SELECT COUNT(*) FROM {original}")).results[0].rows[0][0].text(),
@@ -311,7 +325,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         if postgres {
             let id = h.update(cx, |v, _, _| {
                 Node::find(
-                    &v.database.connections[0].browse.nodes,
+                    &v.database.connections[0].browse.catalog.nodes,
                     &Object::Schema {
                         database: other.clone(),
                         name: schema.clone(),
@@ -332,7 +346,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             assert!(
-                v.database.connections[0].browse.designs[&1]
+                v.database.connections[0].browse.tabs.designs[&1]
                     .error
                     .as_deref()
                     .unwrap()
@@ -356,11 +370,11 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
             let b = &v.database.connections[0].browse;
-            assert!(b.designs.is_empty(), "{}", v.status.message);
-            assert!(b.page == super::super::DatabasePage::Table(0));
-            assert_eq!(b.tables[0].object, new_ref);
-            assert!(b.tables[0].mode == TableMode::Structure);
-            assert!(Node::find(&b.nodes, &Object::Table(new_ref.clone())).is_some());
+            assert!(b.tabs.designs.is_empty(), "{}", v.status.message);
+            assert!(b.tabs.page == super::super::DatabasePage::Table(0));
+            assert_eq!(b.tabs.tables[0].object, new_ref);
+            assert!(b.tabs.tables[0].mode == TableMode::Structure);
+            assert!(Node::find(&b.catalog.nodes, &Object::Table(new_ref.clone())).is_some());
         });
         sql(format!(
             "INSERT INTO {dest} (the_key, description) VALUES ('k', 'v')"
@@ -390,7 +404,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         };
         if postgres {
             let id = h.update(cx, |view, _, _| {
-                Node::find(&view.database.connections[0].browse.nodes, &parent)
+                Node::find(&view.database.connections[0].browse.catalog.nodes, &parent)
                     .unwrap()
                     .element_id()
             });
@@ -497,14 +511,14 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         let copy_row = row(cx, &copy);
         choose_tree_menu(&h, cx, copy_row, "打开表");
         h.update(cx, |v, _, _| {
-            let tab = &v.database.connections[0].browse.tables[0];
+            let tab = &v.database.connections[0].browse.tabs.tables[0];
             assert_eq!(tab.object.name, copy);
-            assert_eq!(tab.data.as_ref().unwrap().0.rows.len(), 3);
+            assert_eq!(tab.edits.data().unwrap().0.rows.len(), 3);
         });
         h.click(cx, "database-objects-page");
         choose_tree_menu(&h, cx, copy_row, "设计表");
         h.update(cx, |v, w, _| {
-            assert!(v.database.connections[0].browse.tables[0].mode == TableMode::Structure);
+            assert!(v.database.connections[0].browse.tabs.tables[0].mode == TableMode::Structure);
             let toolbar = w.find("designer-toolbar").bounds();
             let fields = w.find(("database-structure-part", 0usize)).bounds();
             let row = w.find(("design-field-row", 0usize)).bounds();
@@ -538,7 +552,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         );
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
-            let t = &v.database.connections[0].browse.tables[0];
+            let t = &v.database.connections[0].browse.tabs.tables[0];
             assert!(t.error.is_none(), "{:?} {}", t.error, v.status.message);
         });
         sql(format!("SELECT extra FROM {dest}"));
@@ -549,7 +563,7 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         }
         h.click(cx, "new-table-save");
         h.update(cx, |v, _, _| {
-            let t = &v.database.connections[0].browse.tables[0];
+            let t = &v.database.connections[0].browse.tabs.tables[0];
             assert!(t.error.is_none(), "{:?} {}", t.error, v.status.message);
         });
         let inspected = if postgres {
@@ -601,14 +615,17 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.update(cx, |v, w, _| {
             assert!(v.status.error);
             assert!(w.find("database-table-rename-input").visible());
-            assert_eq!(v.database.connections[0].browse.tables[0].object.name, copy);
+            assert_eq!(
+                v.database.connections[0].browse.tabs.tables[0].object.name,
+                copy
+            );
         });
         enter_name(&h, cx, "database-table-rename-input", &renamed);
         press(&h, cx, "enter");
         h.update(cx, |v, _, _| {
             assert!(!v.status.error, "{}", v.status.message);
             assert_eq!(
-                v.database.connections[0].browse.tables[0].object.name,
+                v.database.connections[0].browse.tabs.tables[0].object.name,
                 renamed
             );
         });
@@ -655,8 +672,8 @@ fn real_sql_table_context_actions(cx: &mut TestAppContext) {
         h.settle(cx);
         h.update(cx, |v, _, _| {
             let browse = &v.database.connections[0].browse;
-            assert!(browse.tables.is_empty());
-            assert!(Node::find(&browse.nodes, &Object::Table(table(&renamed))).is_none());
+            assert!(browse.tabs.tables.is_empty());
+            assert!(Node::find(&browse.catalog.nodes, &Object::Table(table(&renamed))).is_none());
         });
         assert_eq!(
             sql(format!("SELECT COUNT(*) FROM {original}")).results[0].rows[0][0].text(),

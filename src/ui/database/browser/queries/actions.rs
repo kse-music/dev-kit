@@ -92,11 +92,11 @@ impl DatabaseConnection {
         let parent = query_list_parent(kind, draft);
         let object = node.object.clone();
         if let Some(previous_parent) = &previous_parent
-            && let Some(folder) = Node::find_mut(&mut self.browse.nodes, previous_parent)
+            && let Some(folder) = self.browse.catalog.find_mut(previous_parent)
         {
             folder.children.retain(|n| Some(&n.object) != old.as_ref());
         }
-        if let Some(folder) = Node::find_mut(&mut self.browse.nodes, &parent) {
+        if let Some(folder) = self.browse.catalog.find_mut(&parent) {
             folder.children.push(node);
             folder.children.sort_by_key(|node| match node.object {
                 Object::Query { index, .. } => index,
@@ -104,8 +104,8 @@ impl DatabaseConnection {
             });
         }
         let same_parent = previous_parent.as_ref() == Some(&parent);
-        if old.is_some() && self.browse.list_selection == old {
-            self.browse.list_selection = same_parent.then_some(object);
+        if old.is_some() && self.browse.catalog.list_selection == old {
+            self.browse.catalog.list_selection = same_parent.then_some(object);
         }
     }
 
@@ -302,7 +302,10 @@ impl DatabaseView<'_> {
                     );
                 } else if let Some(index) = this.database.connection_index(&selection_id) {
                     this.database.objects_focus.focus(window, cx);
-                    this.database.connections[index].browse.list_selection =
+                    this.database.connections[index]
+                        .browse
+                        .catalog
+                        .list_selection =
                         matches!(selected, Object::Query { .. }).then(|| selected.clone());
                     cx.notify();
                 }
@@ -326,7 +329,7 @@ impl DatabaseView<'_> {
             );
             let connection_list = !tree
                 && object == Object::connection_queries()
-                && connection.browse.selected.is_none();
+                && connection.browse.catalog.selected.is_none();
             let refresh = connection
                 .catalog_list_refresh_item(&view, (!connection_list).then(|| object.clone()));
             let id = id.clone();
@@ -443,16 +446,14 @@ impl Workbench {
         let draft = c.queries.saved.remove(&query).unwrap();
         let object = query_object(query, &draft);
         let parent = query_list_parent(c.profile.config.kind(), &draft);
-        if let Some(folder) = Node::find_mut(&mut c.browse.nodes, &parent) {
+        if let Some(folder) = c.browse.catalog.find_mut(&parent) {
             folder.children.retain(|node| node.object != object);
         }
-        if c.browse.list_selection.as_ref() == Some(&object) {
-            c.browse.list_selection = None;
+        if c.browse.catalog.list_selection.as_ref() == Some(&object) {
+            c.browse.catalog.list_selection = None;
         }
         c.query_tabs.remove(&query);
-        if c.browse.page == DatabasePage::Query(Some(query)) {
-            c.browse.page = DatabasePage::Objects;
-        }
+        c.browse.tabs.deactivate(DatabasePage::Query(Some(query)));
         self.status.message = format!("已删除查询「{}」", object.name());
         self.status.error = false;
         cx.notify();
@@ -481,7 +482,7 @@ impl Workbench {
             return;
         };
         let connection = &self.database.connections[index];
-        let DatabasePage::Query(Some(query)) = connection.browse.page else {
+        let DatabasePage::Query(Some(query)) = connection.browse.tabs.page else {
             return;
         };
         let id = connection.profile.id.clone();
@@ -609,7 +610,7 @@ impl DatabaseActions<'_> {
                             return;
                         };
                         let c = &wb.database.connections[index];
-                        if c.browse.page == DatabasePage::Query(Some(query))
+                        if c.browse.tabs.page == DatabasePage::Query(Some(query))
                             && let Some(pane) = c.query_tabs.get(&query)
                         {
                             pane.editor.read(cx).focus_handle(cx).focus(w, cx);
