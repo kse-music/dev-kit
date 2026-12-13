@@ -114,7 +114,7 @@ pub(super) fn workspace(db: &Connection, defer_outputs: bool) -> Result<Workspac
             id: r.get("id")?,
             name: r.get("name")?,
             registered_at: r.get::<_, String>("registered_at")?.parse()?,
-            config: json(r, "config")?,
+            config: json(r, "config").context("读取远程模型配置失败")?,
             api_key: r
                 .get::<_, Option<String>>("api_key")?
                 .map(zeroize::Zeroizing::new),
@@ -145,7 +145,7 @@ fn database(db: &Connection, saved: &mut crate::database::SavedDatabase) -> Resu
             id: r.get("id")?,
             name: r.get("name")?,
             group: r.get("group_id")?,
-            config: json(r, "config")?,
+            config: json(r, "config").context("读取数据库连接配置失败")?,
             command: r.get("command")?,
         };
         if let Some(password) = r

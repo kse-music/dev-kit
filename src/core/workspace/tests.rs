@@ -1129,6 +1129,97 @@ fn connections_queries_widths_and_api_history_round_trip() {
     assert_eq!(store.load().unwrap(), w);
 }
 #[test]
+fn legacy_connection_settings_load_without_rewriting_the_workspace() {
+    use crate::database::ConnectionConfig;
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    Store::at(path.clone()).save(&Workspace::default()).unwrap();
+    let drivers = [
+        "dameng",
+        "oracle",
+        "mysql",
+        "mariadb",
+        "postgres",
+        "kingbase",
+        "sql-server",
+    ];
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for (position, driver) in (0_i64..).zip(drivers) {
+        let server = json!({
+            "host": "localhost", "port": 1234, "user": "example", "database": "example", "tls": true
+        });
+        let settings = if driver == "sql-server" {
+            json!({"server": server})
+        } else {
+            server
+        };
+        let config = json!({"driver": driver, "settings": settings});
+        db.execute(
+            "INSERT INTO db_connections (id, position, name, config, command) VALUES (?1, ?2, ?1, ?3, '')",
+            rusqlite::params![driver, position, config.to_string()],
+        ).unwrap();
+    }
+    db.execute(
+        "INSERT INTO db_queries (connection_id, query_id, position, database_name, command)
+         VALUES ('dameng', 1, 0, 'example', 'SELECT 1')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let before = fs::read(&path).unwrap();
+    let store = Store::at(path.clone());
+    let mut workspace = store.load_for_workbench().unwrap();
+    assert!(!store.unavailable());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(workspace.database.connections.len(), drivers.len());
+    assert_eq!(workspace.database.queries["dameng"][0].command, "SELECT 1");
+    for connection in &mut workspace.database.connections {
+        assert_eq!(connection.config.system_objects_visibility(), Some(false));
+        if let ConnectionConfig::SqlServer {
+            trust_server_certificate,
+            ..
+        } = &mut connection.config
+        {
+            assert!(!*trust_server_certificate);
+            *trust_server_certificate = true;
+        }
+        connection.config.set_system_objects_visibility(true);
+    }
+    store.save(&workspace).unwrap();
+    assert_eq!(Store::at(path).load().unwrap(), workspace);
+}
+
+#[test]
+fn invalid_connection_settings_still_block_workspace_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("workspace.sqlite3");
+    Store::at(path.clone()).save(&Workspace::default()).unwrap();
+    let config = serde_json::json!({
+        "driver": "oracle",
+        "settings": {
+            "host": "localhost", "port": 1234, "user": "example", "database": "example",
+            "tls": false, "show_system_objects": "invalid-flag"
+        }
+    });
+    rusqlite::Connection::open(&path).unwrap().execute(
+        "INSERT INTO db_connections (id, position, name, config, command) VALUES ('db', 0, 'db', ?1, '')",
+        [config.to_string()],
+    ).unwrap();
+    let before = fs::read(&path).unwrap();
+    let store = Store::at(path.clone());
+    let error = store.load_for_workbench().unwrap_err();
+    assert_eq!(error.to_string(), "读取数据库连接配置失败");
+    assert!(format!("{error:#}").contains("工作区字段 config 格式无效"));
+    assert!(!format!("{error:#}").contains("invalid-flag"));
+    assert!(store.unavailable());
+    assert!(store.save(&Workspace::default()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn query_scope_is_checked_on_both_save_and_load() {
     use crate::database::{ConnectionConfig, ConnectionProfile, ServerConfig, SqlDraft};
     let server = ServerConfig {

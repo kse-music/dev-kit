@@ -314,42 +314,51 @@ pub struct SqliteConfig {
 }
 // Provider-specific tagged configurations allow file, URI and other non-SQL
 // connections to introduce their own fields without changing existing profiles.
+// Existing v2 workspaces can predate the visibility and certificate options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "driver", content = "settings", rename_all = "kebab-case")]
 pub enum ConnectionConfig {
     Mysql {
         #[serde(flatten)]
         server: ServerConfig,
+        #[serde(default)]
         show_system_objects: bool,
     },
     Mariadb {
         #[serde(flatten)]
         server: ServerConfig,
+        #[serde(default)]
         show_system_objects: bool,
     },
     Postgres {
         #[serde(flatten)]
         server: ServerConfig,
+        #[serde(default)]
         show_system_objects: bool,
     },
     Kingbase {
         #[serde(flatten)]
         server: ServerConfig,
+        #[serde(default)]
         show_system_objects: bool,
     },
     Dameng {
         #[serde(flatten)]
         server: ServerConfig,
+        #[serde(default)]
         show_system_objects: bool,
     },
     SqlServer {
         server: ServerConfig,
+        #[serde(default)]
         trust_server_certificate: bool,
+        #[serde(default)]
         show_system_objects: bool,
     },
     Oracle {
         #[serde(flatten)]
         server: ServerConfig,
+        #[serde(default)]
         show_system_objects: bool,
     },
     Mongodb(MongoConfig),
