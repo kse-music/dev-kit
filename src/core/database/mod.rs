@@ -8,6 +8,7 @@ mod capabilities;
 pub mod catalog;
 mod config;
 mod dameng;
+pub mod data_transfer;
 mod elasticsearch;
 mod mongodb;
 mod mysql;
@@ -64,6 +65,9 @@ trait DatabaseDriver: Send {
         }
     }
     fn browse(&mut self, request: &catalog::BrowseRequest) -> Result<catalog::BrowseReply>;
+    fn read_transfer(&mut self, _sql: &mut data_transfer::TableSql<'_>) -> Result<()> {
+        anyhow::bail!("此驱动不支持表传输")
+    }
     fn commit_open_table_transaction(
         &mut self,
         _table: &catalog::TableRef,

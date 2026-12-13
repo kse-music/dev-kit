@@ -132,6 +132,86 @@ impl Oracle {
         }
     }
 
+    pub(super) fn transfer_table(
+        &self,
+        sql: &mut crate::database::data_transfer::TableSql<'_>,
+    ) -> Result<()> {
+        let table = sql.source;
+        let owner = table.schema.as_deref().context("缺少源模式")?;
+        let to = sql.target.schema.as_deref().context("缺少目标模式")?;
+        let name = table.qualified_name(DriverKind::Oracle)?;
+        let target = sql.target.qualified_name(DriverKind::Oracle)?;
+        let emit_ddl = |sql: &mut crate::database::data_transfer::TableSql<'_>,
+                        ty: &str,
+                        obj: &str|
+         -> Result<()> {
+            let mut stmt=self.connection.statement("DECLARE h NUMBER; m NUMBER; d NUMBER;
+            BEGIN h:=SYS.DBMS_METADATA.OPEN(:ty);
+              SYS.DBMS_METADATA.SET_FILTER(h,'SCHEMA',:owner);
+              SYS.DBMS_METADATA.SET_FILTER(h,'NAME',:obj);
+              m:=SYS.DBMS_METADATA.ADD_TRANSFORM(h,'MODIFY');
+              IF :owner<>:dest THEN SYS.DBMS_METADATA.SET_REMAP_PARAM(m,'REMAP_SCHEMA',:owner,:dest); END IF;
+              IF :src<>:dst THEN SYS.DBMS_METADATA.SET_REMAP_PARAM(m,'REMAP_NAME',:src,:dst); END IF;
+              d:=SYS.DBMS_METADATA.ADD_TRANSFORM(h,'DDL');
+              SYS.DBMS_METADATA.SET_TRANSFORM_PARAM(d,'SEGMENT_ATTRIBUTES',FALSE);
+              SYS.DBMS_METADATA.SET_TRANSFORM_PARAM(d,'SQLTERMINATOR',TRUE);
+              :ddl:=SYS.DBMS_METADATA.FETCH_CLOB(h); SYS.DBMS_METADATA.CLOSE(h);
+            EXCEPTION WHEN OTHERS THEN IF h IS NOT NULL THEN SYS.DBMS_METADATA.CLOSE(h); END IF; RAISE;
+            END;").build()?;
+            stmt.execute_named(&[
+                ("ty", &ty),
+                ("owner", &owner),
+                ("obj", &obj),
+                ("dest", &to),
+                ("src", &table.name),
+                ("dst", &sql.target.name),
+                ("ddl", &OracleType::CLOB),
+            ])?;
+            let ddl: String = stmt.bind_value("ddl")?;
+            for part in super::script::statements(&ddl)? {
+                sql.statement(part)?
+            }
+            Ok(())
+        };
+        emit_ddl(sql, "TABLE", &table.name)?;
+        for ddl in self.comments(table, &target)? {
+            sql.statement(&ddl)?;
+        }
+        let (before, after) = self.identity_copy_steps(table, &target)?;
+        if let Some(stmt) = before {
+            sql.statement(&stmt)?
+        }
+        let cols = self
+            .stored_columns(table)?
+            .iter()
+            .map(|s| quote(s))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let prefix = format!("INSERT INTO {target} ({cols}) VALUES ");
+        for row in self
+            .connection
+            .query(&format!("SELECT {cols} FROM {name}"), &[])?
+        {
+            let values = row?
+                .sql_values()
+                .iter()
+                .map(oracle_literal)
+                .collect::<Result<Vec<_>>>()?;
+            sql.row(&prefix, &values.join(", "))?;
+        }
+        sql.statement("COMMIT")?;
+        if let Some(stmt) = after {
+            sql.statement(&stmt)?
+        }
+        for row in self.dependent_objects(table)?.rows {
+            let ty = row[0].text();
+            if (ty == "INDEX" && sql.options.indexes) || (ty == "TRIGGER" && sql.options.triggers) {
+                emit_ddl(sql, &ty, &row[1].text())?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn dump(&self, table: &TableRef, path: &Path, data: bool) -> Result<BrowseReply> {
         let owner = table.schema.as_deref().context("请选择模式")?;
         let name = table.qualified_name(DriverKind::Oracle)?;

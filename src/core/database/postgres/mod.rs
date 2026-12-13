@@ -96,6 +96,9 @@ struct PostgresDriver {
     connection_error: Arc<Mutex<Option<String>>>,
 }
 impl DatabaseDriver for PostgresDriver {
+    fn read_transfer(&mut self, sql: &mut super::data_transfer::TableSql<'_>) -> Result<()> {
+        self.stage_table(sql)
+    }
     fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseReply> {
         self.browse_request(request)
     }

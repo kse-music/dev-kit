@@ -223,7 +223,7 @@ impl DamengDriver {
     }
 }
 
-fn copy_definition(ddl: &str, source: &str, target: &str) -> Result<String> {
+pub(super) fn copy_definition(ddl: &str, source: &str, target: &str) -> Result<String> {
     use regex::Regex;
     use std::sync::LazyLock;
     // Rename only the table declared at the start and let DM allocate new constraint names.

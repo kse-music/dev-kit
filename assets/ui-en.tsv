@@ -382,6 +382,41 @@ VIRTUAL（读取时计算）	VIRTUAL (computed on read)
 提交事务	Commit transaction
 上一步	Back
 下一步	Next
+数据传输…	Data Transfer…
+数据传输	Data Transfer
+源与目标	Source and target
+选择对象	Select objects
+确认传输	Review transfer
+源	Source
+SQL 文件	SQL file
+SQL 格式	SQL format
+文件编码	Encoding
+保存位置	Save location
+高级选项	Advanced options
+搜索表名…	Search tables…
+刷新目录	Refresh catalog
+交换源和目标	Swap source and target
+同名表	Existing tables
+跳过同名表	Skip
+删除后重建	Drop and recreate
+源表名	Source table
+目标表名	Target table
+处理方式	Action
+修改目标表名	Rename target table
+包含索引	Include indexes
+包含外键	Include foreign keys
+包含触发器	Include triggers
+使用事务	Use transactions
+源表读取失败时停止传输	Stop if a source table cannot be read
+每批行数	Rows per batch
+确认重建同名表	Confirm table replacement
+放弃传输设置？	Discard transfer settings?
+关闭窗口会丢失当前的传输设置。	Closing this window will discard the current transfer settings.
+应用	Apply
+返回设置	Back to settings
+开始传输	Start transfer
+开始导出	Start export
+完成	Done
 浏览…	Browse…
 全部记录	All records
 目标字段	Target field

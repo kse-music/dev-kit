@@ -333,6 +333,11 @@ impl DatabaseView<'_> {
                                 && connection.can_manage(cx);
                             let writable = target.can_change(connection);
                             let menu = menu.item(connection.console_item(&view, Some(&database)));
+                            let menu = if kind.is_sql() {
+                                menu.item(connection.data_transfer_item(&view, Some(&target.table)))
+                            } else {
+                                menu
+                            };
                             let menu = if matches!(kind, DriverKind::Mongodb | DriverKind::Redis) {
                                 menu.item(connection.sql_script_item(&view, Some(&database)))
                             } else {

@@ -172,6 +172,9 @@ impl DamengDriver {
 }
 
 impl DatabaseDriver for DamengDriver {
+    fn read_transfer(&mut self, sql: &mut super::data_transfer::TableSql<'_>) -> Result<()> {
+        self.transfer_table(sql)
+    }
     fn commit_open_table_transaction(
         &mut self,
         table: &super::catalog::TableRef,

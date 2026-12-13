@@ -237,6 +237,11 @@ impl DatabaseView<'_> {
                         .disabled(loading),
                     );
                     menu = menu.item(connection.pg_query_item(&view, database, name));
+                    menu = menu.item(connection.data_transfer_item(&view, Some(&TableRef {
+                        database: database.clone(),
+                        schema: Some(name.clone()),
+                        name: String::new(),
+                    })));
                     if connection.profile.config.kind() == DriverKind::SqlServer {
                         return menu.item(
                             connection.catalog_list_refresh_item(&view, Some(object.clone())),

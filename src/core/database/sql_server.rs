@@ -15,6 +15,7 @@ use tiberius::{
 };
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+mod transfer;
 
 pub(super) fn connect(
     config: &ServerConfig,
@@ -132,6 +133,9 @@ async fn collect(
 }
 
 impl DatabaseDriver for SqlServer {
+    fn read_transfer(&mut self, sql: &mut super::data_transfer::TableSql<'_>) -> Result<()> {
+        self.transfer_table(sql)
+    }
     fn execute(&mut self, command: &str, cancel: &AtomicBool) -> Execution {
         self.execute_with_preview(command, cancel, &mut QueryPreview::default())
     }

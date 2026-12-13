@@ -204,6 +204,49 @@ impl DamengDriver {
         })
     }
 
+    pub(super) fn transfer_table(
+        &mut self,
+        sql: &mut crate::database::data_transfer::TableSql<'_>,
+    ) -> Result<()> {
+        let table = sql.source;
+        let source = table.qualified_name(DriverKind::Dameng)?;
+        let target = sql.target.qualified_name(DriverKind::Dameng)?;
+        let ddl = self.object_ddl("TABLE", &table.database, &table.name)?;
+        let ddl = if source == target {
+            ddl
+        } else {
+            super::design::copy_definition(&ddl, &source, &target)?
+        };
+        sql.statement(ddl.trim().trim_end_matches(';'))?;
+        let (cols, identity) = self.stored_columns(table)?;
+        if identity {
+            sql.statement(&format!("SET IDENTITY_INSERT {target} ON"))?
+        }
+        if sql.options.transaction {
+            sql.statement("BEGIN")?
+        }
+        self.read_values(&cols, &source, |values| {
+            sql.row(&format!("INSERT INTO {target} ({cols}) VALUES "), values)
+        })?;
+        if sql.options.transaction {
+            sql.statement("COMMIT")?
+        }
+        if identity {
+            sql.statement(&format!("SET IDENTITY_INSERT {target} OFF"))?
+        }
+        for ddl in self.table_extras(table, (source != target).then_some(target.as_str()))? {
+            let head = ddl.trim().to_ascii_uppercase();
+            if head.starts_with("CREATE")
+                && !((head.contains("TRIGGER") && sql.options.triggers)
+                    || (head.contains("INDEX") && sql.options.indexes))
+            {
+                continue;
+            }
+            sql.statement(ddl.trim().trim_end_matches(';'))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn dump(
         &mut self,
         table: &TableRef,
@@ -225,28 +268,10 @@ impl DamengDriver {
             if identity {
                 writeln!(file, "SET IDENTITY_INSERT {qualified} ON;")?;
             }
-            self.runtime.block_on(self.connection.visit_query(
-                &format!("SELECT {cols} FROM {qualified}"),
-                |_, rows| -> Result<()> {
-                    for row in rows {
-                        let values = row
-                            .values
-                            .into_iter()
-                            .map(cell)
-                            .map(|c| match c {
-                                Cell::Null => "NULL".into(),
-                                Cell::Binary(bytes) => {
-                                    format!("HEXTORAW('{}')", hex::encode(bytes))
-                                }
-                                Cell::Text(s) => format!("'{}'", s.replace('\'', "''")),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        writeln!(file, "INSERT INTO {qualified} ({cols}) VALUES ({values});")?;
-                    }
-                    Ok(())
-                },
-            ))?;
+            self.read_values(&cols, &qualified, |values| {
+                writeln!(file, "INSERT INTO {qualified} ({cols}) VALUES ({values});")?;
+                Ok(())
+            })?;
             if identity {
                 writeln!(file, "SET IDENTITY_INSERT {qualified} OFF;")?;
             }
@@ -257,5 +282,36 @@ impl DamengDriver {
         self.finish_transaction(false)?;
         file.persist(path).context("无法保存 SQL 文件")?;
         Ok(BrowseReply::PgExported)
+    }
+
+    fn read_values(
+        &mut self,
+        cols: &str,
+        qualified: &str,
+        mut emit: impl FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        self.runtime.block_on(self.connection.visit_query(
+            &format!("SELECT {cols} FROM {qualified}"),
+            |_, rows| -> Result<()> {
+                for row in rows {
+                    let values = row
+                        .values
+                        .into_iter()
+                        .map(cell)
+                        .map(|c| match c {
+                            Cell::Null => "NULL".into(),
+                            Cell::Binary(bytes) => {
+                                format!("HEXTORAW('{}')", hex::encode(bytes))
+                            }
+                            Cell::Text(s) => format!("'{}'", s.replace('\'', "''")),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    emit(&values)?;
+                }
+                Ok(())
+            },
+        ))?;
+        Ok(())
     }
 }

@@ -42,7 +42,14 @@ impl Sqlite {
                 )?;
                 writeln!(out, "{ddl};")?;
                 if data {
-                    write_rows(&tx, &mut out, &name, without_rowid)?;
+                    write_rows(&tx, &name, without_rowid, |cols, values| {
+                        writeln!(
+                            out,
+                            "INSERT INTO {} ({cols}) VALUES ({values});",
+                            quote(&name)
+                        )?;
+                        Ok(())
+                    })?;
                 }
             }
             if data
@@ -109,9 +116,9 @@ pub(super) fn insert_columns(
 
 fn write_rows(
     tx: &Transaction<'_>,
-    out: &mut impl Write,
     table: &str,
     without_rowid: bool,
+    mut emit: impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<()> {
     let columns = insert_columns(tx, table, without_rowid)?;
     let name = quote(table);
@@ -136,11 +143,94 @@ fn write_rows(
                     .join("||char(0)||"),
             });
         }
-        writeln!(
-            out,
-            "INSERT INTO {name} ({names}) VALUES ({});",
-            literals.join(", ")
-        )?;
+        emit(&names, &literals.join(", "))?;
     }
     Ok(())
+}
+
+impl Sqlite {
+    pub(super) fn transfer_table(
+        &mut self,
+        sql: &mut crate::database::data_transfer::TableSql<'_>,
+    ) -> Result<()> {
+        let source = &sql.source.name;
+        let target = &sql.target.name;
+        let tx = self.db.transaction()?;
+        let without_rowid = tx
+            .query_row(
+                "SELECT wr FROM pragma_table_list WHERE schema='main' AND type='table' AND name=?1",
+                [source],
+                |r| r.get(0),
+            )
+            .context("仅支持普通表")?;
+        // Let SQLite parse DDL, including quoted identifiers, generated columns and trigger bodies.
+        let scratch = rusqlite::Connection::open_in_memory()?;
+        let mut objects=tx.prepare("SELECT type,sql FROM main.sqlite_schema WHERE tbl_name=?1 AND sql IS NOT NULL AND type IN ('table','index','trigger') ORDER BY type='table' DESC,rowid")?;
+        let mut rows = objects.query([source])?;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            if (kind == "index" && !sql.options.indexes)
+                || (kind == "trigger" && !sql.options.triggers)
+            {
+                continue;
+            }
+            scratch.execute(&row.get::<_, String>(1)?, [])?;
+        }
+        let mut renamed = vec![];
+        for (i, m) in sql
+            .mappings
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.source != m.target)
+        {
+            if m.source != *source {
+                scratch.execute(&format!("CREATE TABLE {}(id)", quote(&m.source)), [])?;
+            }
+            let tmp = quote(&format!("devkit_rename_{i}"));
+            scratch.execute(
+                &format!("ALTER TABLE {} RENAME TO {tmp}", quote(&m.source)),
+                [],
+            )?;
+            renamed.push((tmp, quote(&m.target)));
+        }
+        for (tmp, to) in renamed {
+            scratch.execute(&format!("ALTER TABLE {tmp} RENAME TO {to}"), [])?;
+        }
+        let ddl: String = scratch.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
+            [target],
+            |r| r.get(0),
+        )?;
+        sql.statement(&ddl)?;
+        let table = quote(target);
+        write_rows(&tx, source, without_rowid, |cols, values| {
+            sql.row(&format!("INSERT INTO {table} ({cols}) VALUES "), values)
+        })?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='sqlite_sequence')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            use rusqlite::OptionalExtension;
+            if let Some(seq) = tx
+                .query_row(
+                    "SELECT seq FROM main.sqlite_sequence WHERE name=?1",
+                    [source],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            {
+                let name = target.replace('\'', "''");
+                sql.statement(&format!("DELETE FROM sqlite_sequence WHERE name='{name}'"))?;
+                sql.statement(&format!(
+                    "INSERT INTO sqlite_sequence(name,seq) VALUES('{name}',{seq})"
+                ))?;
+            }
+        }
+        let mut extras=scratch.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name=?1 AND sql IS NOT NULL AND type IN ('index','trigger') ORDER BY rowid")?;
+        for ddl in extras.query_map([target], |r| r.get::<_, String>(0))? {
+            sql.statement(&ddl?)?
+        }
+        Ok(())
+    }
 }

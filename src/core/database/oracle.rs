@@ -262,6 +262,9 @@ impl Oracle {
 }
 
 impl DatabaseDriver for Oracle {
+    fn read_transfer(&mut self, sql: &mut super::data_transfer::TableSql<'_>) -> Result<()> {
+        self.transfer_table(sql)
+    }
     fn commit_open_table_transaction(
         &mut self,
         table: &TableRef,

@@ -511,6 +511,9 @@ fn sqlite_seek_predicate(
 }
 
 impl DatabaseDriver for Sqlite {
+    fn read_transfer(&mut self, sql: &mut super::data_transfer::TableSql<'_>) -> Result<()> {
+        self.transfer_table(sql)
+    }
     fn commit_open_table_transaction(
         &mut self,
         table: &TableRef,

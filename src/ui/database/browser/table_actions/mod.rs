@@ -178,7 +178,12 @@ impl TableTarget {
                 menu = self.mongo_view_menu(&view, connection, menu);
             }
             if sql {
-                menu = self.transfer_menu(&view, connection, menu).separator();
+                menu = self.transfer_menu(&view, connection, menu);
+            }
+            if kind.is_sql() {
+                menu = menu
+                    .item(connection.data_transfer_item(&view, Some(&self.table)))
+                    .separator();
             }
             if kind == DriverKind::Sqlite {
                 menu = connection.sqlite_section_actions(&view, menu, &Section::Tables);

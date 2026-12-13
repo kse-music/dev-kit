@@ -16,6 +16,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 mod catalog;
 mod catalog_state;
 mod console;
+mod data_transfer;
 mod designer;
 mod editing;
 mod elasticsearch;
@@ -322,6 +323,12 @@ fn connection_menu(
                 )
                 .checked(show),
             )
+    } else {
+        menu
+    };
+    let menu = if connection.profile.config.kind().is_sql() {
+        menu.separator()
+            .item(connection.data_transfer_item(view, None))
     } else {
         menu
     };

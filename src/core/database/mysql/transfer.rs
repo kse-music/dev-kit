@@ -172,36 +172,125 @@ fn write_table(
             out,
             "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_AUTO_VALUE_ON_ZERO');"
         )?;
-        let names = columns(tx, table, false)?
-            .into_iter()
-            .map(|c| quote_identifier(DriverKind::Mysql, &c.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let rows = tx.query_iter(format!("SELECT {names} FROM {source}"))?;
-        let meta = rows.columns().as_ref().to_vec();
-        for row in rows {
-            let values = row?
-                .unwrap()
-                .into_iter()
-                .zip(&meta)
-                .map(|(value, column)| match mysql_cell(value, column) {
-                    Cell::Null => "NULL".to_owned(),
-                    Cell::Binary(bytes) => format!("X'{}'", hex::encode(bytes)),
-                    Cell::Text(s) if s.chars().any(|c| c == '\\' || c.is_control()) => {
-                        format!("CONVERT(X'{}' USING utf8mb4)", hex::encode(s.as_bytes()))
-                    }
-                    Cell::Text(s) => format!("'{}'", s.replace('\'', "''")),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+        write_data(tx, table, |names, values| {
             writeln!(out, "INSERT INTO {target} ({names}) VALUES ({values});")?;
-        }
+            Ok(())
+        })?;
         writeln!(out, "SET SESSION sql_mode = @devkit_dump_sql_mode;")?;
     }
     Ok(())
 }
 
+fn write_data(
+    tx: &mut Transaction<'_>,
+    table: &TableRef,
+    mut emit: impl FnMut(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let source = table.qualified_name(DriverKind::Mysql)?;
+    let names = columns(tx, table, false)?
+        .into_iter()
+        .map(|c| quote_identifier(DriverKind::Mysql, &c.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rows = tx.query_iter(format!("SELECT {names} FROM {source}"))?;
+    let meta = rows.columns().as_ref().to_vec();
+    for row in rows {
+        let values = row?
+            .unwrap()
+            .into_iter()
+            .zip(&meta)
+            .map(|(value, column)| match mysql_cell(value, column) {
+                Cell::Null => "NULL".to_owned(),
+                Cell::Binary(bytes) => format!("X'{}'", hex::encode(bytes)),
+                Cell::Text(s) if s.chars().any(|c| c == '\\' || c.is_control()) => {
+                    format!("CONVERT(X'{}' USING utf8mb4)", hex::encode(s.as_bytes()))
+                }
+                Cell::Text(s) => format!("'{}'", s.replace('\'', "''")),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        emit(&names, &values)?;
+    }
+    Ok(())
+}
+
 impl MysqlDriver {
+    pub(super) fn stage_table(
+        &mut self,
+        sql: &mut crate::database::data_transfer::TableSql<'_>,
+    ) -> Result<()> {
+        let mut tx = self
+            .0
+            .start_transaction(TxOpts::default().set_with_consistent_snapshot(true))?;
+        let kind = DriverKind::Mysql;
+        let table = sql.source;
+        let source = table.qualified_name(kind)?;
+        let target = quote_identifier(kind, &sql.target.name);
+        tx.query_drop("SET SESSION sql_quote_show_create=1")?;
+        tx.query_drop(format!("SELECT * FROM {source} LIMIT 0"))?;
+        let (_, ddl): (String, String) = tx
+            .query_first(format!("SHOW CREATE TABLE {source}"))?
+            .context("未返回建表定义")?;
+        let head = format!("CREATE TABLE {} ", quote_identifier(kind, &table.name));
+        let body = ddl.strip_prefix(&head).context("无法识别建表定义")?;
+        // SHOW CREATE emits one line per key. Keep embedded newlines in quoted definitions intact.
+        let mut lines = Vec::new();
+        for line in body.lines() {
+            let def = line.trim();
+            if def.starts_with("CONSTRAINT ") && def.contains(" FOREIGN KEY ") {
+                if sql.options.foreign_keys {
+                    let mut clause = def.trim_end_matches(',').to_owned();
+                    for m in sql.mappings {
+                        let from = format!(" REFERENCES {} (", quote_identifier(kind, &m.source));
+                        if let Some((before, after)) = clause.split_once(&from) {
+                            clause = format!(
+                                "{before} REFERENCES {} ({after}",
+                                quote_identifier(kind, &m.target)
+                            );
+                            break;
+                        }
+                    }
+                    sql.deferred
+                        .push(format!("ALTER TABLE {target} ADD {clause}"));
+                }
+                continue;
+            }
+            if !sql.options.indexes
+                && ["KEY ", "FULLTEXT KEY ", "SPATIAL KEY "]
+                    .iter()
+                    .any(|p| def.starts_with(p))
+            {
+                continue;
+            }
+            lines.push(line);
+        }
+        let mut body = lines.join("\n");
+        if let Some(i) = body.rfind(",\n)") {
+            body.remove(i);
+        }
+        sql.statement(&format!("CREATE TABLE {target} {body}"))?;
+        if sql.options.transaction {
+            sql.statement("START TRANSACTION")?
+        }
+        write_data(&mut tx, table, |names, values| {
+            sql.row(&format!("INSERT INTO {target} ({names}) VALUES "), values)
+        })?;
+        if sql.options.transaction {
+            sql.statement("COMMIT")?
+        }
+        if sql.options.triggers {
+            let triggers:Vec<(String,String,String,String)>=tx.exec("SELECT TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE BINARY TRIGGER_SCHEMA=BINARY ? AND BINARY EVENT_OBJECT_TABLE=BINARY ? ORDER BY ACTION_ORDER",(&table.database,&table.name))?;
+            for (name, timing, event, body) in triggers {
+                sql.statement(&format!(
+                    "CREATE TRIGGER {} {timing} {event} ON {target} FOR EACH ROW {body}",
+                    quote_identifier(kind, &name)
+                ))?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(super) fn dump_mysql_tables(
         &mut self,
         database: &str,
