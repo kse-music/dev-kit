@@ -952,6 +952,24 @@ fn oracle_schema_folders_queries_and_session(cx: &mut TestAppContext) {
             )
         });
     });
+    h.click(cx, "database-explain");
+    h.update(cx, |wb, w, cx| {
+        let pane = &wb.database.connections[0].query_tabs[&0];
+        assert!(pane.execution.error.is_none(), "{}", pane.message);
+        assert_eq!(w.find(("database-result", 0usize)).label(), Some("解释 1"));
+        assert!(w.find("database-plan-document").visible());
+        let plan = pane.query_report.as_ref().unwrap().plan.as_ref().unwrap();
+        let text = plan.document.as_ref().unwrap().read(cx).value();
+        assert!(text.contains("SELECT STATEMENT"));
+    });
+    h.click(cx, "database-explain-grid");
+    h.update(cx, |wb, w, cx| {
+        assert!(w.find("database-query-grid").visible());
+        let pane = &wb.database.connections[0].query_tabs[&0];
+        let grid = &pane.grid.read(cx).delegate().data;
+        assert_eq!(grid.columns, ["PLAN_TABLE_OUTPUT"]);
+        assert!(grid.rows == pane.execution.results[0].rows);
+    });
     h.click(cx, "database-execute");
     h.update(cx, |wb, _, _| {
         assert_eq!(

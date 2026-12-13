@@ -36,7 +36,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 | 目标 | 附件 |
 | --- | --- |
-| Windows x64 | `-setup.exe` 安装器和便携 ZIP。安装器使用与本地相同的 NSIS 脚本，在 CI 检查安装、无需交互的覆盖升级和卸载 |
+| Windows x64 | `-setup.exe` 安装器和便携 ZIP。安装器使用与本地相同的 NSIS 脚本。发布工作流会验证安装、静默覆盖升级和卸载 |
 | Linux x64 | `.deb`、AppImage、`tar.gz`。构建基线为 Ubuntu 24.04，运行需要桌面环境和 Vulkan 驱动。用 `sudo apt install ./DevKit-v<版本>-linux-x64.deb` 安装 DEB |
 | macOS Intel 和 Apple Silicon | 每种架构各有一份 DMG 和应用 ZIP。打开 DMG 后将 `DevKit.app` 拖到「应用程序」。应用包使用 ad hoc 签名，未经过 Apple 公证 |
 
@@ -46,7 +46,7 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 ## 验证
 
-日常改动按 [AGENTS.md](../AGENTS.md#4-测试与验收) 选择检查和定向测试。[持续集成](../.github/workflows/ci.yml) 在拉取请求和推送到 `main` 时使用 Windows 与稳定版 Rust 执行以下检查。全量验证时可在本地运行同一组命令。
+日常改动按 [AGENTS.md](../AGENTS.md#4-测试与验收) 选择检查和定向测试。需要全量验证时，可在本地运行以下命令。
 
 ```powershell
 cargo fmt --all -- --check
@@ -133,7 +133,7 @@ MariaDB 和 KingbaseES 分别使用 `DEVKIT_TEST_MARIADB_` 和 `DEVKIT_TEST_KING
 
 设置独立测试连接后，分别执行 `cargo test --locked --test sql_server_oracle_connection sql_server_login_and_browse -- --ignored --exact` 或 `cargo test --locked --test sql_server_oracle_connection oracle_login_and_browse -- --ignored --exact`，验证登录、中文、NULL、二进制值、空结果列名、数据库或服务与模式目录。`TLS` 使用 `true` 或 `false`，默认 `false`。在获准信任自签名证书的独立 SQL Server 实例上可同时设置 `DEVKIT_TEST_SQLSERVER_TLS=true` 和 `DEVKIT_TEST_SQLSERVER_TRUST_SERVER_CERTIFICATE=true`。
 
-Oracle 模式工作台使用同一组测试配置。运行 `cargo test --locked --bin devkit oracle_schema_folders_queries_and_session -- --ignored` 验证服务和模式目录、查询所属模式、当前模式、Chat2DB 入口与查询保存。
+Oracle 模式工作台使用同一组测试配置。运行 `cargo test --locked --bin devkit oracle_schema_folders_queries_and_session -- --ignored` 验证服务和模式目录、查询所属模式、执行计划原文与网格、当前模式、Chat2DB 入口与查询保存。账号需能使用 `EXPLAIN PLAN` 和 `DBMS_XPLAN.DISPLAY`。驱动按本次生成的唯一标识清理计划记录。
 
 Oracle 写入验收应登录可丢弃的独立模式，并将 `DEVKIT_TEST_ORACLE_WRITE_SCHEMA` 设为这个模式的用户名。模式需有建表、视图、物化视图、函数和触发器的权限，以及可用的表空间限额。运行 `cargo test --locked --test oracle_schema_workflows -- --ignored`，核对对象定义、表设计、行编辑与事务、三种文件格式的往返、表复制和 SQL 转储恢复。用例用唯一名称创建对象并在结束时清理。
 
