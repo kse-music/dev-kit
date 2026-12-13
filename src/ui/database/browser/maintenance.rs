@@ -15,7 +15,7 @@ impl TableTarget {
         let table = !self.table.name.is_empty();
         let reload = kind == DriverKind::Mysql && !table;
         let name = quote_identifier(kind, &self.table.name);
-        let qualified = if table && kind.language() == "sql" {
+        let qualified = if table && kind.is_sql() {
             let Ok(name) = self.table.qualified_name(kind) else {
                 return menu;
             };

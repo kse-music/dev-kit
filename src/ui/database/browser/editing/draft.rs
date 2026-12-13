@@ -165,7 +165,7 @@ impl TableDraft {
                         .take(visible)
                         .map(|value| match value {
                             EditValue::Default => Cell::Text(
-                                if self.kind.language() == "sql" {
+                                if self.kind.is_sql() {
                                     "DEFAULT"
                                 } else {
                                     "自动"
@@ -243,7 +243,7 @@ impl TableDraft {
     ) -> anyhow::Result<usize> {
         use anyhow::ensure;
         ensure!(
-            self.kind.language() == "sql" && self.metadata.read_only_reason.is_none(),
+            self.kind.is_sql() && self.metadata.read_only_reason.is_none(),
             "表只读"
         );
         let count = rows.len();

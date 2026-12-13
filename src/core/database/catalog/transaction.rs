@@ -31,7 +31,7 @@ impl TableTransaction {
         table: TableRef,
     ) -> Result<(Self, oneshot::Receiver<Result<()>>)> {
         let kind = config.kind();
-        ensure!(kind.language() == "sql", "此驱动不支持表事务");
+        ensure!(kind.is_sql(), "此驱动不支持表事务");
         if let ConnectionConfig::Postgres { server, .. }
         | ConnectionConfig::Kingbase { server, .. }
         | ConnectionConfig::Dameng { server, .. } = &mut config

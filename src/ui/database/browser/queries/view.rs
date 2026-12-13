@@ -567,7 +567,7 @@ impl DatabaseView<'_> {
         let editor = div()
             .id("query-editor")
             .size_full()
-            .when(query.is_some() && completion::supports(kind), |editor| {
+            .when(query.is_some() && kind.supports_completion(), |editor| {
                 completion::with_keys(editor, &pane.editor)
             })
             .test_support()

@@ -469,12 +469,7 @@ impl Object {
     }
     fn request(&self, kind: DriverKind) -> Option<BrowseRequest> {
         match self {
-            Self::Database(database)
-                if matches!(
-                    kind,
-                    DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
-                ) =>
-            {
+            Self::Database(database) if kind.has_schema_catalog() => {
                 Some(BrowseRequest::Namespaces {
                     database: Some(database.clone()),
                 })
@@ -770,7 +765,11 @@ impl DatabaseConnection {
     }
 
     fn table_designer_available(&self, table: &TableRef) -> bool {
-        if self.profile.config.kind() == DriverKind::Oracle {
+        let kind = self.profile.config.kind();
+        if !kind.has_table_designer() {
+            return false;
+        }
+        if kind == DriverKind::Oracle {
             let Some(schema) = &table.schema else {
                 return false;
             };
@@ -781,9 +780,7 @@ impl DatabaseConnection {
             return !self.is_pg_relation(table)
                 && !Node::find(&self.browse.nodes, &owner).is_some_and(|node| node.system);
         }
-        self.profile.config.kind().has_table_designer()
-            && !(self.profile.config.kind() == DriverKind::Dameng
-                && (table.database == "SYS" || self.is_pg_relation(table)))
+        !(kind == DriverKind::Dameng && (table.database == "SYS" || self.is_pg_relation(table)))
     }
 
     fn sql_sections(&mut self, database: &str, tables: Vec<Node>) -> Vec<Node> {
@@ -985,14 +982,14 @@ impl TablePage {
             grid.delegate_mut().default_cells = self
                 .draft
                 .as_ref()
-                .filter(|draft| self.mode == TableMode::Data && draft.kind.language() == "sql")
+                .filter(|draft| self.mode == TableMode::Data && draft.kind.is_sql())
                 .map(TableDraft::default_cells)
                 .unwrap_or_default();
             grid.delegate_mut().compact_json = self.mode == TableMode::Data
                 && self
                     .draft
                     .as_ref()
-                    .is_some_and(|draft| draft.kind.language() != "sql");
+                    .is_some_and(|draft| !draft.kind.is_sql());
             grid.delegate_mut().row_marks = if self.mode == TableMode::Data {
                 self.draft
                     .as_ref()

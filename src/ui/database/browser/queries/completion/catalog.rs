@@ -140,11 +140,7 @@ impl Catalog {
         {
             databases.push(scope.database.clone());
         }
-        let schemas = if matches!(
-            driver,
-            DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
-        ) && !scope.database.is_empty()
-        {
+        let schemas = if driver.has_schema_catalog() && !scope.database.is_empty() {
             self.names(
                 provider,
                 scope,
@@ -165,7 +161,7 @@ impl Catalog {
             Rc::default()
         };
         let mut items = Vec::new();
-        let mut namespace = if matches!(driver, DriverKind::SqlServer | DriverKind::Oracle) {
+        let mut namespace = if driver.requires_query_schema() {
             scope.schema.as_deref().unwrap_or("")
         } else {
             scope.schema.as_deref().unwrap_or(&scope.database)
@@ -216,10 +212,7 @@ impl Catalog {
         if namespace.is_empty() {
             return items;
         }
-        let (database, schema) = if matches!(
-            driver,
-            DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
-        ) {
+        let (database, schema) = if driver.has_schema_catalog() {
             (&scope.database[..], Some(namespace))
         } else {
             (namespace, None)
@@ -248,17 +241,8 @@ fn relation(kind: DriverKind, scope: &Scope, path: &[String]) -> Option<TableRef
     let database = scope.database.as_str();
     let schema = scope.schema.as_deref();
     let (database, schema, name) = match path {
-        [name]
-            if schema.is_some() || !matches!(kind, DriverKind::SqlServer | DriverKind::Oracle) =>
-        {
-            (database, schema, name)
-        }
-        [namespace, name]
-            if matches!(
-                kind,
-                DriverKind::Postgres | DriverKind::Oracle | DriverKind::SqlServer
-            ) =>
-        {
+        [name] if schema.is_some() || !kind.requires_query_schema() => (database, schema, name),
+        [namespace, name] if kind.has_schema_catalog() => {
             (database, Some(namespace.as_str()), name)
         }
         [namespace, name]

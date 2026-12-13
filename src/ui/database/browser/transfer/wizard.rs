@@ -75,18 +75,6 @@ impl TransferWizard {
         }
     }
 
-    fn has_all_rows(&self) -> bool {
-        matches!(
-            self.kind,
-            DriverKind::Mysql
-                | DriverKind::Postgres
-                | DriverKind::Oracle
-                | DriverKind::Dameng
-                | DriverKind::Sqlite
-                | DriverKind::Mongodb
-        )
-    }
-
     fn choose_scope(&mut self, current: bool) {
         if self.current_page != current {
             self.current_page = current;
@@ -265,7 +253,7 @@ impl Render for TransferWizard {
                                     .text_color(palette.muted)
                                     .child(tr("记录范围")),
                             )
-                            .when(self.has_all_rows(), |row| {
+                            .when(self.kind.supports_full_transfer(), |row| {
                                 row.child(
                                     Button::new("transfer-scope-all")
                                         .small()
@@ -629,7 +617,7 @@ impl DatabaseActions<'_> {
             ConnectionConfig::Sqlite(config) => Some(config.path.clone()),
             _ => None,
         };
-        let target_fields = (direction == Direction::Import && kind.language() == "sql")
+        let target_fields = (direction == Direction::Import && kind.sql_transfer().is_some())
             .then(|| {
                 connection
                     .browse
@@ -648,15 +636,7 @@ impl DatabaseActions<'_> {
                     .map(|column| column.name.clone())
                     .collect()
             });
-        let current_page = !matches!(
-            kind,
-            DriverKind::Mysql
-                | DriverKind::Postgres
-                | DriverKind::Oracle
-                | DriverKind::Dameng
-                | DriverKind::Sqlite
-                | DriverKind::Mongodb
-        );
+        let current_page = !kind.supports_full_transfer();
         let owner = cx.entity().downgrade();
         let dark = self.dark;
         let state = cx.new(|_| TransferWizard {

@@ -34,10 +34,7 @@ fn query_list_parent(kind: DriverKind, draft: &SqlDraft) -> Object {
 
 impl DatabaseConnection {
     fn offers_new_query(&self, schema: Option<&str>) -> bool {
-        !matches!(
-            self.profile.config.kind(),
-            DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
-        ) || schema.is_some()
+        !self.profile.config.kind().has_schema_catalog() || schema.is_some()
     }
 
     pub(in crate::ui::database::browser) fn saved_query_nodes(&self, parent: &Object) -> Vec<Node> {
@@ -800,7 +797,7 @@ impl DatabaseActions<'_> {
         let name = draft
             .display_name()
             .replace(['/', '\\', ':', '?', '*', '"', '<', '>', '|'], "_");
-        let extension = if c.profile.config.kind().language() == "sql" {
+        let extension = if c.profile.config.kind().is_sql() {
             "sql"
         } else {
             "txt"

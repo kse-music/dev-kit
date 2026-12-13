@@ -248,11 +248,9 @@ impl DatabaseView<'_> {
         let selected = online.and_then(|c| Some((c, c.browse.selected.as_ref()?)));
         let selected_node =
             selected.and_then(|(c, object)| Some((c, Node::find(&c.browse.nodes, object)?)));
-        let schemas = matches!(
-            kind,
-            Some(DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle)
-        ) && selected_node
-            .is_some_and(|(_, node)| node.loaded && matches!(node.object, Object::Database(_)));
+        let schemas = kind.is_some_and(DriverKind::has_schema_catalog)
+            && selected_node
+                .is_some_and(|(_, node)| node.loaded && matches!(node.object, Object::Database(_)));
         let section = selected.and_then(|(_, object)| match object {
             Object::Folder { section, .. } | Object::PgFolder { section, .. } => Some(section),
             _ => None,

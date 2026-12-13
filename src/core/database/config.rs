@@ -17,6 +17,7 @@ pub enum DriverKind {
     SqlServer,
     Oracle,
 }
+
 impl DriverKind {
     pub const ALL: [Self; 9] = [
         Self::Mysql,
@@ -54,29 +55,6 @@ impl DriverKind {
             Self::Elasticsearch => 9200,
             Self::Sqlite => 0,
         }
-    }
-    pub fn has_table_designer(self) -> bool {
-        matches!(
-            self,
-            Self::Mysql | Self::Postgres | Self::Dameng | Self::Oracle | Self::Sqlite
-        )
-    }
-    pub fn has_cell_filters(self) -> bool {
-        matches!(
-            self,
-            Self::Mysql | Self::Postgres | Self::Dameng | Self::Oracle | Self::Sqlite
-        )
-    }
-    pub fn supports_explain(self) -> bool {
-        matches!(
-            self,
-            Self::Mysql
-                | Self::Postgres
-                | Self::Dameng
-                | Self::Oracle
-                | Self::Sqlite
-                | Self::Mongodb
-        )
     }
     pub fn language(self) -> &'static str {
         match self {

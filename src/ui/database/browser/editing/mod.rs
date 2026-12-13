@@ -147,7 +147,7 @@ impl DatabaseActions<'_> {
             return;
         }
         let Some(draft) = table.draft.as_mut().filter(|d| {
-            d.kind.language() == "sql"
+            d.kind.is_sql()
                 && d.editable(row, column)
                 && (!d.metadata.columns[column].binary || matches!(value, Cell::Null))
         }) else {
@@ -643,7 +643,7 @@ impl DatabaseActions<'_> {
                     CommitOutcome::Rejected { message } if record.is_some() => {
                         format!("{}：{message}", tr("保存失败"))
                     }
-                    CommitOutcome::Rejected { message } => if connection.profile.config.kind().language() == "sql" {
+                    CommitOutcome::Rejected { message } => if connection.profile.config.kind().is_sql() {
                         format!("未写入（事务已回滚或尚未开始）：{message}。暂存改动已保留")
                     } else {
                         format!("本次未写入：{message}。暂存改动已保留")
@@ -679,7 +679,7 @@ impl DatabaseView<'_> {
         let table = &connection.browse.tables[connection.browse.active_table().unwrap()];
         let draft = table.draft.as_ref();
         let kind = connection.profile.config.kind();
-        let item = if kind.language() == "sql" {
+        let item = if kind.is_sql() {
             "行"
         } else if kind == DriverKind::Redis {
             "键"

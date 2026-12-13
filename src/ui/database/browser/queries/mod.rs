@@ -7,7 +7,7 @@ mod view;
 pub(super) use actions::query_object;
 pub(in crate::ui::database) use chat2db::Sidebar as Chat2dbSidebar;
 pub(in crate::ui) use completion::bindings as sql_completion_bindings;
-use devkit::database::DatabaseSwitch;
+use devkit::database::{DatabaseSwitch, DatabaseSwitchMode};
 pub(in crate::ui::database) use schema_picker::QuerySchemaPicker;
 
 use super::*;
@@ -135,7 +135,7 @@ impl DatabaseActions<'_> {
                 window,
                 cx,
             );
-            if completion::supports(kind) {
+            if kind.supports_completion() {
                 completion::install(
                     &pane.editor,
                     workbench,
@@ -147,17 +147,7 @@ impl DatabaseActions<'_> {
             }
             pane
         });
-        if pane.database_picker.is_none()
-            && matches!(
-                connection.profile.config.kind(),
-                DriverKind::Mysql
-                    | DriverKind::Postgres
-                    | DriverKind::SqlServer
-                    | DriverKind::Dameng
-                    | DriverKind::Mongodb
-                    | DriverKind::Redis
-            )
-        {
+        if pane.database_picker.is_none() && kind.database_switch_mode().is_some() {
             let picker = cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),
@@ -200,9 +190,7 @@ impl DatabaseActions<'_> {
             pane.database_picker = Some(picker);
             connection.refresh_database_pickers(window, cx);
         }
-        if matches!(kind, DriverKind::Oracle | DriverKind::SqlServer)
-            && connection.query_tabs[&query].schema_picker.is_none()
-        {
+        if kind.requires_query_schema() && connection.query_tabs[&query].schema_picker.is_none() {
             connection.query_tabs.get_mut(&query).unwrap().schema_picker = Some(
                 QuerySchemaPicker::new(connection.profile.id.clone(), query, window, cx),
             );
@@ -250,8 +238,8 @@ impl DatabaseActions<'_> {
         let id = c.profile.id.clone();
         let generation = c.generation;
         if matches!(
-            kind,
-            DriverKind::Postgres | DriverKind::Dameng | DriverKind::SqlServer | DriverKind::Redis
+            kind.database_switch_mode(),
+            Some(DatabaseSwitchMode::Reconnect { confirm: true })
         ) && pane.show_output
             && !confirmed
         {
@@ -389,10 +377,7 @@ impl DatabaseActions<'_> {
             cx.notify();
             return;
         }
-        let schema = if matches!(
-            connection.profile.config.kind(),
-            DriverKind::Postgres | DriverKind::Oracle
-        ) {
+        let schema = if connection.profile.config.kind().supports_session_schema() {
             connection.queries.current[&query].schema.clone()
         } else {
             None

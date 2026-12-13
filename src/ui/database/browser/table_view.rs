@@ -21,11 +21,7 @@ impl DatabaseView<'_> {
         let palette = Palette::new(self.dark);
         let data_mode = table.mode == TableMode::Data;
         let kind = connection.profile.config.kind();
-        let has_filter_bar = kind.has_cell_filters()
-            || matches!(
-                kind,
-                DriverKind::Mongodb | DriverKind::Redis | DriverKind::Elasticsearch
-            );
+        let has_filter_bar = kind.has_table_filters();
         let mut body = div()
             .id(("module-workspace", Module::Database as usize))
             .test_support()

@@ -1529,6 +1529,19 @@ fn new_query_layout_for_all_drivers_keeps_the_editor_and_actions_visible(cx: &mu
                 supports_chat2db
             );
             assert_eq!(
+                window.try_find("query-database-picker").is_some(),
+                matches!(
+                    kind,
+                    DriverKind::Mysql
+                        | DriverKind::Postgres
+                        | DriverKind::Dameng
+                        | DriverKind::SqlServer
+                        | DriverKind::Mongodb
+                        | DriverKind::Redis
+                ),
+                "{kind:?}"
+            );
+            assert_eq!(
                 window.try_find("database-explain").is_some(),
                 supports_explain
             );
@@ -1838,7 +1851,7 @@ fn mongo_query_explain_shows_the_plan_and_can_be_stopped(cx: &mut TestAppContext
             .plan
             .as_ref()
             .unwrap()
-            .json
+            .document
             .as_ref()
             .unwrap()
             .read(cx)

@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::database::explain::PlanNode;
+use devkit::database::ExplainFormat;
 use gpui_kit::component::scroll::ScrollableElement;
 
 const MIN_ZOOM: u16 = 50;
@@ -97,7 +98,7 @@ impl DatabaseView<'_> {
                 report
                     .plan
                     .as_ref()
-                    .and_then(|plan| plan.json_error.as_ref()),
+                    .and_then(|plan| plan.document.as_ref().err()),
                 |body, error| {
                     body.child(
                         div()
@@ -117,6 +118,12 @@ impl DatabaseView<'_> {
         palette: Palette,
         cx: &mut Context<Workbench>,
     ) -> impl IntoElement {
+        let plain = plan.format == ExplainFormat::Text;
+        let document = if plain {
+            ("database-explain-text", "文本", PlanView::Document)
+        } else {
+            ("database-explain-json", "JSON", PlanView::Document)
+        };
         div()
             .id("database-explain-tabs")
             .test_support()
@@ -133,7 +140,7 @@ impl DatabaseView<'_> {
             .children(
                 [
                     ("database-explain-visual", "可视化", PlanView::Visual),
-                    ("database-explain-json", "JSON", PlanView::Json),
+                    document,
                     ("database-explain-grid", "网格", PlanView::Grid),
                     (
                         "database-explain-statistics",
@@ -143,6 +150,9 @@ impl DatabaseView<'_> {
                     ("database-explain-info", "信息", PlanView::Info),
                 ]
                 .into_iter()
+                .filter(|(_, _, view)| {
+                    !plain || !matches!(view, PlanView::Visual | PlanView::Statistics)
+                })
                 .map(|(id, label, view)| {
                     Button::new(id)
                         .small()
@@ -177,34 +187,37 @@ impl DatabaseView<'_> {
             PlanView::Visual => self
                 .explain_visual(query, plan, palette, cx)
                 .into_any_element(),
-            PlanView::Json => {
-                if let Some(document) = &plan.json {
-                    div()
-                        .id("database-plan-document")
-                        .test_support()
-                        .aria_label(tr("执行计划"))
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            Editor::new(document)
-                                .readonly(true)
-                                .appearance(false)
-                                .bordered(false)
-                                .size_full(),
-                        )
-                        .into_any_element()
-                } else {
-                    plan_text(
-                        "database-explain-json-error",
-                        plan.json_error
-                            .as_deref()
-                            .unwrap_or_else(|| tr("暂无执行计划")),
+            PlanView::Document => match &plan.document {
+                Ok(document) => div()
+                    .id("database-plan-document")
+                    .test_support()
+                    .aria_label(tr("执行计划"))
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .when(
+                        plan.truncated && plan.format == ExplainFormat::Text,
+                        |body| {
+                            body.child(
+                                div()
+                                    .text_color(palette.muted)
+                                    .child(tr("仅显示部分执行计划")),
+                            )
+                        },
                     )
-                    .into_any_element()
-                }
-            }
+                    .child(
+                        Editor::new(document)
+                            .readonly(true)
+                            .appearance(false)
+                            .bordered(false)
+                            .size_full(),
+                    )
+                    .into_any_element(),
+                Err(error) => plan_text("database-explain-json-error", error).into_any_element(),
+            },
             PlanView::Statistics => explain_statistics(plan, palette).into_any_element(),
             PlanView::Info => {
                 let timestamp = report.started.format("%Y-%m-%d %H:%M:%S").to_string();

@@ -61,31 +61,11 @@ impl TableChange {
             }
             Self::Rename(name) | Self::Copy(name) => name,
             Self::CopyStructure(name) => {
-                ensure!(
-                    matches!(
-                        kind,
-                        DriverKind::Mysql
-                            | DriverKind::Postgres
-                            | DriverKind::Oracle
-                            | DriverKind::Dameng
-                            | DriverKind::Sqlite
-                    ),
-                    "该驱动不支持复制表结构"
-                );
+                ensure!(kind.supports_sql_table_changes(), "该驱动不支持复制表结构");
                 name
             }
             Self::DeleteRows => {
-                ensure!(
-                    matches!(
-                        kind,
-                        DriverKind::Mysql
-                            | DriverKind::Postgres
-                            | DriverKind::Oracle
-                            | DriverKind::Dameng
-                            | DriverKind::Sqlite
-                    ),
-                    "该驱动不支持清空表"
-                );
+                ensure!(kind.supports_sql_table_changes(), "该驱动不支持清空表");
                 return Ok(());
             }
             Self::CopyCollectionStructure(name) => {

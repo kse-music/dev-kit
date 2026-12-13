@@ -1,5 +1,6 @@
 use super::*;
 use chrono::{DateTime, Local};
+use devkit::database::ExplainFormat;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub(super) enum QueryReportPage {
 pub(super) enum PlanView {
     #[default]
     Visual,
-    Json,
+    Document,
     Grid,
     Statistics,
     Info,
@@ -53,8 +54,8 @@ pub(super) struct ExplainPlan {
     pub view: PlanView,
     pub selected_node: usize,
     pub zoom: u16,
-    pub json: Option<Entity<EditorState>>,
-    pub json_error: Option<String>,
+    pub format: ExplainFormat,
+    pub document: Result<Entity<EditorState>, String>,
     pub nodes: Vec<PlanNode>,
     pub grid: ResultSet,
     pub truncated: bool,
@@ -78,59 +79,77 @@ impl ExplainPlan {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Self> {
+        let format = kind.explain_format()?;
         let native_grid = execution.results.last()?;
-        let raw = match kind {
-            DriverKind::Mysql => execution.plan_json.clone(),
-            DriverKind::Postgres | DriverKind::Mongodb => {
-                Some(Ok(native_grid.rows.first()?.first()?.text()))
-            }
-            DriverKind::Sqlite | DriverKind::Dameng => None,
-            _ => return None,
-        };
-        let decoded = match raw {
-            Some(json) => json
-                .and_then(|text| serde_json::from_str(&text).map_err(|error| format!("{error:#}"))),
-            None => Ok(grid_json(native_grid)),
+        let plain = format == ExplainFormat::Text;
+        let raw = match format {
+            ExplainFormat::GridWithJson => execution.plan_json.clone(),
+            ExplainFormat::Json => Some(Ok(native_grid.rows.first()?.first()?.text())),
+            ExplainFormat::Grid | ExplainFormat::Text => None,
         };
         let mut nodes = Vec::new();
-        if let Ok(value) = &decoded {
-            collect_nodes(kind, "", value, 0, None, &mut nodes);
-        }
-        if nodes.is_empty() {
-            nodes = grid_nodes(kind, native_grid);
-        }
+        let text = if plain {
+            Ok(plan_lines(native_grid))
+        } else {
+            let decoded = match raw {
+                Some(json) => json.and_then(|text| {
+                    let value =
+                        serde_json::from_str(&text).map_err(|error| format!("{error:#}"))?;
+                    collect_nodes(kind, "", &value, 0, None, &mut nodes);
+                    Ok(value)
+                }),
+                None => Ok(grid_json(native_grid)),
+            };
+            if nodes.is_empty() {
+                nodes = grid_nodes(kind, native_grid);
+            }
+            decoded.and_then(|value| {
+                serde_json::to_string_pretty(&value).map_err(|error| format!("{error:#}"))
+            })
+        };
         let truncated = nodes.len() > devkit::database::ROW_LIMIT || native_grid.truncated();
         nodes.truncate(devkit::database::ROW_LIMIT);
-        let grid = match kind {
-            DriverKind::Mysql | DriverKind::Sqlite | DriverKind::Dameng => native_grid.clone(),
-            _ => nodes_grid(&nodes),
+        let grid = if format == ExplainFormat::Json {
+            nodes_grid(&nodes)
+        } else {
+            native_grid.clone()
         };
-        let (json, json_error) = match decoded.and_then(|value| {
-            serde_json::to_string_pretty(&value).map_err(|error| format!("{error:#}"))
-        }) {
-            Ok(text) => (
-                Some(cx.new(|cx| {
-                    EditorState::new(window, cx)
-                        .language("json")
-                        .line_number(true)
-                        .soft_wrap(true)
-                        .default_value(text)
-                })),
-                None,
-            ),
-            Err(error) => (None, Some(error)),
-        };
+        let document = text.map(|text| {
+            cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language(if plain { "text" } else { "json" })
+                    .line_number(!plain)
+                    .soft_wrap(!plain)
+                    .default_value(text)
+            })
+        });
         Some(Self {
-            view: PlanView::Visual,
+            view: if plain {
+                PlanView::Document
+            } else {
+                PlanView::Visual
+            },
             selected_node: 0,
             zoom: 100,
-            json,
-            json_error,
+            format,
+            document,
             nodes,
             grid,
             truncated,
         })
     }
+}
+
+// DBMS_XPLAN uses blank lines and indentation to lay out its report.
+fn plan_lines(grid: &ResultSet) -> String {
+    grid.rows
+        .iter()
+        .map(|row| match row.first() {
+            None | Some(Cell::Null) => String::new(),
+            Some(cell) => cell.text(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn grid_json(grid: &ResultSet) -> Value {
@@ -369,8 +388,59 @@ fn grid_nodes(kind: DriverKind, grid: &ResultSet) -> Vec<PlanNode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DriverKind, collect_nodes, nodes_grid};
+    use super::{Cell, DriverKind, Execution, ExplainPlan, ResultSet, collect_nodes, nodes_grid};
+    use crate::ui::test_support::Harness;
+    use gpui_kit::TestAppContext;
     use serde_json::json;
+
+    #[gpui_kit::test]
+    fn every_explain_driver_can_display_its_native_result(cx: &mut TestAppContext) {
+        use DriverKind::*;
+        let h = Harness::with_workspace(cx, Default::default());
+        h.update(cx, |_, window, cx| {
+            for kind in DriverKind::ALL {
+                let (column, value, operation) = match kind {
+                    Mysql => ("type", "ALL", "ALL"),
+                    Postgres => (
+                        "QUERY PLAN",
+                        r#"[{"Plan":{"Node Type":"Seq Scan"}}]"#,
+                        "Seq Scan",
+                    ),
+                    Sqlite => ("detail", "SCAN items", "SCAN"),
+                    Dameng => ("执行计划", "CSCN2", "CSCN2"),
+                    Oracle => ("PLAN_TABLE_OUTPUT", "FAST DUAL", "FAST DUAL"),
+                    Mongodb => (
+                        "explain",
+                        r#"{"queryPlanner":{"winningPlan":{"stage":"FETCH"}}}"#,
+                        "FETCH",
+                    ),
+                    SqlServer | Redis | Elasticsearch => {
+                        assert!(!kind.supports_explain());
+                        continue;
+                    }
+                };
+                let execution = Execution {
+                    results: vec![ResultSet {
+                        columns: vec![column.into()],
+                        rows: vec![vec![Cell::Text(value.into())]],
+                        row_count: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                let plan = ExplainPlan::from_execution(kind, &execution, window, cx)
+                    .unwrap_or_else(|| panic!("missing plan for {kind:?}"));
+                assert!(plan.grid.tsv().contains(operation), "{kind:?}");
+                assert!(
+                    plan.document.unwrap().read(cx).value().contains(operation),
+                    "{kind:?}"
+                );
+                if kind != Oracle {
+                    assert_eq!(plan.nodes[0].operation, operation, "{kind:?}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn explain_nodes_keep_join_depth_and_ignore_mongo_predicates_and_rejected_plans() {

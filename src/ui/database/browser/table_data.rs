@@ -1,5 +1,23 @@
 use super::*;
 
+impl DatabaseConnection {
+    pub(super) fn is_sql_view(&self, table: &TableRef) -> bool {
+        match self.profile.config.kind() {
+            DriverKind::Mysql | DriverKind::Sqlite => Node::find(
+                &self.browse.nodes,
+                &Object::CatalogItem {
+                    database: table.database.clone(),
+                    name: table.name.clone(),
+                    section: Section::Views,
+                    procedure: false,
+                },
+            )
+            .is_some(),
+            _ => self.is_pg_relation(table),
+        }
+    }
+}
+
 impl DatabaseActions<'_> {
     pub(super) fn open_database_table(
         &mut self,
@@ -65,23 +83,7 @@ impl DatabaseActions<'_> {
         }
         let token = rand::random();
         let kind = connection.profile.config.kind();
-        let sql_view = match kind {
-            DriverKind::SqlServer
-            | DriverKind::Oracle
-            | DriverKind::Dameng
-            | DriverKind::Postgres => connection.is_pg_relation(&object),
-            DriverKind::Mysql | DriverKind::Sqlite => Node::find(
-                &connection.browse.nodes,
-                &Object::CatalogItem {
-                    database: object.database.clone(),
-                    name: object.name.clone(),
-                    section: Section::Views,
-                    procedure: false,
-                },
-            )
-            .is_some(),
-            _ => false,
-        };
+        let sql_view = connection.is_sql_view(&object);
         let redis = kind == DriverKind::Redis;
         let saved_widths = connection
             .table_widths
@@ -127,7 +129,7 @@ impl DatabaseActions<'_> {
                 }
                 if let TableEvent::DoubleClickedCell(row, column) = event {
                     let column = grid.read(cx).delegate().source_column(*column);
-                    if kind.language() == "sql" {
+                    if kind.is_sql() {
                         this.database_actions()
                             .open_inline_database_cell(token, *row, column, window, cx);
                     } else {

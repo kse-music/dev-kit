@@ -38,7 +38,7 @@ impl Session {
     ) -> Result<(Self, oneshot::Receiver<Result<String>>)> {
         config.validate()?;
         ensure!(
-            schema.is_none() || matches!(config.kind(), DriverKind::Postgres | DriverKind::Oracle),
+            schema.is_none() || config.kind().supports_session_schema(),
             "此驱动不支持指定查询模式"
         );
         let (sender, receiver) = mpsc::channel::<Query>();

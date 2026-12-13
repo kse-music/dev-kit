@@ -74,18 +74,7 @@ struct Message {
 }
 
 pub fn supports(kind: DriverKind) -> bool {
-    matches!(
-        kind,
-        DriverKind::Mysql
-            | DriverKind::Dameng
-            | DriverKind::SqlServer
-            | DriverKind::Oracle
-            | DriverKind::Postgres
-            | DriverKind::Sqlite
-            | DriverKind::Mongodb
-            | DriverKind::Elasticsearch
-            | DriverKind::Redis
-    )
+    kind.supports_chat2db()
 }
 
 fn request(

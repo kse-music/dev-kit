@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::dialogs;
+use devkit::database::SqlTransferKind;
 use devkit::database::catalog::transfer::{Format, Transfer};
 use gpui_kit::component::WindowExt;
 mod wizard;
@@ -107,11 +108,7 @@ impl TableTarget {
                         cx,
                     );
                 })
-                .disabled(if direction == Direction::Import {
-                    !self.can_change(connection)
-                } else {
-                    !self.can_change(connection)
-                }),
+                .disabled(!self.can_change(connection)),
             );
         }
         menu
@@ -128,61 +125,13 @@ impl TableTarget {
         let table = Object::Table(self.table.clone());
         let nodes = &connection.browse.nodes;
         let kind = connection.profile.config.kind();
-        let export_view = matches!(direction, Direction::Export)
-            && match kind {
-                DriverKind::Mysql => Node::find(
-                    nodes,
-                    &Object::CatalogItem {
-                        database: self.table.database.clone(),
-                        section: Section::Views,
-                        procedure: false,
-                        name: self.table.name.clone(),
-                    },
-                )
-                .is_some(),
-                DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng => {
-                    [Section::Views, Section::MaterializedViews]
-                        .into_iter()
-                        .any(|section| {
-                            Node::find(
-                                nodes,
-                                &Object::PgRelation {
-                                    table: self.table.clone(),
-                                    section,
-                                },
-                            )
-                            .is_some()
-                        })
-                }
-                DriverKind::Sqlite => Node::find(
-                    nodes,
-                    &Object::CatalogItem {
-                        database: self.table.database.clone(),
-                        name: self.table.name.clone(),
-                        section: Section::Views,
-                        procedure: false,
-                    },
-                )
-                .is_some(),
-                _ => false,
-            };
+        let export_view = direction == Direction::Export && connection.is_sql_view(&self.table);
         anyhow::ensure!(
-            matches!(
-                kind,
-                DriverKind::Mysql
-                    | DriverKind::Postgres
-                    | DriverKind::Oracle
-                    | DriverKind::Dameng
-                    | DriverKind::Sqlite
-            ) && (Node::find(nodes, &table).is_some() || export_view),
+            kind.sql_transfer().is_some() && (Node::find(nodes, &table).is_some() || export_view),
             "请刷新并重新选择目标对象"
         );
         anyhow::ensure!(
-            if direction == Direction::Import {
-                self.can_change(connection)
-            } else {
-                self.can_change(connection)
-            },
+            self.can_change(connection),
             "请等待当前操作结束，并先提交或撤销表的暂存改动"
         );
         Ok(connection)
@@ -198,14 +147,8 @@ impl DatabaseView<'_> {
     ) -> impl IntoElement {
         let target = TableTarget::new(connection, &table.object);
         let kind = connection.profile.config.kind();
-        let sql_transfer = matches!(
-            kind,
-            DriverKind::Mysql
-                | DriverKind::Postgres
-                | DriverKind::Oracle
-                | DriverKind::Dameng
-                | DriverKind::Sqlite
-        );
+        let sql_transfer = kind.sql_transfer().is_some();
+        let full_transfer = kind.supports_full_transfer();
         let mongo = kind == DriverKind::Mongodb;
         let busy = !connection.main.connected
             || table.busy
@@ -223,7 +166,7 @@ impl DatabaseView<'_> {
                         .is_some_and(|draft| draft.metadata.read_only_reason.is_none())))
                 || (mongo && connection.mongo_collection_can_change(&table.object)));
         let export_enabled = !busy
-            && (sql_transfer || mongo || !table.grid.read(cx).delegate().data.columns.is_empty())
+            && (full_transfer || !table.grid.read(cx).delegate().data.columns.is_empty())
             && target.can_change(connection);
         let import = target.clone();
         let grid = table.grid.clone();
@@ -260,7 +203,7 @@ impl DatabaseView<'_> {
                 Button::new("database-table-export")
                     .small()
                     .ghost()
-                    .label(if sql_transfer || mongo {
+                    .label(if full_transfer {
                         "导出…"
                     } else {
                         "导出本页…"
@@ -302,7 +245,14 @@ impl DatabaseActions<'_> {
         let Some(connection) = target.connection(self.database) else {
             return;
         };
-        let kind = connection.profile.config.kind();
+        let Some(transfer) = connection.profile.config.kind().sql_transfer() else {
+            self.transfer_error(
+                Direction::Export,
+                &anyhow::anyhow!("此连接不支持 SQL 转储"),
+                cx,
+            );
+            return;
+        };
         let source_name = if target.table.name.is_empty() {
             &target.table.database
         } else {
@@ -325,36 +275,33 @@ impl DatabaseActions<'_> {
                 let result = match path {
                     Ok(Some(path)) => this.database_actions().run_transfer_request(
                         target.clone(),
-                        if matches!(
-                            kind,
-                            DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng
-                        ) {
-                            BrowseRequest::PgDump {
+                        match transfer {
+                            SqlTransferKind::Pg => BrowseRequest::PgDump {
                                 table: target.table,
                                 path,
                                 data,
-                            }
-                        } else if kind == DriverKind::Sqlite {
-                            BrowseRequest::SqliteDump {
+                            },
+                            SqlTransferKind::Sqlite => BrowseRequest::SqliteDump {
                                 table: (!target.table.name.is_empty())
                                     .then(|| target.table.name.clone()),
                                 path,
                                 data,
+                            },
+                            SqlTransferKind::Mysql => {
+                                BrowseRequest::Mysql(if target.table.name.is_empty() {
+                                    MysqlRequest::DumpDatabaseTables {
+                                        database: target.table.database,
+                                        path,
+                                        data,
+                                    }
+                                } else {
+                                    MysqlRequest::Dump {
+                                        table: target.table,
+                                        path,
+                                        data,
+                                    }
+                                })
                             }
-                        } else {
-                            BrowseRequest::Mysql(if target.table.name.is_empty() {
-                                MysqlRequest::DumpDatabaseTables {
-                                    database: target.table.database,
-                                    path,
-                                    data,
-                                }
-                            } else {
-                                MysqlRequest::Dump {
-                                    table: target.table,
-                                    path,
-                                    data,
-                                }
-                            })
                         },
                         Direction::Export,
                         None,
@@ -449,13 +396,11 @@ impl DatabaseActions<'_> {
             Direction::Export => Transfer::Export { path, format },
         };
         let table = target.table.clone();
-        let request = match connection.profile.config.kind() {
-            DriverKind::Mysql => BrowseRequest::MysqlTransfer { table, transfer },
-            DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng => {
-                BrowseRequest::PgTransfer { table, transfer }
-            }
-            DriverKind::Sqlite => BrowseRequest::SqliteTransfer { table, transfer },
-            _ => anyhow::bail!("此连接不支持整表传输"),
+        let request = match connection.profile.config.kind().sql_transfer() {
+            Some(SqlTransferKind::Mysql) => BrowseRequest::MysqlTransfer { table, transfer },
+            Some(SqlTransferKind::Pg) => BrowseRequest::PgTransfer { table, transfer },
+            Some(SqlTransferKind::Sqlite) => BrowseRequest::SqliteTransfer { table, transfer },
+            None => anyhow::bail!("此连接不支持整表传输"),
         };
         self.run_transfer_request(target, request, direction, Some(wizard), window, cx)
     }

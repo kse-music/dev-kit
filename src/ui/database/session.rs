@@ -21,14 +21,7 @@ impl QueryAction {
             };
         }
         let explain = matches!(self, Self::Explain);
-        let run_selection = matches!(
-            kind,
-            DriverKind::Mysql
-                | DriverKind::Sqlite
-                | DriverKind::Dameng
-                | DriverKind::Oracle
-                | DriverKind::SqlServer
-        ) || (explain && kind == DriverKind::Postgres);
+        let run_selection = kind.uses_query_selection(explain);
         let full = full();
         let command = run_selection
             .then(selected)
@@ -66,10 +59,7 @@ impl CommandPane {
         self.show_output = true;
         let response = if explain {
             session.explain(command).map(|response| (None, response))
-        } else if matches!(
-            kind,
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Sqlite
-        ) {
+        } else if kind.uses_query_preview() {
             session
                 .execute_with_preview(command)
                 .map(|(preview, response)| (Some(preview), response))
@@ -648,6 +638,111 @@ impl Workbench {
 #[cfg(test)]
 mod command_tests {
     use super::{DriverKind, QueryAction};
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn oracle_explain_displays_native_text_and_grid(cx: &mut TestAppContext) {
+        use super::{
+            Cell, CommandPane, ConnectionConfig, ConnectionProfile, Execution, QueryReport,
+            ResultSet, ServerConfig, SqlDraft, Workspace, browser::DatabasePage,
+        };
+        use crate::ui::test_support::Harness;
+        use gpui_kit::test::TestWindowExt;
+
+        let mut workspace = Workspace::default();
+        workspace.database.connections.push(ConnectionProfile {
+            id: "oracle".into(),
+            name: "Oracle".into(),
+            group: None,
+            command: String::new(),
+            config: ConnectionConfig::Oracle {
+                server: ServerConfig {
+                    host: "localhost".into(),
+                    port: 1521,
+                    user: "reader".into(),
+                    database: "TESTDB".into(),
+                    tls: false,
+                },
+                show_system_objects: false,
+            },
+        });
+        let h = Harness::with_workspace(cx, workspace);
+        h.click(cx, ("module", 1usize));
+        let line = "|   1 |  FAST DUAL |";
+        h.update(cx, |view, window, cx| {
+            let connection = &mut view.database.connections[0];
+            connection.main.connected = true;
+            let command = "SELECT 1 FROM DUAL";
+            let key = connection.queries.insert(SqlDraft {
+                command: command.into(),
+                database: connection.profile.config.database(),
+                schema: Some("READER".into()),
+                ..SqlDraft::default()
+            });
+            connection.browse.page = DatabasePage::Query(Some(key));
+            let mut pane = CommandPane::new(
+                connection.profile.id.clone(),
+                Some(key),
+                "sql",
+                command.into(),
+                Some(view.database.tabs.allocate()),
+                window,
+                cx,
+            );
+            pane.connected = true;
+            pane.show_output = true;
+            pane.query_report = Some(QueryReport::new(
+                true,
+                connection.profile.name.clone(),
+                connection.profile.config.database(),
+                command.into(),
+            ));
+            let execution = Execution {
+                results: vec![ResultSet {
+                    columns: vec!["PLAN_TABLE_OUTPUT".into()],
+                    rows: vec![
+                        vec![Cell::Text("Plan hash value: 123".into())],
+                        vec![Cell::Null],
+                        vec![Cell::Text(line.into())],
+                    ],
+                    row_count: 3,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            pane.finish_execution(
+                execution,
+                connection.profile.config.kind(),
+                true,
+                window,
+                cx,
+            );
+            connection.query_tabs.insert(key, pane);
+            cx.notify();
+        });
+        h.settle(cx);
+        h.update(cx, |view, window, cx| {
+            assert_eq!(
+                window.find(("database-result", 0usize)).label(),
+                Some("解释 1")
+            );
+            assert!(window.find("database-plan-document").visible());
+            assert!(window.try_find("database-explain-visual").is_none());
+            let pane = &view.database.connections[0].query_tabs[&0];
+            let plan = pane.query_report.as_ref().unwrap().plan.as_ref().unwrap();
+            assert_eq!(
+                plan.document.as_ref().unwrap().read(cx).value().as_ref(),
+                format!("Plan hash value: 123\n\n{line}")
+            );
+        });
+        h.click(cx, "database-explain-grid");
+        h.update(cx, |view, window, cx| {
+            assert!(window.find("database-query-grid").visible());
+            let grid = view.database.connections[0].query_tabs[&0].grid.read(cx);
+            assert_eq!(grid.delegate().data.columns, ["PLAN_TABLE_OUTPUT"]);
+            assert_eq!(grid.delegate().data.rows[2][0].text(), line);
+        });
+    }
 
     #[test]
     fn execution_uses_the_selection_but_preserves_the_full_editor() {

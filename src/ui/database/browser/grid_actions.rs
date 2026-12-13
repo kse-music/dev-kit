@@ -57,22 +57,18 @@ impl DatabaseView<'_> {
         let editable = writable
             && edit_column
                 .is_some_and(|column| draft.is_some_and(|draft| draft.editable(row, column)));
-        let (sql_insert, sql_update) = if kind.language() == "sql" {
+        let sql_cell = kind.is_sql();
+        let (sql_insert, sql_update) = if sql_cell {
             draft.map_or((None, None), |draft| sql_for_row(&page.object, draft, row))
         } else {
             (None, None)
         };
-        let sql_cell = kind.language() == "sql";
         let binary = column.is_some_and(|column| {
             draft
                 .and_then(|draft| draft.metadata.columns.get(column))
                 .is_some_and(|col| col.binary)
         }) || matches!(cell, Some(Cell::Binary(_)));
-        let filters = kind.has_cell_filters()
-            || matches!(
-                kind,
-                DriverKind::Mongodb | DriverKind::Redis | DriverKind::Elasticsearch
-            );
+        let filters = kind.has_table_filters();
         let copy_result = match (field.as_ref(), cell.as_ref()) {
             (Some(field), Some(cell)) => ResultSet {
                 columns: vec![field.clone()],

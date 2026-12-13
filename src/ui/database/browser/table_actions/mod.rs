@@ -149,14 +149,8 @@ impl TableTarget {
                         assets::IconName::Eraser,
                     ),
                     (
-                        matches!(
-                            kind,
-                            DriverKind::Mysql
-                                | DriverKind::Postgres
-                                | DriverKind::Oracle
-                                | DriverKind::Dameng
-                        )
-                        .then_some(TableChange::Truncate),
+                        kind.supports_truncate_table()
+                            .then_some(TableChange::Truncate),
                         assets::IconName::Eraser,
                     ),
                     (Some(TableChange::Drop), assets::IconName::Trash),
@@ -299,14 +293,7 @@ fn action_label(kind: DriverKind, change: &TableChange) -> &'static str {
         TableChange::Design(_) => "保存设计",
         TableChange::Create(_) => "新建表",
         TableChange::DeleteRows => "清空表",
-        TableChange::Truncate
-            if matches!(
-                kind,
-                DriverKind::Mysql | DriverKind::Postgres | DriverKind::Oracle | DriverKind::Dameng
-            ) =>
-        {
-            "截断表"
-        }
+        TableChange::Truncate if kind.supports_truncate_table() => "截断表",
         TableChange::Truncate => "清空表",
         TableChange::CopyStructure(_) => "复制表（仅结构）",
         TableChange::Drop => "删除表",

@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+mod capabilities;
 pub mod catalog;
 mod config;
 mod dameng;
@@ -22,6 +23,7 @@ mod session;
 mod sql_server;
 mod sqlite;
 
+pub use capabilities::{DatabaseSwitchMode, ExplainFormat, SqlTransferKind};
 pub use config::{
     ConnectionConfig, ConnectionGroup, ConnectionProfile, ConnectionType, DriverKind,
     ElasticsearchConfig, MongoConfig, RedisConfig, RedisNode, RedisTopology, SavedDatabase,

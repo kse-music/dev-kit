@@ -638,6 +638,7 @@ JSON 命令	JSON command
 无法读取 JSON 执行计划	Could not load the JSON execution plan
 暂无执行计划	No execution plan
 仅显示部分计划节点	Only some plan nodes are shown
+仅显示部分执行计划	Only part of the execution plan is shown
 这份计划没有可展示的节点	This plan has no displayable nodes
 估算行数	Estimated rows
 估算成本	Estimated cost

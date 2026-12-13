@@ -145,10 +145,7 @@ impl Target {
             },
             schema: if kind == DriverKind::Dameng {
                 Some(draft.database.clone())
-            } else if matches!(
-                kind,
-                DriverKind::Postgres | DriverKind::SqlServer | DriverKind::Oracle
-            ) {
+            } else if kind.has_schema_catalog() {
                 draft.schema.clone()
             } else {
                 None
@@ -522,10 +519,7 @@ impl Workbench {
             return;
         }
         let target = target.clone();
-        let warning = if matches!(
-            target.kind,
-            DriverKind::Mongodb | DriverKind::Elasticsearch | DriverKind::Redis
-        ) {
+        let warning = if !target.kind.is_sql() {
             "此草稿可能修改数据库或执行管理操作，请核对后执行。"
         } else {
             "此草稿可能修改数据库或包含多条语句，请核对后执行。"

@@ -60,19 +60,6 @@ pub(super) fn with_keys(editor: Stateful<Div>, state: &Entity<EditorState>) -> S
         })
 }
 
-pub(super) fn supports(kind: DriverKind) -> bool {
-    matches!(
-        kind,
-        DriverKind::Mysql
-            | DriverKind::Postgres
-            | DriverKind::Dameng
-            | DriverKind::Oracle
-            | DriverKind::SqlServer
-            | DriverKind::Sqlite
-            | DriverKind::Mongodb
-    )
-}
-
 pub(super) fn install(
     editor: &Entity<EditorState>,
     workbench: WeakEntity<Workbench>,

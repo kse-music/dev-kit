@@ -41,7 +41,7 @@ impl DatabaseConnection {
         if !self.main.connected || !kind.has_table_designer() {
             return None;
         }
-        if matches!(kind, DriverKind::Postgres | DriverKind::Oracle)
+        if kind.has_schema_catalog()
             && let Object::Database(_) = object
         {
             let node = Node::find(&self.browse.nodes, object)?;
@@ -163,7 +163,7 @@ impl DatabaseActions<'_> {
             _ => return,
         };
         let kind = connection.profile.config.kind();
-        let schema = (matches!(kind, DriverKind::Postgres | DriverKind::Oracle)).then(|| {
+        let schema = kind.has_schema_catalog().then(|| {
             let schemas: Vec<SharedString> = Node::find(
                 &connection.browse.nodes,
                 &Object::Database(database.clone()),

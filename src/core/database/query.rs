@@ -1,4 +1,4 @@
-use super::{ConnectionConfig, DriverKind, Execution, SavedDatabase, Session};
+use super::{ConnectionConfig, DatabaseSwitchMode, DriverKind, Execution, SavedDatabase, Session};
 use anyhow::{Context, Result, ensure};
 use futures::channel::oneshot;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,7 @@ impl SqlDraft {
 
     pub(super) fn validate_scope(&self, driver: DriverKind) -> Result<()> {
         match driver {
-            DriverKind::Oracle | DriverKind::SqlServer => ensure!(
+            kind if kind.requires_query_schema() => ensure!(
                 !self.database.is_empty() && self.schema.as_deref().is_some_and(|s| !s.is_empty()),
                 "查询缺少数据库或模式"
             ),
@@ -95,16 +95,6 @@ impl SavedDatabase {
     }
 }
 
-impl DriverKind {
-    pub fn query_waits_for_database(self, database: &str) -> bool {
-        database.is_empty()
-            && matches!(
-                self,
-                DriverKind::Postgres | DriverKind::Mongodb | DriverKind::Redis
-            )
-    }
-}
-
 impl ConnectionConfig {
     pub fn for_query(&self, database: &str) -> Result<ConnectionConfig> {
         let mut config = self.clone();
@@ -147,26 +137,21 @@ impl DatabaseSwitch {
         session: Option<&Session>,
         target: &str,
     ) -> Result<Self> {
-        match config {
-            ConnectionConfig::Mysql { .. } | ConnectionConfig::Mariadb { .. } => {
+        match config.kind().database_switch_mode() {
+            Some(DatabaseSwitchMode::InSession) => {
                 let command = format!(
                     "USE {}",
-                    super::catalog::quote_identifier(DriverKind::Mysql, target)
+                    super::catalog::quote_identifier(config.kind(), target)
                 );
                 let session = session.context("查询连接已关闭")?;
                 Ok(Self::InSession(session.execute(command)?))
             }
-            ConnectionConfig::Postgres { .. }
-            | ConnectionConfig::Kingbase { .. }
-            | ConnectionConfig::SqlServer { .. }
-            | ConnectionConfig::Dameng { .. }
-            | ConnectionConfig::Mongodb(_)
-            | ConnectionConfig::Redis(_) => {
+            Some(DatabaseSwitchMode::Reconnect { .. }) => {
                 let (session, ready) =
                     Session::connect(config.for_query(target)?, password.into())?;
                 Ok(Self::Reconnect(session, ready))
             }
-            _ => anyhow::bail!("当前驱动不支持切换数据库"),
+            None => anyhow::bail!("当前驱动不支持切换数据库"),
         }
     }
 

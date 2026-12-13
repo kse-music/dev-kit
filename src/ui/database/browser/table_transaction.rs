@@ -11,7 +11,7 @@ impl DatabaseView<'_> {
     ) -> impl IntoElement {
         let token = table.token;
         let mut actions = div().flex().items_center().gap_1();
-        if connection.profile.config.kind().language() != "sql" {
+        if !connection.profile.config.kind().is_sql() {
             return actions;
         }
         if table.transaction.is_some() {
@@ -65,7 +65,7 @@ impl DatabaseView<'_> {
 impl DatabaseState {
     fn table_transaction_available(connection: &DatabaseConnection, table: &TablePage) -> bool {
         connection.main.connected
-            && connection.profile.config.kind().language() == "sql"
+            && connection.profile.config.kind().is_sql()
             && !connection.browse.changing_object(&table.object)
             && table.mode == TableMode::Data
             && !table.busy
