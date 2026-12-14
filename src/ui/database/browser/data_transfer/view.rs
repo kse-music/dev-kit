@@ -620,7 +620,7 @@ impl TransferWindow {
     }
 }
 impl Render for TransferWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(cx.global::<Theme>().mode.is_dark());
         let mut shell = column()
             .size_full()
@@ -628,7 +628,13 @@ impl Render for TransferWindow {
             .bg(p.panel)
             .text_color(p.text)
             .text_size(ui_px(14.))
-            .child(gpui_kit::component::TitleBar::new().child(tr("数据传输")));
+            .when(show_app_titlebar(window.window_decorations()), |body| {
+                body.child(
+                    TitleBar::new()
+                        .on_close_window(cx.listener(|s, _, w, cx| s.close(w, cx)))
+                        .child(tr("数据传输")),
+                )
+            });
         let mut footer = row()
             .p_4()
             .border_t_1()

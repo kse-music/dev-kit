@@ -200,7 +200,7 @@ impl DatabaseConnection {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         window_min_size: Some(size(px(680.), px(520.))),
-                        ..gpui_kit::component::TitleBar::window_options()
+                        ..app_window_options()
                     },
                     cx,
                     move |w, cx| {
@@ -209,7 +209,7 @@ impl DatabaseConnection {
                             let view = cx.entity().downgrade();
                             w.on_window_should_close(cx, move |w, cx| {
                                 view.update(cx, |s, cx| {
-                                    if s.waiting || s.step == Step::Running {
+                                    if s.busy() {
                                         return false;
                                     }
                                     if !s.dirty {

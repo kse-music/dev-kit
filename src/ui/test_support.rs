@@ -1,6 +1,7 @@
 use super::{Draft, Store, Tool, Workbench, Workspace};
 use gpui_kit::{
-    AppContext, Context, ElementId, Entity, MouseButton, TestAppContext, Window, WindowHandle,
+    AnyWindowHandle, AppContext, Context, Decorations, ElementId, Entity, MouseButton,
+    TestAppContext, Window, WindowHandle,
     base::Root,
     test::{ClickOptions, TestWindowExt},
 };
@@ -8,6 +9,23 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+pub(super) fn assert_window_titlebar(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let native =
+            cfg!(target_os = "linux") && window.window_decorations() == Decorations::Server;
+        if native {
+            assert!(window.try_find("title-bar").is_none());
+        } else {
+            assert!(window.find("title-bar").visible());
+            assert!(
+                window.find("window-controls").bounds().right() <= window.viewport_size().width
+            );
+        }
+    })
+    .unwrap();
+}
 
 // These tests use the real Workbench, button handlers and background workers.
 pub(super) struct Harness {

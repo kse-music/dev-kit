@@ -4,7 +4,7 @@ use crate::ui::{
     database::test_support::{
         check_disabled_item, choose_connection_menu, choose_tree_menu, save_named_query,
     },
-    test_support::Harness,
+    test_support::{Harness, assert_window_titlebar},
 };
 use gpui_kit::{AppContext, TestAppContext, px, test::TestWindowExt};
 
@@ -2363,6 +2363,7 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
             .find(|win| win.window_id() != h.window.window_id())
             .unwrap()
     });
+    assert_window_titlebar(cx, console);
     let read_console = |cx: &mut TestAppContext| {
         cx.run_until_parked();
         cx.update_window(console, |_, w, cx| {
@@ -2423,6 +2424,7 @@ fn sqlite_saved_profile_supports_catalog_queries_and_scripts(cx: &mut TestAppCon
             .find(|win| win.window_id() != h.window.window_id())
             .expect("独立脚本窗口")
     });
+    assert_window_titlebar(cx, runner);
     let click = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(runner, |_, w, cx| {
             w.render_frame(cx);

@@ -67,11 +67,16 @@ impl DatabaseActions<'_> {
         let result = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..gpui_kit::component::TitleBar::window_options()
+                ..app_window_options()
             },
             cx,
             move |w, cx| {
-                w.set_window_title("命令列界面");
+                let title = format!("命令列界面　{title}");
+                w.set_window_title(if cfg!(target_os = "linux") {
+                    &title
+                } else {
+                    "命令列界面"
+                });
                 cx.new(|cx: &mut Context<Console>| {
                     let input = cx.new(|cx| InputState::new(w, cx));
                     input.focus_handle(cx).focus(w, cx);
@@ -199,7 +204,7 @@ impl Console {
     }
 }
 impl Render for Console {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(cx.global::<Theme>().mode.is_dark());
         div()
             .size_full()
@@ -207,9 +212,23 @@ impl Render for Console {
             .flex_col()
             .bg(p.background)
             .text_color(p.text)
-            .child(
-                gpui_kit::component::TitleBar::new().child(format!("命令列界面　{}", self.title)),
-            )
+            .when(show_app_titlebar(window.window_decorations()), |body| {
+                body.child(
+                    TitleBar::new()
+                        .on_close_window(cx.listener(|s, _, w, _| {
+                            if !s.busy {
+                                w.remove_window();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.title.clone()),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("console-output")

@@ -4225,11 +4225,11 @@ fn database_sidebar_pin_reclaims_space_and_remembers_the_mode(cx: &mut TestAppCo
     h.update(cx, |_, window, _| assert!(window.find(sidebar).visible()));
     h.click(cx, "database-connection-search");
     h.update(cx, |_, window, _| assert!(window.find(sidebar).visible()));
-    for target in [
-        "database-objects".into(),
-        database.into(),
-        "title-bar".into(),
-    ] {
+    let mut targets = vec!["database-objects".into(), database.into()];
+    if h.update(cx, |_, w, _| w.try_find("title-bar").is_some()) {
+        targets.push("title-bar".into());
+    }
+    for target in targets {
         hover(&h, cx, target);
         h.update(cx, |_, window, _| {
             assert!(window.try_find(sidebar).is_none())

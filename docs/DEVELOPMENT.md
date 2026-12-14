@@ -42,6 +42,8 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 | Linux x64 | `.deb`、AppImage、`tar.gz`。构建基线为 Ubuntu 24.04，运行需要桌面环境和 Vulkan 驱动。用 `sudo apt install ./DevKit-v<版本>-linux-x64.deb` 安装 DEB |
 | macOS Intel 和 Apple Silicon | 每种架构各有一份 DMG 和应用 ZIP。打开 DMG 后将 `DevKit.app` 拖到「应用程序」。应用包使用 ad hoc 签名，未经过 Apple 公证 |
 
+Linux 主窗口、命令列、脚本和数据传输窗口优先使用 DevKit 标题栏。分别在 X11 和 Wayland 下检查每个窗口顶部只有一条标题栏，拖动、双击最大化、还原和边缘缩放正常。若桌面强制使用系统标题栏，DevKit 会隐藏自绘标题栏。检查关闭按钮仍会阻止关闭正在执行任务的窗口，并在放弃未保存的修改前提示确认。
+
 macOS 打包时，`codesign` 输出 `replacing existing signature` 表示正在替换已有签名。脚本按照签名后的打包目录大小为 DMG 分配容量，并额外预留 64 MiB。若复制到 `/Volumes/DevKit` 时提示空间不足，可对照日志中的目录大小、镜像容量和构建机剩余空间排查。
 
 若 `hdiutil create` 报告 `Resource busy`，脚本会依次等待 2、4、6、8 秒后重试，最多尝试 5 次。其他错误会直接中止打包。只有签名验证和 DMG 校验都通过后，脚本才会将 ZIP 和 DMG 移入输出目录。

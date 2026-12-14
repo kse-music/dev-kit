@@ -48,7 +48,7 @@ impl DatabaseActions<'_> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(440.), px(350.))),
-                ..gpui_kit::component::TitleBar::window_options()
+                ..app_window_options()
             },
             cx,
             move |w, cx| {
@@ -104,6 +104,12 @@ fn read_script(path: PathBuf, encoding: &'static Encoding) -> anyhow::Result<Str
 }
 
 impl ScriptWindow {
+    fn close(&mut self, _: &ClickEvent, w: &mut Window, _: &mut Context<Self>) {
+        if !self.busy {
+            w.remove_window();
+        }
+    }
+
     fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -260,7 +266,7 @@ impl ScriptWindow {
 }
 
 impl Render for ScriptWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(cx.global::<Theme>().mode.is_dark());
         let row = |label: &'static str, value: AnyElement| {
             div()
@@ -351,7 +357,13 @@ impl Render for ScriptWindow {
             .flex_col()
             .bg(p.background)
             .text_color(p.text)
-            .child(gpui_kit::component::TitleBar::new().child(script_title(self.kind)))
+            .when(show_app_titlebar(window.window_decorations()), |body| {
+                body.child(
+                    TitleBar::new()
+                        .on_close_window(cx.listener(Self::close))
+                        .child(script_title(self.kind)),
+                )
+            })
             .child(
                 div()
                     .px_4()
@@ -432,11 +444,7 @@ impl Render for ScriptWindow {
                         Button::new("script-close")
                             .label(tr("关闭"))
                             .disabled(self.busy)
-                            .on_click(cx.listener(|s, _, w, _| {
-                                if !s.busy {
-                                    w.remove_window()
-                                }
-                            })),
+                            .on_click(cx.listener(Self::close)),
                     ),
             )
     }

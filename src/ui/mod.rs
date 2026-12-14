@@ -5,7 +5,7 @@ use devkit::{
 use futures::channel::oneshot;
 use gpui_kit::base::{ElementExt, Placement};
 use gpui_kit::component::{
-    Colorize, Disableable, Icon, IndexPath, Selectable, Sizable, Theme, ThemeMode,
+    Colorize, Disableable, Icon, IndexPath, Selectable, Sizable, Theme, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     input::{
         Editor, EditorState, Input, InputEvent, InputState, RangeDecoration,
@@ -172,6 +172,20 @@ fn apply_theme(dark: bool, window: &mut Window, cx: &mut App) {
     });
 }
 
+fn app_window_options() -> WindowOptions {
+    let mut options = TitleBar::window_options();
+    if cfg!(target_os = "linux") {
+        options.window_decorations = Some(WindowDecorations::Client);
+        options.window_background = WindowBackgroundAppearance::Transparent;
+    }
+    options
+}
+
+fn show_app_titlebar(decorations: Decorations) -> bool {
+    // X11 和 Wayland 都可能拒绝客户端装饰，此时由桌面提供唯一的标题栏。
+    !cfg!(target_os = "linux") || matches!(decorations, Decorations::Client { .. })
+}
+
 impl Workbench {
     pub(crate) fn open(
         store: Store,
@@ -195,7 +209,7 @@ impl Workbench {
             WindowOptions {
                 window_bounds: Some(WindowBounds::centered(window_size, cx)),
                 window_min_size: Some(MIN_WINDOW_SIZE),
-                ..gpui_kit::component::TitleBar::window_options()
+                ..app_window_options()
             },
             cx,
             |window, cx| {
@@ -456,7 +470,7 @@ impl Workbench {
                     .child("DevKit"),
             )
             .into_any_element();
-        gpui_kit::component::TitleBar::new()
+        TitleBar::new()
             .h(px(48.))
             .bg(p.panel)
             .when(
@@ -660,7 +674,9 @@ impl Render for Workbench {
                         .refresh_database_list(action, window, cx)
                 }))
             })
-            .child(self.titlebar(window, cx))
+            .when(show_app_titlebar(window.window_decorations()), |body| {
+                body.child(self.titlebar(window, cx))
+            })
             .child(
                 div()
                     .flex_1()

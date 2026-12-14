@@ -569,6 +569,28 @@ fn activity_rail_has_four_named_icon_buttons(cx: &mut TestAppContext) {
     });
 }
 
+#[test]
+fn titlebar_requests_client_decorations_on_linux() {
+    use gpui_kit::{Decorations, WindowBackgroundAppearance, WindowDecorations};
+
+    let options = super::app_window_options();
+    assert!(options.app_owns_titlebar_drag);
+    assert!(super::show_app_titlebar(Decorations::Client {
+        tiling: Default::default()
+    }));
+    if cfg!(target_os = "linux") {
+        assert_eq!(options.window_decorations, Some(WindowDecorations::Client));
+        assert_eq!(
+            options.window_background,
+            WindowBackgroundAppearance::Transparent
+        );
+        assert!(!super::show_app_titlebar(Decorations::Server));
+    } else {
+        assert_eq!(options.window_decorations, None);
+        assert!(super::show_app_titlebar(Decorations::Server));
+    }
+}
+
 #[gpui_kit::test]
 fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
     cx: &mut TestAppContext,
@@ -576,6 +598,7 @@ fn titlebar_omits_theme_button_and_theme_shortcut_keeps_the_current_workspace(
     let h = Harness::with_workspace(cx, Workspace::default());
     for dimensions in [size(px(1440.), px(940.)), size(px(1050.), px(700.))] {
         cx.simulate_window_resize(h.window.into(), dimensions);
+        super::test_support::assert_window_titlebar(cx, h.window.into());
         for module in [
             Module::Tools,
             Module::Database,

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::ui::{
     database::test_support::{choose_connection_menu, choose_tree_menu},
-    test_support::Harness,
+    test_support::{Harness, assert_window_titlebar},
 };
 use gpui_kit::{AnyWindowHandle, AppContext, ElementId, TestAppContext, test::TestWindowExt};
 use std::time::Duration;
@@ -95,6 +95,7 @@ fn data_transfer_menu_opens_independent_window_and_exports_selected_table(cx: &m
     let h = fixture(cx);
     choose_connection_menu(&h, cx, 0, "数据传输…");
     let win = popup(&h, cx);
+    assert_window_titlebar(cx, win);
     wait(cx, win, "dt-source-info", "共 2 张表");
     click(cx, win, "dt-close");
     let main = node(&h, cx, Object::Database("main".into()));
@@ -119,6 +120,8 @@ fn data_transfer_menu_opens_independent_window_and_exports_selected_table(cx: &m
     click(cx, win, "dt-options");
     click(cx, win, "dt-apply-options");
     click(cx, win, "dt-file");
+    click(cx, win, "dt-close");
+    click(cx, win, "confirm-cancel");
     click(cx, win, "dt-browse");
     let path = h.directory.path().join("books.sql");
     h.save_to(cx, &path);
