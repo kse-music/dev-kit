@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'printf "macOS packaging failed on line %d (exit %d): %s\n" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 binary="$(cd -- "$(dirname -- "${1:?Pass the Release executable}")" && pwd)/$(basename -- "$1")"
@@ -56,10 +57,23 @@ plutil -lint "$app/Contents/Info.plist"
 icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")
 test -s "$resources/$icon"
 codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+codesign --verify --strict --verbose "$app"
 
 ditto -c -k --keepParent "$app" "$work/$base.zip"
 ln -s /Applications "$disk/Applications"
-hdiutil create -quiet -volname DevKit -srcfolder "$disk" -format UDZO "$work/$base.dmg"
-hdiutil verify "$work/$base.dmg"
-mv -f -- "$work/$base.zip" "$work/$base.dmg" "$output/"
+dmg="$work/$base.dmg"
+for attempt in 1 2 3 4 5; do
+  if message=$(LC_ALL=C hdiutil create -ov -volname DevKit -srcfolder "$disk" -format UDZO "$dmg" 2>&1); then
+    printf '%s\n' "$message"
+    break
+  else
+    status=$?
+  fi
+  printf 'hdiutil create (attempt %d/5, exit %d)\n%s\n' "$attempt" "$status" "$message" >&2
+  if [[ "$message" != *"Resource busy"* || "$attempt" == 5 ]]; then
+    exit "$status"
+  fi
+  sleep "$((attempt * 2))"
+done
+hdiutil verify "$dmg"
+mv -f -- "$work/$base.zip" "$dmg" "$output/"

@@ -42,6 +42,8 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 | Linux x64 | `.deb`、AppImage、`tar.gz`。构建基线为 Ubuntu 24.04，运行需要桌面环境和 Vulkan 驱动。用 `sudo apt install ./DevKit-v<版本>-linux-x64.deb` 安装 DEB |
 | macOS Intel 和 Apple Silicon | 每种架构各有一份 DMG 和应用 ZIP。打开 DMG 后将 `DevKit.app` 拖到「应用程序」。应用包使用 ad hoc 签名，未经过 Apple 公证 |
 
+macOS 打包时，`codesign` 输出 `replacing existing signature` 表示正在替换已有签名。若 `hdiutil create` 报告 `Resource busy`，脚本会依次等待 2、4、6、8 秒后重试，最多尝试 5 次。其他错误会直接中止打包。只有签名验证和 DMG 校验都通过后，脚本才会将 ZIP 和 DMG 移入输出目录。
+
 在 Intel 和 Apple Silicon 的 Mac 上分别验收实际 DMG。检查 Finder 和 Dock 的 DevKit 图标，检查普通窗口和最大化时原生红黄绿按钮与标题栏标识的间距，再验证进入全屏时标识靠左、退出时按钮留位恢复。
 
 「设置 → 关于」显示 Cargo 中的应用版本，并按语义化版本与 GitHub 的最新公开正式 Release 比较。浏览器打开发布页后可选择适合当前平台的包。
