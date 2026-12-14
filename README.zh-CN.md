@@ -4,6 +4,8 @@
 
 本地优先的开发者桌面工作台，使用 Rust 和 GPUI Kit 构建，提供开发工具、格式转换、文本编辑、数据库管理和 API 测试。
 
+![DevKit 工具起始页，展示 JSON 格式化和其他六个工具的快捷入口](docs/screenshots/devkit-workspace.zh-CN.png)
+
 项目仓库：[kse-music/dev-kit](https://github.com/kse-music/dev-kit)
 
 版本发布与下载：[DevKit Releases](https://github.com/kse-music/dev-kit/releases)

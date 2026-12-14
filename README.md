@@ -4,6 +4,8 @@
 
 DevKit is a local-first desktop workbench built with Rust and GPUI Kit. It brings developer utilities, format conversion, text editing, database management, and API testing into one application.
 
+![DevKit’s Tools start page with the JSON formatter and shortcuts to six other tools](docs/screenshots/devkit-workspace.png)
+
 [Source repository](https://github.com/kse-music/dev-kit) · [Releases and downloads](https://github.com/kse-music/dev-kit/releases)
 
 ## Features
