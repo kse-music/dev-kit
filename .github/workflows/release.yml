@@ -217,6 +217,8 @@ jobs:
       github.repository == 'kse-music/dev-kit' &&
       (needs.prepare.outputs.release_mode == 'draft' || needs.prepare.outputs.release_mode == 'public')
     needs: [prepare, build]
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -232,10 +234,10 @@ jobs:
           path: dist
           pattern: devkit-*
           merge-multiple: true
-      - name: Upload selected packages to devkit-releases
+      - name: Upload selected packages to this repository
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          GH_REPO: kse-music/devkit-releases
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           RELEASE_MATRIX: ${{ needs.prepare.outputs.matrix }}

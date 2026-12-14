@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${GH_TOKEN:?Configure RELEASES_TOKEN for the release repository}"
+: "${GH_TOKEN:?Set GH_TOKEN for this repository}"
 : "${GH_REPO:?Set the release repository}"
 : "${RELEASE_TAG:?Set the release tag}"
 : "${SOURCE_COMMIT:?Set the source revision}"
@@ -56,7 +56,7 @@ if [[ -n "$existing" ]]; then
     exit 1
   fi
 else
-  gh release create "$RELEASE_TAG" --draft --target main \
+  gh release create "$RELEASE_TAG" --draft --target "$SOURCE_COMMIT" \
     --title "DevKit $RELEASE_TAG" --notes "$notes"
 fi
 

@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
 $expectedHash = (Get-FileHash -LiteralPath $Binary).Hash
+$licenseHash = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../LICENSE')).Hash
 $defaultInstallDir = Join-Path $env:LOCALAPPDATA 'Programs\DevKit'
 $installDir = Join-Path ([IO.Path]::GetTempPath()) ('DevKit Install Test ' + [Guid]::NewGuid().ToString('N'))
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevKit'
@@ -37,16 +38,18 @@ function Invoke-Setup([string] $executable, [int] $expectedExit = 0, [string] $i
 }
 
 $installed = Join-Path $installDir 'devkit.exe'
+$license = Join-Path $installDir 'DevKit-LICENSE.txt'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $marker = Join-Path $installDir 'unmanaged.txt'
 
 Invoke-Setup $Installer -InstallDirectory $installDir
 $registration = Get-ItemProperty -LiteralPath $uninstallKey
 if ((Get-FileHash -LiteralPath $installed).Hash -ne $expectedHash -or
+    (Get-FileHash -LiteralPath $license).Hash -ne $licenseHash -or
     -not (Test-Path -LiteralPath $shortcut -PathType Leaf) -or
     $registration.InstallLocation -ne $installDir -or
     $registration.UninstallString -ne ('"' + $uninstaller + '"')) {
-    throw 'The installed executable, shortcut or uninstall registration is invalid.'
+    throw 'The installed executable, license, shortcut or uninstall registration is invalid.'
 }
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($shortcut)
@@ -63,6 +66,7 @@ $link.Save()
 $desktopShortcutHash = (Get-FileHash -LiteralPath $desktopShortcut).Hash
 Set-Content -LiteralPath $marker -Value 'Unmanaged file'
 Set-Content -LiteralPath $installed -Value 'Previous build'
+Set-Content -LiteralPath $license -Value 'Previous license'
 $oldHash = (Get-FileHash -LiteralPath $installed).Hash
 $lock = [IO.File]::Open($installed, 'Open', 'Read', 'Read')
 try {
@@ -75,13 +79,14 @@ try {
 }
 Invoke-Setup $Installer -Update
 if ((Get-FileHash -LiteralPath $installed).Hash -ne $expectedHash -or
+    (Get-FileHash -LiteralPath $license).Hash -ne $licenseHash -or
     (Get-Content -LiteralPath $marker) -ne 'Unmanaged file' -or
     (Test-Path -LiteralPath $defaultInstallDir)) {
-    throw 'Upgrade did not replace the executable or changed an unmanaged file.'
+    throw 'Upgrade did not replace the executable and license or changed an unmanaged file.'
 }
 
 Invoke-Setup $uninstaller
-foreach ($path in @($installed, $uninstaller, $uninstallKey, $shortcut)) {
+foreach ($path in @($installed, $license, $uninstaller, $uninstallKey, $shortcut)) {
     if (Test-Path -LiteralPath $path) { throw "Uninstaller did not remove $path" }
 }
 if ((Get-Content -LiteralPath $marker) -ne 'Unmanaged file') {

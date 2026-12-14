@@ -75,14 +75,16 @@ try {
         Remove-Item -LiteralPath $checksums
     }
     $icon = Join-Path $root 'assets/devkit.ico'
+    $license = Join-Path $root 'LICENSE'
     $script = Join-Path $PSScriptRoot 'devkit.nsi'
     & $MakeNsis /V2 /WX /INPUTCHARSET UTF8 "/DAPP_VERSION=$version" "/DFILE_VERSION=$fileVersion" `
-        "/DAPP_BINARY=$($binaryInfo.FullName)" "/DAPP_ICON=$icon" "/DOUTPUT_FILE=$installer" $script
+        "/DAPP_BINARY=$($binaryInfo.FullName)" "/DAPP_ICON=$icon" "/DAPP_LICENSE=$license" `
+        "/DOUTPUT_FILE=$installer" $script
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installer -PathType Leaf) -or
         (Get-Item -LiteralPath $installer).Length -eq 0) {
         throw 'NSIS did not produce a usable DevKit installer.'
     }
-    Compress-Archive -LiteralPath $binaryInfo.FullName -DestinationPath $zip -Force
+    Compress-Archive -LiteralPath $binaryInfo.FullName, $license -DestinationPath $zip -Force
 
     $checksumLines = foreach ($package in $zip, $installer) {
         $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()

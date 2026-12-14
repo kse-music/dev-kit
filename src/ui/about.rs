@@ -9,9 +9,8 @@ mod update;
 mod views;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASES_PAGE: &str = "https://github.com/kse-music/devkit-releases/releases";
-const LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/kse-music/devkit-releases/releases/latest";
+const RELEASES_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/kse-music/dev-kit/releases/latest";
 const MAX_RELEASE_RESPONSE: usize = 1024 * 1024;
 const MAX_RELEASE_NOTES: usize = 64 * 1024;
 

@@ -6,7 +6,7 @@
 
 项目仓库：[kse-music/dev-kit](https://github.com/kse-music/dev-kit)
 
-版本发布与下载：[DevKit Releases](https://github.com/kse-music/devkit-releases/releases)
+版本发布与下载：[DevKit Releases](https://github.com/kse-music/dev-kit/releases)
 
 ## 功能
 
@@ -23,6 +23,8 @@
 API 操作和集合格式见 [API 使用说明](docs/API.md)。
 
 ## 快速开始
+
+v0.8.1 及更早版本仍从旧地址检查更新。v0.9.0 发布后，请从[本仓库的发布页](https://github.com/kse-music/dev-kit/releases)手动下载并升级一次，后续版本将从这里检查更新。
 
 发布工作流默认构建 Windows x64，手动运行可选 Linux x64 及 Intel 和 Apple Silicon 两种 macOS 包。源码构建和桌面交互验收以 Windows 为主。平台包和发布操作见[开发指南](docs/DEVELOPMENT.md#正式版本)。
 
@@ -56,7 +58,7 @@ cargo build --release --locked
 
 工具草稿、数据库连接和已保存查询、API 请求与历史、模型配置及工作台偏好保存在 SQLite 数据库 `workspace.sqlite3`。默认使用系统用户配置目录，可在「设置 → 偏好设置 → 数据与存储」更改。每次保存会在同一事务中提交相关记录。JWT 草稿、数据库连接密码、模型 API Key、API 请求定义、输出和执行历史均以明文保存。请像保管凭据一样保管工作区文件及其备份。数据库查询结果、API Cookie 会话和私密环境变量值仅保留在当前进程中。
 
-数据库操作访问用户配置的服务器。API 发送及 URL 导入仅在用户操作后访问所填地址。Markdown 和 HTML 预览明确引用的远程图片会按地址加载。「关于」页在手动检查更新时查询 GitHub Releases。其余工具转换和计算在本机执行。数据保存和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
+数据库操作访问用户配置的服务器。API 发送及 URL 导入仅在用户操作后访问所填地址。Markdown 和 HTML 预览明确引用的远程图片会按地址加载。Windows x64 安装版默认在启动时查询 GitHub Releases，可在「设置 → 关于」关闭自动检查或手动检查更新。其余工具转换和计算在本机执行。数据保存和联网行为见[使用指南](docs/USAGE.md#数据与联网)。
 
 ## 项目结构
 
@@ -69,6 +71,7 @@ dev-kit/
 ├── tests/           # 集成测试与可提交的合成测试样本
 ├── .work/           # 本地临时脚本、日志和验收产物（Git 忽略）
 ├── AGENTS.md        # 代码协作与临时产物约定
+├── LICENSE          # DevKit 的 MIT 许可证
 ├── Cargo.toml
 ├── Cargo.lock
 └── build.rs
@@ -88,3 +91,7 @@ cargo test --all-targets --locked
 - [开发指南](docs/DEVELOPMENT.md)：环境、验证方法、数据库验收、临时目录及提交范围。
 - [架构说明](docs/ARCHITECTURE.md)：模块职责、依赖及扩展边界。
 - [协作约定](AGENTS.md)：后续修改和自动化协作遵循的规则。
+
+## 许可证
+
+DevKit 采用 [MIT 许可证](LICENSE) 开源。第三方依赖、[仓库内的第三方源码](vendor/)和[数据库图标](assets/database-icons/README.md)沿用各自的许可，商标归各自所有者所有。

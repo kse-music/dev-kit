@@ -23,6 +23,7 @@ app="$disk/DevKit.app"
 resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS"
 install -m 755 "$binary" "$app/Contents/MacOS/devkit"
+install -m 644 "$root/LICENSE" "$resources/LICENSE"
 lipo "$app/Contents/MacOS/devkit" -verify_arch "$arch"
 
 iconset="$work/DevKit.iconset"

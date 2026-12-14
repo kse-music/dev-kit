@@ -4,7 +4,7 @@
 
 DevKit is a local-first desktop workbench built with Rust and GPUI Kit. It brings developer utilities, format conversion, text editing, database management, and API testing into one application.
 
-[Source repository](https://github.com/kse-music/dev-kit) · [Releases and downloads](https://github.com/kse-music/devkit-releases/releases)
+[Source repository](https://github.com/kse-music/dev-kit) · [Releases and downloads](https://github.com/kse-music/dev-kit/releases)
 
 ## Features
 
@@ -21,6 +21,8 @@ DevKit is a local-first desktop workbench built with Rust and GPUI Kit. It bring
 See the [API guide (Simplified Chinese)](docs/API.md) for usage and collection formats.
 
 ## Getting Started
+
+If you use DevKit v0.8.1 or earlier, download v0.9.0 or later from [this repository's releases](https://github.com/kse-music/dev-kit/releases) once it is available. Older versions check the previous download location for updates.
 
 The release workflow builds Windows x64 by default. Manual runs can also build Linux x64 and separate macOS packages for Intel and Apple Silicon. Windows is the primary platform for source builds and desktop testing. See the [release guide (Simplified Chinese)](docs/DEVELOPMENT.md#正式版本) for package details and publishing steps.
 
@@ -54,7 +56,7 @@ Use release builds for everyday use and debug builds for development. DevKit use
 
 DevKit stores tool drafts, database connection settings and saved queries, API requests and history, model configurations, and workbench preferences in `workspace.sqlite3`. The database starts in the system's user configuration directory. Change its location under **Settings → Preferences → Data and storage**. Each save commits the changed records together. DevKit stores JWT drafts, saved database passwords, model API keys, API request definitions, outputs, and execution history in plaintext. Protect the workspace file and its backups as you would your credentials. Database query results, API cookie sessions, and private environment variable values are kept in memory for the current run.
 
-Database operations connect to the servers you configure. API requests and URL imports contact the specified address when you initiate them. Markdown and HTML previews fetch remote images referenced in the content. The About page queries GitHub Releases when you check for updates. Other tool conversions and calculations run locally. See the [data and network access guide (Simplified Chinese)](docs/USAGE.md#数据与联网) for storage and network behavior.
+Database operations connect to the servers you configure. API requests and URL imports contact the specified address when you initiate them. Markdown and HTML previews fetch remote images referenced in the content. The installed Windows x64 app checks GitHub Releases at startup by default. You can turn off automatic checks or check manually in Settings → About. Other tool conversions and calculations run locally. See the [data and network access guide (Simplified Chinese)](docs/USAGE.md#数据与联网) for storage and network behavior.
 
 ## Repository Layout
 
@@ -67,6 +69,7 @@ dev-kit/
 ├── tests/           # Integration tests and checked-in synthetic fixtures
 ├── .work/           # Local scripts, logs, and validation artifacts (Git-ignored)
 ├── AGENTS.md        # Repository conventions for changes and temporary files
+├── LICENSE          # MIT license for DevKit
 ├── Cargo.toml
 ├── Cargo.lock
 └── build.rs
@@ -88,3 +91,7 @@ The project guides are in Simplified Chinese.
 - Setup, validation, database testing, temporary files, and what to commit in the [Development Guide](docs/DEVELOPMENT.md)
 - Module responsibilities, dependencies, and extension boundaries in the [Architecture Guide](docs/ARCHITECTURE.md)
 - Rules for changes and coding agent collaboration in the [Repository Conventions](AGENTS.md)
+
+## License
+
+DevKit is available under the [MIT License](LICENSE). Third-party dependencies, [vendored code](vendor/) and [database icons](assets/database-icons/README.md) retain their respective licenses. Trademarks belong to their respective owners.

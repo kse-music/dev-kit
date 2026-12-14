@@ -26,13 +26,15 @@ Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-wi
 
 ## 正式版本
 
-[`DevKit release` 工作流](../.github/workflows/release.yml) 默认构建 Windows x64，手动运行可增选 Linux x64 和两种架构的 macOS 包。源码仓库的 Actions Secret `RELEASES_TOKEN` 使用仅授权 `kse-music/devkit-releases` 的细粒度令牌，为该仓库授予 `Contents: Read and write`。令牌只在发布步骤使用。 [GitHub 令牌权限说明](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token#granting-additional-permissions)
+[`DevKit release` 工作流](../.github/workflows/release.yml) 默认构建 Windows x64，手动运行可增选 Linux x64 和两种架构的 macOS 包。工作流使用 GitHub 自动提供的 [`GITHUB_TOKEN`](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token)。准备和构建任务仅有 `contents: read` 权限，只有发布任务使用 `contents: write` 将安装包发布到当前仓库。
 
 1. 在源码仓库更新 `Cargo.toml` 和 `Cargo.lock` 中的应用版本，并将提交合并到默认分支。
-2. 在 Actions 的「DevKit release」中点 **Run workflow**，按需填写发布说明，并勾选 **Build Linux package**、**Build macOS packages**。发布说明留空时使用版本号。所有选中的包构建成功后，从默认分支运行的任务会把包和 `SHA256SUMS` 上传到 [devkit-releases](https://github.com/kse-music/devkit-releases/releases) 的 Release 草稿。在 Releases 页面确认附件后即可公开。其他分支的手动运行可以从 Artifacts 下载候选包。
+2. 在 Actions 的「DevKit release」中点 **Run workflow**，按需填写发布说明，并勾选 **Build Linux package**、**Build macOS packages**。发布说明留空时使用版本号。所有选中的包构建成功后，从默认分支运行的任务会把包和 `SHA256SUMS` 上传到 [dev-kit](https://github.com/kse-music/dev-kit/releases) 的 Release 草稿。新建草稿时，目标提交与本次构建使用的提交一致。在 Releases 页面确认附件后即可公开。其他分支的手动运行可以从 Artifacts 下载候选包。
 3. 也可以直接推送 `v<版本>` 标签，自动公开默认的 Windows 包。标签中的版本须与 Cargo 一致。
 
 上传中断后，从同一提交以相同的平台选项重跑。已公开的同名版本保留原有附件。
+
+各平台的发布包都附带仓库根目录的 [MIT 许可证](../LICENSE)。Windows 安装目录中的文件名为 `DevKit-LICENSE.txt`，便携 ZIP 和 Linux 压缩包使用 `LICENSE`。Linux 的 DEB 和 AppImage 将文件放在 `usr/share/doc/devkit/copyright`，macOS 应用包放在 `Contents/Resources/LICENSE`。
 
 | 目标 | 附件 |
 | --- | --- |

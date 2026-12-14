@@ -98,6 +98,7 @@ Section "DevKit"
   System::Call 'kernel32::MoveFileExW(w r0, w "$INSTDIR\devkit.exe", i 0x9) i.r1'
   StrCmp $1 0 replace_failed
 
+  File /oname=DevKit-LICENSE.txt "${APP_LICENSE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortCut "$SMPROGRAMS\DevKit.lnk" "$INSTDIR\devkit.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "DevKit"
@@ -131,6 +132,7 @@ Section "Uninstall"
   Delete "$DESKTOP\DevKit.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 remove_files:
+  Delete "$INSTDIR\DevKit-LICENSE.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Goto finished
