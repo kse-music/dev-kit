@@ -422,7 +422,12 @@ impl PostgresDriver {
             }
             BrowseRequest::Tables { database, schema } => {
                 let schema = schema.as_ref().context("请选择 PostgreSQL schema")?;
-                let rows = self.metadata("SELECT c.relname::text, n.nspname::text, CASE c.relkind WHEN 'p' THEN '分区表' ELSE '表' END, pg_catalog.obj_description(c.oid, 'pg_class') FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind IN ('r','p') ORDER BY c.relname", &[schema])?;
+                let rows = self.metadata(
+                    "SELECT c.relname::text, c.reltuples::bigint::text, pg_catalog.obj_description(c.oid, 'pg_class')
+                     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = $1 AND c.relkind IN ('r','p') ORDER BY c.relname",
+                    &[schema],
+                )?;
                 Ok(BrowseReply::Tables(CatalogEntry::from_rows(database, Some(schema), rows)?))
             }
             BrowseRequest::Data { table, page } => {

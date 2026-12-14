@@ -274,6 +274,8 @@ impl DatabaseView<'_> {
         };
         let details_offset =
             usize::from(kind == Some(DriverKind::Mongodb) && section == Some(&Section::Views));
+        let is_pg_row_count =
+            move |column: usize| kind == Some(DriverKind::Postgres) && columns[column] == "行";
         let widths: Vec<_> = columns
             .iter()
             .map(|&label| {
@@ -307,6 +309,7 @@ impl DatabaseView<'_> {
                             .px(OBJECT_COLUMN_PADDING)
                             .py_1()
                             .text_size(ui_px(OBJECT_COLUMN_FONT_SIZE))
+                            .when(is_pg_row_count(i), |cell| cell.text_right())
                             .child(Label::new(label).text_ellipsis())
                             .when_some(connection, |cell, connection| {
                                 cell.child(
@@ -435,6 +438,7 @@ impl DatabaseView<'_> {
                                         .px(OBJECT_COLUMN_PADDING)
                                         .text_ellipsis()
                                         .text_size(ui_px(OBJECT_COLUMN_FONT_SIZE))
+                                        .when(is_pg_row_count(i + 1), |cell| cell.text_right())
                                         .child(
                                             node.object_list_value(i + 1, details_offset)
                                                 .to_owned(),

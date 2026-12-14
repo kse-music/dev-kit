@@ -189,6 +189,8 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
         CREATE SCHEMA "menu test";
         CREATE TABLE "menu test".sample (value int PRIMARY KEY);
         INSERT INTO "menu test".sample VALUES (17);
+        COMMENT ON TABLE "menu test".sample IS '样例表';
+        ANALYZE "menu test".sample;
         CREATE VIEW "menu test".example_view AS SELECT value FROM "menu test".sample;
         CREATE MATERIALIZED VIEW "menu test".example_snapshot AS SELECT value FROM "menu test".sample;
         CREATE FUNCTION "menu test".example_fn(value int) RETURNS int LANGUAGE SQL AS 'SELECT value + 1';"#);
@@ -245,6 +247,9 @@ fn real_postgres_right_clicks_manage_catalog_and_use_the_selected_schema(cx: &mu
             5
         );
         assert!(window.find(("database-object-list-row", 0usize)).visible());
+        let table = &connection.browse.catalog.listed_nodes()[0];
+        assert_eq!(table.object.name(), "sample");
+        assert_eq!(table.details, ["1", "样例表"]);
     });
     for section in [Section::Views, Section::MaterializedViews] {
         let id = find(cx, &folder(section.clone()));

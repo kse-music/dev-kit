@@ -403,9 +403,8 @@ impl DriverKind {
         match self {
             Self::Sqlite => &["名称", "有索引", "有触发器", "根页面"],
             Self::Mysql => &["名称", "行", "数据长度", "引擎", "修改日期", "注释"],
-            Self::Postgres | Self::Dameng | Self::Oracle | Self::SqlServer => {
-                &["名称", "模式", "类型", "注释"]
-            }
+            Self::Postgres => &["名称", "行", "注释"],
+            Self::Dameng | Self::Oracle | Self::SqlServer => &["名称", "模式", "类型", "注释"],
             Self::Mongodb => &[
                 "名称",
                 "类型",

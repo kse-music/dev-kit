@@ -2692,7 +2692,7 @@ fn connection_and_unopened_database_show_the_same_object_preview(cx: &mut TestAp
     h.click(cx, ("module", 1usize));
     for (index, columns) in [
         &["名称", "行", "数据长度", "引擎", "修改日期", "注释"][..],
-        &["名称", "模式", "类型", "注释"][..],
+        &["名称", "行", "注释"][..],
         &[
             "名称",
             "类型",
