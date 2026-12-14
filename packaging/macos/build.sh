@@ -62,8 +62,14 @@ codesign --verify --strict --verbose "$app"
 ditto -c -k --keepParent "$app" "$work/$base.zip"
 ln -s /Applications "$disk/Applications"
 dmg="$work/$base.dmg"
+# hdiutil can underestimate the space needed for the app and filesystem metadata.
+payload_mib=$(du -sm "$disk" | awk '{print $1}')
+image_mib=$((payload_mib + 64))
+echo "DMG payload: $payload_mib MiB, volume: $image_mib MiB"
+df -h "$work"
 for attempt in 1 2 3 4 5; do
-  if message=$(LC_ALL=C hdiutil create -ov -volname DevKit -srcfolder "$disk" -format UDZO "$dmg" 2>&1); then
+  if message=$(LC_ALL=C hdiutil create -ov -volname DevKit -srcfolder "$disk" \
+        -size "${image_mib}m" -format UDZO "$dmg" 2>&1); then
     printf '%s\n' "$message"
     break
   else
