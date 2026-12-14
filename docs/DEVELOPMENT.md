@@ -6,7 +6,7 @@
 
 使用支持 Rust 2024 edition 的 Rust MSVC 工具链，并安装 Visual Studio C++ 桌面开发工作负载及 Windows SDK。构建命令见[快速开始](../README.zh-CN.md#快速开始)。
 
-`gpui-kit` 固定为 `0.9.1`，配套 GPUI 版本由 Kit 管理。`Cargo.lock` 必须提交；日常构建与验证使用 `--locked`，只有主动升级依赖时才更新锁文件。构建和运行不需要 npm 或 JavaScript 构建链。
+`gpui-kit` 固定为 `0.9.1`，配套 GPUI 版本由 Kit 管理。`Cargo.lock` 必须提交；日常构建与验证使用 `--locked`，只有主动升级依赖时才更新锁文件。桌面应用的构建和运行不需要 npm 或 JavaScript 构建链。
 
 Windows 平台使用两处 `[patch.crates-io]` 固定版本补丁：[gpui-pre-windows 0.3.12](../vendor/gpui-pre-windows/README.md) 在原生窗口销毁前释放关联资源、停止退出期间的焦点回调，并避免重复销毁；[accesskit_windows 0.34.0](../vendor/accesskit_windows/README.md) 将窗口销毁后的迟到坐标查询转换为元素失效错误，避免跨 COM 边界 panic。补丁不升级 GPUI 配套版本，窗口退出保留数据库提交保护和未提交修改确认。来源、差异及移除条件见各补丁说明。
 
@@ -207,6 +207,30 @@ cargo run --example acceptance_probe --locked -- tests/fixtures/native-tools.jso
 
 原生窗口入口使用独立工作空间，不读取或覆盖用户草稿；导入、保存及导出时，把人工选择的文件也放在 `.work/<任务名>/`。PDF 内容和布局需要检查时，提取文本并渲染页面复核，脚本及结果留在该目录。
 
+## 产品网站
+
+[`website/`](../website/) 是独立的 npm 项目。首页使用 Vue 3 和 TypeScript，VitePress 通过 Vite 将首页和文档一起构建为静态页面。仅开发网站时需要 Node.js 22.13 或更高版本。
+
+```powershell
+npm --prefix website ci
+npm --prefix website run dev
+```
+
+打开终端输出的本地地址。中文首页和快速上手分别在 `/` 和 `/docs/`，英文入口在 `/en/` 和 `/en/docs/`。文档搜索使用浏览器内的本地索引。下载按钮指向 [GitHub Releases](https://github.com/kse-music/dev-kit/releases)，无需在网站里维护版本号。
+
+- 首页内容和工作区示例在 [Home.vue](../website/src/Home.vue)。示例使用合成数据，不连接数据库或发送请求。
+- 中文完整指南使用 [USAGE.md](USAGE.md) 和 [API.md](API.md)。[章节映射](../website/.vitepress/guides.mts)在启动开发服务或构建时按标题拆分指南，同时复制仓库图标和两张产品截图。修改源文档或图片后重启开发服务。变更二、三级标题时同步检查章节映射。
+- `website/src/docs/` 下仅手写 [index.md](../website/src/docs/index.md)。其余中文章节和 `website/src/public/media/` 都由构建生成，英文快速上手和隐私说明在 [src/en/docs/](../website/src/en/docs/) 中维护。
+
+停止开发服务后可验证和预览静态产物。
+
+```powershell
+npm --prefix website run build
+npm --prefix website run preview
+```
+
+构建会检查 TypeScript 类型、双语首页、站内链接、锚点、静态资源和搜索索引。预览时检查桌面与手机布局、切换语言和外观、搜索并跳转到具体章节。部署时仅使用 `website/dist/` 的内容，托管在站点根路径，支持目录 `index.html` 与深层 `.html` 直达，未匹配的路径返回 `404.html` 和 HTTP 404。以上命令不会发布网站。
+
 ## 文档与临时产物
 
 - `README.md` 为默认英文入口，`README.zh-CN.md` 为简体中文版。两版同步维护项目介绍、快速开始、目录和文档入口，详细说明放入 `docs/`。`AGENTS.md` 保留在根目录，使约定覆盖整个仓库。
@@ -218,7 +242,7 @@ cargo run --example acceptance_probe --locked -- tests/fixtures/native-tools.jso
 
 ## Git 提交范围
 
-应提交应用源码、`Cargo.toml`、`Cargo.lock`、`build.rs`、`assets/`、`tests/`、`examples/`、`docs/`、`README.md`、`README.zh-CN.md`、`AGENTS.md` 和 `.gitignore`。
+应提交应用源码、`Cargo.toml`、`Cargo.lock`、`build.rs`、`assets/`、`tests/`、`examples/`、`docs/`、`website/` 源码及其 `package-lock.json`、`README.md`、`README.zh-CN.md`、`AGENTS.md` 和 `.gitignore`。
 
 `.gitignore` 排除 `target/`、`dist/`、`.work/`、依赖缓存、机器本地设置、环境变量文件、私钥、日志、备份和编辑器/系统临时文件。`.env.example` 及 `.env.*.example` 可作为无敏感值的配置样例提交；不要将真实账号或密码写入样例。
 

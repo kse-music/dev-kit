@@ -1,0 +1,6 @@
+/dist/
+/.vitepress/cache/
+/.vitepress/.temp/
+/src/public/media/
+/src/docs/*.md
+!/src/docs/index.md

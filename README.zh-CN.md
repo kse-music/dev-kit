@@ -35,7 +35,7 @@ v0.8.1 及更早版本仍从旧地址检查更新。v0.9.0 发布后，请从[�
 - Rust MSVC 工具链，支持 Rust 2024 edition。
 - Visual Studio C++ 桌面开发工作负载及 Windows SDK。
 
-构建和运行不需要 Node.js、浏览器或 JavaScript 运行时。`gpui-kit` 固定为 `0.9.1`，依赖版本由 `Cargo.lock` 锁定。
+桌面应用的构建和运行不需要 Node.js、浏览器或 JavaScript 运行时。`gpui-kit` 固定为 `0.9.1`，依赖版本由 `Cargo.lock` 锁定。
 
 ### 从源码运行
 
@@ -71,6 +71,7 @@ dev-kit/
 ├── examples/        # 可复用的 Rust 验收入口
 ├── src/             # 应用、原生工具、数据库及界面实现
 ├── tests/           # 集成测试与可提交的合成测试样本
+├── website/         # 使用 Vue 和 VitePress 构建的产品网站和用户指南
 ├── .work/           # 本地临时脚本、日志和验收产物（Git 忽略）
 ├── AGENTS.md        # 代码协作与临时产物约定
 ├── LICENSE          # DevKit 的 MIT 许可证
@@ -89,6 +90,7 @@ cargo check --all-targets --locked
 cargo test --all-targets --locked
 ```
 
+- [产品网站](docs/DEVELOPMENT.md#产品网站)的本地预览、构建和文档维护。
 - [使用指南](docs/USAGE.md)：工具能力、快捷键、数据库操作及数据保存。
 - [开发指南](docs/DEVELOPMENT.md)：环境、验证方法、数据库验收、临时目录及提交范围。
 - [架构说明](docs/ARCHITECTURE.md)：模块职责、依赖及扩展边界。

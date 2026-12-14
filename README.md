@@ -33,7 +33,7 @@ The release workflow builds Windows x64 by default. Manual runs can also build L
 - The Rust MSVC toolchain with Rust 2024 edition support.
 - The Visual Studio Desktop development with C++ workload and Windows SDK.
 
-DevKit builds and runs without Node.js, a browser, or a JavaScript runtime. `gpui-kit` is pinned to `0.9.1`, and `Cargo.lock` pins the resolved dependencies.
+The desktop app builds and runs without Node.js, a browser, or a JavaScript runtime. `gpui-kit` is pinned to `0.9.1`, and `Cargo.lock` pins the resolved dependencies.
 
 ### Run from Source
 
@@ -69,6 +69,7 @@ dev-kit/
 ├── examples/        # Reusable Rust validation programs
 ├── src/             # Application, native tools, database, and UI code
 ├── tests/           # Integration tests and checked-in synthetic fixtures
+├── website/         # Product site and user guides built with Vue and VitePress
 ├── .work/           # Local scripts, logs, and validation artifacts (Git-ignored)
 ├── AGENTS.md        # Repository conventions for changes and temporary files
 ├── LICENSE          # MIT license for DevKit
@@ -87,7 +88,7 @@ cargo check --all-targets --locked
 cargo test --all-targets --locked
 ```
 
-The project guides are in Simplified Chinese.
+To preview the product site, see the [website build instructions](docs/DEVELOPMENT.md#产品网站). The site has Chinese and English landing pages and quick starts. The full project guides are in Simplified Chinese.
 
 - Tools, shortcuts, database operations, and data storage in the [User Guide](docs/USAGE.md)
 - Setup, validation, database testing, temporary files, and what to commit in the [Development Guide](docs/DEVELOPMENT.md)
